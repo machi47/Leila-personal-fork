@@ -1,0 +1,21 @@
+From 8ea2c67d968d00c3c478b8e50a4549e62df5bf0b Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 13/22] RDNA 4 compiler crash fix
+
+---
+ crates/leila-shader/src/emit/bitcode/opt.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index 556c00d..0bf2e9c 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -1394,6 +1394,7 @@ impl Module {
+             }
+             Op::Select(c, t, f) => Key::Select(*c, *t, *f),
+             Op::Extract(a, n) => Key::Extract(*a, *n),
++            Op::Call(f, _) if self.funcs[*f as usize].name == "dx.op.getDimensions" => return None,
+             Op::Call(f, args) => Key::Call(*f, args.clone()),
+             Op::Gep(ty, p, idx) => Key::Gep(*ty, *p, idx.clone()),
+             Op::Load(p) => Key::Load(*p),

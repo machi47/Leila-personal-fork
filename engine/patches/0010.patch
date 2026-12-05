@@ -1,0 +1,83 @@
+From 96e96c9dae33f72c572a34bf96609575c3656432 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 10/22] Small texture limit
+
+---
+ apps/leila/src/play.rs           |  4 ----
+ crates/leila-gpu/src/resource.rs | 36 +++++++++++++++++++++++++++++++-
+ 2 files changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/apps/leila/src/play.rs b/apps/leila/src/play.rs
+index be53ed0..da9e1d5 100644
+--- a/apps/leila/src/play.rs
++++ b/apps/leila/src/play.rs
+@@ -33,10 +33,6 @@ const SETTINGS: &[(&str, &str)] = &[
+     ("LEILA_PAGE_BUFFERS", "3"),
+     ("LEILA_ASK_JOIN_COST", "1"),
+     ("LEILA_MAP_THREADS", "1"),
+-    ("LEILA_STORE_BESIDE", "1"),
+-    ("LEILA_FRONT_SIFT", "1"),
+-    ("LEILA_ASK_FIRST", "1"),
+-    ("LEILA_ASK_EARLY", "2"),
+     ("LEILA_TEXSPK_PASS_MS", "8"),
+     ("LEILA_PASSES_HOT", "1"),
+     ("LEILA_HELPER_PRIORITY", "1"),
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index ecb7b76..5e37304 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -2581,6 +2581,25 @@ fn dynamic_texture_cap(memory: Option<[u64; 4]>) -> Option<u64> {
+     Some(budget.saturating_sub(keep).saturating_sub(others))
+ }
+ 
++fn small_upload_bytes() -> u64 {
++    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *BYTES.get_or_init(|| {
++        std::env::var("LEILA_SMALL_UPLOAD_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(512).min(4096) << 10
++    })
++}
++
++fn small_room_bytes() -> u64 {
++    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *BYTES.get_or_init(|| {
++        std::env::var("LEILA_SMALL_UPLOAD_ROOM_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(192).min(384) << 20
++    })
++}
++
++fn small_past_cap(total: u64, reserve: u64, cap: u64, small: u64, room: u64) -> bool {
++    let after = total.saturating_add(reserve);
++    after <= cap || reserve <= small && after <= cap.saturating_add(room)
++}
++
+ fn first_upload_allowance_mb() -> u64 {
+     static ALLOWANCE_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     *ALLOWANCE_MB.get_or_init(|| {
+@@ -2606,7 +2625,7 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
+     }
+     if let Some(cap) = dynamic_texture_cap(memory) {
+         let total = HOST_TEXTURES[1].load(std::sync::atomic::Ordering::Relaxed);
+-        if total.saturating_add(reserve) > cap {
++        if !small_past_cap(total, reserve, cap, small_upload_bytes(), small_room_bytes()) {
+             FIRST_UPLOAD_REASONS[FirstUpload::ExplicitBudget as usize]
+                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+             return false;
+@@ -9311,3 +9330,18 @@ mod alias_share_tests {
+         assert!(super::plausible_object(0x0000_0258_aae7_2b00));
+     }
+ }
++
++#[cfg(test)]
++mod small_upload_tests {
++    use super::small_past_cap;
++
++    #[test]
++    fn small_textures_pass_the_cap_only_within_their_room() {
++        let (cap, small, room) = (1000 << 20, 512 << 10, 192 << 20);
++        assert!(small_past_cap(900 << 20, 1 << 20, cap, small, room));
++        assert!(small_past_cap(cap, 256 << 10, cap, small, room));
++        assert!(!small_past_cap(cap, 2 << 20, cap, small, room));
++        assert!(!small_past_cap(cap + room, 256 << 10, cap, small, room));
++        assert!(!small_past_cap(cap, 256 << 10, cap, small, 0));
++    }
++}

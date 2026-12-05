@@ -1,0 +1,59 @@
+From 71384ed97b1b3c5ba25eb0d86d7be3d3ebf1de03 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 17/22] AMD pipeline cache fix
+
+---
+ crates/leila-gpu/src/pipeline/library.rs | 26 +++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/pipeline/library.rs b/crates/leila-gpu/src/pipeline/library.rs
+index 484cd81..de7437a 100644
+--- a/crates/leila-gpu/src/pipeline/library.rs
++++ b/crates/leila-gpu/src/pipeline/library.rs
+@@ -161,13 +161,20 @@ enum Blob {
+ 
+ impl Blob {
+     fn read(path: &Path) -> std::io::Result<Option<Blob>> {
++        let whole_pages = std::fs::metadata(path).is_ok_and(|m| m.len() % 4096 == 0);
+         if mapped()
++            && !whole_pages
+             && let Some(file) = Mapped::open(path)
+         {
+             return Ok(Some(Blob::Mapped(file)));
+         }
+         match std::fs::read(path) {
+-            Ok(bytes) => Ok(Some(if bytes.is_empty() { Blob::None } else { Blob::Held(bytes) })),
++            Ok(mut bytes) => Ok(Some(if bytes.is_empty() {
++                Blob::None
++            } else {
++                bytes.reserve_exact(4096);
++                Blob::Held(bytes)
++            })),
+             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+             Err(e) => Err(e),
+         }
+@@ -1685,6 +1692,23 @@ mod tests {
+         assert!(!dir.path().join(NEXT_FILE).exists());
+     }
+ 
++    #[test]
++    fn a_library_of_whole_pages_is_held_with_room_after_it() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join(LIBRARY_FILE);
++        let pages: Vec<u8> = (0..109 * 4096u32).map(|i| (i * 3) as u8).collect();
++        std::fs::write(&path, &pages).unwrap();
++        let blob = read_scoped(dir.path()).unwrap().unwrap();
++        let Blob::Held(bytes) = &blob else { panic!("a file of whole pages is not mapped") };
++        assert_eq!(&bytes[..], &pages[..]);
++        assert!(bytes.capacity() >= pages.len() + 4096);
++        let odd: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
++        std::fs::write(&path, &odd).unwrap();
++        let blob = read_scoped(dir.path()).unwrap().unwrap();
++        assert!(matches!(blob, Blob::Mapped(_)) || !mapped());
++        assert_eq!(blob.bytes(), &odd[..]);
++    }
++
+     #[test]
+     fn the_library_file_is_mapped_and_replaced() {
+         let dir = tempfile::tempdir().unwrap();

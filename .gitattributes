@@ -1,0 +1,7 @@
+* text=auto
+*.png binary
+*.ico binary
+*.webp binary
+*.bin binary
+*.rgba binary
+*.patch -text

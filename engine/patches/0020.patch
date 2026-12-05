@@ -1,0 +1,128 @@
+From 8b0e14c63999a38c20c9fe742762b0f4db36e171 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 20/20] Ray tracing memory by card size
+
+---
+ crates/leila-gpu/src/host.rs       |  4 +++
+ crates/leila-gpu/src/host/specs.rs |  4 +++
+ crates/leila-gpu/src/memory.rs     | 57 ++++++++++++++++++++++++++++--
+ 3 files changed, 62 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index ad83b5f..73b7557 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -1401,6 +1401,10 @@ pub(crate) fn host_made() -> Option<&'static Host> {
+     HOST.get().and_then(|h| h.as_ref())
+ }
+ 
++pub(crate) fn card_mb() -> u64 {
++    host().map_or(0, specs::card_mb)
++}
++
+ pub(crate) fn host() -> Option<&'static Host> {
+     HOST.get_or_init(|| match create() {
+         Ok(host) => Some(host),
+diff --git a/crates/leila-gpu/src/host/specs.rs b/crates/leila-gpu/src/host/specs.rs
+index 7da86fd..6e0f65b 100644
+--- a/crates/leila-gpu/src/host/specs.rs
++++ b/crates/leila-gpu/src/host/specs.rs
+@@ -161,6 +161,10 @@ fn card(host: &super::Host) -> Option<(String, u64)> {
+     .clone()
+ }
+ 
++pub(super) fn card_mb(host: &super::Host) -> u64 {
++    card(host).map_or(0, |(_, bytes)| bytes >> 20)
++}
++
+ pub(super) fn lines(host: &super::Host, columns: usize) -> Vec<String> {
+     let f = fixed();
+     let clock = match (performance(), f.base_mhz) {
+diff --git a/crates/leila-gpu/src/memory.rs b/crates/leila-gpu/src/memory.rs
+index ff89803..42143ab 100644
+--- a/crates/leila-gpu/src/memory.rs
++++ b/crates/leila-gpu/src/memory.rs
+@@ -14,6 +14,39 @@ const PAGE: u64 = 1 << 16;
+ const ARENA: u64 = 64 << 20;
+ const PIECE: usize = 4096;
+ const MOST: usize = 3 << 14;
++const PAGES_PER_MIB: usize = ((1 << 20) / PAGE) as usize;
++
++fn most_pages() -> usize {
++    static PAGES: OnceLock<usize> = OnceLock::new();
++    *PAGES.get_or_init(|| {
++        let asked = std::env::var("LEILA_RT_MEMORY_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
++        most_pages_for(crate::host::card_mb(), asked)
++    })
++}
++
++fn most_pages_for(card_mb: u64, asked_mb: Option<u64>) -> usize {
++    let mb = match asked_mb {
++        Some(mb) => mb.clamp(256, 3072),
++        None => match card_mb {
++            1..=6144 => 512,
++            6145..=9216 => 1024,
++            _ => (MOST as u64 * PAGE) >> 20,
++        },
++    };
++    mb as usize * PAGES_PER_MIB
++}
++
++fn spare_pages() -> usize {
++    spare_pages_for(crate::host::card_mb())
++}
++
++fn spare_pages_for(card_mb: u64) -> usize {
++    match card_mb {
++        1..=9216 => 256,
++        _ => SPARE,
++    }
++}
++
+ const WINDOWS: usize = 512;
+ const PACKED: u64 = 64 << 20;
+ const YOUNG: u64 = 4;
+@@ -355,9 +388,9 @@ impl Memory {
+             }
+             return false;
+         }
+-        if self.pages.len() >= MOST {
++        if self.pages.len() >= most_pages() {
+             static ONCE: std::sync::Once = std::sync::Once::new();
+-            ONCE.call_once(|| tracing::warn!(MOST, "title memory by address: no more pages are taken; others read zeros"));
++            ONCE.call_once(|| tracing::warn!(most = most_pages(), "title memory by address: no more pages are taken; others read zeros"));
+             return false;
+         }
+         if let Some((copy, at)) = self.free.pop() {
+@@ -959,7 +992,7 @@ pub(crate) fn ready(
+     if builds && crate::host::place::by_address_sources() && asks_size(written, constants, threads) {
+         size_page(written[0]);
+     }
+-    while builds && m.free.len() < SPARE && m.pages.len() + m.free.len() < MOST && m.another() {}
++    while builds && m.free.len() < spare_pages() && m.pages.len() + m.free.len() < most_pages() && m.another() {}
+     m.stats.uses[usize::from(builds)] += 1;
+     const READ: usize = usize::MAX - 0x6d;
+     let named = |kind: usize, at: u64| list.first_use(usize::MAX - (kind << 26) - (at / PAGE) as usize);
+@@ -1431,3 +1464,21 @@ mod tests {
+         assert!(held.live.contains(&5));
+     }
+ }
++
++#[cfg(test)]
++mod card_pages_tests {
++    use super::{MOST, PAGES_PER_MIB, SPARE, most_pages_for, spare_pages_for};
++
++    #[test]
++    fn smaller_cards_hold_fewer_pages() {
++        assert_eq!(most_pages_for(8192, None), 1024 * PAGES_PER_MIB);
++        assert_eq!(spare_pages_for(8192), 256);
++        assert_eq!(most_pages_for(16384, None), MOST);
++        assert_eq!(spare_pages_for(16384), SPARE);
++        assert_eq!(most_pages_for(6144, None), 512 * PAGES_PER_MIB);
++        assert_eq!(most_pages_for(6145, None), 1024 * PAGES_PER_MIB);
++        assert_eq!(most_pages_for(0, None), MOST);
++        assert_eq!(spare_pages_for(0), SPARE);
++        assert_eq!(most_pages_for(8192, Some(100)), 256 * PAGES_PER_MIB);
++    }
++}

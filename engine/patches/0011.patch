@@ -1,0 +1,40 @@
+From a7944ab856410b8f580919aa2b15cf779ebb2dcb Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 11/22] Ultra Performance marked experimental
+
+---
+ crates/leila-gpu/src/host/menu.rs | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index 5aee93e..a8a1390 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -337,13 +337,13 @@ const PRESETS: &[(&str, &[(&str, &str)])] = &[
+ 
+ #[rustfmt::skip]
+ const ITEMS: &[Item] = &[
+-    Item { var: PRESET, label: "PRESETS", values: &[("custom", "CUSTOM"), ("ultra", "ULTRA PERFORMANCE"), ("low", "LOW"), ("medium", "MEDIUM"), ("high", "HIGH"), ("veryhigh", "VERY HIGH"), ("max", "MAX (HIGHEST QUALITY)")], live: false },
++    Item { var: PRESET, label: "PRESETS", values: &[("custom", "CUSTOM"), ("ultra", "ULTRA PERF. (EXPERIMENTAL)"), ("low", "LOW"), ("medium", "MEDIUM"), ("high", "HIGH"), ("veryhigh", "VERY HIGH"), ("max", "MAX (HIGHEST QUALITY)")], live: false },
+     Item { var: PAGE, label: "PAGE", values: &[("picture", "PICTURE"), ("lighting", "LIGHTING"), ("memory", "MEMORY"), ("framegen", "FRAME GENERATION"), ("display", "DISPLAY AND INFO"), ("stats", "STATS PANEL"), ("controls", "CONTROLS"), ("tools", "TOOLS (SHADERS, SAVES, RESET)"), ("advanced", "ADVANCED (FOR TESTS)")], live: false },
+     Item { var: X_RES, label: "RESOLUTION", values: &[("1440", "2560X1440"), ("1080to1440", "1920X1080 TO 2560X1440"), ("4k", "3840X2160")], live: false },
+     Item { var: S_RES, label: "RESOLUTION", values: &[("720", "1280X720 (THE GAME)"), ("626", "1113X626"), ("540", "960X540"), ("360", "640X360 (ARMS FLICKER)")], live: false },
+     Item { var: "LEILA_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },
+     Item { var: S_OUT, label: "PICTURE SIZE", values: &[("", "1920X1080 (THE GAME)"), ("1440", "2560X1440"), ("4k", "3840X2160")], live: false },
+-    Item { var: "LEILA_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultraperformance", "ULTRA PERFORMANCE"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
++    Item { var: "LEILA_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultraperformance", "ULTRA PERF. (EXPERIMENTAL)"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
+     Item { var: "LEILA_MENU_FRAMEGEN", label: "FRAME GENERATION", values: &[("0", "OFF"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MOST)")], live: false },
+     Item { var: "LEILA_MENU_FG_TYPE", label: "FRAME GEN TYPE", values: &[("auto", "AUTO"), ("dlss", "DLSS"), ("fsr", "FSR 3 (OLDER CARDS)"), ("fsr4", "FSR 4 (EXPERIMENTAL)")], live: false },
+     Item { var: "LEILA_MOVIE_GATE", label: "FRAME GEN PAUSED IN MOVIES", values: UNSET_ON, live: false },
+@@ -505,8 +505,8 @@ fn about_item(var: &str) -> [&'static str; 3] {
+             "WHAT WINDOWS SAYS THE CARD HAS.",
+         ],
+         PRESET => [
+-            "SETS RESOLUTION, CONSOLE, DLSS, RAY TRACING AND LIGHT AT",
+-            "ONCE: ULTRA PERFORMANCE (MOST FPS) UP TO MAX (BEST LOOK).",
++            "SETS RESOLUTION, CONSOLE, DLSS, RAY TRACING AND LIGHT.",
++            "ULTRA PERFORMANCE IS EXPERIMENTAL AND MAY BE BUGGY.",
+             "LEFT/RIGHT PICKS ONE, ENTER APPLIES IT. RESTART NEEDED.",
+         ],
+         DLSS => [

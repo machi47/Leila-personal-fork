@@ -1,0 +1,169 @@
+From a06c09c80990f87cb661175033a097c22f7dc33f Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 18/20] No black textures while loading
+
+---
+ crates/leila-gpu/src/descriptor/host.rs |  7 +--
+ crates/leila-gpu/src/draw.rs            | 23 +++++++++
+ crates/leila-gpu/src/resource.rs        | 63 +++++++++++++++++++++++++
+ 3 files changed, 90 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/descriptor/host.rs b/crates/leila-gpu/src/descriptor/host.rs
+index 941480d..f973c7c 100644
+--- a/crates/leila-gpu/src/descriptor/host.rs
++++ b/crates/leila-gpu/src/descriptor/host.rs
+@@ -6610,9 +6610,10 @@ fn make_twinned(
+                 if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false) {
+                     return None;
+                 }
+-                if let Some(first) = crate::resource::first_shown(resource)
+-                    && first > 0
+-                {
++                let first = crate::resource::first_shown(resource)
++                    .unwrap_or(0)
++                    .max(crate::resource::partly_shown(resource));
++                if first > 0 {
+                     let own = unsafe { texture.GetDesc() };
+                     let whole = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                         Format: own.Format,
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 33584bd..f49484c 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -3780,6 +3780,7 @@ impl State {
+             }
+             let mut partly = None;
+             let mut there = None;
++            let mut placed_clamp: Option<(u64, u32)> = None;
+             let mut placed_len = 1u64;
+             let mut is_texture = false;
+             let mut first_upload = false;
+@@ -3814,6 +3815,22 @@ impl State {
+                         HEAP_TEXTURES_PARTLY[2].fetch_add(1, Ordering::Relaxed);
+                     }
+                     partly = Some(mapped);
++                    if crate::resource::partly_clamp() {
++                        let whole = crate::resource::first_whole_level(resource, first, mapped);
++                        placed_clamp = Some((address, whole));
++                        if let Some(texture) = crate::resource::placed_known(address, resource)
++                            && crate::resource::show_whole_from(texture, whole)
++                        {
++                            crate::descriptor::host::levels_changed(address);
++                        }
++                    }
++                } else if crate::resource::partly_clamp() {
++                    placed_clamp = Some((address, 0));
++                    if let Some(texture) = crate::resource::placed_known(address, resource)
++                        && crate::resource::show_whole_from(texture, 0)
++                    {
++                        crate::descriptor::host::levels_changed(address);
++                    }
+                 }
+             } else if let Some(View::Shader(object, _)) = &held
+                 && let Some(len) = crate::resource::object_texture_bytes(*object as This)
+@@ -4019,6 +4036,12 @@ impl State {
+                     continue;
+                 }
+             };
++            if placed.is_some()
++                && let Some((address, target)) = placed_clamp
++                && crate::resource::show_whole_from(resource, target)
++            {
++                crate::descriptor::host::levels_changed(address);
++            }
+             if !shows_other && !late && park_check() {
+                 crate::resource::park_check_at_once(resource);
+             }
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index 0ea88b9..b7a6eef 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -1592,6 +1592,7 @@ struct Hosted {
+     placed: std::sync::atomic::AtomicBool,
+     wanted: std::sync::atomic::AtomicU32,
+     grown: std::sync::atomic::AtomicBool,
++    shown: std::sync::atomic::AtomicU32,
+     slot_evicted: std::sync::atomic::AtomicU64,
+     slot_returned: std::sync::atomic::AtomicU64,
+     twin_tried: std::sync::atomic::AtomicBool,
+@@ -5431,6 +5432,45 @@ pub(crate) fn first_shown(this: This) -> Option<u32> {
+     host_tiled(this)?.tiled()?.first_shown()
+ }
+ 
++#[cfg(windows)]
++pub(crate) fn partly_clamp() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_PARTLY_CLAMP").is_none_or(|v| v != "0"))
++}
++
++#[cfg(windows)]
++pub(crate) fn first_whole_level(desc: &[u32; 14], first: u32, mapped: u64) -> u32 {
++    let levels = (desc[7] >> 16).clamp(1, 16);
++    first_whole_of(first, levels, mapped, |level| placed_bytes_from(desc, level))
++}
++
++#[cfg(any(windows, test))]
++fn first_whole_of(first: u32, levels: u32, mapped: u64, bytes_from: impl Fn(u32) -> Option<u64>) -> u32 {
++    let Some(all) = bytes_from(first) else {
++        return first;
++    };
++    if mapped >= all || first + 1 >= levels {
++        return first;
++    }
++    if bytes_from(first + 1).is_none_or(|next| next >= all) {
++        return first;
++    }
++    (first + 1..levels).find(|&level| bytes_from(level).is_some_and(|bytes| bytes <= mapped)).unwrap_or(levels - 1)
++}
++
++#[cfg(windows)]
++pub(crate) fn partly_shown(this: This) -> u32 {
++    if this.is_null() {
++        return 0;
++    }
++    resource(this).host.shown.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++#[cfg(windows)]
++pub(crate) fn show_whole_from(this: This, level: u32) -> bool {
++    !this.is_null() && resource(this).host.shown.swap(level, std::sync::atomic::Ordering::Relaxed) != level
++}
++
+ #[cfg(windows)]
+ #[derive(Clone)]
+ pub(crate) struct OnDemand(std::sync::Arc<HostTexture>);
+@@ -5580,6 +5620,7 @@ fn hand_out_resource(
+             placed: std::sync::atomic::AtomicBool::new(false),
+             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
+             grown: std::sync::atomic::AtomicBool::new(false),
++            shown: std::sync::atomic::AtomicU32::new(0),
+             slot_evicted: std::sync::atomic::AtomicU64::new(0),
+             slot_returned: std::sync::atomic::AtomicU64::new(0),
+             twin_tried: std::sync::atomic::AtomicBool::new(false),
+@@ -9347,3 +9388,25 @@ mod small_upload_tests {
+         assert!(!small_past_cap(cap, 256 << 10, cap, small, 0));
+     }
+ }
++
++#[cfg(test)]
++mod partly_levels {
++    use super::first_whole_of;
++
++    fn bytes(level: u32) -> Option<u64> {
++        [85u64 << 10, 21 << 10, 5 << 10, 1 << 10, 1 << 10].get(level as usize).copied()
++    }
++
++    #[test]
++    fn a_partly_mapped_texture_begins_at_its_first_whole_level() {
++        assert_eq!(first_whole_of(0, 5, 85 << 10, bytes), 0);
++        assert_eq!(first_whole_of(0, 5, 64 << 10, bytes), 1);
++        assert_eq!(first_whole_of(0, 5, 21 << 10, bytes), 1);
++        assert_eq!(first_whole_of(0, 5, 6 << 10, bytes), 2);
++        assert_eq!(first_whole_of(0, 5, 512, bytes), 4);
++        assert_eq!(first_whole_of(1, 5, 21 << 10, bytes), 1);
++        assert_eq!(first_whole_of(1, 5, 20 << 10, bytes), 2);
++        assert_eq!(first_whole_of(0, 1, 0, bytes), 0);
++        assert_eq!(first_whole_of(0, 5, 0, |_| None), 0);
++    }
++}

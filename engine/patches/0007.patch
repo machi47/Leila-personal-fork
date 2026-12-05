@@ -1,0 +1,183 @@
+From c3445a3d5dbc8da6744d1e16d00699d88d734e91 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 07/22] Timer and play settings
+
+---
+ apps/leila/src/play.rs                |  4 ++
+ apps/leila/src/run.rs                 |  8 ++++
+ crates/leila-gpu/src/host.rs          | 14 ++++---
+ crates/leila-loader/src/frame_rate.rs | 54 +++++++++++++++++++++++++++
+ 4 files changed, 75 insertions(+), 5 deletions(-)
+
+diff --git a/apps/leila/src/play.rs b/apps/leila/src/play.rs
+index da9e1d5..be53ed0 100644
+--- a/apps/leila/src/play.rs
++++ b/apps/leila/src/play.rs
+@@ -33,6 +33,10 @@ const SETTINGS: &[(&str, &str)] = &[
+     ("LEILA_PAGE_BUFFERS", "3"),
+     ("LEILA_ASK_JOIN_COST", "1"),
+     ("LEILA_MAP_THREADS", "1"),
++    ("LEILA_STORE_BESIDE", "1"),
++    ("LEILA_FRONT_SIFT", "1"),
++    ("LEILA_ASK_FIRST", "1"),
++    ("LEILA_ASK_EARLY", "2"),
+     ("LEILA_TEXSPK_PASS_MS", "8"),
+     ("LEILA_PASSES_HOT", "1"),
+     ("LEILA_HELPER_PRIORITY", "1"),
+diff --git a/apps/leila/src/run.rs b/apps/leila/src/run.rs
+index b6932e8..83d8cf7 100644
+--- a/apps/leila/src/run.rs
++++ b/apps/leila/src/run.rs
+@@ -719,6 +719,14 @@ pub fn run(
+         }
+     }
+     #[cfg(windows)]
++    if execute && leila_loader::frame_rate::max_step_on() {
++        let size = image.info().size_of_image as usize;
++        match unsafe { leila_loader::frame_rate::apply_max_step(image.base(), size) } {
++            Ok(()) => println!("game speed: the timers' longest step 250 ms, full speed down to 4 fps"),
++            Err(why) => println!("game speed: the title's own longest step ({why})"),
++        }
++    }
++    #[cfg(windows)]
+     if execute && leila_loader::leila_actions::wanted() {
+         leila_loader::leila_actions::set_online(leila_hle::modules::xnetworking::online());
+         match unsafe { leila_loader::leila_actions::start(image.base(), image.info()) } {
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 62521ec..ff61935 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -6962,6 +6962,7 @@ impl Host {
+             return None;
+         }
+         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
++        let mut in_dirty: Option<AddressSet> = None;
+         for shadow in declared.iter().map(|d| &d.0).chain(looked.iter(&declared).map(|l| &l.0)) {
+             if shadow.card_make_before(|size| {
+                 let bytes = crate::shadow::card_hash_bytes(size);
+@@ -6976,7 +6977,8 @@ impl Host {
+                 Some(crate::shadow::BeforeSide::Own(before))
+             }) {
+                 whole.push(shadow.clone());
+-                if !dirty.iter().any(|(s, _)| Arc::ptr_eq(s, shadow)) {
++                let set = in_dirty.get_or_insert_with(|| dirty.iter().map(|(s, _)| Arc::as_ptr(s) as usize).collect());
++                if set.insert(Arc::as_ptr(shadow) as usize) {
+                     dirty.push((shadow.clone(), Arc::new(Vec::new())));
+                 }
+             }
+@@ -7081,7 +7083,7 @@ impl Host {
+                         looks = upcheck::record(self, list, &dirty);
+                     }
+                     let mut sent = Vec::new();
+-                    let mut transitioned = Vec::new();
++                    let mut transitioned = AddressSet::default();
+                     if let Some(own) = &own {
+                         if upq::on() && looks.is_none() {
+                             let (source, used) = own.source();
+@@ -7122,8 +7124,7 @@ impl Host {
+                         traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
+                         if own.is_none() && before.is_some() && !ranges.is_empty() {
+                             let raw = shadow.buffer.as_raw();
+-                            if !transitioned.contains(&raw) {
+-                                transitioned.push(raw);
++                            if transitioned.insert(raw as usize) {
+                                 sent.push(transition(
+                                     &shadow.buffer,
+                                     D3D12_RESOURCE_STATE_COPY_DEST,
+@@ -7145,12 +7146,13 @@ impl Host {
+                     let differs_gpu = shared.differs.0.GetGPUVirtualAddress();
+                     let jobs_gpu = shared.jobs.0.GetGPUVirtualAddress();
+                     let jobs_cap = (shared.jobs.2 / 8) as u32;
++                    let whole_set: AddressSet = whole.iter().map(|s| Arc::as_ptr(s) as usize).collect();
+                     for (shadow, ranges) in &dirty {
+                         let (Some(before_gpu), size) = (shadow.card_before_gpu().filter(|_| had(shadow)), shadow.card_hash_size()) else {
+                             continue;
+                         };
+                         let joins = rehash_runs() || own.is_some();
+-                        let is_whole = whole.iter().any(|s| Arc::ptr_eq(s, shadow));
++                        let is_whole = whole_set.contains(&(Arc::as_ptr(shadow) as usize));
+                         let runs: Vec<crate::shadow::CardSpan> = if is_whole {
+                             vec![shadow.card_run(0, usize::MAX)]
+                         } else if joins {
+@@ -11868,6 +11870,8 @@ pub(crate) type ByCopy<T> = std::collections::HashMap<usize, T, std::hash::Build
+ #[derive(Default)]
+ pub(crate) struct AddressHash(u64);
+ 
++type AddressSet = std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>;
++
+ impl std::hash::Hasher for AddressHash {
+     fn finish(&self) -> u64 {
+         self.0
+diff --git a/crates/leila-loader/src/frame_rate.rs b/crates/leila-loader/src/frame_rate.rs
+index e63cb7c..b9af936 100644
+--- a/crates/leila-loader/src/frame_rate.rs
++++ b/crates/leila-loader/src/frame_rate.rs
+@@ -86,6 +86,53 @@ pub const FRAME_US: usize = 0x98f84ac;
+ pub const LIMITER_ON: usize = 0x7453ec9;
+ pub const TIMERS: [usize; 7] = [0xa943788, 0x856c6b4, 0xabbef40, 0xa958358, 0xa958380, 0x74fa558, 0xa943768];
+ 
++pub const STEP_LOAD: usize = 0x2226045;
++pub const STEP_LOAD_BYTES: [u8; 8] = [0xc5, 0xfa, 0x10, 0x1d, 0x73, 0x3e, 0xf3, 0x03];
++pub const STEP_LONGEST: usize = 0x6159ca4;
++
++pub fn max_step_on() -> bool {
++    std::env::var_os("LEILA_MAX_STEP").is_none_or(|v| v != "0")
++}
++
++pub fn step_displacement(load: usize, target: usize) -> Option<[u8; 4]> {
++    let next = load.checked_add(STEP_LOAD_BYTES.len())?;
++    let disp = i32::try_from(target as i64 - next as i64).ok()?;
++    Some(disp.to_le_bytes())
++}
++
++#[cfg(windows)]
++pub unsafe fn apply_max_step(base: usize, size: usize) -> Result<(), &'static str> {
++    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
++    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
++    use windows_sys::Win32::System::Threading::GetCurrentProcess;
++
++    let len = STEP_LOAD_BYTES.len();
++    if STEP_LOAD + len > size || STEP_LONGEST + 4 > size {
++        return Err("outside the image");
++    }
++    let code = unsafe { std::slice::from_raw_parts((base + STEP_LOAD) as *const u8, len) };
++    if code != STEP_LOAD_BYTES {
++        return Err("the title's bytes differ");
++    }
++    let longest = unsafe { ((base + STEP_LONGEST) as *const f32).read_unaligned() };
++    if longest != 0.25 {
++        return Err("the title's constant differs");
++    }
++    let disp = step_displacement(STEP_LOAD, STEP_LONGEST).ok_or("too far")?;
++    let at = base + STEP_LOAD + 4;
++    let mut old = 0;
++    if unsafe { VirtualProtect(at as *const _, 4, PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
++        return Err("Windows would not make it writable");
++    }
++    unsafe { std::ptr::copy_nonoverlapping(disp.as_ptr(), at as *mut u8, 4) };
++    let mut back = 0;
++    unsafe {
++        VirtualProtect(at as *const _, 4, old, &mut back);
++        FlushInstructionCache(GetCurrentProcess(), at as *const _, 4);
++    }
++    Ok(())
++}
++
+ pub fn replacement(kind: Kind, rate: u32) -> Vec<u8> {
+     match kind {
+         Kind::Load => {
+@@ -183,6 +230,13 @@ pub unsafe fn apply(base: usize, size: usize, rate: u32, sites: &[Site]) -> Vec<
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn the_longest_step_points_at_the_quarter_second() {
++        assert_eq!(super::step_displacement(super::STEP_LOAD, 0x6159ec0), Some([0x73, 0x3e, 0xf3, 0x03]));
++        assert_eq!(super::step_displacement(super::STEP_LOAD, super::STEP_LONGEST), Some([0x57, 0x3c, 0xf3, 0x03]));
++        assert_eq!(super::step_displacement(usize::MAX - 2, 0), None);
++    }
++
+     use super::*;
+ 
+     #[test]

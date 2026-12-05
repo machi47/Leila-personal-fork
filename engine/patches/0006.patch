@@ -1,0 +1,352 @@
+From 1bb8dfcbda1668aa0c18033c0d0a313e60c3f857 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 06/22] Room for new textures
+
+---
+ crates/leila-gpu/src/descriptor.rs      | 68 ++++++++++++++++++++++++-
+ crates/leila-gpu/src/descriptor/host.rs | 14 +++--
+ crates/leila-gpu/src/host.rs            |  4 +-
+ crates/leila-gpu/src/indirect/batch.rs  |  2 +-
+ crates/leila-gpu/src/resource.rs        | 23 +++++++--
+ crates/leila-gpu/src/watch.rs           | 56 +++++++++++++++++---
+ 6 files changed, 149 insertions(+), 18 deletions(-)
+
+diff --git a/crates/leila-gpu/src/descriptor.rs b/crates/leila-gpu/src/descriptor.rs
+index a162147..4627e2c 100644
+--- a/crates/leila-gpu/src/descriptor.rs
++++ b/crates/leila-gpu/src/descriptor.rs
+@@ -1729,6 +1729,7 @@ pub(crate) fn evictable_slots(
+     raws: &std::collections::HashMap<usize, usize>,
+     frame: u64,
+     cutoff: u64,
++    indexed_ok: bool,
+ ) -> (std::collections::HashMap<usize, Vec<EvictionSlot>>, u64, u64, Vec<usize>) {
+     let set: std::collections::HashSet<usize> = raws.keys().copied().collect();
+     let mut by_texture: std::collections::HashMap<usize, Vec<EvictionSlot>> = std::collections::HashMap::new();
+@@ -1769,7 +1770,8 @@ pub(crate) fn evictable_slots(
+         .collect();
+     let trusted = crate::sampled::evict_on();
+     by_texture.retain(|raw, _| {
+-        !seen.contains(raw) && (!blocked.contains(raw) || trusted && !other.contains(raw) && !sampled.contains(raw))
++        !seen.contains(raw)
++            && (!blocked.contains(raw) || !other.contains(raw) && (indexed_ok || trusted && !sampled.contains(raw)))
+     });
+     (
+         by_texture.into_iter().filter_map(|(raw, slots)| Some((*raws.get(&raw)?, slots))).collect(),
+@@ -2055,7 +2057,11 @@ pub(crate) fn evict_slots(resource: usize, raw: usize, slots: &[EvictionSlot]) -
+         if evicted {
+             drop(heaps);
+             if indexed {
+-                crate::sampled::evicted(at, index);
++                if leila_shader::emit::sampled_marks_on() {
++                    crate::sampled::evicted(at, index);
++                } else {
++                    return_later(at, index);
++                }
+             }
+             let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+             let handles = waiting.entry(resource).or_default();
+@@ -2068,6 +2074,64 @@ pub(crate) fn evict_slots(resource: usize, raw: usize, slots: &[EvictionSlot]) -
+     (n, changed)
+ }
+ 
++#[cfg(windows)]
++static RETURNS: std::sync::Mutex<Vec<(u64, usize, u32)>> = std::sync::Mutex::new(Vec::new());
++
++#[cfg(windows)]
++const RETURN_MS: u64 = 3_000;
++
++#[cfg(windows)]
++pub(crate) fn evict_indexed_on() -> bool {
++    crate::toggled!("LEILA_EVICT_INDEXED")
++}
++
++#[cfg(windows)]
++fn return_later(at: usize, index: u32) {
++    let due = crate::host::now_ms().saturating_add(RETURN_MS);
++    RETURNS.lock().unwrap_or_else(|e| e.into_inner()).push((due, at, index));
++}
++
++#[cfg(windows)]
++fn take_due(list: &mut Vec<(u64, usize, u32)>, now_ms: u64) -> Vec<(usize, u32)> {
++    let mut due = Vec::new();
++    list.retain(|&(when, at, index)| {
++        if when <= now_ms {
++            due.push((at, index));
++            false
++        } else {
++            true
++        }
++    });
++    due
++}
++
++#[cfg(windows)]
++pub(crate) fn return_due(now_ms: u64) {
++    let due = {
++        let mut list = RETURNS.lock().unwrap_or_else(|e| e.into_inner());
++        if list.is_empty() {
++            return;
++        }
++        take_due(&mut list, now_ms)
++    };
++    for (at, index) in due {
++        sampled_again(at, index);
++    }
++}
++
++#[cfg(all(test, windows))]
++mod returns_tests {
++    #[test]
++    fn only_due_returns_are_taken() {
++        let mut list = vec![(100, 1, 7), (300, 2, 8), (200, 3, 9)];
++        assert_eq!(super::take_due(&mut list, 200), vec![(1, 7), (3, 9)]);
++        assert_eq!(list, vec![(300, 2, 8)]);
++        assert!(super::take_due(&mut list, 299).is_empty());
++        assert_eq!(super::take_due(&mut list, 300), vec![(2, 8)]);
++        assert!(list.is_empty());
++    }
++}
++
+ #[cfg(all(test, windows))]
+ pub(crate) fn with_texture_eviction_heap<T>(test: impl FnOnce(usize, &host::HostHeap) -> T) -> T {
+     #[repr(C)]
+diff --git a/crates/leila-gpu/src/descriptor/host.rs b/crates/leila-gpu/src/descriptor/host.rs
+index 75270c7..d9794d3 100644
+--- a/crates/leila-gpu/src/descriptor/host.rs
++++ b/crates/leila-gpu/src/descriptor/host.rs
+@@ -292,6 +292,10 @@ fn begun_before(view: &View) -> Option<u64> {
+ 
+ static LATE: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+ 
++fn flip_requeue() -> bool {
++    crate::toggled!("LEILA_FLIP_REQUEUE")
++}
++
+ #[cfg(feature = "diagnostics")]
+ static BEFORE: Mutex<std::collections::BTreeMap<u32, (u64, u64, (u64, u64), &'static str)>> =
+     Mutex::new(std::collections::BTreeMap::new());
+@@ -580,9 +584,9 @@ pub(crate) fn read_all(start: u64) {
+ pub(crate) struct Spans {
+     rule: Rule,
+     by_start: std::collections::BTreeMap<u64, (u64, std::collections::BTreeSet<u32>)>,
+-    by_slot: std::collections::HashMap<u32, u64>,
+-    first: std::collections::HashMap<u32, (u32, u64)>,
+-    sizes: std::collections::HashMap<[u32; 14], Option<u64>>,
++    by_slot: std::collections::HashMap<u32, u64, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
++    first: std::collections::HashMap<u32, (u32, u64), std::hash::BuildHasherDefault<crate::host::AddressHash>>,
++    sizes: std::collections::HashMap<[u32; 14], Option<u64>, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -3855,6 +3859,10 @@ impl HostHeap {
+                 let len = crate::resource::placed_bytes(resource).unwrap_or(1);
+                 if crate::texture::mapped_bytes(address as *const u8, len as usize) == 0 {
+                     LATE[4].fetch_add(1, Relaxed);
++                    if flip_requeue() {
++                        drop(_made);
++                        self.texture_slot_sampled_again(f.index);
++                    }
+                     continue;
+                 }
+             }
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 9256edd..62521ec 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -2102,7 +2102,7 @@ pub(crate) struct HostList {
+     scratch: Mutex<Scratch>,
+     shared_scratch: Mutex<Scratch>,
+     states: Mutex<States>,
+-    twins: Mutex<std::collections::HashMap<usize, TwinUse>>,
++    twins: Mutex<std::collections::HashMap<usize, TwinUse, std::hash::BuildHasherDefault<AddressHash>>>,
+     alias_tracker: Mutex<crate::alias_rt::ListAliasTracker>,
+     activations: Mutex<Vec<(std::sync::Arc<crate::resource::HostTexture>, bool)>>,
+     has_prelude_uploads: std::sync::atomic::AtomicBool,
+@@ -4061,7 +4061,7 @@ struct Deferred {
+     batch_writes: Option<crate::indirect::batch::WriteLog>,
+     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
+     constants: std::collections::HashMap<(usize, usize), (ID3D12Resource, u64, usize, bool), std::hash::BuildHasherDefault<AddressHash>>,
+-    textures: std::collections::HashSet<usize>,
++    textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
+     writes: Vec<(usize, crate::queue::Written, usize)>,
+     backs: Vec<(crate::texback::ReadBack, usize, crate::resource::ReadbackRows)>,
+     back_wanted: Vec<crate::texback::Target>,
+diff --git a/crates/leila-gpu/src/indirect/batch.rs b/crates/leila-gpu/src/indirect/batch.rs
+index 43e4482..d3480a1 100644
+--- a/crates/leila-gpu/src/indirect/batch.rs
++++ b/crates/leila-gpu/src/indirect/batch.rs
+@@ -168,7 +168,7 @@ pub(crate) struct Table {
+     base: u32,
+     sources: [u64; SOURCES],
+     times: Vec<u32>,
+-    known: std::collections::HashMap<(u32, u32, u32), u32>,
++    known: std::collections::HashMap<(u32, u32, u32), u32, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+ }
+ 
+ impl Table {
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index e44b573..ecb7b76 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -4187,6 +4187,7 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) ->
+         idle_ms.clamp(4_000, 15_000)
+     };
+     let cutoff = record_frame_ring(frame, now_ms, evict_idle_ms);
++    crate::descriptor::return_due(now_ms);
+     let settings = slot_evict_settings().zip(video);
+     if settings.is_none() && !forced {
+         return (0, 0);
+@@ -4256,6 +4257,14 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) ->
+     (n, bytes)
+ }
+ 
++#[cfg(windows)]
++const INDEXED_IDLE_MS: u64 = 20_000;
++
++#[cfg(windows)]
++fn indexed_idle(stamp: u64, job: &SlotJob) -> bool {
++    stamp != 0 && crate::host::long_ago(stamp, INDEXED_IDLE_MS.max(job.evict_idle_ms), job.frames)
++}
++
+ #[cfg(windows)]
+ #[derive(Clone, Copy)]
+ struct SlotJob {
+@@ -4273,6 +4282,7 @@ struct SlotJob {
+ struct SlotLook {
+     copies: Vec<(usize, u64, u64)>,
+     raws: std::collections::HashMap<usize, usize>,
++    stamps: std::collections::HashMap<usize, u64>,
+ }
+ 
+ #[cfg(windows)]
+@@ -4302,6 +4312,7 @@ fn slot_look(at: usize, job: &SlotJob, look: &mut SlotLook) {
+         && std::sync::Arc::strong_count(host) == 1
+     {
+         look.copies.push((at, stamp & 0xffff_ffff, host.bytes));
++        look.stamps.insert(at, stamp);
+         look.raws.insert(windows::core::Interface::as_raw(&host.texture) as usize, at);
+     }
+ }
+@@ -4309,12 +4320,12 @@ fn slot_look(at: usize, job: &SlotJob, look: &mut SlotLook) {
+ #[cfg(windows)]
+ fn slot_choose(look: SlotLook, job: &SlotJob) -> Vec<SlotVictim> {
+     use std::sync::atomic::Ordering::Relaxed;
+-    let SlotLook { mut copies, raws } = look;
++    let SlotLook { mut copies, raws, stamps } = look;
+     if copies.is_empty() {
+         return Vec::new();
+     }
+     let held = std::time::Instant::now();
+-    let (mut slots, kept, blocked, cold) = crate::descriptor::evictable_slots(&raws, job.frame, job.cutoff);
++    let (mut slots, kept, blocked, cold) = crate::descriptor::evictable_slots(&raws, job.frame, job.cutoff, crate::descriptor::evict_indexed_on());
+     crate::host::sweeper::held(crate::host::sweeper::Held::Heaps, held);
+     crate::host::sweeper::slice("the slot eviction's evicting");
+     SLOT_STATE[3].store(raws.len() as u64, Relaxed);
+@@ -4327,7 +4338,12 @@ fn slot_choose(look: SlotLook, job: &SlotJob) -> Vec<SlotVictim> {
+         crate::sampled::COLD[1].store(cold.len() as u64, Relaxed);
+         crate::sampled::COLD[2].store(bytes, Relaxed);
+     }
+-    copies.retain(|&(at, ..)| slots.contains_key(&at));
++    copies.retain(|&(at, ..)| {
++        slots.get(&at).is_some_and(|found| {
++            !found.iter().any(|slot| slot.indexed)
++                || stamps.get(&at).is_some_and(|&stamp| indexed_idle(stamp, job))
++        })
++    });
+     let raw_of: std::collections::HashMap<usize, usize> = raws.iter().map(|(&raw, &at)| (at, raw)).collect();
+     oldest_covering(copies, job.need)
+         .into_iter()
+@@ -4447,6 +4463,7 @@ fn slot_still_victim(victim: &SlotVictim, job: &SlotJob) -> bool {
+             let stamp = r.host.used.load(Relaxed);
+             stamp != 0
+                 && crate::host::long_ago(stamp, job.evict_idle_ms, job.frames)
++                && (!victim.slots.iter().any(|slot| slot.indexed) || indexed_idle(stamp, job))
+                 && r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(host, _)| {
+                     std::sync::Arc::strong_count(host) == 1
+                         && windows::core::Interface::as_raw(&host.texture) as usize == victim.raw
+diff --git a/crates/leila-gpu/src/watch.rs b/crates/leila-gpu/src/watch.rs
+index 4046315..e3ca1b7 100644
+--- a/crates/leila-gpu/src/watch.rs
++++ b/crates/leila-gpu/src/watch.rs
+@@ -1137,8 +1137,7 @@ fn ask_by_res_runs(
+     runs: &[(usize, usize, usize, usize)],
+     fallback: AskRuns,
+ ) -> (Vec<(usize, usize)>, Vec<(usize, u16)>) {
+-    let (mut asked, mut written) = (Vec::new(), Vec::new());
+-    for &(i, k, first, last) in runs {
++    let one = |&(i, k, first, last): &(usize, usize, usize, usize), asked: &mut Vec<(usize, usize)>, written: &mut Vec<(usize, u16)>| {
+         match kernel_written(first, last) {
+             Some(pages) => {
+                 written.extend(pages);
+@@ -1147,9 +1146,45 @@ fn ask_by_res_runs(
+             None => {
+                 res_invalidate(first * PAGE, (last - first) * PAGE);
+                 let pieces: Vec<(usize, usize)> = tagged[i..k].iter().map(|&(first, last, _)| (first, last)).collect();
+-                fallback(&pieces, &mut asked, &mut written);
++                fallback(&pieces, asked, written);
+             }
+         }
++    };
++    if ask_wide() && runs.len() >= ASK_WIDE_MIN {
++        return wide_runs(runs.len(), &|n, asked, written| one(&runs[n], asked, written));
++    }
++    let (mut asked, mut written) = (Vec::new(), Vec::new());
++    for run in runs {
++        one(run, &mut asked, &mut written);
++    }
++    (asked, written)
++}
++
++const ASK_WIDE_MIN: usize = 4;
++
++fn ask_wide() -> bool {
++    crate::toggled!("LEILA_ASK_WIDE")
++}
++
++type Found = (Vec<(usize, usize)>, Vec<(usize, u16)>);
++
++fn wide_runs(
++    len: usize,
++    each: &(dyn Fn(usize, &mut Vec<(usize, usize)>, &mut Vec<(usize, u16)>) + Sync),
++) -> Found {
++    let out: Vec<std::sync::Mutex<Found>> = (0..len).map(|_| std::sync::Mutex::new((Vec::new(), Vec::new()))).collect();
++    crate::shadow::wide_each_scoped(len, 1, &|from, to| {
++        for n in from..to {
++            let mut slot = out[n].lock().unwrap_or_else(|e| e.into_inner());
++            let (asked, written) = &mut *slot;
++            each(n, asked, written);
++        }
++    });
++    let (mut asked, mut written) = (Vec::new(), Vec::new());
++    for slot in out {
++        let (a, w) = slot.into_inner().unwrap_or_else(|e| e.into_inner());
++        asked.extend(a);
++        written.extend(w);
+     }
+     (asked, written)
+ }
+@@ -1191,11 +1226,18 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
+     } else {
+         let runs = ahead_runs(&pieces, ahead_gap());
+         held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
+-        let (mut asked, mut written) = (Vec::new(), Vec::new());
+-        for &(i, k, ..) in &runs {
+-            ask_run(&pieces[i..k], &mut asked, &mut written);
++        if ask_wide() && runs.len() >= ASK_WIDE_MIN {
++            wide_runs(runs.len(), &|n, asked, written| {
++                let (i, k, ..) = runs[n];
++                ask_run(&pieces[i..k], asked, written);
++            })
++        } else {
++            let (mut asked, mut written) = (Vec::new(), Vec::new());
++            for &(i, k, ..) in &runs {
++                ask_run(&pieces[i..k], &mut asked, &mut written);
++            }
++            (asked, written)
+         }
+-        (asked, written)
+     };
+     note_hot(&written);
+     map_title_writes(&written);

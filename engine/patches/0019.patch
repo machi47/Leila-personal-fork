@@ -1,0 +1,60 @@
+From 12e6806a1ac23edcad415f36f2b5f3f3b7371694 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 19/20] Less texture flicker
+
+---
+ crates/leila-gpu/src/resource.rs | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index b7a6eef..6fef79c 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -3308,6 +3308,7 @@ pub(crate) fn let_go_idle() {
+         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
+     };
+     let (idle_ms, most, unmapped_only) = idle_sweep_policy(host_idle, card_rule);
++    let idle_ms = if flush != 0 || unmapped_only { idle_ms } else { idle_ms.max(evict_idle_floor_ms(memory)) };
+     let (idle_ms, most) = match soft_budget().or_else(|| dynamic_texture_cap(memory)) {
+         Some(soft) => {
+             let filled = HOST_TEXTURES[1].load(Relaxed);
+@@ -4279,6 +4280,23 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) ->
+     (n, bytes)
+ }
+ 
++#[cfg(windows)]
++fn evict_idle_floor_ms(memory: Option<[u64; 4]>) -> u64 {
++    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    let floor = *FLOOR.get_or_init(|| {
++        std::env::var("LEILA_EVICT_IDLE_FLOOR_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8_000).min(120_000)
++    });
++    evict_idle_floor_for(memory, floor)
++}
++
++#[cfg_attr(not(windows), allow(dead_code))]
++fn evict_idle_floor_for(memory: Option<[u64; 4]>, floor: u64) -> u64 {
++    match memory {
++        Some([budget, used, ..]) if used > budget => 0,
++        _ => floor,
++    }
++}
++
+ #[cfg(windows)]
+ const INDEXED_IDLE_MS: u64 = 20_000;
+ 
+@@ -9410,3 +9428,14 @@ mod partly_levels {
+         assert_eq!(first_whole_of(0, 5, 0, |_| None), 0);
+     }
+ }
++
++#[cfg(test)]
++mod evict_floor_tests {
++    #[test]
++    fn eviction_waits_for_the_floor_unless_the_card_is_past_its_budget() {
++        let gib = 1u64 << 30;
++        assert_eq!(super::evict_idle_floor_for(Some([10 * gib, 8 * gib, 0, 0]), 8_000), 8_000);
++        assert_eq!(super::evict_idle_floor_for(Some([10 * gib, 11 * gib, 0, 0]), 8_000), 0);
++        assert_eq!(super::evict_idle_floor_for(None, 8_000), 8_000);
++    }
++}

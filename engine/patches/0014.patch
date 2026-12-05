@@ -1,0 +1,99 @@
+From d4a225b9048b2f1a9993b3096a2be57cd679a667 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 14/22] Skip pipelines that crash the driver
+
+---
+ crates/leila-gpu/src/pipeline/make.rs | 58 ++++++++++++++++++++++++++-
+ 1 file changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index 6ec8bc7..14e6642 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -174,6 +174,47 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
+         && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
+ }
+ 
++fn crashed_the_compiler(key: &str) -> bool {
++    static LISTED: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
++    if std::env::var_os("LEILA_SKIP_CRASHED").is_some_and(|v| v == "0") || crate::host::host().is_none() {
++        return false;
++    }
++    LISTED
++        .get_or_init(|| {
++            let Some(text) = super::library::folder().and_then(|dir| std::fs::read_to_string(dir.join("warm-bad.txt")).ok()) else {
++                return Default::default();
++            };
++            let card = leila_shader::emit::host::hardware_adapter().map(|(_, name, _)| name).unwrap_or_default();
++            let program = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
++            let mut h = blake3::Hasher::new();
++            h.update(super::known::fingerprint().as_bytes());
++            h.update(program.as_bytes());
++            h.update(card.as_bytes());
++            let listed = crashed_keys(&text, &h.finalize().to_hex()[..16]);
++            if !listed.is_empty() {
++                tracing::info!(pipelines = listed.len(), "pipelines that crashed the driver's compiler in the preload are left out (LEILA_SKIP_CRASHED=0: made)");
++            }
++            listed
++        })
++        .contains(key)
++}
++
++fn crashed_keys(text: &str, fingerprint: &str) -> std::collections::HashSet<String> {
++    let hex = |word: &str, len| word.len() == len && word.bytes().all(|b| b.is_ascii_hexdigit());
++    text.lines()
++        .filter_map(|line| {
++            let mut words = line.split_whitespace();
++            let first = words.next()?;
++            let second = words.next();
++            let (key, recorded) = match second {
++                Some(key) if hex(first, 16) && hex(key, 32) => (key, Some(first)),
++                _ => (first, second.and_then(|word| word.strip_prefix("fp=")).filter(|fp| hex(fp, 16))),
++            };
++            (hex(key, 32) && recorded.is_none_or(|fp| fp.eq_ignore_ascii_case(fingerprint))).then(|| key.to_owned())
++        })
++        .collect()
++}
++
+ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
+     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
+         return Some("named in LEILA_LEAVE_OUT, left out");
+@@ -253,7 +294,8 @@ impl Pending {
+                 tracing::info!(n, "skinned pipelines, waited for as passes over the screen (LEILA_CHARACTER_WAIT)");
+             }
+         }
+-        let left_out = left_out(&shaders, dead_rt);
++        let key = key.finalize().to_hex()[..32].to_owned();
++        let left_out = left_out(&shaders, dead_rt).or_else(|| crashed_the_compiler(&key).then_some("crashed the driver's compiler in the preload"));
+         let long = long_compute(&shaders);
+         Pending {
+             screen,
+@@ -273,7 +315,7 @@ impl Pending {
+             ran_out: AtomicBool::new(false),
+             waited_ms: AtomicU64::new(0),
+             made: OnceLock::new(),
+-            key: key.finalize().to_hex()[..32].to_owned(),
++            key,
+             used: AtomicBool::new(false),
+             maker: AtomicU64::new(0),
+             waiters: AtomicU32::new(0),
+@@ -1736,6 +1778,18 @@ fn drained() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn crashed_keys_follow_the_fingerprint() {
++        let k = "7891433dafb4d8fa11d084f157e7e236";
++        let text = format!("{k} fp=aaaaaaaaaaaaaaaa exit code: 0xc0000005
++bbbbbbbbbbbbbbbb {}
++{} old
++", "1".repeat(32), "2".repeat(32));
++        let here = crashed_keys(&text, "aaaaaaaaaaaaaaaa");
++        assert!(here.contains(k) && !here.contains(&"1".repeat(32)) && here.contains(&"2".repeat(32)));
++        assert!(!crashed_keys(&text, "cccccccccccccccc").contains(k));
++    }
++
+     #[test]
+     fn a_late_draw_cannot_reopen_the_next_frames_pipeline_wait_budget() {
+         for budget in [Duration::from_millis(500), Duration::from_secs(10)] {

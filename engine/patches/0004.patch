@@ -1,0 +1,36 @@
+From 0bb78dc37b80cf45ef90a3f30e2595a0a151b2e4 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 04/22] Controller name
+
+---
+ crates/leila-core/src/folders.rs          | 2 +-
+ crates/leila-hle/src/modules/gameinput.rs | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-core/src/folders.rs b/crates/leila-core/src/folders.rs
+index df350e4..c36c248 100644
+--- a/crates/leila-core/src/folders.rs
++++ b/crates/leila-core/src/folders.rs
+@@ -211,7 +211,7 @@ mod tests {
+ 
+     #[test]
+     fn folders_compare_without_case_or_a_last_slash() {
+-        assert!(same(Path::new(r"D:\Leila\"), Path::new(r"d:\leila-engine")));
++        assert!(same(Path::new(r"D:\Leila-Engine\"), Path::new(r"d:\leila-engine")));
+         assert!(nested(Path::new(r"D:\leila-engine"), Path::new(r"D:\leila-engine\cache")));
+         assert!(!nested(Path::new(r"D:\leila-engine"), Path::new(r"D:\leila-engine-cache")));
+     }
+diff --git a/crates/leila-hle/src/modules/gameinput.rs b/crates/leila-hle/src/modules/gameinput.rs
+index c28a242..97d7fec 100644
+--- a/crates/leila-hle/src/modules/gameinput.rs
++++ b/crates/leila-hle/src/modules/gameinput.rs
+@@ -640,7 +640,7 @@ pub(crate) fn a_device_id() -> [u8; 32] {
+ impl Device {
+     fn new(index: usize) -> Device {
+         let mut id = [0; 32];
+-        id[..6].copy_from_slice(b"leila");
++        id[..5].copy_from_slice(b"leila");
+         id[31] = index as u8 + 1;
+         let info = DeviceInfo {
+             size: size_of::<DeviceInfo>() as u32,

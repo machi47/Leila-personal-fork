@@ -1,0 +1,1209 @@
+From d81d89dc532f1c420ac2535abdeea2031b43892a Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 08/22] In-game look and window icon
+
+---
+ crates/leila-gpu/src/host.rs              |  22 +-
+ crates/leila-gpu/src/host/font.rs         | 125 ++++++-
+ crates/leila-gpu/src/host/leila.rs        |  53 +--
+ crates/leila-gpu/src/host/menu.rs         |  88 +++--
+ crates/leila-gpu/src/host/panel.rs        | 429 +---------------------
+ crates/leila-gpu/src/host/splash.rs       |   3 +-
+ crates/leila-gpu/src/start_notice.rs      |   4 -
+ crates/leila-hle/src/modules/icon.rs      |  43 ++-
+ crates/leila-hle/src/modules/lifecycle.rs |   3 +
+ crates/leila-loader/src/leila_actions.rs  |   2 +-
+ 10 files changed, 240 insertions(+), 532 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index ff61935..f20ef00 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -14340,7 +14340,6 @@ struct Presenter {
+     panel: panel::Panel,
+     notice: panel::Notice,
+     low_commit: low_commit::Watch,
+-    advisor: panel::Advisor,
+     menu: menu::Menu,
+     leila: leila::Leila,
+     splash: splash::Splash,
+@@ -14424,7 +14423,6 @@ impl Presenter {
+     fn shown(&mut self, code: i32, retry: Option<i32>, frame: u64, call_us: Option<u64>) {
+         self.pace.shown(Instant::now());
+         self.panel.frame(self.meter.line_due());
+-        self.advisor.frame();
+         self.menu.frame();
+         self.leila.frame();
+         self.meter.frame(self.hwnd, code, retry, frame, call_us);
+@@ -14506,7 +14504,6 @@ struct Meter {
+     budget: pacing::Window,
+     samples: Option<Vec<u128>>,
+     intervals: Vec<f32>,
+-    caption: Option<Vec<u16>>,
+ }
+ 
+ #[cfg(feature = "diagnostics")]
+@@ -14586,7 +14583,6 @@ impl Meter {
+             budget: pacing::Window::default(),
+             samples: std::env::var_os("LEILA_FRAME_SAMPLES").filter(|v| v == "1").map(|_| Vec::new()),
+             intervals: Vec::with_capacity(512),
+-            caption: None,
+         }
+     }
+ 
+@@ -15246,19 +15242,9 @@ impl Meter {
+                 }
+             }
+         }
+-        if self.caption.is_none() {
+-            let mut buffer = vec![0u16; 512];
+-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
+-            buffer.truncate(n.max(0) as usize);
+-            self.caption = Some(buffer);
+-        }
+-        let Some(caption) = &self.caption else { return };
+-        let build = crate::start_notice::BUILD;
+-        let text = match crate::streamline::shown_per_frame() {
+-            1 => format!(" | Leila {build} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
+-            per => format!(" | Leila {build} {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(per)),
+-        };
+-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
++        let shown = fps * f64::from(crate::streamline::shown_per_frame().max(1));
++        let text = format!("Leila  |  {shown:.0} FPS  |  {ms:.1} MS");
++        let mut text: Vec<u16> = text.encode_utf16().collect();
+         text.push(0);
+         static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
+         static SETTER: std::sync::Once = std::sync::Once::new();
+@@ -15638,7 +15624,6 @@ impl Host {
+             {
+                 n.draw(self, copy, &back, (width, height), format);
+             }
+-            p.advisor.draw(self, copy, &back, (width, height), format, p.notice.showing());
+             p.menu.draw(self, copy, &back, (width, height), format);
+             p.leila.draw(self, copy, &back, (width, height), format);
+             #[cfg(not(feature = "diagnostics"))]
+@@ -15897,7 +15882,6 @@ impl Host {
+                 panel: panel::Panel::new(),
+                 notice: panel::Notice::new(),
+                 low_commit: low_commit::Watch::default(),
+-                advisor: panel::Advisor::new(),
+                 menu: menu::Menu::new(),
+                 leila: leila::Leila::new(),
+                 splash: splash::Splash::new(),
+diff --git a/crates/leila-gpu/src/host/font.rs b/crates/leila-gpu/src/host/font.rs
+index 5810a70..ef87e8c 100644
+--- a/crates/leila-gpu/src/host/font.rs
++++ b/crates/leila-gpu/src/host/font.rs
+@@ -8,6 +8,14 @@ pub(super) type Rgb = (u8, u8, u8);
+ pub(super) const HEAD: &str = "Segoe UI";
+ pub(super) const MONO: &str = "Consolas";
+ 
++pub(super) const LOGO: &[u8] = include_bytes!("leila-logo.rgba");
++pub(super) const LOGO_SIDE: usize = 256;
++
++pub(super) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
++    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t.clamp(0.0, 1.0)).round() as u8;
++    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
++}
++
+ pub(super) mod theme {
+     use super::Rgb;
+     pub const BG: Rgb = (18, 10, 26);
+@@ -24,6 +32,10 @@ pub(super) mod theme {
+     pub const LABEL: Rgb = (214, 198, 208);
+     pub const MUTED: Rgb = (158, 138, 152);
+     pub const SHADOW: Rgb = (6, 3, 8);
++    pub const GLOW: Rgb = (255, 140, 190);
++    pub const CHIP: Rgb = (34, 18, 40);
++    pub const CHIP_EDGE: Rgb = (92, 48, 82);
++    pub const CARD: Rgb = (26, 14, 34);
+ }
+ 
+ pub(super) fn scale_for(height: u32, over: Option<u32>) -> u32 {
+@@ -236,13 +248,114 @@ impl Canvas {
+         self.fill_rect(w.saturating_sub(t), 0, w, h, col);
+     }
+ 
+-    pub(super) fn top_gradient_bar(&mut self, width: u32, bar_h: u32, left: Rgb, right: Rgb) {
++    pub(super) fn blend(&mut self, x: u32, y: u32, (r, g, b): Rgb, a: f32) {
++        if x >= self.width || y >= self.height || a <= 0.0 {
++            return;
++        }
++        let a = a.min(1.0);
++        let at = (y as usize * self.width as usize + x as usize) * 4;
++        let px = &mut self.pixels_mut()[at..at + 4];
++        for (i, c) in [b, g, r].into_iter().enumerate() {
++            px[i] = (f32::from(px[i]) + (f32::from(c) - f32::from(px[i])) * a).round() as u8;
++        }
++    }
++
++    fn coverage(x: u32, y: u32, (x0, y0, x1, y1): (u32, u32, u32, u32), r: f32) -> f32 {
++        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
++        let (l, t, rr, b) = (x0 as f32 + r, y0 as f32 + r, x1 as f32 - r, y1 as f32 - r);
++        let cx = if px < l { l } else if px > rr { rr } else { return 1.0 };
++        let cy = if py < t { t } else if py > b { b } else { return 1.0 };
++        let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
++        (r - d + 0.5).clamp(0.0, 1.0)
++    }
++
++    pub(super) fn round_gradient(&mut self, x0: u32, y0: u32, x1: u32, y1: u32, radius: u32, left: Rgb, right: Rgb, alpha: f32) {
++        let (x1, y1) = (x1.min(self.width), y1.min(self.height));
++        if x0 >= x1 || y0 >= y1 {
++            return;
++        }
++        let r = (radius.min((x1 - x0) / 2).min((y1 - y0) / 2)) as f32;
++        let span = (x1 - x0).saturating_sub(1).max(1) as f32;
++        for y in y0..y1 {
++            for x in x0..x1 {
++                let cover = Self::coverage(x, y, (x0, y0, x1, y1), r);
++                if cover > 0.0 {
++                    self.blend(x, y, mix(left, right, (x - x0) as f32 / span), cover * alpha);
++                }
++            }
++        }
++    }
++
++    pub(super) fn round_rect(&mut self, x0: u32, y0: u32, x1: u32, y1: u32, radius: u32, col: Rgb) {
++        self.round_gradient(x0, y0, x1, y1, radius, col, col, 1.0);
++    }
++
++    pub(super) fn round_outline(&mut self, x0: u32, y0: u32, x1: u32, y1: u32, radius: u32, line: u32, col: Rgb, fill: Rgb) {
++        self.round_rect(x0, y0, x1, y1, radius, col);
++        let t = line.max(1);
++        if x1 > x0 + 2 * t && y1 > y0 + 2 * t {
++            self.round_rect(x0 + t, y0 + t, x1 - t, y1 - t, radius.saturating_sub(t), fill);
++        }
++    }
++
++    pub(super) fn arrow(&mut self, x: u32, y: u32, size: u32, right: bool, col: Rgb) {
++        let h = size.max(3) as f32;
++        let w = h * 0.6;
++        for dy in 0..size.max(3) {
++            let fy = dy as f32 + 0.5;
++            let reach = w * (1.0 - (fy - h / 2.0).abs() / (h / 2.0));
++            for dx in 0..(w.ceil() as u32 + 1) {
++                let fx = dx as f32 + 0.5;
++                let cover = (reach - fx + 0.5).clamp(0.0, 1.0);
++                let px = if right { x + dx } else { (x + w.ceil() as u32).saturating_sub(dx) };
++                self.blend(px, y + dy, col, cover);
++            }
++        }
++    }
++
++    pub(super) fn logo(&mut self, x: u32, y: u32, side: u32) {
++        if side == 0 {
++            return;
++        }
++        let n = LOGO_SIDE as f32 / side as f32;
++        for dy in 0..side {
++            for dx in 0..side {
++                let (sx0, sy0) = ((dx as f32 * n) as usize, (dy as f32 * n) as usize);
++                let (sx1, sy1) = ((((dx + 1) as f32 * n) as usize).clamp(sx0 + 1, LOGO_SIDE), (((dy + 1) as f32 * n) as usize).clamp(sy0 + 1, LOGO_SIDE));
++                let (mut acc, mut alpha, mut count) = ([0f32; 3], 0f32, 0f32);
++                for sy in sy0..sy1 {
++                    for sx in sx0..sx1 {
++                        let i = (sy * LOGO_SIDE + sx) * 4;
++                        let a = f32::from(LOGO[i + 3]) / 255.0;
++                        for c in 0..3 {
++                            acc[c] += f32::from(LOGO[i + c]) * a;
++                        }
++                        alpha += a;
++                        count += 1.0;
++                    }
++                }
++                if alpha > 0.0 {
++                    let col = (acc[0] / alpha, acc[1] / alpha, acc[2] / alpha);
++                    self.blend(x + dx, y + dy, (col.0 as u8, col.1 as u8, col.2 as u8), alpha / count);
++                }
++            }
++        }
++    }
++
++    pub(super) fn leila_frame(&mut self, width: u32, height: u32, pct: u32) {
++        let line = border(pct);
++        let rail = s(4, layout_scale(pct)).max(3);
++        self.clear(theme::BG);
++        self.stroke_border(line, height, theme::BORDER);
+         let w = width.min(self.width);
+-        let span = w.saturating_sub(1).max(1) as f32;
+-        let mix = |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+-        for x in 0..w {
+-            let t = x as f32 / span;
+-            self.fill_rect(x, 0, x + 1, bar_h, (mix(left.0, right.0, t), mix(left.1, right.1, t), mix(left.2, right.2, t)));
++        for x in rail..w.saturating_sub(line) {
++            let t = 1.0 - (x - rail) as f32 / w.max(1) as f32;
++            self.blend(x, line, theme::GLOW, 0.55 * t);
++        }
++        let h = height.min(self.height);
++        let span = h.saturating_sub(1).max(1) as f32;
++        for y in 0..h {
++            self.fill_rect(0, y, rail, y + 1, mix(theme::PINK, theme::CYAN, y as f32 / span));
+         }
+     }
+ 
+diff --git a/crates/leila-gpu/src/host/leila.rs b/crates/leila-gpu/src/host/leila.rs
+index 8f0a98e..64351bc 100644
+--- a/crates/leila-gpu/src/host/leila.rs
++++ b/crates/leila-gpu/src/host/leila.rs
+@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
+ 
+ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::Win32::Graphics::Dxgi::Common::*;
+-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F4, VK_LEFT, VK_NEXT, VK_OEM_MINUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP};
++use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F4, VK_LEFT, VK_NEXT, VK_OEM_MINUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP};
+ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+ 
+ use super::aurora::{self, Painter, View};
+@@ -52,7 +52,7 @@ pub fn provide(actions: Actions) {
+ 
+ pub fn wanted() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+-    *ON.get_or_init(|| std::env::var_os("LEILA_MOD_MENU").is_some_and(|v| v == "1"))
++    *ON.get_or_init(|| std::env::var_os("LEILA_MOD_MENU").is_none_or(|v| v != "0"))
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -97,8 +97,8 @@ impl Line {
+ }
+ 
+ const PLAYER: usize = 1;
+-const WORLD: usize = 3;
+-const MUSIC: usize = 7;
++const WORLD: usize = 2;
++const MUSIC: usize = 5;
+ const ROWS: usize = 14;
+ const SHIFTED: u16 = 0x100;
+ 
+@@ -107,12 +107,10 @@ const PAGES: &[(&str, &[Line])] = &[
+         "Leila",
+         &[
+             Line::Page("Player", PLAYER),
+-            Line::Page("Vehicles", 2),
+             Line::Page("World", WORLD),
+-            Line::Page("Teleport", 4),
+-            Line::Page("Info", 5),
++            Line::Page("Info", 3),
+             Line::Page("Music", MUSIC),
+-            Line::Page("Settings", 6),
++            Line::Page("Settings", 4),
+         ],
+     ),
+     (
+@@ -124,20 +122,6 @@ const PAGES: &[(&str, &[Line])] = &[
+             Line::Toggle("Never wanted", Flag::NeverWanted),
+         ],
+     ),
+-    (
+-        "Vehicles",
+-        &[
+-            Line::Do("Vehicle 1", Ask::Vehicle(0)),
+-            Line::Do("Vehicle 2", Ask::Vehicle(1)),
+-            Line::Do("Vehicle 3", Ask::Vehicle(2)),
+-            Line::Do("Vehicle 4", Ask::Vehicle(3)),
+-            Line::Do("Vehicle 5", Ask::Vehicle(4)),
+-            Line::Do("Vehicle 6", Ask::Vehicle(5)),
+-            Line::Do("Vehicle 7", Ask::Vehicle(6)),
+-            Line::Do("Vehicle 8", Ask::Vehicle(7)),
+-            Line::Do("Vehicle 9", Ask::Vehicle(8)),
+-        ],
+-    ),
+     (
+         "World",
+         &[
+@@ -152,15 +136,6 @@ const PAGES: &[(&str, &[Line])] = &[
+             Line::Do("Normal weather", Ask::WeatherFree),
+         ],
+     ),
+-    (
+-        "Teleport",
+-        &[
+-            Line::Do("Save position", Ask::SavePosition),
+-            Line::Do("Back to saved position", Ask::TeleportSaved),
+-            Line::Do("10 m ahead", Ask::TeleportForward(10)),
+-            Line::Do("50 m ahead", Ask::TeleportForward(50)),
+-        ],
+-    ),
+     (
+         "Info",
+         &[
+@@ -179,7 +154,7 @@ fn keys() -> &'static Mutex<Vec<u16>> {
+     static KEYS: OnceLock<Mutex<Vec<u16>>> = OnceLock::new();
+     KEYS.get_or_init(|| {
+         let _ = std::thread::Builder::new().name("leila menu keys".into()).spawn(|| {
+-            let mut watched = vec![VK_F2, VK_F4, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_BACK, VK_DELETE, VK_PRIOR, VK_NEXT, VK_SPACE, VK_OEM_MINUS];
++            let mut watched = vec![VK_F4, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_BACK, VK_DELETE, VK_PRIOR, VK_NEXT, VK_SPACE, VK_OEM_MINUS];
+             watched.extend((u16::from(b'A')..=u16::from(b'Z')).chain(u16::from(b'0')..=u16::from(b'9')));
+             let mut was = vec![false; watched.len()];
+             loop {
+@@ -385,7 +360,7 @@ impl Leila {
+         View {
+             name: "Leila".to_owned(),
+             title: String::new(),
+-            cap: "F2 / F4".to_owned(),
++            cap: "F4".to_owned(),
+             subtitle: if main { "Pick a page".to_owned() } else { format!("Leila / {page}") },
+             lines: items,
+             note: self.said().map(|s| plain(&s)).unwrap_or_default(),
+@@ -427,7 +402,7 @@ impl Leila {
+     }
+ 
+     fn press(&mut self, vk: u16, open: bool) -> Shown {
+-        if vk == VK_F2 || vk == VK_F4 {
++        if vk == VK_F4 {
+             return if open { Shown::Closed } else { Shown::Open };
+         }
+         if !open {
+@@ -593,7 +568,7 @@ impl Leila {
+         View {
+             name: "Leila".to_owned(),
+             title: String::new(),
+-            cap: "F2 / F4".to_owned(),
++            cap: "F4".to_owned(),
+             subtitle,
+             lines,
+             note,
+@@ -768,7 +743,7 @@ mod tests {
+     fn the_rows_are_the_trainers() {
+         let mut leila = menu();
+         let view = leila.view();
+-        assert_eq!((view.name.as_str(), view.title.as_str(), view.cap.as_str()), ("Leila", "", "F2 / F4"));
++        assert_eq!((view.name.as_str(), view.title.as_str(), view.cap.as_str()), ("Leila", "", "F4"));
+         assert_eq!(items(&view)[0], ("Player".to_owned(), "\u{4}".to_owned(), None, true));
+         assert!(view.note.is_empty());
+         leila.page = WORLD;
+@@ -791,9 +766,9 @@ mod tests {
+         let mut leila = menu();
+         assert_eq!(leila.press(VK_DOWN, false), Shown::Same);
+         assert_eq!(leila.at, 0);
+-        assert_eq!(leila.press(VK_F2, false), Shown::Open);
+         assert_eq!(leila.press(VK_F4, false), Shown::Open);
+-        assert_eq!(leila.press(VK_F2, true), Shown::Closed);
++        assert_eq!(leila.press(VK_F4, false), Shown::Open);
++        assert_eq!(leila.press(VK_F4, true), Shown::Closed);
+         assert_eq!(leila.press(VK_F4, true), Shown::Closed);
+         let n = PAGES[0].1.len();
+         assert_eq!(leila.press(VK_UP, true), Shown::Same);
+@@ -922,7 +897,7 @@ mod tests {
+         let shown = items(&leila.view());
+         assert_eq!(shown[0].1, "1 found");
+         assert_eq!(shown[1].0, "Party mix");
+-        assert_eq!(leila.press(VK_F2, true), Shown::Closed);
++        assert_eq!(leila.press(VK_F4, true), Shown::Closed);
+         assert_eq!(leila.search, "part");
+         leila.press(VK_ESCAPE, true);
+         assert_eq!(items(&leila.view())[1].0, "Radio station 1");
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index a03a078..423c3b1 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -112,7 +112,7 @@ fn page_of(var: &str) -> &'static str {
+         "LEILA_INPLACE_VIEW" | "LEILA_VRAM_BUDGET_MB" | "LEILA_SOFT_VIEWS" | "LEILA_TEXTURE_NO_WAIT"
+         | "LEILA_TEXTURE_QUALITY" | "LEILA_WC_NO_BACK" => "memory",
+         FRAMEGEN | "LEILA_MENU_FG_TYPE" | "LEILA_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
+-        "LEILA_ADVISOR" | "LEILA_FPS_LINE" | HUD_SIDE | "LEILA_FULLSCREEN" | "LEILA_HDR" => "display",
++        "LEILA_FPS_LINE" | HUD_SIDE | "LEILA_FULLSCREEN" | "LEILA_HDR" => "display",
+         v if v == "LEILA_PANEL" || v.starts_with("LEILA_PANEL_") => "stats",
+         "LEILA_CONTROLS" | "LEILA_MOUSE_CAPTURE" | "LEILA_MNK" | BINDS | "LEILA_VEHICLE_AUTO_CENTER"
+         | "LEILA_IME_ENGLISH" | "LEILA_KEY_STICK_MENU" => "controls",
+@@ -343,7 +343,6 @@ const ITEMS: &[Item] = &[
+     Item { var: S_RES, label: "RESOLUTION", values: &[("720", "1280X720 (THE GAME)"), ("626", "1113X626"), ("540", "960X540"), ("360", "640X360 (ARMS FLICKER)")], live: false },
+     Item { var: "LEILA_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },
+     Item { var: S_OUT, label: "PICTURE SIZE", values: &[("", "1920X1080 (THE GAME)"), ("1440", "2560X1440"), ("4k", "3840X2160")], live: false },
+-    Item { var: "LEILA_ADVISOR", label: "WHAT LIMITS FPS (F2)", values: &[("0", "OFF"), ("1", "ON")], live: true },
+     Item { var: "LEILA_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultraperformance", "ULTRA PERFORMANCE"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
+     Item { var: "LEILA_MENU_FRAMEGEN", label: "FRAME GENERATION", values: &[("0", "OFF"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MOST)")], live: false },
+     Item { var: "LEILA_MENU_FG_TYPE", label: "FRAME GEN TYPE", values: &[("auto", "AUTO"), ("dlss", "DLSS"), ("fsr", "FSR 3 (OLDER CARDS)"), ("fsr4", "FSR 4 (EXPERIMENTAL)")], live: false },
+@@ -510,11 +509,6 @@ fn about_item(var: &str) -> [&'static str; 3] {
+             "ONCE: ULTRA PERFORMANCE (MOST FPS) UP TO MAX (BEST LOOK).",
+             "LEFT/RIGHT PICKS ONE, ENTER APPLIES IT. RESTART NEEDED.",
+         ],
+-        "LEILA_ADVISOR" => [
+-            "A LINE AT THE TOP SAYS WHAT HOLDS THE FRAME RATE BACK",
+-            "(THE CARD, THE CPU, SHADERS STILL BEING MADE) AND WHAT",
+-            "MAY HELP. F2 TURNS IT ON OR OFF WHILE YOU PLAY.",
+-        ],
+         DLSS => [
+             "NVIDIA DLSS: THE GAME DRAWS A SMALLER PICTURE AND DLSS",
+             "UPSCALES IT. QUALITY LOOKS BEST, PERFORMANCE IS FASTER.",
+@@ -1115,7 +1109,7 @@ impl Layout {
+         let about_y = footer_y + u(7);
+         let foot_step = u(14);
+         let note_y = about_y + 3 * foot_step;
+-        let repo_y = note_y + u(16);
++        let repo_y = note_y + u(20);
+         let row_px = text_px(13, pct);
+         let value_x = u(366);
+         Layout {
+@@ -1322,14 +1316,24 @@ fn render(view: &View, layout: &Layout) -> Option<Canvas> {
+     let (left, right) = (l.pad as i32, (l.width - l.pad) as i32);
+     let lp = layout_scale(l.pct);
+ 
+-    c.clear(theme::BG);
+-    c.stroke_border(line, l.height, theme::BORDER);
+-    c.top_gradient_bar(l.width, l.bar, theme::PINK, theme::CYAN);
+-
+-    c.text(left, l.title_y as i32, view.title, Face::head(l.title_px), theme::TEXT, shade);
+-    c.text_right(right, l.hint_y as i32, view.hint, Face::mono(l.hint_px, false), theme::MUTED, shade);
+-    c.text(left, l.help_y as i32, view.help, Face::mono(l.help_px, false), theme::MUTED, shade);
+-    c.fill_rect(l.pad, l.divider_y, l.width - l.pad, l.divider_y + line, theme::DIVIDER);
++    c.leila_frame(l.width, l.height, l.pct);
++    let u = |base: u32| s(base, lp);
++    let mark = u(38);
++    c.round_gradient(l.pad, l.bar + u(6), l.pad + mark, l.bar + u(6) + mark, u(9), theme::PINK, theme::CYAN, 0.22);
++    c.logo(l.pad + u(3), l.bar + u(9), mark - u(6));
++    let text_x = (l.pad + mark + u(12)) as i32;
++    c.text(text_x, l.title_y as i32 - u(2) as i32, view.title, Face::head(l.title_px + u(2)), theme::TEXT, shade);
++    let hint_face = Face::mono(l.hint_px, true);
++    let hint_w = c.text_width(view.hint, hint_face).max(0) as u32;
++    let (cap_x1, cap_y0) = (right as u32, l.title_y.saturating_sub(u(2)));
++    let cap_x0 = cap_x1.saturating_sub(hint_w + u(16));
++    c.round_outline(cap_x0, cap_y0, cap_x1, cap_y0 + l.hint_px + u(10), u(6), line, theme::CHIP_EDGE, theme::CHIP);
++    c.text((cap_x0 + u(8)) as i32, (cap_y0 + u(5)) as i32 - u(1) as i32, view.hint, hint_face, theme::LABEL, shade);
++    c.text(text_x, l.help_y as i32, view.help, Face::mono(l.help_px, false), theme::MUTED, shade);
++    for x in l.pad..l.width - l.pad {
++        let t = (x - l.pad) as f32 / (l.width - 2 * l.pad).max(1) as f32;
++        c.blend(x, l.divider_y, super::font::mix(theme::PINK, theme::CYAN, t), 0.55 * (1.0 - t * 0.7));
++    }
+ 
+     if let Some(lead) = view.lead {
+         c.text(l.label_x as i32, (l.band(0).0 + l.row_text) as i32, lead, Face::mono(l.row_px, false), theme::AMBER, shade);
+@@ -1339,8 +1343,7 @@ fn render(view: &View, layout: &Layout) -> Option<Canvas> {
+         let (top, bottom) = l.band(view.first_slot() + i);
+         if picked {
+             let bottom = bottom - s(1, lp);
+-            c.fill_rect(l.row_x0, top, l.row_x1, bottom, theme::ROW_HI);
+-            c.fill_rect(l.row_x0, top, l.row_x0 + s(3, lp), bottom, theme::PINK);
++            c.round_gradient(l.row_x0, top, l.row_x1, bottom, s(7, lp), theme::PINK, theme::ROW_HI, 0.34);
+         }
+         let y = (top + l.row_text) as i32;
+         let face = Face::mono(l.row_px, picked);
+@@ -1352,10 +1355,20 @@ fn render(view: &View, layout: &Layout) -> Option<Canvas> {
+                 let mark_room = if mark.is_empty() { 0 } else { c.text_width(mark, mark_face) + c.text_width(" ", mark_face) };
+                 let room = right - mark_room - l.step_x as i32 - c.text_width(" >", face);
+                 let value = c.fitted(value, face, room);
+-                c.text(l.value_x as i32, y, "<", face, *colour, shade);
+-                c.text(l.step_x as i32, y, value, face, *colour, shade);
+                 let end = l.step_x as i32 + c.text_width(value, face);
+-                c.text(end, y, " >", face, *colour, shade);
++                let arrow = (l.row_px * 6 / 10).max(5);
++                let gap = c.text_width(" ", face).max(2) as u32;
++                let (chip_y0, chip_y1) = (top + s(2, lp), bottom - s(3, lp));
++                let chip_x1 = end as u32 + gap + arrow + s(6, lp);
++                if picked {
++                    c.round_outline(l.value_x - s(6, lp), chip_y0, chip_x1, chip_y1, s(6, lp), border(l.pct), *colour, theme::CHIP);
++                } else {
++                    c.round_outline(l.value_x - s(6, lp), chip_y0, chip_x1, chip_y1, s(6, lp), border(l.pct), theme::CHIP_EDGE, theme::CHIP);
++                }
++                let arrow_y = (chip_y0 + chip_y1) / 2 - arrow / 2;
++                c.arrow(l.value_x, arrow_y, arrow, false, *colour);
++                c.text(l.step_x as i32, y, value, face, *colour, shade);
++                c.arrow(end as u32 + gap, arrow_y, arrow, true, *colour);
+                 if !mark.is_empty() {
+                     let colour = if mark.starts_with('*') { theme::AMBER } else { theme::MINT };
+                     c.text_right(right, y + s(2, lp) as i32, mark, mark_face, colour, shade);
+@@ -1375,14 +1388,19 @@ fn render(view: &View, layout: &Layout) -> Option<Canvas> {
+         }
+     }
+ 
+-    c.fill_rect(l.pad, l.footer_y, l.width - l.pad, l.footer_y + line, theme::DIVIDER);
+     let foot = Face::mono(l.foot_px, false);
++    c.round_outline(l.pad, l.footer_y, l.width - l.pad, l.note_y + l.foot_px + s(8, lp), s(8, lp), line, theme::DIVIDER, theme::CARD);
++    c.fill_rect(l.pad + s(1, lp), l.footer_y + s(8, lp), l.pad + s(4, lp), l.note_y.saturating_sub(s(4, lp)), view.about_colour);
++    let inset = left + s(12, lp) as i32;
+     for (i, about) in view.about.iter().enumerate() {
+-        c.text(left, (l.about_y + i as u32 * l.foot_step) as i32, about, foot, view.about_colour, shade);
+-    }
+-    let note = c.fitted(&view.note, foot, right - left);
+-    c.text(left, l.note_y as i32, note, foot, theme::AMBER, shade);
+-    c.text(left, l.repo_y as i32, REPO, foot, theme::MUTED, shade);
++        c.text(inset, (l.about_y + i as u32 * l.foot_step) as i32, about, foot, view.about_colour, shade);
++    }
++    let note = c.fitted(&view.note, foot, right - inset);
++    c.text(inset, l.note_y as i32, note, foot, theme::AMBER, shade);
++    let repo_w = c.text_width(REPO, foot).max(0) as u32;
++    let small = l.foot_px + s(4, lp);
++    c.logo((right as u32).saturating_sub(repo_w + small + s(6, lp)), l.repo_y + s(6, lp) - s(2, lp), small);
++    c.text_right(right, (l.repo_y + s(6, lp)) as i32, REPO, foot, theme::MUTED, shade);
+     Some(c)
+ }
+ 
+@@ -1392,15 +1410,22 @@ fn render_pill(text: &str, layout: &Layout) -> Option<(Canvas, (u32, u32))> {
+     let mut c = Canvas::new(layout.width, height)?;
+     let face = Face::mono(text_px(14, layout.pct), true);
+     let pad = s(10, lp);
+-    let width = (c.text_width(text, face).max(0) as u32 + 2 * pad).min(room);
+     let bar = s(2, lp).max(2);
++    let rail = s(4, lp).max(3);
++    let mark = height.saturating_sub(s(10, lp)).max(4);
++    let lead = rail + pad + mark + s(6, lp);
++    let width = (c.text_width(text, face).max(0) as u32 + lead + pad).min(room);
+     c.clear(theme::BG);
+     c.fill_rect(0, 0, width, height, theme::BORDER);
+     let line = border(layout.pct);
+     c.fill_rect(line, line, width - line, height - line, theme::BG);
+-    c.top_gradient_bar(width, bar, theme::PINK, theme::CYAN);
+-    let text = c.fitted(text, face, (width - 2 * pad) as i32);
+-    c.text(pad as i32, (bar + s(5, lp)) as i32, text, face, theme::CYAN, shadow(layout.pct));
++    let span = height.saturating_sub(1).max(1) as f32;
++    for y in 0..height {
++        c.fill_rect(0, y, rail, y + 1, super::font::mix(theme::PINK, theme::CYAN, y as f32 / span));
++    }
++    c.logo(rail + pad, (height - mark) / 2, mark);
++    let text = c.fitted(text, face, width.saturating_sub(lead + pad) as i32);
++    c.text(lead as i32, (bar + s(5, lp)) as i32, text, face, theme::TEXT, shadow(layout.pct));
+     Some((c, (width, height)))
+ }
+ 
+@@ -1846,7 +1871,6 @@ impl Menu {
+             "LEILA_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
+             HUD_SIDE => hud_right().store(value == "right", Ordering::Relaxed),
+             "LEILA_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
+-            "LEILA_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
+             "LEILA_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
+             SHARPEN => crate::sharpen::set(value),
+             SHARPENER => crate::sharpen::set_sharpener(value),
+diff --git a/crates/leila-gpu/src/host/panel.rs b/crates/leila-gpu/src/host/panel.rs
+index d23a013..747b296 100644
+--- a/crates/leila-gpu/src/host/panel.rs
++++ b/crates/leila-gpu/src/host/panel.rs
+@@ -235,7 +235,6 @@ fn flush_pressed() -> Option<u8> {
+ enum Kind {
+     Stats,
+     Notice(u32, u32),
+-    Advisor,
+ }
+ 
+ const STATS_WIDTH: u32 = 264;
+@@ -256,10 +255,6 @@ fn box_size(kind: Kind, pct: u32) -> (u32, u32) {
+             let (_, top, _, step) = notice_measures(pct);
+             (s((columns.max(20) * 9 + 28).min(560), lp), top + lines.max(1) * step + s(6, lp))
+         }
+-        Kind::Advisor => {
+-            let (_, top, _, step) = advisor_measures(pct);
+-            (s(610, lp), top + (ADVICE_LINES + FIRST_START.len()) as u32 * step + s(6, lp))
+-        }
+     }
+ }
+ 
+@@ -727,9 +722,7 @@ fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, below: &[StatRow]
+     let height = places.height.min(most);
+     let line = border(pct);
+ 
+-    c.clear(theme::BG);
+-    c.stroke_border(line, height, theme::BORDER);
+-    c.top_gradient_bar(w, bar(pct), theme::PINK, theme::CYAN);
++    c.leila_frame(w, height, pct);
+ 
+     for (row, &y) in rows.iter().zip(&places.rows) {
+         draw_row(&mut c, row, y, w, pct);
+@@ -814,11 +807,6 @@ fn notice_measures(pct: u32) -> (u32, u32, u32, u32) {
+     (s(14, lp), bar(pct) + s(9, lp), text_px(13, pct), s(18, lp))
+ }
+ 
+-fn advisor_measures(pct: u32) -> (u32, u32, u32, u32) {
+-    let lp = layout_scale(pct);
+-    (s(14, lp), bar(pct) + s(8, lp), text_px(12, pct), s(17, lp))
+-}
+-
+ fn render_notice(lines: &[String], kind: Kind, pct: u32) -> Option<Canvas> {
+     let (w, h) = box_size(kind, pct);
+     let columns = match kind {
+@@ -827,9 +815,7 @@ fn render_notice(lines: &[String], kind: Kind, pct: u32) -> Option<Canvas> {
+     };
+     let mut c = Canvas::new(w, h)?;
+     let (left, top, px, step) = notice_measures(pct);
+-    c.clear(theme::BG);
+-    c.stroke_border(border(pct), h, theme::BORDER);
+-    c.top_gradient_bar(w, bar(pct), theme::PINK, theme::CYAN);
++    c.leila_frame(w, h, pct);
+     for (i, line) in lines.iter().enumerate() {
+         let text: String = line.chars().take(columns).collect();
+         let face = Face::mono(px, i == 0);
+@@ -840,42 +826,6 @@ fn render_notice(lines: &[String], kind: Kind, pct: u32) -> Option<Canvas> {
+     Some(c)
+ }
+ 
+-fn advice_look(index: usize, line: &str) -> (Rgb, bool) {
+-    if index == 0 {
+-        (theme::CYAN, true)
+-    } else if line.starts_with("LIMIT:") || line.starts_with("ALSO:") {
+-        (theme::CORAL, true)
+-    } else if line.starts_with("  TRY:") {
+-        (theme::MINT, false)
+-    } else if line.starts_with("NOTE:") {
+-        (theme::AMBER, false)
+-    } else {
+-        (theme::MUTED, false)
+-    }
+-}
+-
+-fn advisor_height(lines: usize, pct: u32) -> u32 {
+-    let (_, top, _, step) = advisor_measures(pct);
+-    (top + lines.max(1) as u32 * step + s(6, layout_scale(pct))).min(box_size(Kind::Advisor, pct).1)
+-}
+-
+-fn render_advisor(lines: &[String], pct: u32) -> Option<(Canvas, u32)> {
+-    let (w, most) = box_size(Kind::Advisor, pct);
+-    let mut c = Canvas::new(w, most)?;
+-    let (left, top, px, step) = advisor_measures(pct);
+-    let height = advisor_height(lines.len(), pct);
+-    c.clear(theme::BG);
+-    c.stroke_border(border(pct), height, theme::BORDER);
+-    c.top_gradient_bar(w, bar(pct), theme::PINK, theme::CYAN);
+-    for (i, line) in lines.iter().enumerate() {
+-        let (color, bold) = advice_look(i, line);
+-        let face = Face::mono(px, bold);
+-        let line = c.fitted(line, face, (w - 2 * left) as i32);
+-        c.text(left as i32, (top + i as u32 * step) as i32, line, face, color, shadow(pct));
+-    }
+-    Some((c, height))
+-}
+-
+ struct Buffers {
+     blend: bool,
+     format: DXGI_FORMAT,
+@@ -1167,11 +1117,6 @@ impl Panel {
+     }
+ }
+ 
+-fn heading() -> String {
+-    let build: String = crate::start_notice::BUILD.chars().take(30).collect();
+-    format!("LEILA  {}  F1: SETTINGS", build.to_ascii_uppercase())
+-}
+-
+ const NOTICE_FOR: Duration = Duration::from_secs(30);
+ const NOTICE_COLUMNS: u32 = 52;
+ 
+@@ -1186,16 +1131,12 @@ pub(super) struct Notice {
+ 
+ impl Notice {
+     pub(super) fn new() -> Notice {
+-        let warmup = super::menu::warmup_seconds().map(super::menu::warmup_notice).unwrap_or_default();
+-        let mut start = crate::start_notice::lines();
+-        if !start.is_empty() {
+-            start.push(String::new());
+-        }
+-        let mut lines: Vec<String> =
+-            start.into_iter().chain(warmup).chain(crate::streamline::notice()).map(|l| l.to_ascii_uppercase()).collect();
+-        if !lines.is_empty() {
+-            lines.insert(0, heading());
+-        }
++        let lines: Vec<String> = super::menu::warmup_seconds()
++            .map(super::menu::warmup_notice)
++            .unwrap_or_default()
++            .into_iter()
++            .map(|l| l.to_ascii_uppercase())
++            .collect();
+         let columns = lines.iter().map(|l| l.chars().count() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
+         let kind = Kind::Notice(columns, lines.len() as u32);
+         Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }
+@@ -1241,277 +1182,6 @@ impl Notice {
+     }
+ }
+ 
+-pub(super) fn advisor_shown() -> &'static AtomicBool {
+-    static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
+-    SHOWN.get_or_init(|| AtomicBool::new(crate::switch::on("LEILA_ADVISOR")))
+-}
+-
+-const ADVICE_LINES: usize = 7;
+-#[cfg(test)]
+-const ADVICE_COLUMNS: usize = 68;
+-
+-fn f2_pressed() -> bool {
+-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F2;
+-    static DOWN: AtomicBool = AtomicBool::new(false);
+-    let down = unsafe { GetAsyncKeyState(i32::from(VK_F2)) } < 0;
+-    if DOWN.swap(down, Ordering::Relaxed) || !down {
+-        return false;
+-    }
+-    let mut process = 0;
+-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+-    process == std::process::id()
+-}
+-
+-const FIRST_START_FOR: Duration = Duration::from_secs(60);
+-const FIRST_START: [&str; 2] = [
+-    "SHOWN FOR 1 MINUTE ON THE FIRST START OF A NEW BUILD, TO SAY WHAT",
+-    "THE GAME IS DOING. KEEP IT ON: F2, OR F1 > WHAT LIMITS FPS (F2)",
+-];
+-
+-fn first_start_of_build() -> bool {
+-    if std::env::var_os("LEILA_ADVISOR_FIRST").is_some_and(|v| v == "0") {
+-        return false;
+-    }
+-    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+-    let Some(home) = set("LEILA_HOME").or_else(|| set("LOCALAPPDATA").map(|base| base.join("leila"))) else { return false };
+-    let build: String = env!("LEILA_BUILD").chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+-    let mark = home.join("advisor-shown").join(build);
+-    if mark.exists() {
+-        return false;
+-    }
+-    let _ = std::fs::create_dir_all(mark.parent().unwrap_or(&mark));
+-    let _ = std::fs::write(&mark, "the performance explainer was shown on this build's first start\r\n");
+-    true
+-}
+-
+-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+-struct Sample {
+-    fps: f64,
+-    ms: f64,
+-    gpu_ms: f64,
+-    wait_ms: f64,
+-    making: u64,
+-    dropped: f64,
+-    vram: f64,
+-    budget: f64,
+-    windows_budget: f64,
+-    cap: f64,
+-    rays: bool,
+-    dlss: Option<&'static str>,
+-    framegen: u32,
+-    commit_left: Option<f64>,
+-    shared: f64,
+-    shared_budget: f64,
+-}
+-
+-const SHARED_FULL: f64 = 0.9;
+-
+-const COMMIT_LEFT_LOW_GB: f64 = 2.0;
+-
+-fn advice(s: &Sample) -> Vec<String> {
+-    let mut out = vec![format!("{:.0} FPS  ({:.1} MS PER FRAME)", s.fps, s.ms)];
+-    let mut add = |what: String, help: &str| {
+-        if out.len() + 2 <= ADVICE_LINES {
+-            out.push(what);
+-            out.push(format!("  TRY: {help}"));
+-        }
+-    };
+-    let capped = s.cap > 0.0 && s.fps >= s.cap * 0.95;
+-    let gpu = s.gpu_ms >= s.ms * 0.85 || s.wait_ms >= s.ms * 0.25;
+-    let gpu_help = if s.rays {
+-        "TURN OFF RAY TRACING IN F1, OR PICK A LOWER DLSS MODE"
+-    } else if matches!(s.dlss, Some("quality" | "dlaa") | None) {
+-        "SET DLSS TO BALANCED OR PERFORMANCE IN F1"
+-    } else if s.framegen < 2 {
+-        "TURN ON FRAME GENERATION IN F1"
+-    } else {
+-        "PICK A LOWER DLSS MODE OR A SMALLER RESOLUTION"
+-    };
+-    if let Some(left) = s.commit_left.filter(|&left| left < COMMIT_LEFT_LOW_GB) {
+-        add(
+-            format!("WARNING: WINDOWS IS OUT OF MEMORY TO GIVE ({left:.1} GB RAM + PAGE FILE)"),
+-            "FREE ~30 GB OF DISK FOR THE PAGE FILE, OR CLOSE OTHER APPS",
+-        );
+-    }
+-    if s.shared_budget > 0.0 && s.shared >= s.shared_budget * SHARED_FULL {
+-        add(
+-            format!("WARNING: GPU SHARED MEMORY NEARLY FULL ({:.1} OF {:.1} GB)", s.shared, s.shared_budget),
+-            "LOWER TEXTURE QUALITY OR TURN OFF FRAME GENERATION IN F1",
+-        );
+-    }
+-    let gpu_line = |lead: &str| format!("{lead}: YOUR GPU IS FULLY BUSY ({:.0} OF EVERY {:.0} MS)", s.gpu_ms, s.ms);
+-    if s.making > 0 {
+-        add(
+-            format!("LIMIT: {} SHADERS STILL COMPILING (STUTTER, MISSING OBJECTS)", s.making),
+-            "WAIT, IT CLEARS BY ITSELF. RUN THE PRELOAD BEFORE PLAYING",
+-        );
+-        if gpu {
+-            add(gpu_line("ALSO"), gpu_help);
+-        }
+-    } else if capped {
+-        add(format!("LIMIT: THE FRAME RATE CAP ({:.0} FPS)", s.cap), "RAISE FRAME RATE CAP IN F1");
+-    } else if gpu {
+-        add(gpu_line("LIMIT"), gpu_help);
+-    } else {
+-        let help = if s.framegen < 2 {
+-            "TURN ON FRAME GENERATION IN F1. LOWER GRAPHICS WILL NOT HELP"
+-        } else {
+-            "CLOSE BACKGROUND APPS. LOWER GRAPHICS WILL NOT HELP"
+-        };
+-        let idle = (s.ms - s.gpu_ms).max(0.0);
+-        add(format!("LIMIT: YOUR CPU (THE GPU WAITS {idle:.0} OF EVERY {:.0} MS)", s.ms), help);
+-    }
+-    if s.windows_budget > 0.0 && s.vram >= s.windows_budget * 0.97 {
+-        add(
+-            format!("ALSO: WINDOWS VRAM BUDGET NEARLY FULL ({:.1} OF {:.1} GB)", s.vram, s.windows_budget),
+-            "LOWER TEXTURE QUALITY OR CLOSE APPS THAT USE THE GPU",
+-        );
+-    } else if s.budget > 0.0 && s.budget < s.windows_budget && s.vram >= s.budget * 0.97 {
+-        add(
+-            format!("ALSO: NEAR LEILA'S VRAM LIMIT ({:.1} OF {:.1} GB)", s.vram, s.budget),
+-            "ADJUST VIDEO MEMORY LIMIT IN F1, OR LOWER TEXTURE QUALITY",
+-        );
+-    }
+-    if s.making == 0 && s.dropped >= 1.0 {
+-        add(
+-            format!("NOTE: {:.0} DRAWS SKIPPED, THEIR SHADERS CANNOT BE CONVERTED YET", s.dropped),
+-            "NOTHING ON YOUR SIDE. A LATER BUILD FIXES THESE",
+-        );
+-    }
+-    out
+-}
+-
+-pub(super) struct Advisor {
+-    since: Instant,
+-    frames: u32,
+-    before: Counters,
+-    lines: Vec<String>,
+-    changed: bool,
+-    buffers: Option<Buffers>,
+-    failed: bool,
+-    first: bool,
+-    first_since: Option<Instant>,
+-}
+-
+-impl Advisor {
+-    fn on(&self) -> bool {
+-        advisor_shown().load(Ordering::Relaxed) || self.first
+-    }
+-
+-    pub(super) fn new() -> Advisor {
+-        Advisor {
+-            since: Instant::now(),
+-            frames: 0,
+-            before: Counters::default(),
+-            lines: Vec::new(),
+-            changed: false,
+-            buffers: None,
+-            failed: false,
+-            first: first_start_of_build(),
+-            first_since: None,
+-        }
+-    }
+-
+-    pub(super) fn frame(&mut self) {
+-        if f2_pressed() {
+-            let on = !self.on();
+-            advisor_shown().store(on, Ordering::Relaxed);
+-            self.first = false;
+-            self.changed = true;
+-        }
+-        if self.first_since.is_some_and(|at| at.elapsed() >= FIRST_START_FOR) {
+-            self.first = false;
+-            self.changed = true;
+-        }
+-        if !self.on() {
+-            self.frames = 0;
+-            return;
+-        }
+-        let now = Instant::now();
+-        if self.frames == 0 {
+-            (self.since, self.before) = (now, Counters::now());
+-        }
+-        self.frames += 1;
+-        let elapsed = now - self.since;
+-        if elapsed < EVERY || self.frames < 2 {
+-            return;
+-        }
+-        let Some(host) = super::host() else { return };
+-        let frames = f64::from(self.frames - 1);
+-        let counters = Counters::now();
+-        let c = counters.since(self.before, frames);
+-        self.before = counters;
+-        let ms = elapsed.as_secs_f64() * 1e3 / frames;
+-        let ([budget, used, shared_budget, shared], windows_budget) = host.video_memory_with_windows_budget().unwrap_or_default();
+-        let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+-        let dlss = crate::streamline::upscaled_lately().map(|(mode, ..)| mode);
+-        let dlss = dlss.and_then(|m| {
+-            ["quality", "balanced", "performance", "ultraperformance", "dlaa"].into_iter().find(|k| m.eq_ignore_ascii_case(k))
+-        });
+-        let cap = std::env::var("LEILA_MENU_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|&c| c < 1000.0);
+-        let sample = Sample {
+-            fps: 1e3 / ms.max(0.001),
+-            ms,
+-            gpu_ms: ms - (c[1] / 1e3).min(ms),
+-            wait_ms: c[3] / 1e3,
+-            making: crate::pipeline::making(),
+-            dropped: c[8],
+-            vram: gb(used),
+-            budget: gb(budget),
+-            windows_budget: gb(windows_budget),
+-            cap: cap.unwrap_or(0.0),
+-            rays: std::env::var_os("LEILA_BVH_BUILDER").is_some_and(|v| v == "1"),
+-            dlss,
+-            framegen: crate::streamline::shown_per_frame(),
+-            commit_left: Some(gb(pc_memory().2)),
+-            shared: gb(shared),
+-            shared_budget: gb(shared_budget),
+-        };
+-        self.lines = advice(&sample);
+-        self.changed = true;
+-        (self.since, self.frames) = (now, 1);
+-    }
+-
+-    pub(super) fn draw(
+-        &mut self,
+-        host: &Host,
+-        list: &HostList,
+-        back: &ID3D12Resource,
+-        (width, height): (u32, u32),
+-        format: DXGI_FORMAT,
+-        notice: bool,
+-    ) {
+-        if notice || !self.on() || self.lines.is_empty() || self.failed {
+-            return;
+-        }
+-        if self.first && self.first_since.is_none() {
+-            self.first_since = Some(Instant::now());
+-        }
+-        #[cfg(any(feature = "diagnostics", feature = "record"))]
+-        let _ours = crate::replay::record::unrecorded();
+-        let pct = ui_scale(height);
+-        if self.buffers.as_ref().is_none_or(|b| (b.format, b.pct) != (format, pct)) {
+-            std::mem::forget(self.buffers.take());
+-            self.buffers = Buffers::new(host, Kind::Advisor, format, pct);
+-            self.failed = self.buffers.is_none();
+-            self.changed = true;
+-        }
+-        let Some(buffers) = &mut self.buffers else { return };
+-        if std::mem::take(&mut self.changed) {
+-            let mut lines = self.lines.clone();
+-            lines.truncate(ADVICE_LINES);
+-            if self.first && !advisor_shown().load(Ordering::Relaxed) {
+-                lines.extend(FIRST_START.map(str::to_owned));
+-            }
+-            if let Some((canvas, drawn)) = render_advisor(&lines, pct) {
+-                buffers.write(&canvas, drawn);
+-            }
+-        }
+-        let at = (width.saturating_sub(buffers.width) / 2, s(10, layout_scale(pct)).min(height.saturating_sub(buffers.drawn)));
+-        buffers.copy(&list.list, back, at, (width, height));
+-    }
+-}
+-
+ impl Notice {
+     pub(super) fn showing(&self) -> bool {
+         !self.done
+@@ -1955,84 +1625,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn the_advisor_names_what_limits_the_frame_rate() {
+-        let base = Sample {
+-            fps: 20.0,
+-            ms: 50.0,
+-            gpu_ms: 46.0,
+-            wait_ms: 1.0,
+-            budget: 10.0,
+-            windows_budget: 10.0,
+-            vram: 6.0,
+-            rays: true,
+-            dlss: Some("quality"),
+-            ..Sample::default()
+-        };
+-        let lines = advice(&base);
+-        assert!(lines[1].starts_with("LIMIT: YOUR GPU"), "{lines:?}");
+-        assert!(lines[2].contains("TURN OFF RAY TRACING"), "{lines:?}");
+-        let cpu = advice(&Sample { gpu_ms: 20.0, ..base });
+-        assert!(cpu[1].starts_with("LIMIT: YOUR CPU") && cpu[1].contains("WAITS 30"), "{cpu:?}");
+-        let busy = advice(&Sample { making: 40, dropped: 12.0, vram: 10.0, ..base });
+-        assert!(busy[1].starts_with("LIMIT: 40 SHADERS") && busy[3].starts_with("ALSO: YOUR GPU") && busy[5].starts_with("ALSO: WINDOWS VRAM BUDGET"), "{busy:?}");
+-        assert_eq!(busy.len(), ADVICE_LINES);
+-        let limited = advice(&Sample { vram: 6.0, budget: 6.0, windows_budget: 31.0, ..base });
+-        assert!(limited[3].contains("LEILA'S VRAM LIMIT (6.0 OF 6.0 GB)"), "{limited:?}");
+-        assert!(limited[4].contains("VIDEO MEMORY LIMIT IN F1"), "{limited:?}");
+-        let pressed = advice(&Sample { vram: 7.9, budget: 6.0, windows_budget: 8.0, ..base });
+-        assert!(pressed[3].contains("WINDOWS VRAM BUDGET NEARLY FULL (7.9 OF 8.0 GB)"), "{pressed:?}");
+-        let unknown = advice(&Sample { vram: 6.0, budget: 6.0, windows_budget: 0.0, ..base });
+-        assert!(!unknown.iter().any(|line| line.contains("VRAM")), "{unknown:?}");
+-        let skipped = advice(&Sample { dropped: 47.0, ..base });
+-        assert!(skipped[3].starts_with("NOTE: 47 DRAWS SKIPPED"), "{skipped:?}");
+-        let capped = advice(&Sample { fps: 60.0, ms: 16.7, cap: 60.0, ..base });
+-        assert!(capped[1].contains("CAP"), "{capped:?}");
+-        let compiling = advice(&Sample { making: 247, gpu_ms: 39.0, ..base });
+-        assert!(compiling[1].starts_with("LIMIT: 247 SHADERS") && !compiling.iter().any(|l| l.contains("CPU")), "{compiling:?}");
+-        let commit = advice(&Sample { commit_left: Some(0.3), ..base });
+-        assert!(commit[1].starts_with("WARNING: WINDOWS IS OUT OF MEMORY") && commit[2].contains("PAGE FILE"), "{commit:?}");
+-        assert!(!advice(&Sample { commit_left: Some(12.0), ..base }).iter().any(|l| l.contains("PAGE FILE")));
+-        let shared = advice(&Sample { shared: 7.4, shared_budget: 7.9, ..base });
+-        assert!(shared[1].starts_with("WARNING: GPU SHARED MEMORY NEARLY FULL (7.4 OF 7.9 GB)"), "{shared:?}");
+-        assert!(!advice(&Sample { shared: 4.0, shared_budget: 7.9, ..base }).iter().any(|l| l.contains("SHARED MEMORY")));
+-        let first = FIRST_START.map(str::to_owned);
+-        let mut measure = Canvas::new(8, 8).expect("a canvas");
+-        for pct in SCALES {
+-            let (w, _) = box_size(Kind::Advisor, pct);
+-            let (left, _, px, _) = advisor_measures(pct);
+-            for (i, line) in lines.iter().chain(&cpu).chain(&busy).chain(&limited).chain(&pressed).chain(&skipped).chain(&capped).chain(&compiling).chain(&commit).chain(&first).enumerate() {
+-                assert!(line.len() <= ADVICE_COLUMNS, "{line}");
+-                let (_, bold) = advice_look(i, line);
+-                let wide = measure.text_width(line, Face::mono(px, bold)) as u32;
+-                assert!(left + wide + left <= w, "{line}: {wide} of {w} pixels at {pct}%");
+-            }
+-            let widest = measure.text_width(&"W".repeat(ADVICE_COLUMNS), Face::mono(px, true)) as u32;
+-            assert!(left + widest + left <= w, "{ADVICE_COLUMNS} columns at {pct}%");
+-        }
+-        assert_eq!(advice_look(0, &lines[0]), (theme::CYAN, true));
+-        assert_eq!(advice_look(1, &lines[1]), (theme::CORAL, true));
+-        assert_eq!(advice_look(2, &lines[2]), (theme::MINT, false));
+-        assert_eq!(advice_look(3, &skipped[3]), (theme::AMBER, false));
+-        assert_eq!(advice_look(7, FIRST_START[0]), (theme::MUTED, false));
+-    }
+-
+-    #[test]
+-    fn the_advisor_is_as_high_as_its_lines() {
+-        let lines: Vec<String> = (0..ADVICE_LINES + FIRST_START.len()).map(|i| format!("LINE {i}")).collect();
+-        for pct in SCALES {
+-            let (w, most) = box_size(Kind::Advisor, pct);
+-            let (_, top, _, step) = advisor_measures(pct);
+-            assert!(top + lines.len() as u32 * step + border(pct) <= most, "{} lines at {pct}%", lines.len());
+-            let (full, high) = render_advisor(&lines, pct).expect("a picture");
+-            let (_, low) = render_advisor(&lines[..3], pct).expect("a picture");
+-            assert_eq!((full.width, full.height), (w, most));
+-            assert!(low < high && high <= most);
+-            assert_eq!((low, high), (advisor_height(3, pct), advisor_height(lines.len(), pct)));
+-            assert_eq!(full.pixel(w / 2, high - 1), theme::BORDER);
+-        }
+-    }
+-
+     #[test]
+     #[ignore = "writes pictures; run with LEILA_PANEL_SHOT"]
+     fn panel_pictures() {
+@@ -2085,11 +1677,6 @@ mod tests {
+         let kind = Kind::Notice(lines.iter().map(|l| l.len() as u32).max().unwrap().min(NOTICE_COLUMNS), lines.len() as u32);
+         let canvas = render_notice(&lines, kind, pct).expect("a picture");
+         shot("notice", &canvas, canvas.height);
+-        let sample = Sample { fps: 20.0, ms: 50.0, gpu_ms: 46.0, wait_ms: 1.0, budget: 10.0, windows_budget: 10.0, vram: 9.9, rays: true, dlss: Some("quality"), making: 40, dropped: 12.0, ..Sample::default() };
+-        let mut lines = advice(&sample);
+-        lines.extend(FIRST_START.map(str::to_owned));
+-        let (canvas, drawn) = render_advisor(&lines, pct).expect("a picture");
+-        shot("advisor", &canvas, drawn);
+     }
+ 
+     #[test]
+diff --git a/crates/leila-gpu/src/host/splash.rs b/crates/leila-gpu/src/host/splash.rs
+index cfbc2ff..d407ff3 100644
+--- a/crates/leila-gpu/src/host/splash.rs
++++ b/crates/leila-gpu/src/host/splash.rs
+@@ -6,8 +6,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
+ use super::font::{bpp, painter};
+ use super::{Host, HostList, transition};
+ 
+-const LOGO: &[u8] = include_bytes!("leila-logo.rgba");
+-const SIDE: usize = 256;
++use super::font::{LOGO, LOGO_SIDE as SIDE};
+ const BLACK: u32 = 64;
+ const UPLOADS: usize = 4;
+ const IN: f32 = 0.8;
+diff --git a/crates/leila-gpu/src/start_notice.rs b/crates/leila-gpu/src/start_notice.rs
+index 47161e5..36a715c 100644
+--- a/crates/leila-gpu/src/start_notice.rs
++++ b/crates/leila-gpu/src/start_notice.rs
+@@ -7,7 +7,3 @@ pub const BUILD: &str = env!("LEILA_BUILD");
+ pub fn add(lines: &[&str]) {
+     LINES.lock().unwrap_or_else(|e| e.into_inner()).extend(lines.iter().map(|l| l.to_string()));
+ }
+-
+-pub(crate) fn lines() -> Vec<String> {
+-    LINES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+-}
+diff --git a/crates/leila-hle/src/modules/icon.rs b/crates/leila-hle/src/modules/icon.rs
+index f1da072..36959a1 100644
+--- a/crates/leila-hle/src/modules/icon.rs
++++ b/crates/leila-hle/src/modules/icon.rs
+@@ -119,7 +119,7 @@ fn game_logos(dir: &Path) -> Vec<(u32, PathBuf)> {
+ }
+ 
+ #[cfg(windows)]
+-pub use imp::{is_ours, start};
++pub use imp::{has_ours, is_ours, start};
+ 
+ #[cfg(windows)]
+ mod imp {
+@@ -157,9 +157,11 @@ mod imp {
+         let setting = setting.as_deref().and_then(|s| s.to_str()).map(str::trim);
+         let source = match setting {
+             Some("0") => return,
+-            None | Some("") | Some("game") => None,
+-            Some(path) => Some(PathBuf::from(path)),
++            None | Some("") | Some("leila") => Some(Source::Own),
++            Some("game") => Some(Source::Game),
++            Some(path) => Some(Source::File(PathBuf::from(path))),
+         };
++        let Some(source) = source else { return };
+         let hwnd = hwnd as usize;
+         let spawned = std::thread::Builder::new().name("leila-icon".into()).spawn(move || {
+             if let Err(why) = run(hwnd as HWND, source) {
+@@ -171,7 +173,31 @@ mod imp {
+         }
+     }
+ 
+-    fn run(hwnd: HWND, file: Option<PathBuf>) -> Result<(), String> {
++    enum Source {
++        Own,
++        Game,
++        File(PathBuf),
++    }
++
++    pub fn has_ours() -> bool {
++        BIG.load(Ordering::Relaxed) != 0
++    }
++
++    fn own_icon(size: u32) -> Result<isize, String> {
++        let icon = unsafe {
++            wm::LoadImageW(
++                windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()),
++                1 as *const u16,
++                wm::IMAGE_ICON,
++                size as i32,
++                size as i32,
++                0,
++            )
++        };
++        if icon.is_null() { Err("leila.exe holds no icon".into()) } else { Ok(icon as isize) }
++    }
++
++    fn run(hwnd: HWND, source: Source) -> Result<(), String> {
+         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+         let (big, small) = unsafe {
+             (
+@@ -179,15 +205,16 @@ mod imp {
+                 GetSystemMetricsForDpi(wm::SM_CXSMICON, dpi).max(16) as u32,
+             )
+         };
+-        let (big_icon, small_icon) = match file {
+-            Some(path) if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ico")) => {
++        let (big_icon, small_icon) = match source {
++            Source::Own => (own_icon(big)?, own_icon(small)?),
++            Source::File(path) if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ico")) => {
+                 (load_ico(&path, big)?, load_ico(&path, small)?)
+             }
+-            Some(path) => {
++            Source::File(path) => {
+                 let sources = vec![(0, path)];
+                 (png_icon(&sources, big)?, png_icon(&sources, small)?)
+             }
+-            None => {
++            Source::Game => {
+                 let dir = game_dir().ok_or("no game folder")?;
+                 let sources = game_logos(&dir);
+                 if sources.is_empty() {
+diff --git a/crates/leila-hle/src/modules/lifecycle.rs b/crates/leila-hle/src/modules/lifecycle.rs
+index c82aee1..ddd250c 100644
+--- a/crates/leila-hle/src/modules/lifecycle.rs
++++ b/crates/leila-hle/src/modules/lifecycle.rs
+@@ -713,6 +713,9 @@ extern "system" fn window_proc(
+     }
+     if message == wm::WM_SETICON && !super::icon::is_ours(lparam) {
+         tracing::debug!(big = wparam == wm::ICON_BIG as usize, "icon: the title set its own");
++        if super::icon::has_ours() {
++            return 0;
++        }
+     }
+     if message == wm::WM_SETTINGCHANGE && unsafe { wm::GetParent(hwnd) }.is_null() {
+         super::theme::apply_for_setting(hwnd, lparam);
+diff --git a/crates/leila-loader/src/leila_actions.rs b/crates/leila-loader/src/leila_actions.rs
+index aef2cf1..17becdf 100644
+--- a/crates/leila-loader/src/leila_actions.rs
++++ b/crates/leila-loader/src/leila_actions.rs
+@@ -3,7 +3,7 @@
+ const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+ 
+ pub fn wanted() -> bool {
+-    std::env::var_os("LEILA_MOD_MENU").is_some_and(|v| v == "1")
++    std::env::var_os("LEILA_MOD_MENU").is_none_or(|v| v != "0")
+ }
+ 
+ struct Pattern(Vec<Option<u8>>);

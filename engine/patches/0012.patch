@@ -1,0 +1,25 @@
+From 21c3c39cdbbf188e7e021e7913ece5fd82958fc7 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 12/22] Small textures fill free space
+
+---
+ crates/leila-gpu/src/resource.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index 5e37304..772aaa4 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -2625,7 +2625,10 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
+     }
+     if let Some(cap) = dynamic_texture_cap(memory) {
+         let total = HOST_TEXTURES[1].load(std::sync::atomic::Ordering::Relaxed);
+-        if !small_past_cap(total, reserve, cap, small_upload_bytes(), small_room_bytes()) {
++        let small = small_upload_bytes();
++        if !small_past_cap(total, reserve, cap, small, small_room_bytes())
++            && !(reserve <= small && crate::pool::texture_widest_free(reserve) >= reserve)
++        {
+             FIRST_UPLOAD_REASONS[FirstUpload::ExplicitBudget as usize]
+                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+             return false;

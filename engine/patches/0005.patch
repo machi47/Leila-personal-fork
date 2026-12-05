@@ -1,0 +1,92 @@
+From b4ae529ef818b609ab94e759b7926d7427cfde22 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 05/22] F1 menu look
+
+---
+ crates/leila-gpu/src/host/font.rs  | 28 ++++++++++++++--------------
+ crates/leila-gpu/src/host/menu.rs  |  2 +-
+ crates/leila-gpu/src/host/panel.rs | 10 +++++++++-
+ 3 files changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host/font.rs b/crates/leila-gpu/src/host/font.rs
+index ff4ee71..5810a70 100644
+--- a/crates/leila-gpu/src/host/font.rs
++++ b/crates/leila-gpu/src/host/font.rs
+@@ -10,20 +10,20 @@ pub(super) const MONO: &str = "Consolas";
+ 
+ pub(super) mod theme {
+     use super::Rgb;
+-    pub const BG: Rgb = (17, 13, 28);
+-    pub const BORDER: Rgb = (58, 43, 82);
+-    pub const DIVIDER: Rgb = (42, 32, 61);
+-    pub const ROW_HI: Rgb = (35, 26, 56);
+-    pub const GRAPH_BG: Rgb = (24, 18, 40);
+-    pub const PINK: Rgb = (255, 79, 163);
+-    pub const CYAN: Rgb = (92, 235, 255);
+-    pub const MINT: Rgb = (92, 255, 184);
+-    pub const AMBER: Rgb = (255, 184, 92);
+-    pub const CORAL: Rgb = (255, 110, 140);
+-    pub const TEXT: Rgb = (232, 226, 244);
+-    pub const LABEL: Rgb = (198, 190, 218);
+-    pub const MUTED: Rgb = (146, 136, 172);
+-    pub const SHADOW: Rgb = (5, 3, 10);
++    pub const BG: Rgb = (18, 10, 26);
++    pub const BORDER: Rgb = (66, 38, 60);
++    pub const DIVIDER: Rgb = (46, 28, 46);
++    pub const ROW_HI: Rgb = (48, 24, 44);
++    pub const GRAPH_BG: Rgb = (28, 16, 34);
++    pub const PINK: Rgb = (255, 79, 154);
++    pub const CYAN: Rgb = (255, 122, 92);
++    pub const MINT: Rgb = (74, 222, 128);
++    pub const AMBER: Rgb = (255, 179, 71);
++    pub const CORAL: Rgb = (255, 93, 115);
++    pub const TEXT: Rgb = (246, 238, 242);
++    pub const LABEL: Rgb = (214, 198, 208);
++    pub const MUTED: Rgb = (158, 138, 152);
++    pub const SHADOW: Rgb = (6, 3, 8);
+ }
+ 
+ pub(super) fn scale_for(height: u32, over: Option<u32>) -> u32 {
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index 0b74bc8..a03a078 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -127,7 +127,7 @@ const ABOUT_S_RES: [&str; 3] = [
+     "PERFORMANCE, 360 ULTRA PERF. NO DLAA: IT STOPS THE GAME.",
+ ];
+ const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
+-const REPO: &str = "CODEFLOE.COM/TRUSTNO1/LEILA";
++const REPO: &str = "GITHUB.COM/TSHADOFR/LEILA";
+ const UPLOADS: usize = 4;
+ 
+ struct Item {
+diff --git a/crates/leila-gpu/src/host/panel.rs b/crates/leila-gpu/src/host/panel.rs
+index 9e5aab4..d23a013 100644
+--- a/crates/leila-gpu/src/host/panel.rs
++++ b/crates/leila-gpu/src/host/panel.rs
+@@ -1167,6 +1167,11 @@ impl Panel {
+     }
+ }
+ 
++fn heading() -> String {
++    let build: String = crate::start_notice::BUILD.chars().take(30).collect();
++    format!("LEILA  {}  F1: SETTINGS", build.to_ascii_uppercase())
++}
++
+ const NOTICE_FOR: Duration = Duration::from_secs(30);
+ const NOTICE_COLUMNS: u32 = 52;
+ 
+@@ -1186,8 +1191,11 @@ impl Notice {
+         if !start.is_empty() {
+             start.push(String::new());
+         }
+-        let lines: Vec<String> =
++        let mut lines: Vec<String> =
+             start.into_iter().chain(warmup).chain(crate::streamline::notice()).map(|l| l.to_ascii_uppercase()).collect();
++        if !lines.is_empty() {
++            lines.insert(0, heading());
++        }
+         let columns = lines.iter().map(|l| l.chars().count() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
+         let kind = Kind::Notice(columns, lines.len() as u32);
+         Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }

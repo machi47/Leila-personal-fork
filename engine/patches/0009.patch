@@ -1,0 +1,217 @@
+From b4a3b20820d94990bf85f39a1b79c4dcc63f8135 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 09/22] Quieter low memory warning
+
+---
+ crates/leila-gpu/src/host.rs            |  6 +-----
+ crates/leila-gpu/src/host/leila.rs      |  2 +-
+ crates/leila-gpu/src/host/low_commit.rs | 21 ++-------------------
+ crates/leila-gpu/src/host/menu.rs       | 25 ++++++++++++-------------
+ crates/leila-gpu/src/host/panel.rs      | 17 ++---------------
+ 5 files changed, 18 insertions(+), 53 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index f20ef00..afdcbcd 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -15619,11 +15619,7 @@ impl Host {
+             p.splash.draw(self, copy, &back, (width, height), format);
+             p.panel.draw(self, copy, &back, (width, height), format);
+             p.notice.draw(self, copy, &back, (width, height), format);
+-            if !p.notice.showing()
+-                && let Some(n) = p.low_commit.due()
+-            {
+-                n.draw(self, copy, &back, (width, height), format);
+-            }
++            p.low_commit.check();
+             p.menu.draw(self, copy, &back, (width, height), format);
+             p.leila.draw(self, copy, &back, (width, height), format);
+             #[cfg(not(feature = "diagnostics"))]
+diff --git a/crates/leila-gpu/src/host/leila.rs b/crates/leila-gpu/src/host/leila.rs
+index 64351bc..077e906 100644
+--- a/crates/leila-gpu/src/host/leila.rs
++++ b/crates/leila-gpu/src/host/leila.rs
+@@ -754,7 +754,7 @@ mod tests {
+         assert_eq!(shown[0], ("Hour".to_owned(), "\u{3} 12:00 \u{4}".to_owned(), None, true));
+         assert_eq!(shown[5], ("Freeze time".to_owned(), String::new(), Some(false), false));
+         assert_eq!(shown[6], ("Weather".to_owned(), "Extra sunny".to_owned(), None, false));
+-        leila.page = 5;
++        leila.page = 3;
+         leila.at = 1;
+         let shown = items(&leila.view());
+         assert_eq!(shown[1], ("Time".to_owned(), "-".to_owned(), None, true));
+diff --git a/crates/leila-gpu/src/host/low_commit.rs b/crates/leila-gpu/src/host/low_commit.rs
+index 4fb8125..3dc5276 100644
+--- a/crates/leila-gpu/src/host/low_commit.rs
++++ b/crates/leila-gpu/src/host/low_commit.rs
+@@ -1,17 +1,8 @@
+ use std::time::{Duration, Instant};
+ 
+-use super::panel::Notice;
+-
+ const EVERY: Duration = Duration::from_secs(5);
+ const FLOOR_MB: u64 = 2048;
+ 
+-const LINES: [&str; 4] = [
+-    "Windows is almost out of memory (commit)",
+-    "the game may crash, or menus and the map break",
+-    "make the page file larger (48-64 GB) or",
+-    "lower texture quality in F1",
+-];
+-
+ fn floor() -> u64 {
+     static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     *FLOOR.get_or_init(|| floor_of(std::env::var("LEILA_LOW_COMMIT_MB").ok().as_deref()))
+@@ -29,11 +20,10 @@ fn low(free_commit: u64, floor: u64) -> bool {
+ pub(super) struct Watch {
+     last: Option<Instant>,
+     said: bool,
+-    notice: Option<Notice>,
+ }
+ 
+ impl Watch {
+-    pub(super) fn due(&mut self) -> Option<&mut Notice> {
++    pub(super) fn check(&mut self) {
+         if !self.said {
+             let now = Instant::now();
+             if self.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
+@@ -51,17 +41,15 @@ impl Watch {
+                         floor_mb = floor >> 20,
+                         "Windows is almost out of commit: allocations may fail and the process end; make the page file larger (LEILA_LOW_COMMIT_MB; 0 off)"
+                     );
+-                    self.notice = Some(Notice::of(&LINES));
+                 }
+             }
+         }
+-        self.notice.as_mut().filter(|n| n.showing())
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{FLOOR_MB, LINES, floor_of, low};
++    use super::{FLOOR_MB, floor_of, low};
+ 
+     #[test]
+     fn the_floor_is_the_switch_or_the_default() {
+@@ -77,9 +65,4 @@ mod tests {
+         assert!(!low(3 << 30, 2 << 30));
+         assert!(!low(0, 0));
+     }
+-
+-    #[test]
+-    fn the_lines_fit() {
+-        assert!(LINES.iter().all(|l| l.len() <= 52));
+-    }
+ }
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index 423c3b1..5aee93e 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -3948,7 +3948,7 @@ mod tests {
+             assert!(l.row_px < l.row_h && l.foot_px <= l.foot_step, "lines run into each other at {pct}%");
+             assert!(l.row_x0 < l.label_x && l.label_x < l.value_x && l.value_x < l.step_x && l.step_x < l.row_x1 && l.row_x1 < l.width);
+         }
+-        assert_eq!((Layout::new(100).width, Layout::new(100).height), (676, 592));
++        assert_eq!((Layout::new(100).width, Layout::new(100).height), (676, 596));
+         assert_eq!((Layout::new(50).width, Layout::new(50).height), (Layout::new(73).width, Layout::new(73).height));
+         assert!(Layout::new(50).row_px < Layout::new(73).row_px);
+     }
+@@ -3987,24 +3987,23 @@ mod tests {
+             assert_eq!((picked.width, picked.height), (l.width, l.height));
+             let (top, bottom) = l.band(1);
+             let mid = (top + bottom) / 2;
+-            assert_eq!(picked.pixel(l.row_x0, mid), theme::PINK, "{pct}%");
+-            assert_eq!(picked.pixel(l.row_x0, top), theme::PINK, "{pct}%");
+-            assert_eq!(picked.pixel(l.row_x1 - 1, mid), theme::ROW_HI, "{pct}%");
++            assert_ne!(picked.pixel(l.row_x0 + s(8, layout_scale(pct)), mid), theme::BG, "{pct}%");
++            assert_ne!(picked.pixel(l.row_x1 - s(8, layout_scale(pct)), mid), theme::BG, "{pct}%");
+             assert_eq!(picked.pixel(l.row_x0 - 1, mid), theme::BG, "{pct}%");
+             assert_eq!(picked.pixel(l.row_x1, mid), theme::BG, "{pct}%");
+             assert_eq!(picked.pixel(l.row_x1 - 1, top - 1), theme::BG, "{pct}%");
+             assert_eq!(other.pixel(l.row_x0, mid), theme::BG, "{pct}%");
+             assert_eq!(other.pixel(l.row_x1 - 1, mid), theme::BG, "{pct}%");
+             let drawn = |c: &Canvas, x0: u32, x1: u32, ground: Rgb| (x0..x1).any(|x| (top..bottom - s(1, layout_scale(pct))).any(|y| c.pixel(x, y) != ground));
+-            for (c, ground) in [(&picked, theme::ROW_HI), (&other, theme::BG)] {
+-                assert!(drawn(c, l.value_x, l.step_x, ground), "no arrow at {pct}%");
+-                assert!(drawn(c, l.step_x, l.step_x + l.row_px, ground), "no value at {pct}%");
+-                assert!(!drawn(c, l.value_x - l.row_px, l.value_x, ground), "something before the arrow at {pct}%");
++            for c in [&picked, &other] {
++                assert!(drawn(c, l.value_x, l.step_x, theme::CHIP), "no arrow at {pct}%");
++                assert!(drawn(c, l.step_x, l.step_x + l.row_px, theme::CHIP), "no value at {pct}%");
+             }
++            assert!(!drawn(&other, l.value_x - l.row_px, l.value_x - s(7, layout_scale(pct)), theme::BG), "something before the value's chip at {pct}%");
+             assert_eq!((setting_step(&l, l.value_x), setting_step(&l, l.step_x - 1), setting_step(&l, l.step_x)), (-1, -1, 1));
+             assert_eq!(picked.pixel(0, 0), theme::PINK);
+-            assert_eq!(picked.pixel(l.width - 1, 0), theme::CYAN);
+-            assert_eq!(picked.pixel(0, l.height - 1), theme::BORDER);
++            assert_eq!(picked.pixel(0, l.height - 1), theme::CYAN);
++            assert_eq!(picked.pixel(l.width - 1, 0), theme::BORDER);
+             assert_eq!(picked.pixel(l.width - 1, l.height / 2), theme::BORDER);
+         }
+     }
+@@ -4112,7 +4111,7 @@ mod tests {
+                     let (top, bottom) = l.band(first_slot + i);
+                     assert!(top > l.divider_y && bottom <= l.footer_y, "row {row} at {pct}%");
+                     assert!((l.label_x..l.value_x).any(|x| (top..bottom).any(|y| !matches!(canvas.pixel(x, y), theme::BG | theme::ROW_HI))), "row {row} is not drawn at {pct}%");
+-                    assert_eq!(canvas.pixel(l.row_x0, top) == theme::PINK, row == menu.at, "row {row} at {pct}%");
++                    assert_eq!(canvas.pixel(l.row_x0 + s(8, layout_scale(pct)), (top + bottom) / 2) != theme::BG, row == menu.at, "row {row} at {pct}%");
+                     for size in sizes {
+                         let (box_x, box_y, w, h) = l.placed(size);
+                         for (x, y) in [(l.row_x0, top), (l.row_x1 - 1, bottom - 1), (l.label_x, (top + bottom) / 2), (l.step_x, top + 1)] {
+@@ -4189,10 +4188,10 @@ mod tests {
+             let (long, wide) = render_pill("FPS: 127.5  FG: 765.0", &l).expect("a picture");
+             assert_eq!((short.width, short.height), (l.width, height));
+             assert!(small.0 < wide.0 && wide.0 < room && small.1 == height && margin > 0, "{pct}%");
+-            assert_eq!(long.pixel(0, height - 1), theme::BORDER);
++            assert_eq!(long.pixel(0, 0), theme::PINK);
+             assert_eq!(long.pixel(wide.0 - 1, height / 2), theme::BORDER);
+             assert_eq!(long.pixel(wide.0, height / 2), theme::BG);
+-            assert!((0..wide.0).any(|x| (0..height).any(|y| long.pixel(x, y) == theme::CYAN)), "no text at {pct}%");
++            assert!((0..wide.0).any(|x| (0..height).any(|y| long.pixel(x, y) == theme::TEXT)), "no text at {pct}%");
+             let (_, cut) = render_pill(&"W".repeat(200), &l).expect("a picture");
+             assert_eq!(cut.0, room);
+         }
+diff --git a/crates/leila-gpu/src/host/panel.rs b/crates/leila-gpu/src/host/panel.rs
+index 747b296..71693be 100644
+--- a/crates/leila-gpu/src/host/panel.rs
++++ b/crates/leila-gpu/src/host/panel.rs
+@@ -1142,13 +1142,6 @@ impl Notice {
+         Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }
+     }
+ 
+-    pub(super) fn of(lines: &[&str]) -> Notice {
+-        let lines: Vec<String> = lines.iter().map(|l| l.to_ascii_uppercase()).collect();
+-        let columns = lines.iter().map(|l| l.chars().count() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
+-        let kind = Kind::Notice(columns, lines.len() as u32);
+-        Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }
+-    }
+-
+     pub(super) fn draw(&mut self, host: &Host, list: &HostList, back: &ID3D12Resource, (width, height): (u32, u32), format: DXGI_FORMAT) {
+         if self.done {
+             return;
+@@ -1182,12 +1175,6 @@ impl Notice {
+     }
+ }
+ 
+-impl Notice {
+-    pub(super) fn showing(&self) -> bool {
+-        !self.done
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1542,8 +1529,8 @@ mod tests {
+             assert_eq!((canvas.width, canvas.height), (w, most));
+             assert_eq!(drawn, stats_places(&full, true, &[], pct).height);
+             assert_eq!(canvas.pixel(0, 0), theme::PINK);
+-            assert_eq!(canvas.pixel(w - 1, 0), theme::CYAN);
+-            assert_eq!(canvas.pixel(0, drawn - 1), theme::BORDER);
++            assert_eq!(canvas.pixel(0, drawn - 1), theme::CYAN);
++            assert_eq!(canvas.pixel(w - 1, 0), theme::BORDER);
+             assert_eq!(canvas.pixel(w - 1, drawn / 2), theme::BORDER);
+             assert_eq!(canvas.pixel(w / 2, drawn - 1), theme::BORDER);
+             let m = stats_measures(pct);

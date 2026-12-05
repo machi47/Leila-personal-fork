@@ -1,0 +1,293 @@
+From 8073eece0239e33c39113bfe0ed54954da6ecb52 Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 03/22] Faster texture checks
+
+---
+ crates/leila-gpu/src/draw.rs         | 124 +++++++++++++++++++++++++++
+ crates/leila-gpu/src/queue/behind.rs |  12 +++
+ crates/leila-gpu/src/texture.rs      |  85 +++++++++++++++++-
+ 3 files changed, 220 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 68db1bc..33584bd 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -263,6 +263,65 @@ fn recheck_soon() -> bool {
+     *ON.get_or_init(|| std::env::var_os("LEILA_RECHECK_SOON").is_none_or(|v| v != "0"))
+ }
+ 
++fn pulse_bound() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_PULSE_BOUND").is_none_or(|v| v != "0"))
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct Flicker {
++    before: u64,
++    turns: u8,
++    until: u64,
++    seen: u64,
++}
++
++const FLICKER_FORGET: u64 = 600;
++
++fn flicker_step(prev: Flicker, was: u64, now: u64, frame: u64, most: u64) -> (Flicker, Option<u64>) {
++    let prev = if frame.saturating_sub(prev.seen) > FLICKER_FORGET { Flicker::default() } else { prev };
++    if frame < prev.until {
++        return (Flicker { seen: frame, ..prev }, Some(prev.until));
++    }
++    let back = prev.before != 0 && now == prev.before;
++    let turns = if back { prev.turns.saturating_add(1) } else { 0 };
++    let until = if turns >= 2 { frame + (4u64 << u32::from(turns - 2).min(6)).min(most.max(4)) } else { 0 };
++    (Flicker { before: was, turns, until, seen: frame }, None)
++}
++
++static FLICKERS: std::sync::Mutex<Option<std::collections::HashMap<u32, Flicker>>> = std::sync::Mutex::new(None);
++
++pub(crate) static HEAP_TEXTURES_PULSING: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++
++fn flicker_look(index: u32, was: u64, now: u64, frame: u64, most: u64) -> Option<u64> {
++    let mut all = FLICKERS.lock().unwrap_or_else(|e| e.into_inner());
++    let all = all.get_or_insert_with(Default::default);
++    if all.len() > 4096 {
++        all.retain(|_, f| frame.saturating_sub(f.seen) <= FLICKER_FORGET);
++        if all.len() > 4096 {
++            all.clear();
++        }
++    }
++    let prev = all.get(&index).copied().unwrap_or_default();
++    let (next, held) = flicker_step(prev, was, now, frame, most);
++    if held.is_some() {
++        HEAP_TEXTURES_PULSING[1].fetch_add(1, Ordering::Relaxed);
++    } else if next.until != 0 && prev.until == 0 {
++        let n = HEAP_TEXTURES_PULSING[0].fetch_add(1, Ordering::Relaxed) + 1;
++        if n <= 20 || n.is_multiple_of(500) {
++            tracing::warn!(
++                slot = index,
++                turns = next.turns,
++                held_frames = next.until - frame,
++                slots_found = n,
++                "a texture picked by index goes back and forth between two contents: its uploads are spaced (LEILA_PULSE_BOUND=0: at every look)"
++            );
++        }
++    }
++    all.insert(index, next);
++    held
++}
++
+ const BAKE_AHEAD: [u64; 2] = [12, 2];
+ 
+ static BAKE_SERVED: AtomicU64 = AtomicU64::new(0);
+@@ -934,6 +993,61 @@ fn first_upload_admission(
+     WindowAdmission::Admitted
+ }
+ 
++#[cfg(test)]
++mod pulse_tests {
++    use super::{FLICKER_FORGET, Flicker, flicker_step};
++
++    #[test]
++    fn a_texture_that_goes_back_and_forth_is_uploaded_once_in_a_while() {
++        let (a, b, c) = (0xa, 0xb, 0xc);
++        let most = 256;
++        let mut f = Flicker::default();
++        let mut held;
++        (f, held) = flicker_step(f, a, b, 100, most);
++        assert_eq!(held, None);
++        (f, held) = flicker_step(f, b, a, 104, most);
++        assert_eq!((held, f.turns), (None, 1));
++        (f, held) = flicker_step(f, a, b, 108, most);
++        assert_eq!((held, f.turns, f.until), (None, 2, 112));
++        let before = f;
++        (f, held) = flicker_step(f, b, a, 109, most);
++        assert_eq!(held, Some(112));
++        assert_eq!((f.before, f.turns, f.until), (before.before, before.turns, before.until));
++        (f, held) = flicker_step(f, b, a, 112, most);
++        assert_eq!((held, f.turns, f.until), (None, 3, 120));
++        let mut at = 120;
++        let (mut was, mut now) = (a, b);
++        let mut waits = Vec::new();
++        for _ in 0..10 {
++            (f, held) = flicker_step(f, was, now, at, most);
++            assert_eq!(held, None);
++            waits.push(f.until - at);
++            at = f.until;
++            (was, now) = (now, was);
++        }
++        assert_eq!(waits, vec![16, 32, 64, 128, 256, 256, 256, 256, 256, 256]);
++        let (g, held) = flicker_step(f, was, c, at + 1, most);
++        assert_eq!((held, g.turns, g.until), (None, 0, 0));
++        let (g, held) = flicker_step(f, was, now, at + FLICKER_FORGET + 5, most);
++        assert_eq!((held, g.turns, g.until), (None, 0, 0));
++    }
++
++    #[test]
++    fn a_texture_that_settles_or_runs_through_new_contents_is_not_held() {
++        let mut f = Flicker::default();
++        let mut held = None;
++        for (i, now) in (1u64..=40).enumerate() {
++            (f, held) = flicker_step(f, now, now + 1, 100 + i as u64 * 2, 256);
++            assert_eq!(held, None);
++            assert_eq!(f.turns, 0);
++        }
++        assert_eq!(held, None);
++        let (f, held) = flicker_step(Flicker::default(), 1, 2, 10, 256);
++        let (f, held2) = flicker_step(f, 2, 1, 14, 256);
++        assert_eq!((held, held2, f.turns, f.until), (None, None, 1, 0));
++    }
++}
++
+ #[cfg(test)]
+ mod first_upload_window_tests {
+     use super::{WindowAdmission, first_upload_admission};
+@@ -3627,6 +3741,16 @@ impl State {
+                     });
+                     continue;
+                 }
++                if pulse_bound()
++                    && !baking
++                    && !required
++                    && sync.is_none()
++                    && let Some(until) = flicker_look(index, print, looked, frame, most)
++                {
++                    outcome(slot_outcome::UNCHANGED);
++                    tells.tell(index, write, Told::Recheck(until, (at, len), print, looks, uploaded));
++                    continue;
++                }
+                 if recheck_soon() {
+                     again_in = 1;
+                 }
+diff --git a/crates/leila-gpu/src/queue/behind.rs b/crates/leila-gpu/src/queue/behind.rs
+index 0c8853f..8450b7b 100644
+--- a/crates/leila-gpu/src/queue/behind.rs
++++ b/crates/leila-gpu/src/queue/behind.rs
+@@ -458,6 +458,17 @@ impl<W: Work> Lane<W> {
+ 
+ type Recordings = std::sync::Arc<[std::sync::Arc<crate::list::thin::Recording>]>;
+ 
++fn let_go(recordings: Recordings) {
++    static TO: std::sync::OnceLock<Option<std::sync::mpsc::Sender<Recordings>>> = std::sync::OnceLock::new();
++    let to = TO.get_or_init(|| {
++        let (to, from) = std::sync::mpsc::channel::<Recordings>();
++        std::thread::Builder::new().name("leila-let-go".into()).spawn(move || from.into_iter().for_each(drop)).ok().map(|_| to)
++    });
++    if let Some(Err(back)) = to.as_ref().map(|to| to.send(recordings)) {
++        drop(back.0);
++    }
++}
++
+ enum Job {
+     Wait(crate::fence::FenceRef, u64),
+     Value(usize, crate::list::ValueWait),
+@@ -527,6 +538,7 @@ impl Work for Job {
+         QUEUED.fetch_add(runs, Relaxed);
+         QUEUED.fetch_sub(1, Relaxed);
+         STATS[RUNS].fetch_add(runs, Relaxed);
++        let_go(recordings);
+         jobs
+     }
+ 
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index e9d7e19..fbfdb08 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -1193,6 +1193,49 @@ pub(crate) fn fill_ahead_line(frames: f64) {
+ }
+ 
+ pub(crate) fn digest(bytes: &[u8]) -> Digest {
++    #[cfg(target_arch = "x86_64")]
++    if std::arch::is_x86_feature_detected!("aes") {
++        return unsafe { digest_aes(bytes) };
++    }
++    digest_folded(bytes)
++}
++
++#[cfg(target_arch = "x86_64")]
++#[target_feature(enable = "aes,sse2")]
++unsafe fn digest_aes(bytes: &[u8]) -> Digest {
++    use std::arch::x86_64::{__m128i, _mm_aesenc_si128, _mm_loadu_si128, _mm_set_epi64x, _mm_storeu_si128, _mm_xor_si128};
++    let key = |i: u64| {
++        let a = (i + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++        let b = (a ^ a >> 31).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++        let c = (b ^ b >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
++        _mm_set_epi64x((c ^ c >> 31) as i64, (b ^ b >> 29) as i64)
++    };
++    let mut lanes: [__m128i; 8] = std::array::from_fn(|i| key(i as u64));
++    let mut take = |block: &[u8; 128]| {
++        for (i, lane) in lanes.iter_mut().enumerate() {
++            *lane = _mm_aesenc_si128(*lane, unsafe { _mm_loadu_si128(block.as_ptr().add(16 * i).cast()) });
++        }
++    };
++    let mut blocks = bytes.chunks_exact(128);
++    for block in &mut blocks {
++        take(block.try_into().unwrap_or(&[0; 128]));
++    }
++    let rest = blocks.remainder();
++    let mut last = [0u8; 128];
++    last[..rest.len()].copy_from_slice(rest);
++    take(&last);
++    let mut all = _mm_set_epi64x(bytes.len() as i64, !(bytes.len() as i64));
++    for (i, lane) in lanes.iter().enumerate() {
++        let own = _mm_aesenc_si128(_mm_aesenc_si128(*lane, key(8 + i as u64)), key(16 + i as u64));
++        all = _mm_xor_si128(all, own);
++    }
++    let all = _mm_aesenc_si128(_mm_aesenc_si128(all, key(24)), key(25));
++    let mut out = [0u8; 16];
++    unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), all) };
++    Digest(u128::from_le_bytes(out))
++}
++
++fn digest_folded(bytes: &[u8]) -> Digest {
+     const K: [u64; 8] = [
+         0xa076_1d64_78bd_642f,
+         0xe703_7ed1_a0b4_28db,
+@@ -3227,7 +3270,47 @@ mod allocation_costs {
+ 
+     #[test]
+     fn a_digest_tells_bytes_apart() {
+-        use super::digest;
++        tells_apart(super::digest);
++        tells_apart(super::digest_folded);
++    }
++
++    #[cfg(target_arch = "x86_64")]
++    #[test]
++    fn no_two_flipped_bits_meet_in_the_aes_digest() {
++        if !std::arch::is_x86_feature_detected!("aes") {
++            return;
++        }
++        let aes = |b: &[u8]| unsafe { super::digest_aes(b) };
++        let mut state = 0x1234_5678_9abc_def1u64;
++        let noise: Vec<u8> = (0..4096)
++            .map(|_| {
++                state ^= state << 13;
++                state ^= state >> 7;
++                state ^= state << 17;
++                state as u8
++            })
++            .collect();
++        for base in [vec![0u8; 520], noise[..520].to_vec(), vec![0u8; 4096], noise.clone()] {
++            let bits: Vec<usize> = (0..base.len() * 8).step_by(if base.len() > 520 { 61 } else { 7 }).collect();
++            let mut seen = vec![aes(&base).0];
++            for (k, &a) in bits.iter().enumerate() {
++                let mut once = base.clone();
++                once[a / 8] ^= 1 << (a % 8);
++                seen.push(aes(&once).0);
++                for &c in &bits[k + 1..] {
++                    let mut twice = once.clone();
++                    twice[c / 8] ^= 1 << (c % 8);
++                    seen.push(aes(&twice).0);
++                }
++            }
++            let n = seen.len();
++            seen.sort_unstable();
++            seen.dedup();
++            assert_eq!(seen.len(), n, "{} bytes", base.len());
++        }
++    }
++
++    fn tells_apart(digest: impl Fn(&[u8]) -> super::Digest) {
+         let zeros = [0u8; 400];
+         let mut seen: Vec<super::Digest> = (0..400).map(|n| digest(&zeros[..n])).collect();
+         for at in 0..400 {

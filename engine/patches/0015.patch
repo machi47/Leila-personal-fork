@@ -1,0 +1,679 @@
+From c18ee074bb63a19494626bcb214c3576268e20bc Mon Sep 17 00:00:00 2001
+From: tshado <159044754+tshadofr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH 15/22] AMD compiler guard
+
+---
+ apps/leila/src/play.rs                 |   2 +-
+ apps/leila/src/warm.rs                 |  10 +-
+ crates/leila-gpu/src/host.rs           |   3 +-
+ crates/leila-gpu/src/host/menu.rs      |  14 +-
+ crates/leila-gpu/src/pipeline.rs       |   2 +
+ crates/leila-gpu/src/pipeline/guard.rs | 241 +++++++++++++++++++++++++
+ crates/leila-gpu/src/pipeline/make.rs  | 210 +++++++++++++--------
+ crates/leila-gpu/src/resource.rs       |   5 +-
+ crates/leila-gpu/src/watch.rs          |   3 +-
+ 9 files changed, 398 insertions(+), 92 deletions(-)
+ create mode 100644 crates/leila-gpu/src/pipeline/guard.rs
+
+diff --git a/apps/leila/src/play.rs b/apps/leila/src/play.rs
+index da9e1d5..460bb85 100644
+--- a/apps/leila/src/play.rs
++++ b/apps/leila/src/play.rs
+@@ -868,7 +868,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
+     set("LEILA_MENU_FPS", &fps.to_string());
+     if !dlss_on {
+         let mut off = Vec::new();
+-        if fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
++        if !pc_fsr && fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
+             off.push("FRAME GEN OFF: DLSS IS OFF (FSR 3 NEEDS DLSS'S UPSCALING)");
+         }
+         if series_s && s_res != "720" {
+diff --git a/apps/leila/src/warm.rs b/apps/leila/src/warm.rs
+index 6f292a9..6ee12dc 100644
+--- a/apps/leila/src/warm.rs
++++ b/apps/leila/src/warm.rs
+@@ -153,7 +153,15 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
+         .collect();
+     candidates.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+-    let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
++    let amd = leila_shader::emit::host::hardware_adapter()
++        .is_some_and(|(_, name, _)| name.contains("AMD") || name.contains("Radeon"));
++    let amd_cap = match std::env::var("LEILA_AMD_COMPILES").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
++        Some(0) => usize::MAX,
++        Some(n) => n,
++        None if amd => 2,
++        None => usize::MAX,
++    };
++    let jobs = jobs.unwrap_or((cores * 2 / 3).min(amd_cap)).max(1);
+     let naming = Instant::now();
+     let names = known::names(&dir, &candidates, jobs);
+     let unnamed = names.iter().filter(|n| n.is_none()).count();
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index afdcbcd..ad83b5f 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -1137,8 +1137,9 @@ pub(crate) fn dred_kept() -> (bool, bool) {
+         if asked.as_ref().is_some_and(|v| v == "0") {
+             return (false, false);
+         }
++        let asked_crumbs = asked.as_ref().is_some_and(|v| v == "crumbs");
+         let rt_crumbs = asked.is_some_and(|v| v == "1" || v == "light") && crate::hwrt::requested();
+-        (true, dred_on() || dred_light() || rt_crumbs)
++        (true, dred_on() || dred_light() || rt_crumbs || asked_crumbs)
+     })
+ }
+ 
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index a8a1390..83e3f2e 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -331,7 +331,7 @@ const PRESETS: &[(&str, &[(&str, &str)])] = &[
+         ("LEILA_AMBIENT", "0.8"), ("LEILA_AMBIENT_SPECULAR", "1"), ("LEILA_AMBIENT_AIR", "1"), ("LEILA_PAINTED_EVERY", ""), ("LEILA_TEXTURE_QUALITY", "medium")]),
+     ("veryhigh", &[("LEILA_MENU_CONSOLE", "series-x"), (X_RES, "1440"), (S_RES, "720"), (DLSS, "dlaa"), (RT, "software"),
+         ("LEILA_AMBIENT", "0.8"), ("LEILA_AMBIENT_SPECULAR", "1"), ("LEILA_AMBIENT_AIR", "1"), ("LEILA_PAINTED_EVERY", ""), ("LEILA_TEXTURE_QUALITY", "")]),
+-    ("max", &[("LEILA_MENU_CONSOLE", "series-x"), (X_RES, "4k"), (S_RES, "720"), (DLSS, "dlaa"), (RT, "hardware"),
++    ("max", &[("LEILA_MENU_CONSOLE", "series-x"), (X_RES, "4k"), (S_RES, "720"), (DLSS, "dlaa"), (RT, "software"),
+         ("LEILA_AMBIENT", "0.8"), ("LEILA_AMBIENT_SPECULAR", "1"), ("LEILA_AMBIENT_AIR", "1"), ("LEILA_PAINTED_EVERY", "4"), ("LEILA_TEXTURE_QUALITY", "")]),
+ ];
+ 
+@@ -381,7 +381,7 @@ const ITEMS: &[Item] = &[
+     Item { var: "LEILA_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
+     Item { var: "LEILA_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE", values: ON_UNSET, live: false },
+     Item { var: "LEILA_AMBIENT_AIR", label: "FOG CAP", values: &[("0.5", "0.5"), ("0.6", "0.6"), ("0.75", "0.75"), ("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
+-    Item { var: RT, label: "RAY TRACING", values: &[("off", "OFF"), ("software", "SOFTWARE"), ("hardware", "HARDWARE")], live: false },
++    Item { var: RT, label: "RAY TRACING", values: &[("off", "OFF"), ("software", "SOFTWARE"), ("hardware", "HARDWARE (EXPERIMENTAL)")], live: false },
+     Item { var: "LEILA_WATER_LIGHT", label: "WATER LIGHT", values: UNSET_ON, live: false },
+     Item { var: "LEILA_LEAVE_OUT", label: "FACE RELOCATION AND HEAT HAZE", values: &[("02384a60fda6f2d0,731a39171b568298", "LEFT OUT"), ("", "RUN (SLOWER, SMEARS)")], live: false },
+     Item { var: "LEILA_EARLY_DEPTH", label: "EARLY DEPTH TEST", values: ON_UNSET, live: false },
+@@ -651,9 +651,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
+             "",
+         ],
+         RT => [
+-            "THE GAME LIGHT, SHADOWS AND REFLECTIONS. SOFTWARE: ON THE",
+-            "RAY TRACING CORES WHERE THE CARD HAS THEM, ELSE IN SHADERS.",
+-            "HARDWARE: THE CORES ALWAYS. OFF: LIGHT ESTIMATE STANDS IN.",
++            "THE GAME LIGHT, SHADOWS AND REFLECTIONS. SOFTWARE: IN",
++            "SHADERS, SLOWER BUT STEADY. HARDWARE: THE CARD'S RT CORES,",
++            "EXPERIMENTAL AND MAY CRASH. OFF: LIGHT ESTIMATE STANDS IN.",
+         ],
+         "LEILA_WATER_LIGHT" => [
+             "ON: THE WATER GETS THE LIGHT OF ITS OWN DEPTH. OFF: THE",
+@@ -3323,7 +3323,7 @@ mod tests {
+         assert_eq!((menu.preset_pick.as_deref(), menu.values[x].as_str() == "4k"), (Some("max"), false));
+         assert!(menu.apply_picked_preset());
+         assert_eq!(menu.values[preset], "max");
+-        assert_eq!((menu.values[console].as_str(), menu.values[x].as_str(), menu.values[dlss].as_str(), menu.values[rt].as_str()), ("series-x", "4k", "dlaa", "hardware"));
++        assert_eq!((menu.values[console].as_str(), menu.values[x].as_str(), menu.values[dlss].as_str(), menu.values[rt].as_str()), ("series-x", "4k", "dlaa", "software"));
+         for (name, rows) in PRESETS {
+             assert!(ITEMS[preset].values.iter().any(|(v, _)| v == name), "{name}");
+             for (var, value) in *rows {
+@@ -3332,7 +3332,7 @@ mod tests {
+             }
+         }
+         menu.change(rt, -1);
+-        assert_eq!((menu.values[rt].as_str(), menu.values[preset].as_str()), ("software", "custom"));
++        assert_eq!((menu.values[rt].as_str(), menu.values[preset].as_str()), ("off", "custom"));
+     }
+ 
+     #[test]
+diff --git a/crates/leila-gpu/src/pipeline.rs b/crates/leila-gpu/src/pipeline.rs
+index 1ae79b0..636aa56 100644
+--- a/crates/leila-gpu/src/pipeline.rs
++++ b/crates/leila-gpu/src/pipeline.rs
+@@ -1041,6 +1041,8 @@ pub(crate) mod loose_trace;
+ #[cfg(windows)]
+ mod make;
+ #[cfg(windows)]
++mod guard;
++#[cfg(windows)]
+ pub(crate) mod samplers;
+ #[cfg(windows)]
+ pub(crate) mod refused;
+diff --git a/crates/leila-gpu/src/pipeline/guard.rs b/crates/leila-gpu/src/pipeline/guard.rs
+new file mode 100644
+index 0000000..ee68508
+--- /dev/null
++++ b/crates/leila-gpu/src/pipeline/guard.rs
+@@ -0,0 +1,241 @@
++use std::cell::Cell;
++use std::collections::HashSet;
++use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
++use std::sync::{Mutex, Once};
++
++use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, HANDLE};
++use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
++use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, Sleep, WaitForSingleObject};
++
++use super::make::Pending;
++
++const SLOTS: usize = 128;
++const CONTINUE_SEARCH: i32 = 0;
++const SCREENS: u8 = 1;
++const ASKED: u8 = 2;
++
++static PENDING: [AtomicPtr<Pending>; SLOTS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; SLOTS];
++static ROLE: [AtomicU8; SLOTS] = [const { AtomicU8::new(0) }; SLOTS];
++static CRASHED: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
++static HELD: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
++static FAULT: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
++static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
++static EVENT: AtomicUsize = AtomicUsize::new(0);
++static CAUGHT: AtomicU64 = AtomicU64::new(0);
++static CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
++static RUNNING: Mutex<usize> = Mutex::new(0);
++static FREED: std::sync::Condvar = std::sync::Condvar::new();
++static BAD_NOW: Mutex<Option<HashSet<String>>> = Mutex::new(None);
++
++thread_local! {
++    static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
++    static IN_BUILD: Cell<usize> = const { Cell::new(0) };
++    static COMPILING: Cell<bool> = const { Cell::new(false) };
++}
++
++fn on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_COMPILER_GUARD").is_none_or(|v| v != "0"))
++}
++
++pub(super) fn building(p: &Pending, screens_only: bool, asked_only: bool, make: impl FnOnce()) {
++    let slot = if on() { my_slot() } else { usize::MAX };
++    if slot >= SLOTS || !installed() {
++        return make();
++    }
++    PENDING[slot].store(std::ptr::from_ref(p).cast_mut(), Ordering::Release);
++    ROLE[slot].store(u8::from(screens_only) * SCREENS | u8::from(asked_only) * ASKED, Ordering::Release);
++    IN_BUILD.set(slot + 1);
++    make();
++    IN_BUILD.set(0);
++    PENDING[slot].store(std::ptr::null_mut(), Ordering::Release);
++}
++
++pub(super) fn limited<T>(compile: impl FnOnce() -> T) -> T {
++    let cap = cap();
++    if cap == usize::MAX {
++        return compile();
++    }
++    {
++        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
++        while *running >= CAP.load(Ordering::Acquire).min(cap) {
++            running = FREED.wait(running).unwrap_or_else(|e| e.into_inner());
++        }
++        *running += 1;
++    }
++    COMPILING.set(true);
++    let made = compile();
++    COMPILING.set(false);
++    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
++    FREED.notify_one();
++    made
++}
++
++fn cap() -> usize {
++    static AT_ONCE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *AT_ONCE.get_or_init(|| {
++        let asked = std::env::var("LEILA_AMD_COMPILES").ok().and_then(|v| v.trim().parse::<usize>().ok());
++        let amd = leila_shader::emit::host::hardware_adapter()
++            .is_some_and(|(_, name, _)| name.contains("AMD") || name.contains("Radeon"));
++        let cap = match asked {
++            Some(0) => usize::MAX,
++            Some(n) => n,
++            None if amd => 2,
++            None => usize::MAX,
++        };
++        if cap != usize::MAX {
++            tracing::info!(at_once = cap, "AMD card: at most this many pipelines compile at once, one after a compiler crash (LEILA_AMD_COMPILES, 0: no limit)");
++        }
++        cap
++    })
++}
++
++pub(super) fn crashed_now(key: &str) -> bool {
++    BAD_NOW.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|bad| bad.contains(key))
++}
++
++#[cfg(test)]
++fn caught() -> u64 {
++    CAUGHT.load(Ordering::Relaxed)
++}
++
++fn my_slot() -> usize {
++    SLOT.with(|s| {
++        if s.get() == usize::MAX {
++            s.set(NEXT_SLOT.fetch_add(1, Ordering::Relaxed));
++        }
++        s.get()
++    })
++}
++
++fn installed() -> bool {
++    static ONCE: Once = Once::new();
++    ONCE.call_once(|| {
++        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
++        if event.is_null() {
++            tracing::warn!("driver compiler guard: no event, a compiler crash ends the game");
++            return;
++        }
++        if let Err(e) = std::thread::Builder::new().name("leila-compiler-guard".into()).spawn(watch) {
++            tracing::warn!(error = %e, "driver compiler guard: no thread, a compiler crash ends the game");
++            return;
++        }
++        EVENT.store(event as usize, Ordering::Release);
++        unsafe { AddVectoredExceptionHandler(1, Some(on_fault)) };
++        tracing::info!("driver compiler guard: a pipeline whose compile crashes the driver is left out (LEILA_COMPILER_GUARD=0: off)");
++    });
++    EVENT.load(Ordering::Acquire) != 0
++}
++
++unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
++    let record = unsafe { &*(*info).ExceptionRecord };
++    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
++        return CONTINUE_SEARCH;
++    }
++    let Ok(slot) = IN_BUILD.try_with(Cell::get) else {
++        return CONTINUE_SEARCH;
++    };
++    if slot == 0 {
++        return CONTINUE_SEARCH;
++    }
++    let slot = slot - 1;
++    let _ = IN_BUILD.try_with(|c| c.set(0));
++    HELD[slot].store(COMPILING.try_with(Cell::get).unwrap_or(false), Ordering::Relaxed);
++    FAULT[slot].store(record.ExceptionAddress as u64, Ordering::Relaxed);
++    CRASHED[slot].store(true, Ordering::Release);
++    unsafe { SetEvent(EVENT.load(Ordering::Acquire) as HANDLE) };
++    loop {
++        unsafe { Sleep(INFINITE) };
++    }
++}
++
++fn watch() {
++    loop {
++        let event = EVENT.load(Ordering::Acquire);
++        if event == 0 {
++            std::thread::sleep(std::time::Duration::from_millis(50));
++            continue;
++        }
++        unsafe { WaitForSingleObject(event as HANDLE, INFINITE) };
++        for slot in 0..SLOTS {
++            if CRASHED[slot].swap(false, Ordering::AcqRel) {
++                recover(slot);
++            }
++        }
++    }
++}
++
++fn recover(slot: usize) {
++    let p = PENDING[slot].swap(std::ptr::null_mut(), Ordering::AcqRel);
++    if p.is_null() {
++        return;
++    }
++    let p: &Pending = unsafe { &*p };
++    let n = CAUGHT.fetch_add(1, Ordering::Relaxed) + 1;
++    let key = p.key().to_owned();
++    BAD_NOW.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(key.clone());
++    p.crashed();
++    let at = FAULT[slot].load(Ordering::Relaxed);
++    tracing::warn!(
++        key, caught = n, module = %module_of(at), address = %format_args!("{at:#x}"), shaders = ?super::make::hashes(p),
++        "the driver's compiler crashed making a pipeline: it is left out for this run, and pipelines now compile one at a time"
++    );
++    CAP.store(1, Ordering::Release);
++    if HELD[slot].swap(false, Ordering::Relaxed) {
++        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
++        FREED.notify_all();
++    }
++    if cfg!(not(test)) {
++        let role = ROLE[slot].load(Ordering::Acquire);
++        let (screens_only, asked_only) = (role & SCREENS != 0, role & ASKED != 0);
++        super::make::finished(p, !screens_only && !asked_only);
++        if let Err(e) = super::make::spawn_worker(1000 + slot, screens_only, asked_only) {
++            tracing::warn!(error = %e, "no pipeline worker in place of the one the driver's compiler crashed");
++        }
++    }
++}
++
++fn module_of(address: u64) -> String {
++    use windows_sys::Win32::System::LibraryLoader::{
++        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
++        GetModuleHandleExW,
++    };
++    let mut module = std::ptr::null_mut();
++    let found = unsafe {
++        GetModuleHandleExW(
++            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++            address as *const u16,
++            &mut module,
++        )
++    };
++    if found == 0 {
++        return "unknown".into();
++    }
++    let mut name = [0u16; 260];
++    let len = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) } as usize;
++    let path = String::from_utf16_lossy(&name[..len]);
++    let file = path.rsplit('\\').next().unwrap_or(&path).to_owned();
++    format!("{file}+{:#x}", address - module as u64)
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn a_fault_in_a_guarded_build_parks_the_thread_and_settles_the_pipeline() {
++        let p = std::sync::Arc::new(super::super::make::test_pending());
++        let q = p.clone();
++        let worker = std::thread::spawn(move || {
++            super::building(&q, false, true, || {
++                unsafe { std::ptr::read_volatile(8 as *const u64) };
++            });
++        });
++        let began = std::time::Instant::now();
++        while super::caught() == 0 && began.elapsed() < std::time::Duration::from_secs(10) {
++            std::thread::sleep(std::time::Duration::from_millis(10));
++        }
++        assert_eq!(super::caught(), 1);
++        assert!(super::crashed_now(p.key()));
++        assert!(super::super::make::settled(&p));
++        assert!(!worker.is_finished());
++    }
++}
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index 14e6642..6f34ce8 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -184,19 +184,28 @@ fn crashed_the_compiler(key: &str) -> bool {
+             let Some(text) = super::library::folder().and_then(|dir| std::fs::read_to_string(dir.join("warm-bad.txt")).ok()) else {
+                 return Default::default();
+             };
+-            let card = leila_shader::emit::host::hardware_adapter().map(|(_, name, _)| name).unwrap_or_default();
+-            let program = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+-            let mut h = blake3::Hasher::new();
+-            h.update(super::known::fingerprint().as_bytes());
+-            h.update(program.as_bytes());
+-            h.update(card.as_bytes());
+-            let listed = crashed_keys(&text, &h.finalize().to_hex()[..16]);
++            let listed = crashed_keys(&text, &bad_fingerprint());
+             if !listed.is_empty() {
+                 tracing::info!(pipelines = listed.len(), "pipelines that crashed the driver's compiler in the preload are left out (LEILA_SKIP_CRASHED=0: made)");
+             }
+             listed
+         })
+         .contains(key)
++        || super::guard::crashed_now(key)
++}
++
++fn bad_fingerprint() -> String {
++    static FP: OnceLock<String> = OnceLock::new();
++    FP.get_or_init(|| {
++        let card = leila_shader::emit::host::hardware_adapter().map(|(_, name, _)| name).unwrap_or_default();
++        let program = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
++        let mut h = blake3::Hasher::new();
++        h.update(super::known::fingerprint().as_bytes());
++        h.update(program.as_bytes());
++        h.update(card.as_bytes());
++        h.finalize().to_hex()[..16].to_owned()
++    })
++    .clone()
+ }
+ 
+ fn crashed_keys(text: &str, fingerprint: &str) -> std::collections::HashSet<String> {
+@@ -330,6 +339,14 @@ impl Pending {
+         }
+     }
+ 
++    pub(super) fn crashed(&self) {
++        let _ = self.made.set(None);
++        self.queue_state.store(MAKING, Ordering::Relaxed);
++        let (lock, done) = &DONE;
++        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
++        done.notify_all();
++    }
++
+     pub(super) fn key(&self) -> &str {
+         &self.key
+     }
+@@ -341,7 +358,7 @@ impl Pending {
+     fn make(&self) {
+         self.make_with(|driver_oom| {
+             let began = Instant::now();
+-            let made = HostPipeline::build(&self.shaders, self.graphics.as_deref(), Some(driver_oom));
++            let made = super::guard::limited(|| HostPipeline::build(&self.shaders, self.graphics.as_deref(), Some(driver_oom)));
+             super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
+             made
+         });
+@@ -349,7 +366,23 @@ impl Pending {
+ 
+     fn make_with(&self, build: impl FnOnce(&mut bool) -> Option<HostPipeline>) {
+         {
+-            let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
++            let _one = loop {
++                match self.building.try_lock() {
++                    Ok(held) => break held,
++                    Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
++                    Err(std::sync::TryLockError::WouldBlock) => {
++                        if self.made.get().is_some() {
++                            return;
++                        }
++                        let (lock, done) = &DONE;
++                        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
++                        if self.made.get().is_some() {
++                            return;
++                        }
++                        let _ = done.wait_timeout(held, Duration::from_millis(5));
++                    }
++                }
++            };
+             if self.made.get().is_none() && self.retry_blocked() {
+                 let _ = self.queue_state.compare_exchange(MAKING, NOT_QUEUED, Ordering::Relaxed, Ordering::Relaxed);
+             } else if self.made.get().is_none() {
+@@ -462,6 +495,16 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
+     }
+ }
+ 
++#[cfg(test)]
++pub(super) fn test_pending() -> Pending {
++    Pending::new(Vec::new(), None)
++}
++
++#[cfg(test)]
++pub(super) fn settled(p: &Pending) -> bool {
++    p.made.get().is_some_and(Option::is_none)
++}
++
+ pub(crate) fn hashes(p: &Pending) -> String {
+     let hashes: Vec<&str> = p.shaders.iter().map(|s| s.hash.as_str()).collect();
+     hashes.join("+")
+@@ -1632,6 +1675,85 @@ fn worker_count_for(asked: Option<usize>, processors: usize, limited_ram: bool)
+     }
+ }
+ 
++fn worker(screens_only: bool, asked_only: bool) {
++    use windows_sys::Win32::System::Threading::{
++        GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_NORMAL,
++    };
++    if !screens_only {
++        crate::cores::keep_off_the_frames_cores("leila-pipelines");
++    }
++    let not_lowest = screens_only || asked_only;
++    let base = base_priority(not_lowest);
++    let me = unsafe { u64::from(GetCurrentThreadId()) } | (u64::from(not_lowest) << 32);
++    let set = |priority| {
++        unsafe { SetThreadPriority(GetCurrentThread(), priority) };
++    };
++    loop {
++        let p = next(screens_only, asked_only);
++        p.maker.store(me, Ordering::SeqCst);
++        let long = longest_first()
++            && p.was_slow.load(Ordering::Relaxed)
++            && super::library::slow_ms(&p.key) >= LONG_MS;
++        let waited = boosting()
++            && (p.waiters.load(Ordering::SeqCst) > 0 || p.kept_up.load(Ordering::SeqCst));
++        if waited {
++            BOOSTED.fetch_add(1, Ordering::Relaxed);
++        }
++        set(if long || waited { THREAD_PRIORITY_NORMAL } else { base });
++        let hold = crate::cores::hold_long_on_fast_cores()
++            && p.was_slow.load(Ordering::Relaxed)
++            && super::library::slow_ms(&p.key) >= LONG_MS;
++        if hold {
++            crate::cores::hold_on_fast_cores(true);
++        }
++        if !screens_only && !asked_only {
++            GENERAL_BUSY.fetch_add(1, Ordering::Relaxed);
++        }
++        super::guard::building(&p, screens_only, asked_only, || p.make());
++        p.maker.store(0, Ordering::SeqCst);
++        if hold {
++            crate::cores::hold_on_fast_cores(false);
++        }
++        if long {
++            set(base);
++        }
++        finished(&p, !screens_only && !asked_only);
++    }
++}
++
++pub(super) fn spawn_worker(i: usize, screens_only: bool, asked_only: bool) -> std::io::Result<()> {
++    std::thread::Builder::new()
++        .name(format!("leila-pipelines-{i}"))
++        .spawn(move || worker(screens_only, asked_only))
++        .map(|_| ())
++}
++
++pub(super) fn finished(p: &Pending, general: bool) {
++    let_down(p);
++    if general {
++        GENERAL_BUSY.fetch_sub(1, Ordering::Relaxed);
++    }
++    let slow = p.was_slow.swap(false, Ordering::Relaxed);
++    let unasked = p.was_unasked.swap(false, Ordering::Relaxed);
++    let early_compute = p.was_early_compute.swap(false, Ordering::Relaxed);
++    let compute = p.graphics.is_none() && compute_ahead_places().is_some();
++    let sibling = p.was_sibling.swap(false, Ordering::Relaxed);
++    if slow || unasked || early_compute || compute || sibling {
++        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
++        queue.slow_now -= usize::from(slow);
++        queue.siblings_now -= usize::from(sibling);
++        queue.unasked_now -= usize::from(unasked);
++        queue.early_compute_now -= usize::from(early_compute);
++        queue.compute_now -= usize::from(compute);
++        AVAILABLE.notify_all();
++    }
++    if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
++        drained();
++    } else {
++        super::library::save_while_busy();
++    }
++}
++
+ fn workers() -> bool {
+     static RUNNING: OnceLock<bool> = OnceLock::new();
+     *RUNNING.get_or_init(|| {
+@@ -1655,75 +1777,7 @@ fn workers() -> bool {
+         for i in 0..workers + screens + asked_workers() {
+             let screens_only = (workers..workers + screens).contains(&i);
+             let asked_only = i >= workers + screens;
+-            let spawned = std::thread::Builder::new()
+-                .name(format!("leila-pipelines-{i}"))
+-                .spawn(move || {
+-                    use windows_sys::Win32::System::Threading::{
+-                        GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_NORMAL,
+-                    };
+-                    if !screens_only {
+-                        crate::cores::keep_off_the_frames_cores("leila-pipelines");
+-                    }
+-                    let not_lowest = screens_only || asked_only;
+-                    let base = base_priority(not_lowest);
+-                    let me = unsafe { u64::from(GetCurrentThreadId()) } | (u64::from(not_lowest) << 32);
+-                    let set = |priority| {
+-                        unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+-                    };
+-                    loop {
+-                        let p = next(screens_only, asked_only);
+-                        p.maker.store(me, Ordering::SeqCst);
+-                        let long = longest_first()
+-                            && p.was_slow.load(Ordering::Relaxed)
+-                            && super::library::slow_ms(&p.key) >= LONG_MS;
+-                        let waited = boosting()
+-                            && (p.waiters.load(Ordering::SeqCst) > 0 || p.kept_up.load(Ordering::SeqCst));
+-                        if waited {
+-                            BOOSTED.fetch_add(1, Ordering::Relaxed);
+-                        }
+-                        set(if long || waited { THREAD_PRIORITY_NORMAL } else { base });
+-                        let hold = crate::cores::hold_long_on_fast_cores()
+-                            && p.was_slow.load(Ordering::Relaxed)
+-                            && super::library::slow_ms(&p.key) >= LONG_MS;
+-                        if hold {
+-                            crate::cores::hold_on_fast_cores(true);
+-                        }
+-                        if !screens_only && !asked_only {
+-                            GENERAL_BUSY.fetch_add(1, Ordering::Relaxed);
+-                        }
+-                        p.make();
+-                        p.maker.store(0, Ordering::SeqCst);
+-                        let_down(&p);
+-                        if !screens_only && !asked_only {
+-                            GENERAL_BUSY.fetch_sub(1, Ordering::Relaxed);
+-                        }
+-                        if hold {
+-                            crate::cores::hold_on_fast_cores(false);
+-                        }
+-                        if long {
+-                            set(base);
+-                        }
+-                        let slow = p.was_slow.swap(false, Ordering::Relaxed);
+-                        let unasked = p.was_unasked.swap(false, Ordering::Relaxed);
+-                        let early_compute = p.was_early_compute.swap(false, Ordering::Relaxed);
+-                        let compute = p.graphics.is_none() && compute_ahead_places().is_some();
+-                        let sibling = p.was_sibling.swap(false, Ordering::Relaxed);
+-                        if slow || unasked || early_compute || compute || sibling {
+-                            let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+-                            queue.slow_now -= usize::from(slow);
+-                            queue.siblings_now -= usize::from(sibling);
+-                            queue.unasked_now -= usize::from(unasked);
+-                            queue.early_compute_now -= usize::from(early_compute);
+-                            queue.compute_now -= usize::from(compute);
+-                            AVAILABLE.notify_all();
+-                        }
+-                        if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
+-                            drained();
+-                        } else {
+-                            super::library::save_while_busy();
+-                        }
+-                    }
+-                });
++            let spawned = spawn_worker(i, screens_only, asked_only);
+             if let Err(e) = spawned {
+                 tracing::warn!(error = %e, "no pipeline worker");
+             } else {
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index 772aaa4..0ea88b9 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -2625,9 +2625,8 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
+     }
+     if let Some(cap) = dynamic_texture_cap(memory) {
+         let total = HOST_TEXTURES[1].load(std::sync::atomic::Ordering::Relaxed);
+-        let small = small_upload_bytes();
+-        if !small_past_cap(total, reserve, cap, small, small_room_bytes())
+-            && !(reserve <= small && crate::pool::texture_widest_free(reserve) >= reserve)
++        if !small_past_cap(total, reserve, cap, small_upload_bytes(), small_room_bytes())
++            && crate::pool::texture_widest_free(reserve) < reserve
+         {
+             FIRST_UPLOAD_REASONS[FirstUpload::ExplicitBudget as usize]
+                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+diff --git a/crates/leila-gpu/src/watch.rs b/crates/leila-gpu/src/watch.rs
+index e3ca1b7..75ae1d6 100644
+--- a/crates/leila-gpu/src/watch.rs
++++ b/crates/leila-gpu/src/watch.rs
+@@ -1163,7 +1163,8 @@ fn ask_by_res_runs(
+ const ASK_WIDE_MIN: usize = 4;
+ 
+ fn ask_wide() -> bool {
+-    crate::toggled!("LEILA_ASK_WIDE")
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_ASK_WIDE").is_some_and(|v| v == "1"))
+ }
+ 
+ type Found = (Vec<(usize, usize)>, Vec<(usize, u16)>);
