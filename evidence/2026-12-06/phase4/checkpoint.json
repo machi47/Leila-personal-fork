@@ -26,7 +26,7 @@
     "textureAndTransferFixturePassed": 27,
     "performanceKitChecksPassed": 864
   },
-  "nativeWindowsExecution": "pending for current source",
+  "nativeWindowsExecution": "first current run blocked by log writer/read sharing; Finish corrected; follow-up native execution pending",
   "nativeReleaseLinking": "pending for current source",
   "softwareWarpValidated": false,
   "radeonGpuValidated": false,
@@ -42,5 +42,15 @@
     "nativeWindowsReleaseBuilt": true,
     "hardwareGpuValidated": false,
     "gameValidated": false
-  }
+  },
+  "nativeAttempts": [
+    {
+      "sourceCommit": "e029c05261748e964832cf2e80be951eb2dbfe0c",
+      "run": 47715613237,
+      "result": "failure in report fixture before native engine tests",
+      "windowsExactPatchReplay": true,
+      "x64DxilValidatorFound": true,
+      "releaseArtifactProduced": false
+    }
+  ]
 }

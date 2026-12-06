@@ -37,6 +37,24 @@ The [historical phase-three record](engineering/validation-phase3-checkpoint.md)
 retains prior capture/FSR/storage/descriptor checks and older failed/successful
 native checkpoints. Those earlier results do not execute this round's changes.
 
+## First native phase-four run and report-handle correction
+
+[Run 47715613237](https://github.com/machi47/Leila-personal-fork/actions/runs/47715613237)
+reconstructed all 63 patches on Windows and found the installed x64 DXIL validator.
+It then stopped in the required performance-kit test: `ReadAllLines` could not
+open a completed child log while `LoggedProcess` retained its write handle.
+The process output had already drained; the reader and writer sharing modes
+were incompatible on Windows. The production runtime help probe had the same
+read-before-disposal pattern.
+
+`LoggedProcess.Finish` now releases both writers after draining output, while
+retaining the process exit code until disposal. Completion/disposal are serialized
+and disposal is idempotent. The original 1,000-line stdout/stderr assertions stay
+in place. No retry or ignored failure substitutes for a closed writer. The
+follow-up native run must establish this correction and execute the engine gates;
+the failed run produced no candidate executable. Engine tree and all 63 patches
+are unchanged. See [the exact failure](evidence/2026-12-06/phase4/native-63-report-handle-failure.txt).
+
 ## Measured component reductions
 
 These measurements describe isolated CPU work or generated compiler output.

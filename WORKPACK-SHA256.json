@@ -40,8 +40,8 @@
       "sha256": "5a2a2f082717ce5285e7d6811cf74751c9be5934530a2abf56cdd12c97bcda2f"
     },
     "VALIDATION.md": {
-      "bytes": 8180,
-      "sha256": "6f6dd3eef04fe5cca139487f22aa9ec1bdc01a75c5724411959b6cee33048250"
+      "bytes": 9340,
+      "sha256": "5be338609554c9d35a24fd96281416de23b2f42e1a70bdee139ceb39b6f19aa1"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52140,
@@ -2472,8 +2472,12 @@
       "sha256": "f06e5df5de500c48dc23b11dc32853416445cf4c1bdac7426cfc13a97462e955"
     },
     "evidence/2026-12-06/phase4/checkpoint.json": {
-      "bytes": 1462,
-      "sha256": "a3e909b3a1b8a46328e2b4b96df2af5958226324b518132c8fa75343862bdc92"
+      "bytes": 1860,
+      "sha256": "59202c0bba505f2edcc36214a6a0b9acec07c8f1d07541c50b299250f51d43cd"
+    },
+    "evidence/2026-12-06/phase4/native-63-report-handle-failure.txt": {
+      "bytes": 1606,
+      "sha256": "c388ca76aef8336509e0a23d1fac6b9fb99a12cb6dbb0ceb5a966d4c5b835427"
     },
     "evidence/2026-12-06/phase4/phase4-combined-portable.txt": {
       "bytes": 11450,
@@ -2868,8 +2872,8 @@
       "sha256": "2167d1d73dced968a3d0f4f748e050e1374f50c89d57e30378578645df722e76"
     },
     "performance-kit/ProcessHost.cs": {
-      "bytes": 5598,
-      "sha256": "6bf3bf794b1a2189f340d195aec977b98ae139a72b99657c4accfb1298073f2d"
+      "bytes": 6237,
+      "sha256": "68fa224a806d05abd2f86b1a12445b79e96b4e2f01404a58fb6926630bdfbad7"
     },
     "performance-kit/README-Launcher-Control.md": {
       "bytes": 4646,
@@ -2892,8 +2896,8 @@
       "sha256": "b622cc6a6388ca30a615fc852c12941ff68d6c71612cb38d44acd5710fa10987"
     },
     "performance-kit/Test-Analysis.ps1": {
-      "bytes": 27170,
-      "sha256": "cbde9e71997ccf0f78267b8c1b665174b9c21f584b3f1c98f8109bd23516c3b9"
+      "bytes": 27407,
+      "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
       "bytes": 15527,

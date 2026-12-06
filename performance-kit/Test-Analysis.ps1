@@ -171,9 +171,12 @@ foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEIL
         $logged.Start($childExe, $childArguments, $temporary, @{LEILA_FIXTURE='explicit'}, $outFile, $errFile)
         if (-not $logged.WaitForExit(15000)) { $logged.StopProbe(); [void]$logged.WaitForExit(3000); throw 'Fixture child timed out.' }
         Assert-True ($logged.ExitCode -eq 0) 'Async logger child completed with isolated environment'
+        # Finish must release both writer handles while the Process still owns
+        # its exit status. On Windows these readers reject an open write handle.
         Assert-True (([IO.File]::ReadAllLines($outFile)).Count -eq 1000) 'Async logger drains every stdout line'
         Assert-True (([IO.File]::ReadAllLines($errFile)).Count -eq 1000) 'Async logger drains every stderr line'
         Assert-True ($logged.LoggingErrors.Count -eq 0) 'Async logging reports no writer errors'
+        $logged.Dispose() # The finally block deliberately repeats disposal.
     } finally {
         $logged.Dispose()
         [Environment]::SetEnvironmentVariable('LEILA_FIXTURE', $oldLeila, 'Process')

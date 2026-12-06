@@ -12,11 +12,13 @@ namespace LeilaPerformance {
     public sealed class LoggedProcess : IDisposable {
         private readonly object stdoutGate = new object();
         private readonly object stderrGate = new object();
+        private readonly object finishGate = new object();
         private readonly List<string> errors = new List<string>();
         private StreamWriter stdout;
         private StreamWriter stderr;
         private Process process;
         private bool finished;
+        private bool disposed;
 
         private void Record(StreamWriter writer, object gate, string line) {
             if (line == null) return;
@@ -26,6 +28,7 @@ namespace LeilaPerformance {
 
         public void Start(string executable, string arguments, string directory,
                           IDictionary environment, string stdoutFile, string stderrFile) {
+            if (disposed) throw new ObjectDisposedException("LoggedProcess");
             if (process != null) throw new InvalidOperationException("Process already started.");
             stdout = new StreamWriter(new FileStream(stdoutFile, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false));
             try { stderr = new StreamWriter(new FileStream(stderrFile, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)); }
@@ -64,18 +67,27 @@ namespace LeilaPerformance {
         }
         public void StopProbe() { if (process != null && !process.HasExited) process.Kill(); }
         public void Finish() {
-            if (finished || process == null || !process.HasExited) return;
-            process.WaitForExit(); // Drain both async output readers after process exit.
-            lock (stdoutGate) { stdout.Flush(); }
-            lock (stderrGate) { stderr.Flush(); }
-            finished = true;
+            lock (finishGate) {
+                if (disposed || finished || process == null || !process.HasExited) return;
+                process.WaitForExit(); // Drain both async output readers after process exit.
+                // Completion releases the write handles as well as flushing.
+                // Windows readers such as File.ReadAllText/ReadAllLines use
+                // FileShare.Read, which cannot coexist with an open writer.
+                try { lock (stdoutGate) { stdout.Dispose(); } }
+                finally { lock (stderrGate) { stderr.Dispose(); } }
+                finished = true;
+            }
         }
         public void Dispose() {
-            if (process != null && !process.HasExited) return; // Never terminate an active game.
-            Finish();
-            if (stdout != null) { lock (stdoutGate) { stdout.Dispose(); } }
-            if (stderr != null) { lock (stderrGate) { stderr.Dispose(); } }
-            if (process != null) process.Dispose();
+            lock (finishGate) {
+                if (disposed) return;
+                if (process != null && !process.HasExited) return; // Never terminate an active game.
+                Finish();
+                if (stdout != null) { lock (stdoutGate) { stdout.Dispose(); } }
+                if (stderr != null) { lock (stderrGate) { stderr.Dispose(); } }
+                if (process != null) process.Dispose();
+                disposed = true;
+            }
         }
     }
 
