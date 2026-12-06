@@ -1,0 +1,41 @@
+From 7e56be6d80e8639efe3b68c6c77fff170ac420a7 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:18:21 -0700
+Subject: [PATCH] Use immutable shader bytes and retained identity in known
+ pipeline recording
+
+---
+ crates/leila-gpu/src/pipeline/known.rs | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/pipeline/known.rs b/crates/leila-gpu/src/pipeline/known.rs
+index 52c398c30d93f0543dd5b4738dac3ce2d03a95a3..a9ac00a4619f61756c06e61524d3576685dc0dbe 100644
+--- a/crates/leila-gpu/src/pipeline/known.rs
++++ b/crates/leila-gpu/src/pipeline/known.rs
+@@ -75,7 +75,7 @@ impl Book {
+         let mut shader_bytes = 0usize;
+         let mut prepared = Vec::with_capacity(shaders.len());
+         for shader in shaders {
+-            let hash = *blake3::hash(&shader.container).as_bytes();
++            let hash = *shader.container.digest();
+             let stage = STAGES.iter().position(|&x| x == shader.stage).unwrap_or(0) as u8;
+             let new = !self.shaders.contains(&hash) && !prepared.iter().any(|&(seen, _, _)| seen == hash);
+             if new {
+@@ -103,7 +103,7 @@ impl Book {
+                 pending.shaders.push(stage);
+                 pending.shaders.extend(hash);
+                 pending.shaders.extend((shader.container.len() as u32).to_le_bytes());
+-                pending.shaders.extend(&shader.container);
++                pending.shaders.extend_from_slice(&shader.container);
+             }
+         }
+         pending.pipeline.push(u8::from(state.is_some()));
+@@ -786,7 +786,7 @@ mod tests {
+         let mut shader = vec![1u8];
+         shader.extend(blake3::hash(&a.container).as_bytes());
+         shader.extend((a.container.len() as u32).to_le_bytes());
+-        shader.extend(&a.container);
++        shader.extend_from_slice(&a.container);
+         std::fs::write(dir.join(SHADERS), &shader).unwrap();
+         let mut entry = 17u32.to_le_bytes().to_vec();
+         entry.extend([1; 16]);

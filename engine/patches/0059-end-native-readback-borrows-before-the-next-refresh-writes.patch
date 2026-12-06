@@ -1,0 +1,37 @@
+From c601145919fe7c897f00568de2615a3a21b749a1 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:07:43 -0700
+Subject: [PATCH] End native readback borrows before the next refresh writes
+
+---
+ crates/leila-gpu/src/host.rs | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 40f72ad8a3704b11d1be9506b3c5c4a31b71d027..1ca721fdec894f95382395799def1a530b9abda1 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -17549,16 +17549,19 @@ mod refresh_tests {
+             batch.add(&shadow, src + offset, size);
+         }
+         batch.flush();
+-        let held = unsafe { std::slice::from_raw_parts(dst, LEN) };
+-        for (i, &byte) in held.iter().enumerate() {
+-            let requested = reads.iter().any(|&(offset, size)| offset <= i && i < offset + size);
+-            assert_eq!(byte, if requested { 0x17 } else { 0xee }, "byte {i}");
++        {
++            let held = unsafe { std::slice::from_raw_parts(dst, LEN) };
++            for (i, &byte) in held.iter().enumerate() {
++                let requested = reads.iter().any(|&(offset, size)| offset <= i && i < offset + size);
++                assert_eq!(byte, if requested { 0x17 } else { 0xee }, "byte {i}");
++            }
+         }
+         // Taking only part of a 4 KiB write-watch page must not mark its
+         // unrequested bytes copied. They become visible on a later read.
+         batch.add(&shadow, src + 160, 64);
+         batch.flush();
+         crate::watch::ask_once_end();
++        let held = unsafe { std::slice::from_raw_parts(dst, LEN) };
+         assert!(held[160..224].iter().all(|&x| x == 0x17));
+         assert!(held[96..160].iter().all(|&x| x == 0xee));
+         assert!(batch.refresh_ranges.is_empty());

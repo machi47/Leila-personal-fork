@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "date": "2026-12-06",
+  "target": {
+    "cpu": "Ryzen 7 7800X3D",
+    "gpu": "RX 7900 XT 20 GB",
+    "ramGB": 64,
+    "profile": "Series X",
+    "output": "3840x2160",
+    "upscaling": "FSR Quality",
+    "rayTracing": "Software"
+  },
+  "orderedPatchCount": 63,
+  "preparedEngineTree": "a30bee5c1d2e3d49dbe7af8a55528f8840a63010",
+  "engineHead": "7e56be6d80e8639efe3b68c6c77fff170ac420a7",
+  "checks": {
+    "exactPatchReplay": true,
+    "windowsMsvcEngineGpuHleTestCompilation": true,
+    "formatsPassed": 110,
+    "pipelinePassed": 25,
+    "shaderPassed": 361,
+    "shaderExistingIgnored": 6,
+    "shaderExhaustiveUnchangedFiltered": 1,
+    "shaderSourcePassed": 3,
+    "sparseRefreshPassed": 10,
+    "textureAndTransferFixturePassed": 27,
+    "performanceKitChecksPassed": 864
+  },
+  "nativeWindowsExecution": "pending for current source",
+  "nativeReleaseLinking": "pending for current source",
+  "softwareWarpValidated": false,
+  "radeonGpuValidated": false,
+  "gameValidated": false,
+  "measuredGameFpsGain": null,
+  "previousVerifiedRelease": {
+    "sourceCommit": "f52be2923a4c191474ccfda69c392f976e6d4c00",
+    "orderedPatchCount": 50,
+    "workflowRun": 47702772386,
+    "artifactId": 16011706001,
+    "artifactSha256": "2808460350fa81694b4ff39a3fc84305726485f017b2299e0c779e3ec4504bdb",
+    "nativeWindowsCpuValidated": true,
+    "nativeWindowsReleaseBuilt": true,
+    "hardwareGpuValidated": false,
+    "gameValidated": false
+  }
+}

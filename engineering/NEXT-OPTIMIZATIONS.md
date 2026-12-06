@@ -1,8 +1,9 @@
-# Next optimizations after implementation round 2
+# Optimization queue and implementation status
 
 This is an additional source-grounded queue, not a list of measured FPS gains.
-The implementation boundary is recorded in
-[IMPLEMENTATION-ROUND-2.md](IMPLEMENTATION-ROUND-2.md); the original 22 tickets
+The implementation boundaries are recorded in
+[IMPLEMENTATION-ROUND-2.md](IMPLEMENTATION-ROUND-2.md) and
+[IMPLEMENTATION-ROUND-3.md](IMPLEMENTATION-ROUND-3.md); the original 22 tickets
 remain in [WINDOWS-PERFORMANCE-HANDOFF.md](../WINDOWS-PERFORMANCE-HANDOFF.md).
 The 32 items here make the next changes small enough to implement, test and
 reject independently. Some are narrower steps within an unfinished original
@@ -17,8 +18,10 @@ All engine paths are relative to the **resolved engine**. `GPU/`, `SH/`, `HLE/`,
 `crates/leila-pipeline/src/`. These are source navigation prefixes, not new code
 packages. Main-repository paths beginning `launcher/` are literal fork paths.
 
-Every item is **proposed and unimplemented** unless its status explicitly says
-that a prerequisite already exists. No item below asserts that hardware parity,
+Items remain **proposed and unimplemented** unless their status explicitly
+records an implemented subset or prerequisite. N09, N14, N16 and N25 now record
+the precise phase-four changes; the other proposals retain their open scope.
+No item below asserts that hardware parity,
 gameplay stability or a frame-time improvement has been demonstrated. Select
 work by observed critical-path cost and correctness risk, then keep scene,
 provider, RT coverage, build identity and capture overhead equal for comparisons.
@@ -27,7 +30,9 @@ provider, RT coverage, build identity and capture overhead equal for comparisons
 
 ### N01 — Shorten decoded BVH box live ranges
 
-**Status:** Proposed; exact u32 address construction already exists.
+**Status:** Proposed; exact u32 address construction already exists. Phase-four
+shared bounds reads remove duplicated loads before format divergence; they do
+not implement this separate coordinate live-range rewrite.
 **Source:** `SH/emit/intersect.rs::bvh_boxes` materializes all child coordinates
 and merge phis before intersection tests. **Implementation:** emit child-sized
 coordinate/test groups, or place the intersection work within the wide/half
@@ -138,16 +143,19 @@ until hybrid validity is proven; synthesized misses are not an accepted shortcut
 
 ### N09 — Cache immutable source-span geometry
 
-**Status:** Proposed; selected-span planning already exists. **Source:**
-`crates/leila-formats/src/texture.rs::Layout::{affected_subresources,selected_source_spans}`
-and `GPU/texture.rs::Staging::part`. **Implementation:** build a compact immutable
-geometry plan once for the layout/first-subresource/resource serial, and select
-from it during refresh. **Interaction:** packed tails, arrays, rebased views and
-configured XOR geometry must preserve exact identity; caching cannot retain old
-mapping validity. **Acceptance/fallback:** differential planning across supported
-layouts and boundary writes matches the current planner, with bounded plan
-memory and lower CPU planning time. Changed/unsupported geometry rebuilds or
-uses the existing planner.
+**Status:** Implemented in the controlled texture bundle; native acceptance
+pending. **Source:** `crates/leila-formats/src/texture/refresh_plan.rs`,
+`Layout::refresh_geometry` and `GPU/texture.rs::Staging`.
+**Implemented:** one immutable `RefreshGeometry` per owned staging layout,
+first-level/output order and resource serial, bounded to 16,384 subresources.
+Dirty selection and selected source-span merging reuse validated geometry rather
+than rewalking every mip/slice. Arrays, rebased views, tails and configured XOR
+retain conservative coverage. No global address cache or cached mapping-validity
+proof is introduced. **Evidence:** complete-output differential formats coverage
+passes; the row benchmark measures combined planning/copy/detile and does not
+isolate a geometry-cache-only speedup. **Remaining gates/fallback:** Windows
+write-watch, remap/alias and target runtime acceptance; changed or unsupported
+geometry uses the existing planner. See [round 3](IMPLEMENTATION-ROUND-3.md).
 
 ### N10 — Avoid rereading write-combined staging for snapshots
 
@@ -200,16 +208,23 @@ the existing per-span operation for uncertain or conflicting ranges.
 
 ### N14 — Select rows or blocks inside large dirty mips
 
-**Status:** Proposed. **Source:** current dirty selection in
-`GPU/texture/incremental.rs`, `texture.rs::Staging::detile_selected`, and layout
-source-span helpers retains whole mip/slice outputs for a changed source part.
-**Implementation:** derive conservative tile-to-row/block output coverage for
-one narrow layout, then carry that immutable region selection to copy/upload.
-**Interaction:** packed tails, compressed blocks, output row pitch, padding and
-GPU initialization widen the required region. **Acceptance/fallback:** random
-boundary writes compare every byte/pixel including padding and unchanged areas;
-measure fragmentation/dispatch cost versus saved bytes. Dense or unproven
-coverage falls back to current whole-mip selection.
+**Status:** Implemented subset: eligible source copy, CPU detile, immutable
+snapshots and GPU row uploads; native acceptance pending. **Source:**
+`crates/leila-formats/src/texture/refresh_plan.rs`, `Layout::detile_rows`,
+`GPU/texture.rs` and `texture/upload_plan.rs`.
+**Implemented:** `LEILA_TEXTURE_ROW_BANDS=1` in the existing default-off bundle
+selects complete linear element/block rows or regular non-XOR macro-tile rows.
+One bounding row band per dirty subresource accumulates through the upload
+ledger, then freezes in command-list-owned storage. First use/full writes
+dominate partial updates; failed claims preserve pending changes. Compatible
+single-sample 2D uploads preserve actual pitch, 512-byte alignment, last-row
+bounds and destination Y. **Evidence:** randomized complete-output differential
+checks and immutable-version helper tests pass; sparse CPU cases remove bytes
+and time, while dense/distant cases retain overhead. **Remaining gates/fallback:**
+run actual Windows R32/BC7 readbacks, write-watch and alias/remap/queued-version
+stress. Partial BC edges, depth/stencil, volumes, configured XOR, packed tails,
+unknown ownership and GPU-detile/on-demand paths retain their conservative full
+coverage. This does not implement sparse GPU detile or N10 direct frozen detile.
 
 ### N15 — Admit immutable snapshots by likely avoided work
 
@@ -227,16 +242,22 @@ does not improve useful work per allocated byte.
 
 ### N16 — Reuse readback copy plans across settlements
 
-**Status:** Proposed; adjacent command joining is implemented. **Source:**
+**Status:** Implemented within the default-off readback-join experiment; native
+acceptance pending. **Source:**
 `GPU/host.rs::{joined_readbacks,relay_card_back,card_back}` and
-`host/readback_copies.rs`. **Implementation:** retain bounded scratch in the
-existing `CardWork`/`RelayFetch` owner, or stream a compatible coalescer, instead
-of allocating a new region vector for each batch.
-**Interaction:** original piece references, source ownership, CPU landing order
-and torn checks must remain intact; scratch cannot be reused by concurrent work.
-**Acceptance/fallback:** byte-differential tests cover gaps, source changes,
-overlapping destinations and repeated batches; allocator counts and CPU time
-must improve. Use the current temporary vector on oversized or concurrent cases.
+`host/readback_copies.rs`. **Implemented:** validated single-pass coalescing
+reuses scratch in the existing exclusive `CardWork`/`RelayFetch` owner. RAII
+clears original source indices on normal/early exit, and capacity above 16,384
+regions is released after the batch. Original owners, landing order, torn checks
+and fences remain intact. All input is validated before any joined command is
+recorded. **Evidence:** seven exact-planner tests cover byte parity, owner changes,
+overlap, overflow, final-input failure, repeated capacity reuse and outlier
+release. Warmed benchmark shapes allocate zero times; 4,096 disjoint pieces
+measure 20,301 → 13,490 ns, while a fully contiguous shape measures
+6,730 → 6,780 ns. **Remaining gates/fallback:** native driver/readback execution
+and target workload measurements. Invalid plans use original individual copies;
+oversized scratch is not retained. Readback-byte reduction and fence removal
+remain outside this change. See [round 3](IMPLEMENTATION-ROUND-3.md).
 
 ## FSR presentation, copies, and bounded resource use
 
@@ -351,16 +372,22 @@ generation or inactive provider retains the current behavior.
 
 ### N25 — Reuse complete shader digests during PSO identity construction
 
-**Status:** Proposed; complete-key sharing is implemented. **Source:**
-`GPU/pipeline.rs::shader` already hashes source for interning, while
-`pipeline/make.rs::pending_identity` hashes each full container again for each
-pending PSO. **Implementation:** store the full immutable digest on `Shader`
-and reuse it; cache immutable graphics-state identity where the existing owner
-permits it. **Interaction:** stage/mask/link/settings remain separate key parts;
-abbreviated display hashes are never substitutes. **Acceptance/fallback:**
-identity-equivalence tests cover all graphics fields, NaN bit patterns and
-variants; repeated-creation benchmarks show fewer bytes hashed/allocations.
-Retain current hashing for mutable or unowned descriptions.
+**Status:** Implemented source-digest/classification/byte-sharing subset; native
+key-equivalence acceptance pending. **Source:** `GPU/pipeline/source.rs`,
+`pipeline.rs::{Shader,shader}` and `pipeline/make.rs::pending_identity`.
+**Implemented:** `ShaderSource` retains the full BLAKE3 digest calculated at
+interning. Pending PSOs reuse it; masked twins share immutable source bytes and
+once-initialized exact byte-name classification. Registry membership is locked,
+while per-key initialization occurs outside that mutex. Stage, masks, graphics
+fields including NaN bit patterns, settings and refusal policy remain in the key;
+short display hashes never replace full identity. **Evidence:** immutable-source,
+concurrent-classifier and all 2,048 name-combination tests pass. Repeated identity
+lookup of 10,000 × 256 KiB falls from 417.613068 ms rehashing to 8.162 microseconds
+reading retained digests on the development host. This excludes initial hashing
+and other PSO work. **Remaining gates/fallback:** execute the real Windows
+Shader/Pending equivalence fixtures and target cold/warm behavior. Caching a
+separate immutable graphics-state digest is still open; mutable/unowned state
+continues to contribute its complete identity.
 
 ### N26 — Classify translation/driver failures before retry policy
 

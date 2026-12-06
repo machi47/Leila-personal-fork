@@ -1,0 +1,735 @@
+From 957ad61ebf2c796368f971857b9d360b3d684228 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:00:21 -0700
+Subject: [PATCH] Refresh sparse texture writes by immutable row-band geometry
+
+---
+ .../examples/row_refresh_bench.rs             | 105 ++++++++++++
+ crates/leila-formats/src/texture.rs           |  51 +++++-
+ .../leila-formats/src/texture/refresh_plan.rs | 162 ++++++++++++++++++
+ .../src/texture/refresh_tests.rs              | 125 ++++++++++++++
+ crates/leila-gpu/src/texture.rs               |  45 +++--
+ docs/phase4-texture-rows.md                   |  65 +++++++
+ 6 files changed, 534 insertions(+), 19 deletions(-)
+ create mode 100644 crates/leila-formats/examples/row_refresh_bench.rs
+ create mode 100644 crates/leila-formats/src/texture/refresh_plan.rs
+ create mode 100644 docs/phase4-texture-rows.md
+
+diff --git a/crates/leila-formats/examples/row_refresh_bench.rs b/crates/leila-formats/examples/row_refresh_bench.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..81bf336472f5919f92d53064dfc4af914df56dc2
+--- /dev/null
++++ b/crates/leila-formats/examples/row_refresh_bench.rs
+@@ -0,0 +1,105 @@
++//! CPU-only benchmark of the old whole-mip source/detile path versus row bands.
++//! Includes source planning, policy fallback, copying, and actual detile. Both
++//! paths begin fully initialized and produce byte-identical complete outputs.
++use leila_formats::texture::{Desc, Dimension, Layout, Swizzle};
++use std::{hint::black_box, ops::Range, time::Instant};
++
++#[derive(Clone)]
++struct Output { mip: u32, pitch: usize, bytes: Vec<u8> }
++
++fn sample(layout: &Layout, dirty: &[Range<u64>], rows: bool, iterations: usize) -> (u64, u64, u64, u64) {
++    let parts: Vec<_> = (0..layout.desc.mips).map(|mip| (mip, 0)).collect();
++    let geometry = layout.refresh_geometry(parts.iter().copied()).unwrap();
++    let mut source: Vec<u8> = (0..layout.size as usize).map(|i| (i.wrapping_mul(131) ^ i >> 7) as u8).collect();
++    let mut scratch = source.clone();
++    let mut output: Vec<_> = layout.mips.iter().enumerate().map(|(i, mip)| {
++        let pitch = (mip.width as usize * layout.desc.element_bytes as usize).next_multiple_of(256);
++        Output { mip: i as u32, pitch, bytes: vec![0xa5; pitch * mip.height as usize] }
++    }).collect();
++    for out in &mut output {
++        layout.detile(&source, out.mip, 0, &mut out.bytes, out.pitch, 0).unwrap();
++    }
++    let mut copied = 0;
++    let mut detiled = 0;
++    let started = Instant::now();
++    for step in 0..iterations {
++        for write in dirty {
++            let from = write.start.min(layout.size) as usize;
++            let to = write.end.min(write.start + 257).min(layout.size) as usize;
++            source[from..to].fill(step as u8);
++        }
++        let plan = rows.then(|| geometry.plan(black_box(dirty)).unwrap());
++        let selected = plan.as_ref().map(|plan| plan.indices().collect::<Vec<_>>())
++            .unwrap_or_else(|| layout.affected_subresources(parts.iter().copied(), black_box(dirty)).unwrap());
++        let spans = plan.as_ref().map(|plan| plan.source_spans().to_vec())
++            .unwrap_or_else(|| layout.selected_source_spans(parts.iter().copied(), &selected).unwrap());
++        let bytes: u64 = spans.iter().map(|span| span.end - span.start).sum();
++        // Match runtime's >75%-coverage / >32-runs whole-source fallback.
++        copied = if bytes as u128 * 4 > layout.size as u128 * 3 || spans.len() > 32 {
++            scratch.copy_from_slice(black_box(&source)); layout.size
++        } else {
++            for span in spans {
++                let range = span.start as usize..span.end as usize;
++                scratch[range.clone()].copy_from_slice(black_box(&source[range]));
++            }
++            bytes
++        };
++        detiled = 0;
++        for i in selected {
++            let out = &mut output[i];
++            let m = layout.mips[out.mip as usize];
++            let band = plan.as_ref().and_then(|plan| plan.rows(i));
++            detiled += u64::from(band.as_ref().map_or(m.height, |r| r.end - r.start))
++                * u64::from(m.width) * u64::from(layout.desc.element_bytes);
++            if let Some(band) = band {
++                layout.detile_rows(black_box(&scratch), out.mip, 0, &mut out.bytes, out.pitch, band).unwrap();
++            } else {
++                layout.detile(black_box(&scratch), out.mip, 0, &mut out.bytes, out.pitch, 0).unwrap();
++            }
++        }
++        black_box(&output);
++    }
++    let ns = started.elapsed().as_nanos() as u64 / iterations as u64;
++    let checksum = output.iter().flat_map(|o| &o.bytes).fold(0xcbf2_9ce4_8422_2325u64,
++        |h, &b| h.wrapping_mul(0x100_0000_01b3) ^ u64::from(b));
++    (ns, checksum, copied, detiled)
++}
++
++fn median(samples: &[u64]) -> u64 {
++    let mut samples = samples.to_vec(); samples.sort_unstable(); samples[samples.len() / 2]
++}
++
++fn main() {
++    let iterations = 12;
++    let rounds = 7;
++    println!("{{\"scope\":\"isolated CPU source planning/copy/detile; excludes Windows write-watch, GPU upload and game frames\",\"iterations\":{iterations},\"rounds\":{rounds},\"cases\":[");
++    let mut comma = "";
++    for mode in [0, 5, 9] {
++        let layout = Layout::new(&Desc { dimension: Dimension::Tex2d, width: 2048, height: 2048,
++            depth: 1, mips: 8, element_bytes: 4, block: 1, samples: 1, swizzle: Swizzle(mode) }).unwrap();
++        let top = layout.subresource_source_span(0, 0).unwrap();
++        for (name, dirty) in [
++            ("first_mip_4k", vec![top.start..top.start + 4096]),
++            ("first_mip_64k", vec![top.start..top.start + 65536]),
++            ("distant_rows", vec![top.start..top.start + 4096, top.end - 4096..top.end]),
++            ("all_dirty", vec![0..layout.size]),
++        ] {
++            let mut before = Vec::new(); let mut after = Vec::new();
++            let mut work = (0, 0, 0, 0);
++            for round in 0..rounds {
++                let (a,b) = if round % 2 == 0 {
++                    (sample(&layout, &dirty, false, iterations), sample(&layout, &dirty, true, iterations))
++                } else {
++                    let b = sample(&layout, &dirty, true, iterations);
++                    (sample(&layout, &dirty, false, iterations), b)
++                };
++                assert_eq!(a.1,b.1,"output differs for mode {mode} {name}");
++                before.push(a.0); after.push(b.0); work=(a.2,b.2,a.3,b.3);
++            }
++            println!("{comma}{{\"mode\":{mode},\"case\":\"{name}\",\"whole_mip_ns\":{before:?},\"row_band_ns\":{after:?},\"whole_mip_median_ns\":{},\"row_band_median_ns\":{},\"source_bytes_before\":{},\"source_bytes_after\":{},\"detile_bytes_before\":{},\"detile_bytes_after\":{}}}",
++                median(&before), median(&after), work.0,work.1,work.2,work.3);
++            comma = ",";
++        }
++    }
++    println!("]}}");
++}
+diff --git a/crates/leila-formats/src/texture.rs b/crates/leila-formats/src/texture.rs
+index bd947836b5c52a5daeed15db4fb8e53cd7cbcf3c..61818d22d261bbfa4a55b4d0924a380147d82a2a 100644
+--- a/crates/leila-formats/src/texture.rs
++++ b/crates/leila-formats/src/texture.rs
+@@ -1,5 +1,8 @@
+ use std::sync::OnceLock;
+ 
++mod refresh_plan;
++pub use refresh_plan::{RefreshGeometry, RefreshPlan};
++
+ #[cfg(test)]
+ #[path = "texture/refresh_tests.rs"]
+ mod refresh_tests;
+@@ -1157,6 +1160,25 @@ impl Layout {
+         self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+     }
+ 
++    /// Refresh whole-width element/block rows while retaining every other output
++    /// byte. The source must contain every byte in those rows' conservative
++    /// allocation bands. This is for initialized thin, single-sample 2D data;
++    /// callers retain the ordinary full detile for uncertain ownership/mappings.
++    pub fn detile_rows(
++        &self,
++        tiled: &[u8],
++        mip: u32,
++        slice: u32,
++        linear: &mut [u8],
++        row_pitch: usize,
++        rows: std::ops::Range<u32>,
++    ) -> Result<(), Error> {
++        if self.desc.dimension == Dimension::Tex3d || self.desc.samples != 1 || self.thick {
++            return Err(Error::Unsupported);
++        }
++        self.walk_rows::<true>(tiled, linear, mip, slice, row_pitch, 0, Some(rows))
++    }
++
+     pub fn tile(
+         &self,
+         tiled: &mut [u8],
+@@ -1178,8 +1200,26 @@ impl Layout {
+         slice: u32,
+         row_pitch: usize,
+         depth_pitch: usize,
++    ) -> Result<(), Error> {
++        self.walk_rows::<DETILE>(src, dst, mip, slice, row_pitch, depth_pitch, None)
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn walk_rows<const DETILE: bool>(
++        &self,
++        src: &[u8],
++        dst: &mut [u8],
++        mip: u32,
++        slice: u32,
++        row_pitch: usize,
++        depth_pitch: usize,
++        rows: Option<std::ops::Range<u32>>,
+     ) -> Result<(), Error> {
+         let m = self.mips.get(mip as usize).ok_or(Error::Invalid)?;
++        let rows = rows.unwrap_or(0..m.height);
++        if rows.start > rows.end || rows.end > m.height {
++            return Err(Error::Invalid);
++        }
+         let depth = m.depth;
+         let first = if self.desc.dimension == Dimension::Tex3d {
+             if slice != 0 {
+@@ -1220,7 +1260,7 @@ impl Layout {
+             return Err(Error::TooSmall);
+         }
+         if let Some(plan) = self.xor {
+-            self.walk_xor::<DETILE>(plan, src, dst, m, first, row_pitch, depth_pitch);
++            self.walk_xor::<DETILE>(plan, src, dst, m, first, row_pitch, depth_pitch, rows);
+             return Ok(());
+         }
+         let linear = self.desc.swizzle == Swizzle::LINEAR;
+@@ -1247,7 +1287,7 @@ impl Layout {
+         for z in 0..depth {
+             let (s, inner) = self.split(first + z);
+             let base = u64::from(s) * self.slice_size + m.offset;
+-            for y in 0..m.height {
++            for y in rows.clone() {
+                 let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
+                 if linear {
+                     let tiled_row = base + u64::from(y) * u64::from(m.pitch) * n as u64;
+@@ -1283,6 +1323,7 @@ impl Layout {
+         first: u32,
+         row_pitch: usize,
+         depth_pitch: usize,
++        rows: std::ops::Range<u32>,
+     ) {
+         let n = self.desc.element_bytes as usize;
+         let element_log2 = n.trailing_zeros();
+@@ -1308,7 +1349,7 @@ impl Layout {
+             let (slice, _) = self.split(first + z);
+             let slice_base = u64::from(slice) * self.slice_size + m.offset;
+             let oz = axis.part(2, first + z);
+-            for y in 0..m.height {
++            for y in rows.clone() {
+                 let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
+                 let ty = y + tail_y;
+                 let row_base = slice_base + ((u64::from(ty / bh) * columns) << log2);
+@@ -1768,7 +1809,7 @@ mod tests {
+         let depth_pitch = pitch * m.height as usize;
+         let linear: Vec<_> = (0..depth_pitch).map(|i| i as u8).collect();
+         let mut expected = vec![0xa5; layout.size as usize];
+-        layout.walk_xor::<false>(plan, &linear, &mut expected, m, 0, pitch, depth_pitch);
++        layout.walk_xor::<false>(plan, &linear, &mut expected, m, 0, pitch, depth_pitch, 0..m.height);
+         // The configured pattern stays the same; only its cached preparation is
+         // stale, as it would be after changing the public alignment/element size.
+         for stale in [
+@@ -1776,7 +1817,7 @@ mod tests {
+             XorCopyPlan::new(plan.pattern, plan.bits, 0),
+         ] {
+             let mut actual = vec![0xa5; expected.len()];
+-            layout.walk_xor::<false>(&stale, &linear, &mut actual, m, 0, pitch, depth_pitch);
++            layout.walk_xor::<false>(&stale, &linear, &mut actual, m, 0, pitch, depth_pitch, 0..m.height);
+             assert_eq!(actual, expected);
+         }
+         let before = layout.clone();
+diff --git a/crates/leila-formats/src/texture/refresh_plan.rs b/crates/leila-formats/src/texture/refresh_plan.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd6d251e7969bc3cfd88433b1b1c5cad2830ac12
+--- /dev/null
++++ b/crates/leila-formats/src/texture/refresh_plan.rs
+@@ -0,0 +1,162 @@
++//! Immutable source geometry for repeated, initialized texture refreshes.
++//!
++//! Geometry belongs to one layout and output-subresource ordering. It carries no
++//! allocation/mapping validity: the caller must establish that separately on
++//! every refresh. Packed tails and configured XOR layouts retain whole spans.
++use super::{Layout, Swizzle};
++use std::ops::Range;
++
++const MAX_PARTS: usize = 16_384;
++
++#[derive(Debug, Clone)]
++struct Part {
++    source: Range<u64>,
++    height: u32,
++    // One complete row or macro-tile row spans `bytes` source bytes and `rows`
++    // output element/block rows. Unknown geometry retains the whole mip.
++    band: Option<(u64, u32)>,
++}
++
++/// An immutable, bounded plan owned alongside the matching layout. A rebuilt or
++/// rebased layout requires a new geometry object; no address-only global cache.
++#[derive(Debug, Clone)]
++pub struct RefreshGeometry {
++    parts: Box<[Part]>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct Selected {
++    index: usize,
++    rows: Range<u32>,
++}
++
++/// Complete conservative row coverage for a single observed write set.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct RefreshPlan {
++    selected: Vec<Selected>,
++    sources: Vec<Range<u64>>,
++}
++
++impl Layout {
++    pub fn refresh_geometry(
++        &self,
++        subresources: impl IntoIterator<Item = (u32, u32)>,
++    ) -> Option<RefreshGeometry> {
++        let mut parts = Vec::new();
++        for (mip, slice) in subresources {
++            if parts.len() == MAX_PARTS {
++                return None;
++            }
++            let source = self.subresource_source_span(mip, slice)?;
++            let m = self.mips.get(mip as usize)?;
++            let band = if m.tail.is_some() || self.desc.swizzle.xor() {
++                None
++            } else if self.desc.swizzle == Swizzle::LINEAR {
++                Some((u64::from(m.pitch).checked_mul(u64::from(self.desc.element_bytes))?, 1))
++            } else {
++                let [width, height, depth] = self.block;
++                if !width.is_power_of_two() || !height.is_power_of_two() || depth != 1
++                    || !m.pitch.is_multiple_of(width) || !m.rows.is_multiple_of(height)
++                    || u64::from(width).checked_mul(u64::from(height))?
++                        .checked_mul(u64::from(self.desc.element_bytes))? != self.alignment
++                    || self.desc.swizzle.block_log2()? != self.alignment.trailing_zeros()
++                {
++                    return None;
++                }
++                Some((u64::from(m.pitch / width).checked_mul(self.alignment)?, height))
++            };
++            if let Some((bytes, rows)) = band {
++                if bytes == 0 || rows == 0
++                    || u64::from(m.rows / rows).checked_mul(bytes)? != source.end - source.start
++                {
++                    return None;
++                }
++            }
++            parts.push(Part { source, height: m.height, band });
++        }
++        Some(RefreshGeometry { parts: parts.into_boxed_slice() })
++    }
++}
++
++impl RefreshGeometry {
++    pub fn selected_sources(&self, indices: &[usize]) -> Option<Vec<Range<u64>>> {
++        if indices.windows(2).any(|pair| pair[0] >= pair[1]) { return None; }
++        let mut sources = Vec::with_capacity(indices.len());
++        for &index in indices { sources.push(self.parts.get(index)?.source.clone()); }
++        Some(join_sources(sources))
++    }
++
++    /// Use the same whole-subresource overlap rule as the original planner;
++    /// cached geometry avoids repeating layout validation and address arithmetic.
++    pub fn affected(&self, written: &[Range<u64>]) -> Option<Vec<usize>> {
++        if written.iter().any(|r| r.start > r.end) { return None; }
++        Some(self.parts.iter().enumerate().filter_map(|(i, part)| {
++            written.iter().any(|r| r.start < r.end
++                && r.start < part.source.end && part.source.start < r.end).then_some(i)
++        }).collect())
++    }
++
++    /// Refine each affected mip to one bounding band. A bounded per-mip band
++    /// avoids pathological copy fragmentation; separated writes may deliberately
++    /// copy the unchanged rows between them. Padding-only bands do no work.
++    pub fn plan(&self, written: &[Range<u64>]) -> Option<RefreshPlan> {
++        if written.iter().any(|r| r.start > r.end) { return None; }
++        let mut selected = Vec::new();
++        let mut sources = Vec::new();
++        for (index, part) in self.parts.iter().enumerate() {
++            let mut start = part.source.end;
++            let mut end = part.source.start;
++            for write in written {
++                let from = write.start.max(part.source.start);
++                let to = write.end.min(part.source.end);
++                if from < to {
++                    start = start.min(from);
++                    end = end.max(to);
++                }
++            }
++            if start >= end { continue; }
++            let (rows, source) = if let Some((bytes, row_count)) = part.band {
++                let first = (start - part.source.start) / bytes;
++                let after = (end - part.source.start).div_ceil(bytes);
++                let from = first.checked_mul(u64::from(row_count))?.min(u64::from(part.height)) as u32;
++                let to = after.checked_mul(u64::from(row_count))?.min(u64::from(part.height)) as u32;
++                if from == to { continue; }
++                let source_start = part.source.start.checked_add(first.checked_mul(bytes)?)?;
++                let source_end = part.source.start.checked_add(after.checked_mul(bytes)?)?.min(part.source.end);
++                (from..to, source_start..source_end)
++            } else {
++                (0..part.height, part.source.clone())
++            };
++            selected.push(Selected { index, rows });
++            sources.push(source);
++        }
++        Some(RefreshPlan { selected, sources: join_sources(sources) })
++    }
++}
++
++fn join_sources(mut sources: Vec<Range<u64>>) -> Vec<Range<u64>> {
++    sources.sort_unstable_by_key(|span| span.start);
++    let mut joined: Vec<Range<u64>> = Vec::with_capacity(sources.len());
++    for source in sources {
++        if let Some(last) = joined.last_mut() && source.start <= last.end {
++            last.end = last.end.max(source.end);
++        } else {
++            joined.push(source);
++        }
++    }
++    joined
++}
++
++impl RefreshPlan {
++    pub fn indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
++        self.selected.iter().map(|selected| selected.index)
++    }
++
++    /// Element/block rows, not texel rows for block-compressed formats.
++    pub fn rows(&self, index: usize) -> Option<Range<u32>> {
++        let at = self.selected.binary_search_by_key(&index, |part| part.index).ok()?;
++        Some(self.selected[at].rows.clone())
++    }
++
++    pub fn source_spans(&self) -> &[Range<u64>] { &self.sources }
++}
+diff --git a/crates/leila-formats/src/texture/refresh_tests.rs b/crates/leila-formats/src/texture/refresh_tests.rs
+index 6f74a09ff268fce8e9f3937a7ee3323d116153ba..712d6a030b58a014589347f78f53d433527b18b1 100644
+--- a/crates/leila-formats/src/texture/refresh_tests.rs
++++ b/crates/leila-formats/src/texture/refresh_tests.rs
+@@ -304,3 +304,128 @@ fn mutated_xor_geometry_is_not_accepted_as_an_incremental_proof() {
+         assert_eq!(bad.subresource_source_span(0,0),None,"mutation {field}");
+     }
+ }
++
++#[test]
++fn cached_geometry_matches_original_selection_and_source_union() {
++    for swizzle in [0, 1, 2, 5, 6, 9, 10] {
++        for element_bytes in [1, 2, 4, 8, 16] {
++            for block in [1, 4] {
++                let layout = layout(swizzle, element_bytes, block, 3, 257, 129);
++                let parts = parts(&layout, 2);
++                let geometry = layout.refresh_geometry(parts.iter().copied()).unwrap();
++                for start in [0, 4095, 65535, layout.slice_size - 1, layout.size - 1] {
++                    let writes = [start..start + 2, 0..0];
++                    let expected = layout.affected_subresources(parts.iter().copied(), &writes).unwrap();
++                    assert_eq!(geometry.affected(&writes), Some(expected.clone()));
++                    assert_eq!(geometry.selected_sources(&expected), layout.selected_source_spans(parts.iter().copied(), &expected));
++                }
++                assert!(geometry.affected(&[Range { start: 2, end: 1 }]).is_none());
++                assert!(geometry.selected_sources(&[0, 0]).is_none());
++                assert!(geometry.selected_sources(&[parts.len()]).is_none());
++            }
++        }
++    }
++}
++
++fn exercise_rows(layout: &Layout, first: u32) {
++    let parts = parts(layout, first);
++    let geometry = layout.refresh_geometry(parts.iter().copied()).unwrap();
++    let all: Vec<usize> = (0..parts.len()).collect();
++    let mut source: Vec<u8> = (0..layout.size as usize).map(|i| (i.wrapping_mul(131) ^ (i >> 7)) as u8).collect();
++    let mut reference = outputs(layout, &parts);
++    detile(layout, &source, &parts, &all, &mut reference);
++    let mut updated = reference.clone();
++    let mut seed = 0x37ad_f00d_dead_beefu64;
++    for turn in 0..48 {
++        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++        let from = if turn == 0 { 0 } else if turn == 1 { source.len() - 1 } else { seed as usize % source.len() };
++        let to = from.saturating_add(1 + (seed >> 32) as usize % 257).min(source.len());
++        source[from..to].fill(turn as u8 + 17);
++        let granularity = [1, 4096, 65536][turn as usize % 3];
++        let writes = [(from / granularity * granularity) as u64..(to.div_ceil(granularity) * granularity) as u64];
++        let plan = geometry.plan(&writes).unwrap();
++        let mut scratch = vec![0xde; source.len()];
++        for span in plan.source_spans() {
++            let range = span.start as usize..span.end as usize;
++            scratch[range.clone()].copy_from_slice(&source[range]);
++        }
++        for i in plan.indices() {
++            let (mip, slice) = parts[i];
++            let m = layout.mips[mip as usize];
++            let pitch = (m.width as usize * layout.desc.element_bytes as usize + 37).next_multiple_of(16);
++            layout.detile_rows(&scratch, mip, slice, &mut updated[i], pitch, plan.rows(i).unwrap()).unwrap();
++        }
++        detile(layout, &source, &parts, &all, &mut reference);
++        assert_eq!(updated, reference, "mode {} first {first} turn {turn} plan {plan:?}", layout.desc.swizzle.0);
++    }
++}
++
++#[test]
++fn row_bands_match_complete_outputs_after_boundary_random_and_coarse_writes() {
++    for swizzle in [0, 1, 2, 5, 6, 9, 10] {
++        for element_bytes in [1, 4, 16] {
++            for block in [1, 4] {
++                exercise_rows(&layout(swizzle, element_bytes, block, 2, 257, 129), 0);
++            }
++        }
++    }
++    for swizzle in [0, 5, 9] { exercise_rows(&layout(swizzle, 8, 4, 3, 513, 257), 2); }
++}
++
++#[test]
++fn configured_xor_and_packed_tails_keep_whole_source_coverage() {
++    for pipes in [PipeConfig::Pipes8Packers4, PipeConfig::Pipes32Packers8] {
++        let mut layout = layout(25, 4, 1, 2, 257, 129);
++        layout.configure_xor(pipes);
++        exercise_rows(&layout, 0);
++    }
++    let layout = layout(9, 4, 1, 2, 1024, 512);
++    let parts = parts(&layout, 0);
++    let geometry = layout.refresh_geometry(parts.iter().copied()).unwrap();
++    let tail = layout.subresource_source_span(layout.first_tail_mip, 1).unwrap();
++    let plan = geometry.plan(&[tail.start..tail.start + 1]).unwrap();
++    assert_eq!(plan.source_spans(), &[tail]);
++    for i in plan.indices() {
++        assert_eq!(plan.rows(i), Some(0..layout.mips[parts[i].0 as usize].height));
++    }
++}
++
++#[test]
++fn large_single_mip_sparse_writes_do_not_refresh_the_whole_image() {
++    for swizzle in [0, 5, 9] {
++        let layout = Layout::new(&Desc { dimension: Dimension::Tex2d, width: 4096, height: 4096,
++            depth: 1, mips: 1, element_bytes: 4, block: 1, samples: 1, swizzle: Swizzle(swizzle) }).unwrap();
++        let geometry = layout.refresh_geometry([(0, 0)]).unwrap();
++        let plan = geometry.plan(&[0..4096]).unwrap();
++        assert_eq!(plan.indices().collect::<Vec<_>>(), [0]);
++        let rows = plan.rows(0).unwrap();
++        assert!(rows.end <= 128, "{rows:?}");
++        let bytes: u64 = plan.source_spans().iter().map(|r| r.end - r.start).sum();
++        assert!(bytes <= layout.size / 32, "mode {swizzle}: {bytes} / {}", layout.size);
++        let dense = geometry.plan(&[0..layout.size]).unwrap();
++        assert_eq!(dense.rows(0), Some(0..4096));
++        assert_eq!(dense.source_spans(), &[0..layout.size]);
++    }
++}
++
++#[test]
++fn row_plans_reject_invalid_ranges_and_geometry_and_keep_padding_untouched() {
++    let layout = layout(0, 4, 1, 1, 129, 65);
++    let geometry = layout.refresh_geometry([(0, 0)]).unwrap();
++    assert!(geometry.plan(&[Range { start: 3, end: 2 }]).is_none());
++    assert_eq!(geometry.plan(&[layout.size..u64::MAX]).unwrap().indices().len(), 0);
++    let tiled = vec![0; layout.size as usize];
++    let mut linear = vec![0xa5; 1024 * 65];
++    assert_eq!(layout.detile_rows(&tiled, 0, 0, &mut linear, 1024, 64..66), Err(super::Error::Invalid));
++    assert!(linear.iter().all(|&b| b == 0xa5));
++    layout.detile_rows(&tiled, 0, 0, &mut linear, 1024, 2..3).unwrap();
++    assert!(linear[..2048].iter().all(|&b| b == 0xa5));
++    assert!(linear[2048..2048 + 129 * 4].iter().all(|&b| b == 0));
++    assert!(linear[2048 + 129 * 4..].iter().all(|&b| b == 0xa5));
++    let mut bad = layout.clone(); bad.mips[0].offset = u64::MAX;
++    assert!(bad.refresh_geometry([(0, 0)]).is_none());
++    let mut bad = super::Layout::new(&Desc { swizzle: Swizzle::SW_4KB_S, ..layout.desc }).unwrap();
++    bad.block[0] *= 2;
++    assert!(bad.refresh_geometry([(0, 0)]).is_none());
++    assert!(layout.refresh_geometry(std::iter::repeat_n((0, 0), 16_385)).is_none());
++}
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index 988b30c3f5f859f80db6ad2bdc8e197f7d76cf0b..1a29418c01703b5a40495579d536f6d15e166ac9 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -30,6 +30,7 @@ pub(crate) struct Staging {
+     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
+     rows: Vec<u32>,
+     layout: leila_formats::texture::Layout,
++    source_geometry: Option<leila_formats::texture::RefreshGeometry>,
+     mips: u32,
+     first: u32,
+     level0: u32,
+@@ -194,6 +195,8 @@ fn source_spans() -> bool {
+     crate::asked_for!("LEILA_TEXTURE_SOURCE_SPANS")
+ }
+ 
++fn row_bands() -> bool { crate::asked_for!("LEILA_TEXTURE_ROW_BANDS") }
++
+ fn local_mapping() -> bool { crate::asked_for!("LEILA_TEXTURE_LOCAL_MAPPING") }
+ fn selective_uploads() -> bool { crate::asked_for!("LEILA_TEXTURE_SELECTIVE_UPLOADS") }
+ static UPLOAD_SNAPSHOT_BUDGET:upload_plan::Budget=upload_plan::Budget::new(256<<20);
+@@ -2275,7 +2278,7 @@ impl Staging {
+             && !exact
+             && mapped_same
+             && size > crate::watch::PAGE
+-            && self.footprints.len() > 1
++            && (self.footprints.len() > 1 || (row_bands() && self.source_geometry.is_some()))
+             && self.gpu.is_none()
+             && !self.on_demand
+             && self.layout.desc.dimension != leila_formats::texture::Dimension::Tex3d;
+@@ -2314,14 +2317,20 @@ impl Staging {
+                     return 0;
+                 }
+             }
+-            let selected = spans.as_deref()
+-                .and_then(|spans| self.layout.affected_subresources(
+-                    (0..self.footprints.len()).map(|i| self.part(i)), spans,
+-                ))
+-                .filter(|selected| selected.len() < self.footprints.len());
++            let row_plan = row_bands().then(|| spans.as_deref().and_then(|spans|
++                self.source_geometry.as_ref()?.plan(spans)
++            )).flatten();
++            let selected = row_plan.as_ref().map(|plan| plan.indices().collect::<Vec<_>>())
++                .or_else(|| spans.as_deref().and_then(|spans| {
++                    if let Some(geometry) = &self.source_geometry { geometry.affected(spans) }
++                    else { self.layout.affected_subresources((0..self.footprints.len()).map(|i| self.part(i)), spans) }
++                }))
++                .filter(|selected| row_plan.is_some() || selected.len() < self.footprints.len());
+             let runs = if source_spans() {
+                 selected.as_deref().and_then(|selected| {
+-                    let spans = self.layout.selected_source_spans((0..self.footprints.len()).map(|i| self.part(i)), selected)?;
++                    let spans = if let Some(plan) = &row_plan { plan.source_spans().to_vec() }
++                        else if let Some(geometry) = &self.source_geometry { geometry.selected_sources(selected)? }
++                        else { self.layout.selected_source_spans((0..self.footprints.len()).map(|i| self.part(i)), selected)? };
+                     match incremental::source_runs(&spans, size) {
+                         Ok(runs) => Some(runs),
+                         Err(reason) => {
+@@ -2350,7 +2359,7 @@ impl Staging {
+                 });
+                 let stable = snapshot.stable;
+                 let selected = stable.then_some(selected.as_deref()).flatten();
+-                let complete = self.detile_selected(read, selected,stable.then_some(generation));
++                let complete = self.detile_selected(read, selected,stable.then_some(generation), stable.then_some(row_plan.as_ref()).flatten());
+                 last.watched_generation = (complete && stable && incremental_on).then_some(generation);
+                 last.watched_mapping = (complete && stable).then_some(after_mapping).flatten();
+                 if !complete || !stable {
+@@ -2628,10 +2637,10 @@ impl Staging {
+     }
+ 
+     fn detile(&self, tiled: &[u8]) {
+-        let _ = self.detile_selected(tiled, None,None);
++        let _ = self.detile_selected(tiled, None,None,None);
+     }
+ 
+-    fn detile_selected(&self, tiled: &[u8], selected: Option<&[usize]>,mapping_generation:Option<u64>) -> bool {
++    fn detile_selected(&self, tiled: &[u8], selected: Option<&[usize]>,mapping_generation:Option<u64>, row_plan:Option<&leila_formats::texture::RefreshPlan>) -> bool {
+         debug_assert!(selected.is_none() || self.gpu.is_none() && !self.on_demand);
+         if selected.is_some_and(|selected| selected.is_empty()) {
+             return true;
+@@ -2694,10 +2703,12 @@ impl Staging {
+                 linear.fill(0);
+                 continue;
+             }
+-            if let Err(e) =
+-                self.layout
+-                    .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
+-            {
++            let result = if let Some(band) = row_plan.and_then(|plan| plan.rows(i)) {
++                self.layout.detile_rows(tiled, mip, slice, linear, pitch, band)
++            } else {
++                self.layout.detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
++            };
++            if let Err(e) = result {
+                 tracing::warn!(?e, mip, slice, "texture not detiled");
+                 if let Some(ledger)=ledger.as_mut() {ledger.refreshed(None,false,None);}
+                 return false;
+@@ -3164,6 +3175,11 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
+     tracing::debug!(?desc, total, "texture contents uploaded from title memory");
+     STAGED[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+     STAGED[1].fetch_add(upload_bytes, std::sync::atomic::Ordering::Relaxed);
++    // This immutable plan belongs to this exact layout, first level and serial.
++    // Mapping validity is deliberately not cached here.
++    let source_geometry = dirty_mips().then(|| layout.refresh_geometry(
++        (0..count).map(|i| (first + i % (mips - first), i / (mips - first)))
++    )).flatten();
+     let s = Arc::new(Staging {
+         buffer,
+         base,
+@@ -3174,6 +3190,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
+         footprints,
+         rows,
+         layout,
++        source_geometry,
+         mips,
+         first,
+         level0,
+diff --git a/docs/phase4-texture-rows.md b/docs/phase4-texture-rows.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbbf4715c4af2bd27bab89320aaf514194ff783b
+--- /dev/null
++++ b/docs/phase4-texture-rows.md
+@@ -0,0 +1,65 @@
++# Texture work reduction: immutable geometry and row bands
++
++This implements N09 and the CPU/source-copy portion of N14. It removes repeated
++layout work and the whole-mip amplification of sparse source writes. It does not
++claim a Radeon frame-rate result, nor change resolution, filtering, mip quality,
++or rendered work.
++
++## Actual runtime changes
++
++`Staging` now owns a bounded `RefreshGeometry` for its immutable layout, first
++level, output order and resource serial. Dirty selection and source-span merging
++reuse its validated spans rather than recomputing them from every mip/slice.
++There is no global address-keyed cache and no mapping-validity state in geometry.
++The existing write-generation, initialization, remap and ownership checks remain
++authoritative. At most 16,384 subresources are cached; refusal uses the old path.
++
++`LEILA_TEXTURE_ROW_BANDS=1`, with the existing dirty-mip parent switch, refines
++eligible CPU refreshes to one bounding row band per dirty subresource. Linear
++textures select complete element/block rows. Regular non-XOR tiled textures
++select complete macro-tile rows, preserving every address that the detiler may
++read. Packed tails and configured XOR layouts retain whole-subresource coverage.
++Arrays, first-level rebasing, and BC block rows use the existing layout geometry.
++Single-mip textures can now benefit; the old incremental gate required two mips.
++The switch is opt-in and does not widen sampled/alias/GPU-detile eligibility.
++
++With `LEILA_TEXTURE_SOURCE_SPANS=1`, source copying uses the corresponding row
++bands. The existing >75% coverage and >32-run fallback still copies the whole
++source. A mapping race recopies the entire source before full detile. Disjoint
++write bands within one mip deliberately form a bounding band, so worst-case
++fragmentation does not produce one copy per row. Padding-only changes do no
++pixel work. CPU detile modifies selected output rows and preserves all other
++pixels and destination padding.
++
++This first checkpoint still freezes/uploads entire selected subresources in
++the immutable prelude path. It therefore reduces CPU conversion and console
++source-copy work, not yet GPU upload bandwidth. GPU-detile, on-demand, uncertain
++mapping, and initial refreshes remain full paths.
++
++## Verification and reproducible benchmark
++
++Run `cargo test --locked -p leila-formats --lib`. The checkpoint passed 110 tests,
++with seven existing ignored tests. Added differential coverage compares complete
++outputs, including padding, over repeated randomized, boundary, exact, 4 KiB and
++64 KiB writes; arrays and rebased views; packed tails; configured XOR on both
++console pipe layouts; invalid geometry; and whole-image/dense writes. Poisoned
++scratch outside selected source spans detects missing byte coverage.
++
++Run `cargo run --locked --release -p leila-formats --example row_refresh_bench`.
++It compares the prior whole-mip selection/source-copy/detile with row-band
++planning/copy/detile for a fully initialized 2048×2048 RGBA texture. It alternates
++run order, uses seven samples of twelve refreshes, checks complete-output
++checksums and reports source/detile bytes plus all timing samples. Dense and
++distant-row cases are retained, even when they are slower. This is a Linux CPU
++microbenchmark; Windows write-watch, write-combined staging, GPU copies, title
++execution and the user's hardware are excluded.
++
++The 4 KiB sparse-write case reduces a 16,777,216-byte first-mip conversion/copy
++to 8,192 bytes for linear layout, 262,144 bytes for 4 KiB tiled layout, or
++1,048,576 bytes for 64 KiB tiled layout. Whole-image and distant-row cases retain
++the same bytes as before. Savings depend on how often the actual title changes
++small regions of eligible CPU-staged textures; they do not predict an FPS gain.
++
++Native Windows type checking, title remap/alias stress and GPU readback acceptance
++remain separate integration gates. This source checkpoint does not establish
++that the new opt-in path has passed those gates.

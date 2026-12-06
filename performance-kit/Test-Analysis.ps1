@@ -72,7 +72,7 @@ try {
         Assert-True ($arguments[3] -eq '4k' -and $arguments -notcontains '--series-s' -and $arguments -contains 'LEILA_PC_FSR=1' -and $arguments -contains 'LEILA_DLSS_MODE=quality') ("$($case[0]): preserves Series X / 4K / PC FSR Quality")
         Assert-True ($arguments -contains 'LEILA_BENCH_CSV=C:\Run Folder\frames.csv' -and $arguments[1] -eq 'C:\Game Folder\game_scarlett_master.exe') ("$($case[0]): preserves game/evidence paths as complete arguments")
         Assert-True ($profile.RayTracing -eq 'software' -and $arguments -contains 'LEILA_BVH_BUILDER=1' -and $arguments -contains 'LEILA_HW_RT=0' -and $arguments -contains 'LEILA_RT_HARDWARE=0') ("$($case[0]): default preserves Software RT and prevents hardware auto-promotion")
-        $textureKeys = @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS')
+        $textureKeys = @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS','LEILA_TEXTURE_ROW_BANDS')
         $optionalKeys = @($textureKeys) + @('LEILA_READBACK_JOIN','LEILA_FSR_ASYNC')
         foreach ($key in $optionalKeys) {
             Assert-True ($arguments -contains ($key + '=0')) ("$($case[0]): $key is explicitly off by default")
@@ -151,7 +151,7 @@ try {
     $childScript = Join-Path $temporary 'logger-child.ps1'
     [IO.File]::WriteAllText($childScript, @'
 if ($env:LEILA_FIXTURE -ne 'explicit' -or $env:VICTORY_FIXTURE) { throw 'Child environment isolation failed' }
-foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS','LEILA_RANGE_LOCK','LEILA_PRELUDE_UPLOADS','LEILA_READBACK_JOIN','LEILA_FSR_ASYNC')) {
+foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS','LEILA_TEXTURE_ROW_BANDS','LEILA_RANGE_LOCK','LEILA_PRELUDE_UPLOADS','LEILA_READBACK_JOIN','LEILA_FSR_ASYNC')) {
     if ([Environment]::GetEnvironmentVariable($name, 'Process')) { throw ('Inherited optimization control leaked: ' + $name) }
 }
 1..1000 | ForEach-Object { [Console]::Out.WriteLine('out-' + $_); [Console]::Error.WriteLine('err-' + $_) }
@@ -232,7 +232,7 @@ foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEIL
     Write-LeilaHtmlReport $smooth $html
     $htmlText = [IO.File]::ReadAllText($html)
     Assert-True ($htmlText.Contains('Dirty texture bundle</th><td>on (requested)') -and $htmlText.Contains('Adjacent readback joins</th><td>off') -and $htmlText.Contains('Asynchronous FidelityFX generation</th><td>on (requested)')) 'HTML distinguishes all three independent requests'
-    Assert-True ($htmlText.Contains('frame generation off') -and $htmlText.Contains('LEILA_TEXTURE_SELECTIVE_UPLOADS=1') -and $htmlText.Contains('LEILA_PRELUDE_UPLOADS=1') -and $htmlText.Contains('LEILA_READBACK_JOIN=0')) 'HTML records exact bundle prerequisites and inactive async applicability'
+    Assert-True ($htmlText.Contains('frame generation off') -and $htmlText.Contains('LEILA_TEXTURE_SELECTIVE_UPLOADS=1') -and $htmlText.Contains('LEILA_TEXTURE_ROW_BANDS=1') -and $htmlText.Contains('LEILA_PRELUDE_UPLOADS=1') -and $htmlText.Contains('LEILA_READBACK_JOIN=0')) 'HTML records exact bundle prerequisites and inactive async applicability'
     $smooth.requestedProfile.optimizationSwitches.LEILA_FSR_ASYNC = '<img src=x onerror=alert(1)>'
     Write-LeilaHtmlReport $smooth $html
     $htmlText = [IO.File]::ReadAllText($html)
@@ -267,7 +267,7 @@ foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEIL
     & (Join-Path $PSScriptRoot 'Analyze-LeilaRun.ps1') -RunDirectory $integration
     $integratedAnalysis = Get-Content -LiteralPath (Join-Path $integration 'analysis.json') -Raw | ConvertFrom-Json
     Assert-True ($integratedAnalysis.requestedProfile.optimizationFlags.textureDirtyMips -and $integratedAnalysis.requestedProfile.optimizationFlags.readbackJoin -and $integratedAnalysis.requestedProfile.optimizationFlags.fsrAsync) 'Standalone analyzer preserves all three requested controls from JSON manifests'
-    Assert-True ($integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_TEXTURE_LOCAL_MAPPING -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_RANGE_LOCK -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_READBACK_JOIN -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_FSR_ASYNC -eq '1') 'Standalone analyzer retains exact optimization switch identity'
+    Assert-True ($integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_TEXTURE_LOCAL_MAPPING -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_TEXTURE_ROW_BANDS -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_RANGE_LOCK -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_READBACK_JOIN -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_FSR_ASYNC -eq '1') 'Standalone analyzer retains exact optimization switch identity'
     Assert-True ($integratedAnalysis.runtimeEvidence.Count -eq 8) 'Standalone analyzer retains texture/readback activity, actual FG context/provider records and FG failures as runtime observations'
     Assert-True ($integratedAnalysis.engine.sha256 -eq 'fixture-only' -and $null -eq $integratedAnalysis.presentation.displayedFps) 'Additional controls preserve build identity and never invent displayed FPS'
     Write-Host "PASS: $script:checks analysis/quoting/syntax checks. Synthetic fixtures only; no game performance was measured."

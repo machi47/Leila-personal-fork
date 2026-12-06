@@ -9,6 +9,7 @@ on:
       - scripts/**
       - engine/**
       - launcher/**
+      - performance-kit/**
       - performance-provenance.json
 
 permissions:
@@ -44,10 +45,55 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
       - name: Reconstruct and verify exact engine
-        run: ./scripts/prepare-candidate.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+        id: engine
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'leila-verified-source'
+          ./scripts/prepare-candidate.ps1 -OutputDirectory $source
+          $lockFiles = @(Get-ChildItem -LiteralPath $source -Filter Cargo.lock -File -Recurse | Sort-Object FullName)
+          $lockFiles += Get-Item -LiteralPath launcher/src-tauri/Cargo.lock
+          $lockHashes = @($lockFiles | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
+          $lockHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($lockHashes -join "`n")))).ToLowerInvariant()
+          "lock_hash=$lockHash" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Reuse Rust dependencies and compiled targets
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ${{ runner.temp }}/leila-tests/
+            target/engine/
+            target/launcher/
+          key: windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-${{ steps.engine.outputs.lock_hash }}-${{ github.sha }}
+          restore-keys: |
+            windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-${{ steps.engine.outputs.lock_hash }}-
+      - name: Require the installed x64 DXIL validator
+        run: |
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $dxil = Get-ChildItem -LiteralPath $sdkBin -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\dxil.dll' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+          if (-not $dxil) { throw 'Required compiler gate cannot run: Windows SDK x64 dxil.dll is missing' }
+          "LEILA_DXIL=$dxil" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          Write-Host "Required DXIL validator: $dxil"
+          Write-Host "DXIL validator SHA256: $((Get-FileHash -LiteralPath $dxil -Algorithm SHA256).Hash)"
+      - name: Performance analysis and launch-profile gates
+        run: ./performance-kit/Test-Analysis.ps1
       - name: Native CPU correctness gates
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          function Assert-CargoTests {
+            param([string]$CrateName, [string]$Selector, [int]$ExpectedCount, [bool]$Exact = $false)
+            $arguments = @('test', '--locked', '-p', $CrateName, '--lib', $Selector, '--', '--nocapture', '--test-threads=1')
+            if ($Exact) { $arguments += '--exact' }
+            $result = @(& cargo @arguments 2>&1)
+            $code = $LASTEXITCODE
+            $result | ForEach-Object { Write-Host $_ }
+            $summary = 'test result: ok\. {0} passed; 0 failed;' -f $ExpectedCount
+            if ($code -ne 0 -or ($result -join "`n") -notmatch $summary) { throw "Required native tests failed or did not run ($ExpectedCount expected): $Selector" }
+          }
           Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
           try {
             cargo test --locked -p leila-core -p leila-pipeline -p leila-formats -p leila-loader --lib
@@ -60,6 +106,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Native phase recorder tests failed' }
             cargo test --locked -p leila-gpu --lib every_switch_of_the_translator_is_in_the_key
             if ($LASTEXITCODE -ne 0) { throw 'Shader cache variant coverage failed' }
+            Assert-CargoTests leila-gpu 'phase_four_sparse_refresh' 3
+            Assert-CargoTests leila-gpu 'pipeline::tests::phase_four_shader_interning_shares_complete_sources_and_separates_stages' 1 $true
+            Assert-CargoTests leila-gpu 'pipeline::make::tests::phase_four_' 2
+            Assert-CargoTests leila-gpu 'pipeline::known::tests' 14
+            Assert-CargoTests leila-shader 'emit::lower::integer_paths::tests' 2
+            # These decoded-console fixtures require Validator::load/validate on
+            # Windows. Missing DXIL validation is a hard failure, independent of WARP.
+            Assert-CargoTests leila-shader 'emit::lower::tests::phase_four_' 2
+            Assert-CargoTests leila-shader 'emit::lower::intersect::address_tests::console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64' 1 $true
             foreach ($test in @(
               'host::menu::tests::shader_row_changes_only_its_two_hashes_in_the_latest_settings_file',
               'host::menu::tests::fsr_target_does_not_multiply_the_observed_fps_in_the_mini_hud',
@@ -80,7 +135,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'FSR lifetime/fault tests failed' }
             cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'Automatic capture/phase tests failed' }
-            foreach ($fixture in @('fsr-lifecycle', 'fence-wait', 'texture-incremental', 'prelude-policy', 'cardmeter-retirement', 'placed-intervals', 'dstorage-transfer', 'table-write-handshake')) {
+            $sourceResult = @(& cargo test --locked --manifest-path tests/fixtures/shader-source/Cargo.toml 2>&1)
+            $sourceCode = $LASTEXITCODE
+            $sourceResult | ForEach-Object { Write-Host $_ }
+            if ($sourceCode -ne 0 -or ($sourceResult -join "`n") -notmatch 'test result: ok\. 3 passed; 0 failed;') { throw 'Immutable shader-source fixture failed or did not run' }
+            foreach ($fixture in @('fsr-lifecycle', 'fence-wait', 'texture-incremental', 'prelude-policy', 'cardmeter-retirement', 'placed-intervals', 'dstorage-transfer', 'table-write-handshake', 'sparse-refresh')) {
               $output = "$fixture-tests.exe"
               rustc --edition=2024 --test "tests/fixtures/$fixture.rs" -o $output
               if ($LASTEXITCODE -ne 0) { throw "$fixture did not compile" }
@@ -92,6 +151,111 @@ jobs:
             ./registry-index-tests.exe
             if ($LASTEXITCODE -ne 0) { throw 'HLE registry fixture failed' }
           } finally { Pop-Location }
+      - name: Probe native WARP replay availability
+        id: warp_preflight
+        env:
+          LEILA_WARP: '1'
+          LEILA_D3D12_WARP: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          $evidence = Join-Path $env:RUNNER_TEMP 'leila-native-replay'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          $log = Join-Path $evidence 'native-replay.log'
+          $selector = 'emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available'
+          $report = [ordered]@{
+            schema = 1; sourceCommit = $env:GITHUB_SHA; backend = 'Microsoft WARP software adapter'
+            status = 'preflight'; available = $false; softwareWarpValidated = $false
+            nativeWindowsCpuValidated = $true; nativeDxilCompilerValidated = $true
+            hardwareGpuValidated = $false; radeonGpuValidated = $false; gameValidated = $false
+            validatorPath = $env:LEILA_DXIL
+            validatorSha256 = (Get-FileHash -LiteralPath $env:LEILA_DXIL -Algorithm SHA256).Hash.ToLowerInvariant()
+            preflight = [ordered]@{ selector = $selector; status = 'running'; exitCode = $null }
+            tests = @()
+          }
+          'WARP availability is separate from required CPU/DXIL validation and from Radeon/game validation.' | Set-Content -LiteralPath $log -Encoding utf8
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
+            $result = @(& cargo test --locked -p leila-shader --lib $selector -- --exact --nocapture --test-threads=1 2>&1)
+            $code = $LASTEXITCODE
+            $result | ForEach-Object { Write-Host $_; Add-Content -LiteralPath $log -Value ([string]$_) -Encoding utf8 }
+            $text = $result -join "`n"
+            $report.preflight.exitCode = $code
+            if ($code -eq 0 -and $text -match 'test result: ok\. 1 passed; 0 failed;') {
+              $report.available = $true
+              $report.status = 'available-not-yet-replayed'
+              $report.preflight.status = 'available'
+              'available=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+            } elseif ($code -ne 0 -and $text -match 'native replay requires a WARP SM 6\.6 device' -and $text -match 'test result: FAILED\. 0 passed; 1 failed;') {
+              $report.status = 'unavailable'
+              $report.preflight.status = 'unavailable'
+              'available=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+              Write-Warning 'System WARP SM 6.6 is unavailable. Native replay is UNVALIDATED; see native-replay.log for the device error.'
+              # GitHub appends an exit using LASTEXITCODE. This recognized
+              # availability result is recorded, not treated as a replay pass.
+              $global:LASTEXITCODE = 0
+            } else {
+              $report.status = 'failed'
+              $report.preflight.status = 'failed'
+              throw 'WARP preflight failed unexpectedly or did not execute; refusing candidate packaging'
+            }
+          } finally {
+            Pop-Location
+            $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'native-replay.json') -Encoding utf8
+          }
+      - name: Require native shader and texture replay on available WARP
+        if: steps.warp_preflight.outputs.available == 'true'
+        env:
+          LEILA_WARP: '1'
+          LEILA_D3D12_WARP: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          $evidence = Join-Path $env:RUNNER_TEMP 'leila-native-replay'
+          $json = Join-Path $evidence 'native-replay.json'
+          $log = Join-Path $evidence 'native-replay.log'
+          $report = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json -AsHashtable
+          $report.status = 'running'
+          $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $json -Encoding utf8
+          $cases = @(
+            @{ crate = 'leila-shader'; selector = 'emit::intersect_tests::phase_four_shared_bounds_keep_mixed_node_intersections_exact'; diagnostics = $false; ignored = $false },
+            @{ crate = 'leila-shader'; selector = 'emit::valu_tests::phase_four_normalized_11_bit_loads_keep_every_exact_code'; diagnostics = $false; ignored = $false },
+            @{ crate = 'leila-shader'; selector = 'emit::valu_tests::v_mad_u64_u32_matches_its_definition'; diagnostics = $false; ignored = $false },
+            @{ crate = 'leila-gpu'; selector = 'texture::alias_copy_tests::immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7'; diagnostics = $true; ignored = $true }
+          )
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
+            foreach ($case in $cases) {
+              $arguments = @('test', '--locked', '-p', $case.crate, '--lib')
+              if ($case.diagnostics) { $arguments += @('--features', 'diagnostics') }
+              $arguments += @($case.selector, '--', '--exact', '--nocapture', '--test-threads=1')
+              if ($case.ignored) { $arguments += '--ignored' }
+              "Replay: $($case.selector); shader LEILA_WARP=1; engine diagnostics LEILA_D3D12_WARP=1" | Add-Content -LiteralPath $log -Encoding utf8
+              $result = @(& cargo @arguments 2>&1)
+              $code = $LASTEXITCODE
+              $result | ForEach-Object { Write-Host $_; Add-Content -LiteralPath $log -Value ([string]$_) -Encoding utf8 }
+              $passed = $code -eq 0 -and ($result -join "`n") -match 'test result: ok\. 1 passed; 0 failed;'
+              $report.tests += [ordered]@{ crate = $case.crate; selector = $case.selector; diagnostics = $case.diagnostics; includedIgnored = $case.ignored; exitCode = $code; passed = $passed }
+              if (-not $passed) { throw "Available WARP failed native replay or executed no test: $($case.selector)" }
+            }
+            $report.status = 'passed'
+            $report.softwareWarpValidated = $true
+          } catch {
+            $report.status = 'failed'
+            $report.softwareWarpValidated = $false
+            throw
+          } finally {
+            Pop-Location
+            $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $json -Encoding utf8
+          }
+      - name: Preserve native replay evidence, including failures
+        if: always() && steps.warp_preflight.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Leila-native-replay-${{ github.sha }}
+          path: ${{ runner.temp }}/leila-native-replay/
+          if-no-files-found: error
+          retention-days: 14
       - name: Build full launcher and embedded release engine
         run: |
           ./scripts/build-auto-capture.ps1
@@ -100,8 +264,19 @@ jobs:
           Copy-Item target/launcher/release/leila.exe $destination
           Copy-Item launcher/src-tauri/resources/engine/performance-build.json $destination
           Copy-Item VALIDATION.md $destination
+          $nativeEvidence = Join-Path $env:RUNNER_TEMP 'leila-native-replay'
+          Copy-Item (Join-Path $nativeEvidence 'native-replay.json') $destination
+          Copy-Item (Join-Path $nativeEvidence 'native-replay.log') $destination
+          $nativeReplay = Get-Content -LiteralPath (Join-Path $nativeEvidence 'native-replay.json') -Raw | ConvertFrom-Json
+          if ($nativeReplay.status -notin @('passed', 'unavailable')) { throw 'Native replay is incomplete or failed; refusing candidate packaging' }
           $sha = (Get-FileHash (Join-Path $destination 'leila.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-          [ordered]@{ sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha; nativeWindowsCpuValidated = $true; gameValidated = $false; hardwareGpuValidated = $false } |
+          [ordered]@{
+            sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha
+            nativeWindowsCpuValidated = $true; nativeDxilCompilerValidated = $true
+            nativeReplayStatus = $nativeReplay.status; nativeWarpAvailable = [bool]$nativeReplay.available
+            softwareWarpValidated = [bool]$nativeReplay.softwareWarpValidated
+            gameValidated = $false; hardwareGpuValidated = $false; radeonGpuValidated = $false
+          } |
             ConvertTo-Json | Set-Content (Join-Path $destination 'candidate.json') -Encoding utf8
       - name: Upload candidate
         uses: actions/upload-artifact@v7

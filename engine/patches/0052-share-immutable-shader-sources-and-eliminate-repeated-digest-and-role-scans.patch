@@ -1,0 +1,739 @@
+From 8e0ebd553c4e57640e3744505a1f0dcf303d0000 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:07:23 -0700
+Subject: [PATCH] Share immutable shader sources and eliminate repeated digest
+ and role scans
+
+---
+ Cargo.lock                               |   1 +
+ crates/leila-gpu/Cargo.toml              |   1 +
+ crates/leila-gpu/src/pipeline.rs         |  51 ++++--
+ crates/leila-gpu/src/pipeline/host.rs    |   2 +-
+ crates/leila-gpu/src/pipeline/make.rs    |  92 +++++++++--
+ crates/leila-gpu/src/pipeline/refused.rs |   2 +-
+ crates/leila-gpu/src/pipeline/source.rs  | 189 +++++++++++++++++++++++
+ docs/phase4-shader-source.md             |  42 +++++
+ tests/fixtures/shader-source/Cargo.lock  |  85 ++++++++++
+ tests/fixtures/shader-source/Cargo.toml  |  14 ++
+ tests/fixtures/shader-source/lib.rs      |   3 +
+ 11 files changed, 459 insertions(+), 23 deletions(-)
+ create mode 100644 crates/leila-gpu/src/pipeline/source.rs
+ create mode 100644 docs/phase4-shader-source.md
+ create mode 100644 tests/fixtures/shader-source/Cargo.lock
+ create mode 100644 tests/fixtures/shader-source/Cargo.toml
+ create mode 100644 tests/fixtures/shader-source/lib.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index afdfe734a3d49d4ad8dbe1a6dca90ab3b3cfae04..dc889fc36a4b244784bf93b5e1b2e773743a5d0e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -305,6 +305,7 @@ dependencies = [
+  "leila-pipeline",
+  "leila-shader",
+  "leila-simd",
++ "memchr",
+  "mimalloc",
+  "opus-pure",
+  "tempfile",
+diff --git a/crates/leila-gpu/Cargo.toml b/crates/leila-gpu/Cargo.toml
+index 60bf56d48722050a9e5ea999a6cfcdb05394b0b4..b43255fdac81235444190aea4c7ec20ecd028804 100644
+--- a/crates/leila-gpu/Cargo.toml
++++ b/crates/leila-gpu/Cargo.toml
+@@ -10,6 +10,7 @@ publish.workspace = true
+ [dependencies]
+ leila-core.workspace = true
+ blake3.workspace = true
++memchr.workspace = true
+ mimalloc = { version = "0.1.52", default-features = false }
+ zlib-rs.workspace = true
+ opus-pure.workspace = true
+diff --git a/crates/leila-gpu/src/pipeline.rs b/crates/leila-gpu/src/pipeline.rs
+index ee1c9d7bdcf85ac6507069c6734b99801a0e4358..4d83537197eb432d457e8c9fc6b982189d6217da 100644
+--- a/crates/leila-gpu/src/pipeline.rs
++++ b/crates/leila-gpu/src/pipeline.rs
+@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex, OnceLock};
+ use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
+ use crate::resource::PAGEABLE_IIDS;
+ 
++mod source;
++use source::ShaderSource;
++
+ const PIPELINE_IIDS: [Iid; 4] = [
+     guid(
+         0x765a30f3,
+@@ -40,7 +43,7 @@ pub(crate) struct ComputeHead {
+ pub(crate) struct Shader {
+     pub(crate) stage: &'static str,
+     pub(crate) hash: String,
+-    container: Vec<u8>,
++    container: ShaderSource,
+     #[cfg(windows)]
+     pub(crate) ambient: Option<crate::ambient::Role>,
+     #[cfg(windows)]
+@@ -59,7 +62,8 @@ impl std::fmt::Debug for Shader {
+     }
+ }
+ 
+-static SHADERS: Mutex<Option<HashMap<(&'static str, [u8; 32]), Arc<Shader>>>> = Mutex::new(None);
++type ShaderSlot = Arc<OnceLock<Arc<Shader>>>;
++static SHADERS: Mutex<Option<HashMap<(&'static str, [u8; 32]), ShaderSlot>>> = Mutex::new(None);
+ 
+ static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+ 
+@@ -80,11 +84,15 @@ pub(crate) fn kept() -> [u64; 7] {
+ 
+ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
+     let full = blake3::hash(bytes);
+-    let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+-    shaders
+-        .get_or_insert_with(HashMap::new)
+-        .entry((stage, *full.as_bytes()))
+-        .or_insert_with(|| {
++    let slot = {
++        let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
++        shaders.get_or_insert_with(HashMap::new)
++            .entry((stage, *full.as_bytes()))
++            .or_insert_with(|| Arc::new(OnceLock::new())).clone()
++    };
++    // Large byte copies and role scans do not serialize unrelated creations.
++    // Equal keys still initialize exactly once, and a panic permits retry.
++    slot.get_or_init(|| {
+             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+             #[cfg(windows)]
+@@ -92,7 +100,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
+             Arc::new(Shader {
+                 stage,
+                 hash: full.to_hex()[..16].to_owned(),
+-                container: bytes.to_vec(),
++                container: ShaderSource::from_hashed(bytes, *full.as_bytes()),
+                 #[cfg(windows)]
+                 ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
+                 #[cfg(windows)]
+@@ -1076,6 +1084,29 @@ pub fn save_pipeline_cache() {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn phase_four_shader_interning_shares_complete_sources_and_separates_stages() {
++        use super::*;
++        let bytes = vec![0x27; 256 * 1024];
++        let shaders = std::thread::scope(|scope| {
++            let handles: Vec<_> = (0..12).map(|_| scope.spawn(|| shader("compute", &bytes))).collect();
++            handles.into_iter().map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
++        });
++        assert!(shaders.iter().all(|value| Arc::ptr_eq(value, &shaders[0])));
++        let pixel = shader("pixel", &bytes);
++        assert!(!Arc::ptr_eq(&pixel, &shaders[0]));
++        assert_eq!(pixel.container.digest(), shaders[0].container.digest());
++        let mut changed = bytes.clone();
++        changed[128 * 1024] ^= 1;
++        assert!(!Arc::ptr_eq(&shader("compute", &changed), &shaders[0]));
++        #[cfg(windows)]
++        {
++            let masked = pixel.masked();
++            assert_eq!(masked.container.as_ptr(), pixel.container.as_ptr());
++            assert!(masked.masked && !pixel.masked);
++        }
++    }
++
+     #[test]
+     fn information_is_refused_with_a_null_blob() {
+         type Info =
+@@ -1241,7 +1272,7 @@ mod tests {
+         pipeline(p)
+             .shaders
+             .iter()
+-            .map(|s| (s.stage, s.container.clone()))
++            .map(|s| (s.stage, s.container.to_vec()))
+             .collect()
+     }
+ 
+@@ -1491,7 +1522,7 @@ mod safety_tests {
+         pipeline(p)
+             .shaders
+             .iter()
+-            .map(|s| (s.stage, s.container.clone()))
++            .map(|s| (s.stage, s.container.to_vec()))
+             .collect()
+     }
+ 
+diff --git a/crates/leila-gpu/src/pipeline/host.rs b/crates/leila-gpu/src/pipeline/host.rs
+index 8d0d698d955115c7869ba591824543ed86dd7182..0d64e98225611c5c04ab91cdc2471a46435ea787 100644
+--- a/crates/leila-gpu/src/pipeline/host.rs
++++ b/crates/leila-gpu/src/pipeline/host.rs
+@@ -1828,7 +1828,7 @@ mod tests {
+         Arc::new(Shader {
+             stage,
+             hash: hash.to_owned(),
+-            container: hash.as_bytes().to_vec(),
++            container: hash.as_bytes().to_vec().into(),
+             ambient: None,
+             translated,
+             masked: false,
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index 00554abe136221563538817aafc50711c034e70f..0066bbb735e17b199cb971e8e7673a46f51f83aa 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
+ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+ 
+ use super::Shader;
++use super::source::{Name, ShaderSource};
+ use super::host::{GraphicsState, HostPipeline};
+ 
+ pub(crate) struct Pending {
+@@ -42,14 +43,14 @@ pub(crate) struct Pending {
+     was_sibling: AtomicBool,
+ }
+ 
+-fn named(shaders: &[Arc<Shader>], name: &[u8]) -> bool {
++fn named(shaders: &[Arc<Shader>], name: Name) -> bool {
+     shaders
+         .iter()
+-        .any(|s| s.stage == "compute" && s.container.windows(name.len()).any(|w| w == name))
++        .any(|s| s.stage == "compute" && s.container.has(name))
+ }
+ 
+ fn long_compute(shaders: &[Arc<Shader>]) -> bool {
+-    named(shaders, b"CS_RaytracingResolve") || named(shaders, b"CS_GatherRaymarchedLocalLights")
++    named(shaders, Name::RaytracingResolve) || named(shaders, Name::GatherRaymarchedLights)
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -61,6 +62,7 @@ enum DeadRtKind {
+     PrimaryGatherCopy,
+ }
+ 
++#[cfg(test)]
+ fn dead_rt_kind(container: &[u8]) -> Option<DeadRtKind> {
+     let has = |needle: &[u8]| container.windows(needle.len()).any(|w| w == needle);
+     if has(b"CSComputeSkinning") {
+@@ -82,6 +84,19 @@ fn dead_rt_kind(container: &[u8]) -> Option<DeadRtKind> {
+     }
+ }
+ 
++fn cached_dead_rt_kind(source: &ShaderSource) -> Option<DeadRtKind> {
++    if source.has(Name::Skinning) { Some(DeadRtKind::Skin) }
++    else if source.has(Name::Hair) { Some(DeadRtKind::Hair) }
++    else if source.has(Name::ProbeTrace) && source.has(Name::Bvh)
++        && !source.has(Name::Voxels) && !source.has(Name::Fallback) {
++        Some(DeadRtKind::ProbeTraceBvh)
++    } else if source.has(Name::RaytraceVBuffer)
++        && !source.has(Name::Voxels) && !source.has(Name::Fallback) {
++        Some(DeadRtKind::RaytraceVBuffer)
++    } else if source.has(Name::PrimaryGatherCopy) { Some(DeadRtKind::PrimaryGatherCopy) }
++    else { None }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ struct DeadRtPolicy {
+     skip_dead: bool,
+@@ -132,7 +147,7 @@ fn dead_rt_left_out(shaders: &[Arc<Shader>], policy: DeadRtPolicy) -> Option<&'s
+         if shader.stage != "compute" {
+             continue;
+         }
+-        match dead_rt_kind(&shader.container) {
++        match cached_dead_rt_kind(&shader.container) {
+             Some(DeadRtKind::Skin) if policy.skip_dead => {
+                 return Some("ray-tracing skinning pass without BVH, left out");
+             }
+@@ -251,13 +266,13 @@ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static s
+         }
+         std::env::var_os("LEILA_RT_RESOLVE").is_none_or(|v| v == "0")
+     });
+-    if skip_rt && named(shaders, b"CS_RaytracingResolve") {
++    if skip_rt && named(shaders, Name::RaytracingResolve) {
+         return Some("shades ray-tracing hits without BVH, left out");
+     }
+     static SKIP_ACTIVATE_RAYS: OnceLock<bool> = OnceLock::new();
+     let skip_activate =
+         *SKIP_ACTIVATE_RAYS.get_or_init(|| std::env::var_os("LEILA_ACTIVATE_RAYS").is_some_and(|v| v == "0"));
+-    if skip_activate && named(shaders, b"CS_ScreenProbes_ActivateRays") {
++    if skip_activate && named(shaders, Name::ActivateRays) {
+         return Some("ray activation shader without BVH, left out");
+     }
+     if let Some(reason) = dead_rt_left_out(shaders, dead_rt) {
+@@ -796,15 +811,19 @@ fn share_pending() -> bool {
+ }
+ 
+ fn pending_identity(p: &Pending) -> [u8; 32] {
++    pending_identity_with(p, &crate::shader_cache::translation())
++}
++
++fn pending_identity_with(p: &Pending, translation: &[u8; 32]) -> [u8; 32] {
+     let mut hash = blake3::Hasher::new();
+     hash.update(b"leila-pending-v1\0");
+     // Host is a process-wide OnceLock: a device cannot be destroyed/recreated
+     // under a cached Pending. Translation settings include host capabilities.
+-    hash.update(&crate::shader_cache::translation());
++    hash.update(translation);
+     for shader in &p.shaders {
+         hash.update(&(shader.stage.len() as u64).to_le_bytes());
+         hash.update(shader.stage.as_bytes());
+-        hash.update(blake3::hash(&shader.container).as_bytes());
++        hash.update(shader.container.digest());
+         hash.update(&[u8::from(shader.masked)]);
+     }
+     hash.update(&[u8::from(p.graphics.is_some())]);
+@@ -1939,6 +1958,57 @@ fn drained() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn phase_four_retained_digests_preserve_complete_pending_identity() {
++        let translation = [0x37; 32];
++        let source = super::super::shader("compute", b"phase-four-identity\0CS_RaytraceVBuffer\0_BVH");
++        let oracle = |p: &Pending| {
++            let mut hash = blake3::Hasher::new();
++            hash.update(b"leila-pending-v1\0");
++            hash.update(&translation);
++            for shader in &p.shaders {
++                hash.update(&(shader.stage.len() as u64).to_le_bytes());
++                hash.update(shader.stage.as_bytes());
++                hash.update(blake3::hash(&shader.container).as_bytes());
++                hash.update(&[u8::from(shader.masked)]);
++            }
++            hash.update(&[u8::from(p.graphics.is_some())]);
++            if let Some(graphics) = &p.graphics { hash.update(&graphics.identity()); }
++            hash.update(p.left_out.unwrap_or("").as_bytes());
++            *hash.finalize().as_bytes()
++        };
++        let mut identities = std::collections::HashSet::new();
++        for payload in 0..16 {
++            let mut graphics = GraphicsState::default();
++            graphics.rasterizer.DepthBiasClamp = f32::from_bits(0x7fc0_0000 | payload);
++            let p = Pending::new_with_policy(vec![source.clone()], Some(Box::new(graphics)), |_, _| None);
++            let identity = pending_identity_with(&p, &translation);
++            assert_eq!(identity, oracle(&p));
++            assert!(identities.insert(identity), "float payload identity collapsed");
++        }
++        let p = Pending::new_with_policy(vec![source.clone()], None, |_, _| None);
++        let masked = Pending::new_with_policy(vec![source.masked()], None, |_, _| None);
++        let refused = Pending::new_with_policy(vec![source], None, |_, _| Some("fixture refusal"));
++        for p in [&p, &masked, &refused] { assert_eq!(pending_identity_with(p, &translation), oracle(p)); }
++        assert_ne!(pending_identity_with(&p, &translation), pending_identity_with(&masked, &translation));
++        assert_ne!(pending_identity_with(&p, &translation), pending_identity_with(&refused, &translation));
++        assert_ne!(pending_identity_with(&p, &translation), pending_identity_with(&p, &[0x38; 32]));
++    }
++
++    #[test]
++    fn phase_four_cached_role_policy_matches_the_previous_full_scans() {
++        let names: [&[u8]; 9] = [b"CSComputeSkinning", b"CSGenerateHairVB", b"CS_ScreenProbes_TraceRays",
++            b"_BVH", b"Voxels", b"Fallback", b"CS_RaytraceVBuffer", b"CS_Primary_GatherCopy", b"unrelated"];
++        for mask in 0..1 << names.len() {
++            let mut bytes = Vec::new();
++            for (i, name) in names.iter().enumerate() {
++                if mask & (1 << i) != 0 { bytes.extend_from_slice(name); bytes.push(0); }
++            }
++            let source = ShaderSource::from(bytes.clone());
++            assert_eq!(cached_dead_rt_kind(&source), dead_rt_kind(&bytes), "mask {mask}");
++        }
++    }
++
+     #[test]
+     fn crashed_keys_follow_the_fingerprint() {
+         let k = "7891433dafb4d8fa11d084f157e7e236";
+@@ -2419,7 +2489,7 @@ bbbbbbbbbbbbbbbb {}
+             Arc::new(Shader {
+                 stage: "compute",
+                 hash: hash.to_owned(),
+-                container: Vec::new(),
++                container: Vec::new().into(),
+                 #[cfg(windows)]
+                 ambient: None,
+                 #[cfg(windows)]
+@@ -2795,7 +2865,7 @@ bbbbbbbbbbbbbbbb {}
+             Arc::new(Shader {
+                 stage,
+                 hash: "1122334455667788".to_owned(),
+-                container: name.to_vec(),
++                container: name.to_vec().into(),
+                 ambient: None,
+                 mirror: None,
+                 translated: OnceLock::from(None),
+@@ -2908,7 +2978,7 @@ bbbbbbbbbbbbbbbb {}
+             Arc::new(Shader {
+                 stage,
+                 hash: hash.to_owned(),
+-                container: Vec::new(),
++                container: Vec::new().into(),
+                 ambient: None,
+                 mirror: None,
+                 translated: OnceLock::from(None),
+diff --git a/crates/leila-gpu/src/pipeline/refused.rs b/crates/leila-gpu/src/pipeline/refused.rs
+index 1e6656f76a7ac0b39e99f71e8f498298a7237c57..e5e039753c1f0269841617798e982977b01da561 100644
+--- a/crates/leila-gpu/src/pipeline/refused.rs
++++ b/crates/leila-gpu/src/pipeline/refused.rs
+@@ -367,7 +367,7 @@ mod tests {
+         Arc::new(Shader {
+             stage,
+             hash: hash.to_owned(),
+-            container: hash.as_bytes().to_vec(),
++            container: hash.as_bytes().to_vec().into(),
+             ambient: None,
+             mirror: None,
+             translated: OnceLock::new(),
+diff --git a/crates/leila-gpu/src/pipeline/source.rs b/crates/leila-gpu/src/pipeline/source.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..747a6ed866dcc74e9441d384492cd70a1581d34e
+--- /dev/null
++++ b/crates/leila-gpu/src/pipeline/source.rs
+@@ -0,0 +1,189 @@
++//! Immutable shader bytes and facts shared by every pipeline and masked twin.
++//!
++//! A source address is not an identity: callers still hash the supplied bytes
++//! before interning. Once owned, that full digest and name classification never
++//! require rereading the container on the pipeline-creation path.
++
++use std::ops::Deref;
++use std::sync::{Arc, OnceLock};
++
++#[derive(Clone)]
++pub(super) struct ShaderSource(Arc<Source>);
++
++struct Source {
++    bytes: Box<[u8]>,
++    digest: [u8; 32],
++    facts: OnceLock<u16>,
++}
++
++#[derive(Clone, Copy)]
++#[repr(u8)]
++pub(super) enum Name {
++    RaytracingResolve,
++    GatherRaymarchedLights,
++    Skinning,
++    Hair,
++    ProbeTrace,
++    Bvh,
++    Voxels,
++    Fallback,
++    RaytraceVBuffer,
++    PrimaryGatherCopy,
++    ActivateRays,
++}
++
++const NAMES: [&[u8]; 11] = [
++    b"CS_RaytracingResolve",
++    b"CS_GatherRaymarchedLocalLights",
++    b"CSComputeSkinning",
++    b"CSGenerateHairVB",
++    b"CS_ScreenProbes_TraceRays",
++    b"_BVH",
++    b"Voxels",
++    b"Fallback",
++    b"CS_RaytraceVBuffer",
++    b"CS_Primary_GatherCopy",
++    b"CS_ScreenProbes_ActivateRays",
++];
++
++impl ShaderSource {
++    pub(super) fn from_hashed(bytes: &[u8], digest: [u8; 32]) -> Self {
++        Self(Arc::new(Source {
++            bytes: bytes.into(),
++            digest,
++            facts: OnceLock::new(),
++        }))
++    }
++
++    pub(super) fn digest(&self) -> &[u8; 32] {
++        &self.0.digest
++    }
++
++    pub(super) fn has(&self, name: Name) -> bool {
++        let bits = self.0.facts.get_or_init(|| {
++            NAMES.iter().enumerate().fold(0, |bits, (index, needle)| {
++                bits | (u16::from(memchr::memmem::find(&self.0.bytes, needle).is_some()) << index)
++            })
++        });
++        bits & (1 << name as u8) != 0
++    }
++}
++
++impl From<Vec<u8>> for ShaderSource {
++    fn from(bytes: Vec<u8>) -> Self {
++        let digest = *blake3::hash(&bytes).as_bytes();
++        Self(Arc::new(Source {
++            bytes: bytes.into_boxed_slice(),
++            digest,
++            facts: OnceLock::new(),
++        }))
++    }
++}
++
++impl Deref for ShaderSource {
++    type Target = [u8];
++    fn deref(&self) -> &[u8] {
++        &self.0.bytes
++    }
++}
++
++impl AsRef<[u8]> for ShaderSource {
++    fn as_ref(&self) -> &[u8] {
++        self
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn phase_four_source_owns_bytes_and_clones_without_copying_them() {
++        let mut input = vec![23u8; 1024 * 1024];
++        let digest = *blake3::hash(&input).as_bytes();
++        let source = ShaderSource::from_hashed(&input, digest);
++        input.fill(91);
++        let twin = source.clone();
++        assert!(Arc::ptr_eq(&source.0, &twin.0));
++        assert_eq!(source.as_ptr(), twin.as_ptr());
++        assert_eq!(source.digest(), blake3::hash(&*source).as_bytes());
++        assert_eq!(source.digest(), twin.digest());
++        assert!(source.iter().all(|&byte| byte == 23));
++        assert_ne!(source.digest(), blake3::hash(&input).as_bytes());
++    }
++
++    #[test]
++    fn phase_four_source_facts_match_full_byte_searches() {
++        // Every combination covers overlapping names, arbitrary embedded NULs,
++        // and the exclusion predicates used by the existing RT policy.
++        for mask in 0u16..1 << NAMES.len() {
++            let mut bytes = vec![0, 255, 13];
++            for (index, name) in NAMES.iter().enumerate() {
++                if mask & (1 << index) != 0 {
++                    bytes.extend_from_slice(name);
++                    bytes.extend_from_slice(&[0, 255, 13]);
++                }
++            }
++            let source = ShaderSource::from(bytes.clone());
++            let all = [
++                Name::RaytracingResolve,
++                Name::GatherRaymarchedLights,
++                Name::Skinning,
++                Name::Hair,
++                Name::ProbeTrace,
++                Name::Bvh,
++                Name::Voxels,
++                Name::Fallback,
++                Name::RaytraceVBuffer,
++                Name::PrimaryGatherCopy,
++                Name::ActivateRays,
++            ];
++            for (index, name) in all.into_iter().enumerate() {
++                let reference = bytes.windows(NAMES[index].len()).any(|w| w == NAMES[index]);
++                assert_eq!(source.has(name), reference, "mask {mask}, name {index}");
++            }
++        }
++    }
++
++    #[test]
++    fn phase_four_source_classification_is_shared_across_concurrent_twins() {
++        let source = ShaderSource::from(b"CS_RaytracingResolve\0_BVH\0Fallback".to_vec());
++        std::thread::scope(|scope| {
++            for _ in 0..16 {
++                let twin = source.clone();
++                scope.spawn(move || {
++                    assert!(twin.has(Name::RaytracingResolve));
++                    assert!(twin.has(Name::Bvh));
++                    assert!(twin.has(Name::Fallback));
++                    assert!(!twin.has(Name::Skinning));
++                });
++            }
++        });
++        assert!(source.0.facts.get().is_some());
++    }
++
++    #[test]
++    #[ignore = "CPU microbenchmark; reports elapsed time without timing assertions"]
++    fn phase_four_source_repeated_identity_benchmark() {
++        use std::hint::black_box;
++        use std::time::Instant;
++        let source = ShaderSource::from(vec![0x31; 256 * 1024]);
++        let rounds = 10_000;
++        let began = Instant::now();
++        for _ in 0..rounds {
++            black_box(blake3::hash(black_box(&source)));
++        }
++        let before = began.elapsed();
++        let began = Instant::now();
++        for _ in 0..rounds {
++            black_box(*black_box(&source).digest());
++        }
++        let after = began.elapsed();
++        eprintln!(
++            "repeated source digest: {rounds} x {} source bytes; rehash {before:?}; retained digest {after:?}; bytes read {} -> {}",
++            source.len(),
++            source.len() * rounds,
++            32 * rounds
++        );
++    }
++}
+diff --git a/docs/phase4-shader-source.md b/docs/phase4-shader-source.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..389077342ab1c18968ea53204da883b4d0b017f1
+--- /dev/null
++++ b/docs/phase4-shader-source.md
+@@ -0,0 +1,42 @@
++# Reuse immutable shader source work
++
++`ShaderSource` now owns the complete shader bytes, their full BLAKE3 digest, and
++one lazily initialized classification shared by its masked variants. Pipeline
++identity construction reuses the full digest already calculated at shader
++interning, rather than hashing the whole immutable container again for every
++pending pipeline. The public short display hash is never substituted for that
++full identity. Stage, masked state, translation configuration, every graphics
++field (including float bit patterns), and refusal policy remain in the key.
++
++The existing byte-name scheduling/policy checks use cached exact substring
++facts, using the existing memchr package for their first classification.
++Classification is initialized once across concurrent twins. This preserves
++the prior policy; it does not enable any RT skipping, suppress draws, or infer
++shader equivalence from a name. Masked twins share the same immutable byte
++allocation instead of cloning potentially large containers.
++
++The global shader registry now protects only membership. Each full source/stage
++key has a OnceLock initialized outside the registry mutex. Unrelated source
++copies and classification can proceed concurrently; equal keys still construct
++one Shader. Panics retain OnceLock's retry behavior. Existing source retention
++policy is unchanged: this is not a new eviction scheme.
++
++Portable production-source tests cover all 2,048 combinations of classifier
++names against independent full scans, owned-byte mutation isolation, pointer
++sharing and concurrent classification. Run:
++
++`cargo test --locked --manifest-path tests/fixtures/shader-source/Cargo.toml`
++
++Native CPU integration tests named `phase_four_retained_digests`,
++`phase_four_cached_role_policy`, and `phase_four_shader_interning` exercise the
++real Shader/Pending objects and independent previous-key oracle. They need
++Windows to compile the GPU crate, but do not create a D3D12 device.
++
++A release CPU microbenchmark repeated the identity-source lookup 10,000 times
++for a 256 KiB owned container. Full rehashing took 417.613068 ms on the development
++Linux host; reading the retained digest took 8.162 microseconds. Source bytes
++hashed fall from 2,621,440,000 to zero; 320,000 digest bytes are read instead.
++This isolates redundant identity work. It excludes initial hashing, remaining
++PSO construction, title execution and the user's hardware, and is not an FPS
++prediction. Run the fixture's ignored `phase_four_source_repeated_identity_benchmark`
++in release mode to reproduce it.
+diff --git a/tests/fixtures/shader-source/Cargo.lock b/tests/fixtures/shader-source/Cargo.lock
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf21f5cfd37da0073390951e03d1e4251f8a2afd
+--- /dev/null
++++ b/tests/fixtures/shader-source/Cargo.lock
+@@ -0,0 +1,85 @@
++# This file is automatically @generated by Cargo.
++# It is not intended for manual editing.
++version = 4
++
++[[package]]
++name = "arrayvec"
++version = "0.7.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
++
++[[package]]
++name = "blake3"
++version = "1.8.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae"
++dependencies = [
++ "arrayvec",
++ "cc",
++ "cfg-if",
++ "constant_time_eq",
++ "cpufeatures",
++]
++
++[[package]]
++name = "cc"
++version = "1.11.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
++dependencies = [
++ "find-msvc-tools",
++ "shlex",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "constant_time_eq"
++version = "0.4.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
++
++[[package]]
++name = "cpufeatures"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
++
++[[package]]
++name = "leila-shader-source-fixture"
++version = "0.0.0"
++dependencies = [
++ "blake3",
++ "memchr",
++]
++
++[[package]]
++name = "libc"
++version = "0.2.191"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++
++[[package]]
++name = "memchr"
++version = "2.8.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
++
++[[package]]
++name = "shlex"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+diff --git a/tests/fixtures/shader-source/Cargo.toml b/tests/fixtures/shader-source/Cargo.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc680ab29f888fa831ec52fd69dd0bedff7d1b2a
+--- /dev/null
++++ b/tests/fixtures/shader-source/Cargo.toml
+@@ -0,0 +1,14 @@
++[package]
++name = "leila-shader-source-fixture"
++version = "0.0.0"
++edition = "2024"
++publish = false
++
++[workspace]
++
++[lib]
++path = "lib.rs"
++
++[dependencies]
++blake3 = "1.8.7"
++memchr = "2.8.3"
+diff --git a/tests/fixtures/shader-source/lib.rs b/tests/fixtures/shader-source/lib.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef90eb2b0bfcda964d064b025650a81e8c56ea3b
+--- /dev/null
++++ b/tests/fixtures/shader-source/lib.rs
+@@ -0,0 +1,3 @@
++#![allow(dead_code)]
++#[path = "../../../crates/leila-gpu/src/pipeline/source.rs"]
++mod source;

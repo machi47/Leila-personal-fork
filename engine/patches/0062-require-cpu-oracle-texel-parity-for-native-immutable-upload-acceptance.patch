@@ -1,0 +1,57 @@
+From 180f516246515fff4475a7e687f285a3531eaad1 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:14:21 -0700
+Subject: [PATCH] Require CPU-oracle texel parity for native immutable upload
+ acceptance
+
+---
+ crates/leila-gpu/src/texture.rs | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index 000f468ce569959cba69bc74e85651a823b86e25..8eb58c9760f077569f7697883a0057aa27423553 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -4195,14 +4195,16 @@ mod alias_copy_tests {
+             }
+             ledger.claimed(&selection);
+             let backs:[ID3D12Resource;2]=std::array::from_fn(|_|buffer(device,D3D12_HEAP_TYPE_READBACK,total,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_NONE));
+-            plans.push((frozen,full,pieces,backs));
++            // Keep the CPU oracle as well as the GPU full-upload reference:
++            // two erased recordings must not pass by both reading back zero.
++            plans.push((frozen,full,pieces,backs,staging.clone()));
+         }
+         // Every upload has already been frozen; overwrite the mutable source
+         // before recording any GPU command to exercise the deferred-record case.
+         staging.fill(0xde);
+         let list=host.new_list().unwrap();let cmds=&list.list;
+         unsafe {
+-            for (turn,(frozen,full,pieces,backs)) in plans.iter().enumerate() {
++            for (turn,(frozen,full,pieces,backs,_)) in plans.iter().enumerate() {
+                 for piece in pieces {
+                     let (row,y)=super::prepared_copy_footprint(&rows[piece.index],piece.destination,Some(piece),block);
+                     cmds.CopyTextureRegion(&subresource(&candidate,piece.index),0,y,0,&placed(frozen,&row),None);
+@@ -4223,7 +4225,7 @@ mod alias_copy_tests {
+         }
+         list.close();host.execute(&[&list]);
+         unsafe {device.GetDeviceRemovedReason().unwrap();}
+-        for (turn,(_,_,_,backs)) in plans.iter().enumerate() {
++        for (turn,(_,_,_,backs,expected_cpu)) in plans.iter().enumerate() {
+             let mut data=[std::ptr::null_mut();2];
+             unsafe {
+                 for (back,data) in backs.iter().zip(&mut data) {back.Map(0,Some(&D3D12_RANGE{Begin:0,End:total as usize}),Some(data)).unwrap();}
+@@ -4232,8 +4234,12 @@ mod alias_copy_tests {
+                         let offset=row.Offset as usize+y*row.Footprint.RowPitch as usize;
+                         let bytes=row.Footprint.Width.div_ceil(block) as usize*element_bytes;
+                         let actual=std::slice::from_raw_parts(data[0].cast::<u8>().add(offset),bytes);
+-                        let expected=std::slice::from_raw_parts(data[1].cast::<u8>().add(offset),bytes);
+-                        assert_eq!(actual,expected,"turn {turn}, part {part}, row {y}");
++                        let reference=std::slice::from_raw_parts(data[1].cast::<u8>().add(offset),bytes);
++                        // Compare only actual texel/block bytes. D3D12 copies
++                        // do not define the contents of row-pitch padding.
++                        let expected=&expected_cpu[offset..offset+bytes];
++                        assert_eq!(reference,expected,"full reference: turn {turn}, part {part}, row {y}");
++                        assert_eq!(actual,expected,"row candidate: turn {turn}, part {part}, row {y}");
+                     }
+                 }
+                 for back in backs {back.Unmap(0,None);}

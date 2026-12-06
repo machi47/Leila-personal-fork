@@ -54,6 +54,7 @@ function Get-LeilaLaunchProfile {
         LEILA_TEXTURE_SOURCE_SPANS = $textureValue
         LEILA_TEXTURE_LOCAL_MAPPING = $textureValue
         LEILA_TEXTURE_SELECTIVE_UPLOADS = $textureValue
+        LEILA_TEXTURE_ROW_BANDS = $textureValue
         LEILA_READBACK_JOIN = $(if ($ReadbackJoin) { '1' } else { '0' })
         LEILA_FSR_ASYNC = $(if ($FsrAsync) { '1' } else { '0' })
     }
@@ -326,7 +327,7 @@ function Write-LeilaHtmlReport {
     $flags = & $member $profile 'optimizationFlags'
     $optimizationRows = New-Object Text.StringBuilder
     foreach ($control in @(
-        @('textureDirtyMips','Dirty texture bundle','Eligible CPU detile, source spans, local mappings and immutable selective uploads; Windows parity review required.'),
+        @('textureDirtyMips','Dirty texture bundle','Eligible CPU conversion, source spans and immutable GPU uploads follow changed mip/row coverage; uncertain geometry, ownership and partial BC edges retain full updates. Windows parity review required.'),
         @('readbackJoin','Adjacent readback joins','Joins compatible adjacent copy commands; does not remove required copied bytes or waits.'),
         @('fsrAsync','Asynchronous FidelityFX generation','Needs a frame-generation mode, supported provider and eligible owned inputs; can fall back to ordinary presents.')
     )) {
@@ -336,7 +337,7 @@ function Write-LeilaHtmlReport {
     }
     $optimizationSwitches = & $member $profile 'optimizationSwitches'
     $switches = New-Object Text.StringBuilder
-    foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS','LEILA_RANGE_LOCK','LEILA_PRELUDE_UPLOADS','LEILA_READBACK_JOIN','LEILA_FSR_ASYNC')) {
+    foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS','LEILA_TEXTURE_ROW_BANDS','LEILA_RANGE_LOCK','LEILA_PRELUDE_UPLOADS','LEILA_READBACK_JOIN','LEILA_FSR_ASYNC')) {
         $value = & $member $optimizationSwitches $name
         if ($null -ne $value) { [void]$switches.Append('<li><code>' + (& $encode ($name + '=' + $value)) + '</code></li>') }
     }

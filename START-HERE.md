@@ -34,16 +34,15 @@ target validation. Exact-build modification manifests, guarded shader payloads
 and read-only outer-file overlays exist; they do not supply a game-specific
 optimized shader or arbitrary executable hooks.
 
-The integrated Windows engine/GPU/HLE and launcher test targets compile, the
-frontend production build passes, and focused portable suites pass. The older
-26-patch release succeeded. The 49-patch native run confirmed the scheduling
-fixture correction after the earlier 42-patch failure, then failed a provider-row
-layout assertion: 245 pixels in a 244-pixel area. The follow-up now fits actual
-scaled text to the panel width with ellipsis; the original native gate remains.
-The 50-patch follow-up's native build is pending.
-**Use [VALIDATION.md](VALIDATION.md) for the latest native workflow and
-release status**, and `performance-provenance.json` for the authoritative current
-patch list and tree. A prior release's success does not certify the latest code.
+The preceding **50-patch candidate passed native Windows tests and full launcher
+packaging**. Its [download](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386/artifacts/16011706001)
+is a runnable earlier checkpoint. This branch now adds the
+[Round 3 work reductions](engineering/IMPLEMENTATION-ROUND-3.md): shared BVH loads,
+exact native-word arithmetic, sparse buffer refreshes, texture row-band uploads,
+reused transfer plans and immutable shader-source work. The new candidate's
+Windows acceptance is tracked separately in [VALIDATION.md](VALIDATION.md).
+The manifest identifies the exact ordered source recipe; a prior binary does
+not contain subsequent source changes.
 
 ## Normal Play with automatic diagnostics
 

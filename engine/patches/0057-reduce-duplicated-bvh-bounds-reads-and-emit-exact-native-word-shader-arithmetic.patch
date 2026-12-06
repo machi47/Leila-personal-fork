@@ -1,0 +1,889 @@
+From 9c659aab0479e2ebf8c39e16dbd608b14eeb38d5 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:05:18 -0700
+Subject: [PATCH] Reduce duplicated BVH bounds reads and emit exact native-word
+ shader arithmetic
+
+---
+ crates/leila-shader/src/emit/bitcode.rs       |  28 ++-
+ crates/leila-shader/src/emit/cost.rs          |  10 +-
+ crates/leila-shader/src/emit/intersect.rs     | 154 ++++++++-------
+ .../leila-shader/src/emit/intersect_tests.rs  |  14 ++
+ crates/leila-shader/src/emit/lower.rs         |  89 +++++----
+ .../src/emit/lower/integer_paths.rs           | 187 ++++++++++++++++++
+ crates/leila-shader/src/emit/lower/tests.rs   |  92 +++++++++
+ crates/leila-shader/src/emit/valu_tests.rs    |  13 ++
+ docs/phase4-shader.md                         | 105 ++++++++++
+ 9 files changed, 581 insertions(+), 111 deletions(-)
+ create mode 100644 crates/leila-shader/src/emit/lower/integer_paths.rs
+ create mode 100644 docs/phase4-shader.md
+
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 70e881ef1c9838a946e7033e812d5d08cb42ef07..9e9e188447a7f458bbbd72e33ed34d56b0f4b5cb 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -367,6 +367,7 @@ impl Module {
+                     Bin::AShr => (a as i32).wrapping_shr(b) as u32,
+                     Bin::And => a & b,
+                     Bin::Or => a | b,
++                    Bin::Xor => a ^ b,
+                     _ => return None,
+                 })
+             }
+@@ -383,16 +384,26 @@ impl Module {
+                 }))
+             }
+             Op::Select(c, a, b) => eval(if eval(*c)? != 0 { *a } else { *b }),
+-            Op::Cast(Cast::Bitcast, x) => eval(*x),
++            Op::Cast(Cast::Bitcast | Cast::ZExt, x) => eval(*x),
+             Op::Extract(V::Inst(i), dword) => {
+                 let Op::Call(f, args) = &self.insts[*i as usize].op else {
+                     return None;
+                 };
+-                if self.funcs[*f as usize].name != "dx.op.cbufferLoadLegacy.i32" {
+-                    return None;
++                match self.funcs[*f as usize].name.as_str() {
++                    "dx.op.cbufferLoadLegacy.i32" => {
++                        let row = self.int_value(args[2])? as usize;
++                        user.get(4 * row + *dword as usize).copied()
++                    }
++                    "dx.op.binaryWithTwoOuts.i32" if self.int_value(args[0]) == Some(42) => {
++                        let product = u64::from(eval(args[1])?) * u64::from(eval(args[2])?);
++                        match dword {
++                            0 => Some((product >> 32) as u32),
++                            1 => Some(product as u32),
++                            _ => None,
++                        }
++                    }
++                    _ => None,
+                 }
+-                let row = self.int_value(args[2])? as usize;
+-                user.get(4 * row + *dword as usize).copied()
+             }
+             Op::Call(f, args)
+                 if self.funcs[*f as usize].name == "dx.op.binary.i32"
+@@ -400,6 +411,13 @@ impl Module {
+             {
+                 Some(eval(args[1])?.min(eval(args[2])?))
+             }
++            Op::Call(f, args)
++                if self.funcs[*f as usize].name == "dx.op.unaryBits.i32"
++                    && self.int_value(args[0]) == Some(33) =>
++            {
++                let x = eval(args[1])?;
++                Some(if x == 0 { u32::MAX } else { x.leading_zeros() })
++            }
+             Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.tertiary.i32" => {
+                 let opcode = self.int_value(args[0])?;
+                 if !matches!(opcode, 51 | 52) {
+diff --git a/crates/leila-shader/src/emit/cost.rs b/crates/leila-shader/src/emit/cost.rs
+index e2130c3c03bde05eb976427acbde2265d653cce2..b1ba440c620aaa10cb6349e925a609450c76c644 100644
+--- a/crates/leila-shader/src/emit/cost.rs
++++ b/crates/leila-shader/src/emit/cost.rs
+@@ -8,18 +8,24 @@ pub(crate) enum Rewrite {
+     BitfieldExtract = 8,
+     PackedIntegerWrap = 16,
+     BvhAddress32 = 32,
++    BvhSharedBounds = 64,
++    WideMad32 = 128,
++    ExactNormScan = 256,
+ }
+ 
+ #[cfg(test)]
+-pub(crate) const ALL: u32 = 63;
++pub(crate) const ALL: u32 = 511;
+ 
+-const SWITCHES: [(Rewrite, &str); 6] = [
++const SWITCHES: [(Rewrite, &str); 9] = [
+     (Rewrite::MinMaxNonzero, "LEILA_MINMAX_NONZERO"),
+     (Rewrite::Med3Clamp, "LEILA_MED3_CLAMP"),
+     (Rewrite::LegacyMulForms, "LEILA_LEGACY_MUL_FORMS"),
+     (Rewrite::BitfieldExtract, "LEILA_NATIVE_BITFIELD_EXTRACT"),
+     (Rewrite::PackedIntegerWrap, "LEILA_PACKED_INTEGER_WRAP"),
+     (Rewrite::BvhAddress32, "LEILA_BVH_U32_ADDRESS"),
++    (Rewrite::BvhSharedBounds, "LEILA_BVH_SHARED_BOUNDS"),
++    (Rewrite::WideMad32, "LEILA_WIDE_MAD_U32"),
++    (Rewrite::ExactNormScan, "LEILA_EXACT_NORM_SCAN"),
+ ];
+ 
+ const OFF_BY_DEFAULT: u32 = Rewrite::LegacyMulForms as u32;
+diff --git a/crates/leila-shader/src/emit/intersect.rs b/crates/leila-shader/src/emit/intersect.rs
+index e672ecfdceece499c22327228b9765b1048c2072..1344a52025067cb0c84f16af9eae12079e2c2f41 100644
+--- a/crates/leila-shader/src/emit/intersect.rs
++++ b/crates/leila-shader/src/emit/intersect.rs
+@@ -405,6 +405,12 @@ impl<'a> Lower<'a> {
+     fn bvh_boxes(&mut self, at: NodeAt, kind: V, ray: &Ray, sort: bool) -> [V; 4] {
+         let head = self.cur;
+         let children = self.bvh_node_words(at, None, 0, 4);
++        // Both formats read these exact bytes first. Share the read before
++        // diverging on format instead of issuing it separately for the wide
++        // and half subsets of a mixed wave. Bounds/mapping and all subsequent
++        // floating-point operations retain their original contracts.
++        let shared = super::super::cost::on(super::super::cost::Rewrite::BvhSharedBounds)
++            .then(|| self.bvh_node_words(at, None, 16, 12));
+         let k5 = self.s.m.i32(5);
+         let wide = self.s.m.cmp(head, pred::EQ, kind, k5);
+         let (wide_block, half_block) = (self.s.m.new_block(), self.s.m.new_block());
+@@ -414,14 +420,14 @@ impl<'a> Lower<'a> {
+             .terminate(head, Term::CondBr(wide, wide_block, half_block));
+         self.cur = wide_block;
+         let k16 = self.s.m.i32(16);
+-        let mut words = self.bvh_node_words(at, None, 16, 12);
++        let mut words = shared.clone().unwrap_or_else(|| self.bvh_node_words(at, None, 16, 12));
+         let (second, second_there) = self.bvh_second_words(at);
+         words.extend(second);
+         let floats: Vec<V> = words.iter().map(|&w| self.as_float(w)).collect();
+         let wide_block = self.cur;
+         self.s.m.terminate(wide_block, Term::Br(join));
+         self.cur = half_block;
+-        let words = self.bvh_node_words(at, None, 16, 12);
++        let words = shared.unwrap_or_else(|| self.bvh_node_words(at, None, 16, 12));
+         let f32t = self.s.t.f32;
+         let mut halves = Vec::with_capacity(24);
+         for n in 0..24 {
+@@ -842,78 +848,86 @@ mod address_tests {
+                 0x8003_0D15,
+                 0xBF81_0000,
+             ]);
+-            let mut counts = Vec::new();
+-            for optimized in [false, true] {
+-                let mask = if optimized {
+-                    cost::ALL
+-                } else {
+-                    cost::ALL & !(cost::Rewrite::BvhAddress32 as u32)
+-                };
+-                let lowered = census::counting(|| {
+-                    cost::with(mask, || {
+-                        super::super::tests::lower_with(
+-                            &words,
+-                            vec![
+-                                RootParam {
+-                                    root: RootType::Constants,
+-                                    table_offset_dwords: 0,
+-                                    sgprs: 4,
+-                                    base_register: 0,
+-                                    user_data: 0,
+-                                    slot: 0,
+-                                },
+-                                RootParam {
+-                                    root: RootType::Table,
+-                                    table_offset_dwords: 0,
+-                                    sgprs: 1,
+-                                    base_register: 0,
+-                                    user_data: 4,
+-                                    slot: 1,
+-                                },
+-                            ],
+-                            [ResourceType::Srv, ResourceType::Uav]
+-                                .into_iter()
+-                                .enumerate()
+-                                .map(|(i, kind)| UsedResource {
+-                                    kind,
+-                                    root: RootType::Table,
+-                                    table_offset_dwords: i as u32 * 8,
+-                                    lower_bound: 0,
+-                                    stride: 4,
+-                                    dwords: 4,
+-                                    user_data: 4,
+-                                    slot: 1,
+-                                })
+-                                .collect(),
+-                        )
++            for rewrite in [cost::Rewrite::BvhAddress32, cost::Rewrite::BvhSharedBounds] {
++                let mut counts = Vec::new();
++                let mut loads = Vec::new();
++                for optimized in [false, true] {
++                    let mask = if optimized {
++                        cost::ALL
++                    } else {
++                        cost::ALL & !(rewrite as u32)
++                    };
++                    let lowered = census::counting(|| {
++                        cost::with(mask, || {
++                            super::super::tests::lower_with(
++                                &words,
++                                vec![
++                                    RootParam {
++                                        root: RootType::Constants,
++                                        table_offset_dwords: 0,
++                                        sgprs: 4,
++                                        base_register: 0,
++                                        user_data: 0,
++                                        slot: 0,
++                                    },
++                                    RootParam {
++                                        root: RootType::Table,
++                                        table_offset_dwords: 0,
++                                        sgprs: 1,
++                                        base_register: 0,
++                                        user_data: 4,
++                                        slot: 1,
++                                    },
++                                ],
++                                [ResourceType::Srv, ResourceType::Uav]
++                                    .into_iter()
++                                    .enumerate()
++                                    .map(|(i, kind)| UsedResource {
++                                        kind,
++                                        root: RootType::Table,
++                                        table_offset_dwords: i as u32 * 8,
++                                        lower_bound: 0,
++                                        stride: 4,
++                                        dwords: 4,
++                                        user_data: 4,
++                                        slot: 1,
++                                    })
++                                    .collect(),
++                            )
++                        })
+                     })
+-                })
+-                .expect("real console BVH kernel translates");
+-                let counted = census::take(&lowered.dxil).expect("kernel census");
+-                let container = crate::dxbc::Container::parse(&lowered.dxil).unwrap();
+-                let flags = container.part(crate::FourCC::SFI0).unwrap();
+-                let flags = u64::from_le_bytes(flags.data[..8].try_into().unwrap());
+-                assert_eq!(
+-                    flags & 0x8000 != 0,
+-                    !optimized,
+-                    "wide={wide}, optimized={optimized}"
++                    .expect("real console BVH kernel translates");
++                    let counted = census::take(&lowered.dxil).expect("kernel census");
++                    let container = crate::dxbc::Container::parse(&lowered.dxil).unwrap();
++                    let flags = container.part(crate::FourCC::SFI0).unwrap();
++                    let flags = u64::from_le_bytes(flags.data[..8].try_into().unwrap());
++                    assert_eq!(
++                        flags & 0x8000 != 0,
++                        !optimized && rewrite == cost::Rewrite::BvhAddress32,
++                        "wide={wide}, optimized={optimized}, rewrite={rewrite:?}"
++                    );
++                    counts.push((counted.counts[0], lowered.dxil.len()));
++                    loads.push(counted.calls.iter().find(|(n, _)| n == "rawBufferLoad.f32").map_or(0, |(_, n)| *n));
++                    #[cfg(windows)]
++                    {
++                        let mut validator = super::super::super::validator::Validator::load(
++                            super::super::super::validator::Validator::default_path().as_deref(),
++                        )
++                        .expect("DXIL validator required for the BVH address gate");
++                        validator
++                            .validate(&mut lowered.dxil.clone())
++                            .expect("BVH address DXIL validates");
++                    }
++                }
++                println!(
++                    "bvh{} {rewrite:?} old/new (IR instructions, DXIL bytes): {counts:?}, loads={loads:?}",
++                    if wide { 64 } else { 32 }
+                 );
+-                counts.push((counted.counts[0], lowered.dxil.len()));
+-                #[cfg(windows)]
+-                {
+-                    let mut validator = super::super::super::validator::Validator::load(
+-                        super::super::super::validator::Validator::default_path().as_deref(),
+-                    )
+-                    .expect("DXIL validator required for the BVH address gate");
+-                    validator
+-                        .validate(&mut lowered.dxil.clone())
+-                        .expect("BVH address DXIL validates");
++                if rewrite == cost::Rewrite::BvhSharedBounds {
++                    assert_eq!(loads[0] - loads[1], 3, "one repeated 48-byte block must disappear");
++                    assert!(counts[1].0 < counts[0].0);
+                 }
+             }
+-            println!(
+-                "bvh{} address old/new (IR instructions, DXIL bytes): {counts:?}",
+-                if wide { 64 } else { 32 }
+-            );
+         }
+     }
+ }
+diff --git a/crates/leila-shader/src/emit/intersect_tests.rs b/crates/leila-shader/src/emit/intersect_tests.rs
+index 57bb2a28d204da7206fc1a3448af53c257ca96bf..f0586ef8e59a19ed84553da4d753745909579acc 100644
+--- a/crates/leila-shader/src/emit/intersect_tests.rs
++++ b/crates/leila-shader/src/emit/intersect_tests.rs
+@@ -1031,3 +1031,17 @@ fn flat_global_stores_and_atomics_fence_uavs_at_group_barriers_across_waves() {
+         eprintln!("one SM 6.6 device ran the case; the other was not available");
+     }
+ }
++
++#[test]
++fn phase_four_shared_bounds_keep_mixed_node_intersections_exact() {
++    use super::cost::{self, Rewrite};
++    for mask in [cost::ALL & !(Rewrite::BvhSharedBounds as u32), cost::ALL] {
++        cost::with(mask, || {
++            for wide in [false, true] {
++                run(wide, Descriptor::Table, u64::from(NODES), true);
++            }
++            let _memory = Memory::at(BASE);
++            run(true, WHOLE, BASE + u64::from(NODES), true);
++        });
++    }
++}
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 248b9c3c5ce0cd561601ca3f1bb131db5a35102f..dd1dd3a9a1b138a8f76c701631b2c3fdae5709b3 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -488,6 +488,7 @@ pub(super) const DIVERGENT_MASK_EXCHANGE: Why = "a lane mask exchanged where not
+ pub(super) const MASK_ELSEWHERE: Why = "a lane mask holding lanes elsewhere read as data";
+ 
+ mod analysis;
++mod integer_paths;
+ pub use analysis::with_program;
+ pub use analysis::{lds_clamped, lds_clamped_mesh};
+ pub(super) use analysis::last_resort_wanted;
+@@ -7285,13 +7286,18 @@ impl<'a> Lower<'a> {
+             let b40 = k(self, 127 + 23 - 40);
+             bias = self.s.m.select(c, small, b40, bias);
+         }
+-        let mut shift = one;
+-        for bit in 25..32 {
+-            let at = k(self, 1 << bit);
+-            let ge = self.s.m.cmp(c, pred::IUGE, q, at);
+-            let add = self.s.m.select(c, ge, one, zero);
+-            shift = self.s.m.bin(c, Bin::Add, shift, add);
+-        }
++        let shift = if super::cost::on(super::cost::Rewrite::ExactNormScan) {
++            integer_paths::normalization_shift(&mut self.s.m, c, q)
++        } else {
++            let mut shift = one;
++            for bit in 25..32 {
++                let at = k(self, 1 << bit);
++                let ge = self.s.m.cmp(c, pred::IUGE, q, at);
++                let add = self.s.m.select(c, ge, one, zero);
++                shift = self.s.m.bin(c, Bin::Add, shift, add);
++            }
++            shift
++        };
+         let mant = self.s.m.bin(c, Bin::LShr, q, shift);
+         let below = self.s.m.bin(c, Bin::Sub, shift, one);
+         let half = self.s.m.bin(c, Bin::LShr, q, below);
+@@ -8268,23 +8274,29 @@ impl<'a> Lower<'a> {
+         match name {
+             "v_mad_u64_u32" => {
+                 let (a, b) = (s(self, 0)?, s(self, 1)?);
+-                let x = self.src64(inst, 2)?;
+-                let i64t = self.s.m.int(64);
+-                self.s.flags |= flags::INT64;
+-                let a = self.s.m.cast(c, Cast::ZExt, a, i64t);
+-                let b = self.s.m.cast(c, Cast::ZExt, b, i64t);
+-                let product = self.s.m.bin(c, Bin::Mul, a, b);
+-                let r = self.s.m.bin(c, Bin::Add, product, x);
+                 let Some(Operand::Vector { reg, .. }) = v.dst else {
+                     return Err("a 64-bit result");
+                 };
+-                let (lo, hi) = self.split64(r);
+-                let (xlo, xhi) = self.split64(x);
+-                let hi_lt = self.s.m.cmp(c, pred::IULT, hi, xhi);
+-                let hi_eq = self.s.m.cmp(c, pred::EQ, hi, xhi);
+-                let lo_lt = self.s.m.cmp(c, pred::IULT, lo, xlo);
+-                let lo_lt = self.s.m.bin(c, Bin::And, hi_eq, lo_lt);
+-                let carry = self.s.m.bin(c, Bin::Or, hi_lt, lo_lt);
++                let (lo, hi, carry) = if super::cost::on(super::cost::Rewrite::WideMad32) {
++                    let (xlo, xhi) = self.src64_pair(inst, 2)?;
++                    integer_paths::wide_mad(&mut self.s.m, c, a, b, xlo, xhi)
++                } else {
++                    let x = self.src64(inst, 2)?;
++                    let i64t = self.s.m.int(64);
++                    self.s.flags |= flags::INT64;
++                    let a = self.s.m.cast(c, Cast::ZExt, a, i64t);
++                    let b = self.s.m.cast(c, Cast::ZExt, b, i64t);
++                    let product = self.s.m.bin(c, Bin::Mul, a, b);
++                    let r = self.s.m.bin(c, Bin::Add, product, x);
++                    let (lo, hi) = self.split64(r);
++                    let (xlo, xhi) = self.split64(x);
++                    let hi_lt = self.s.m.cmp(c, pred::IULT, hi, xhi);
++                    let hi_eq = self.s.m.cmp(c, pred::EQ, hi, xhi);
++                    let lo_lt = self.s.m.cmp(c, pred::IULT, lo, xlo);
++                    let lo_lt = self.s.m.bin(c, Bin::And, hi_eq, lo_lt);
++                    let carry = self.s.m.bin(c, Bin::Or, hi_lt, lo_lt);
++                    (lo, hi, carry)
++                };
+                 self.write(inst, Reg::V(reg), lo, guard);
+                 self.write(inst, Reg::V(reg + 1), hi, guard);
+                 if let Some(Operand::Scalar { code, .. }) = v.carry
+@@ -9251,39 +9263,48 @@ impl<'a> Lower<'a> {
+     }
+ 
+     fn src64(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
++        let (lo, hi) = self.src64_pair(inst, k)?;
++        self.s.flags |= flags::INT64;
++        Ok(self.join64(lo, hi))
++    }
++
++    // Decode a 64-bit source without manufacturing an i64 arithmetic value.
++    // This keeps inline integer sign-extension, literal rules and rejected
++    // modifiers identical for native-limb and legacy wide-arithmetic paths.
++    fn src64_pair(&mut self, inst: &Inst, k: usize) -> Result<(V, V), Why> {
+         let Fields::Valu(v) = &inst.fields else {
+             unreachable!()
+         };
+         if v.abs >> k & 1 != 0 || v.neg >> k & 1 != 0 || v.sdwa.is_some() || v.dpp.is_some() {
+             return Err("64-bit operand modifiers");
+         }
+-        let c = self.cur;
+-        let i64t = self.s.m.int(64);
+-        self.s.flags |= flags::INT64;
+         let op = *v.src.get(k).ok_or("a missing operand")?;
+-        let pair = |l: &mut Self, r: Reg, r1: Reg| -> Result<V, Why> {
++        let pair = |l: &mut Self, r: Reg, r1: Reg| -> Result<(V, V), Why> {
+             let lo = l.i32_of(inst.read(r).ok_or("an unread operand")?)?;
+             let hi = l.i32_of(inst.read(r1).ok_or("an unread operand")?)?;
+-            Ok(l.join64(lo, hi))
++            Ok((lo, hi))
++        };
++        let literal = |l: &mut Self, bits: u64| {
++            (l.s.m.i32(bits as u32), l.s.m.i32((bits >> 32) as u32))
+         };
+-        match op {
+-            Operand::Vector { reg, .. } => pair(self, Reg::V(reg), Reg::V(reg + 1)),
++        Ok(match op {
++            Operand::Vector { reg, .. } => pair(self, Reg::V(reg), Reg::V(reg + 1))?,
+             Operand::Scalar { code, .. } if code != NULL => {
+-                pair(self, Reg::S(code), Reg::S(code + 1))
++                pair(self, Reg::S(code), Reg::S(code + 1))?
+             }
+-            Operand::Const(k @ 240..=248) => Ok(self.s.m.int_const(i64t, inline_f64(k) as i64)),
++            Operand::Const(k @ 240..=248) => literal(self, inline_f64(k)),
+             Operand::Const(k @ 128..=208) => {
+                 let x = crate::resource::inline(k).ok_or("a special operand")?;
+-                Ok(self.s.m.int_const(i64t, i64::from(x as i32)))
++                literal(self, i64::from(x as i32) as u64)
+             }
+             Operand::Literal(x) if inst.name().ends_with("_i64") => {
+-                Ok(self.s.m.int_const(i64t, i64::from(x as i32)))
++                literal(self, i64::from(x as i32) as u64)
+             }
+             _ => {
+                 let x = self.operand(inst, &op)?;
+-                Ok(self.s.m.cast(c, Cast::ZExt, x, i64t))
++                (x, self.s.m.i32(0))
+             }
+-        }
++        })
+     }
+ 
+     fn f64_pair(&mut self, inst: &Inst, k: usize) -> Result<(V, V), Why> {
+diff --git a/crates/leila-shader/src/emit/lower/integer_paths.rs b/crates/leila-shader/src/emit/lower/integer_paths.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea0333630fb3dbaef14db87df758d52bdee7f672
+--- /dev/null
++++ b/crates/leila-shader/src/emit/lower/integer_paths.rs
+@@ -0,0 +1,187 @@
++//! Exact integer representations that avoid expanding native word operations.
++
++use super::super::bitcode::{Attr, Bin, Cast, Module, V, pred};
++
++pub(super) fn wide_mad(m: &mut Module, block: usize, a: V, b: V, lo: V, hi: V) -> (V, V, V) {
++    let i32t = m.int(32);
++    // DXIL UMul returns {high, low}, not {low, high}.
++    let pair = m.named_struct("dx.types.twoi32", vec![i32t; 2]);
++    let ty = m.func_ty(pair, vec![i32t; 3]);
++    let mul = m.function(
++        "dx.op.binaryWithTwoOuts.i32",
++        ty,
++        Some(Attr::ReadNone),
++        false,
++    );
++    let opcode = m.i32(42);
++    let product = m.call(block, mul, vec![opcode, a, b]);
++    let high = m.extract(block, product, 0);
++    let low = m.extract(block, product, 1);
++    let sum_low = m.bin(block, Bin::Add, low, lo);
++    let low_carry = m.cmp(block, pred::IULT, sum_low, low);
++    let sum_high = m.bin(block, Bin::Add, high, hi);
++    let high_carry = m.cmp(block, pred::IULT, sum_high, high);
++    let carry_word = m.cast(block, Cast::ZExt, low_carry, i32t);
++    let sum_high_with_carry = m.bin(block, Bin::Add, sum_high, carry_word);
++    let carry_carry = m.cmp(block, pred::IULT, sum_high_with_carry, sum_high);
++    let carry = m.bin(block, Bin::Or, high_carry, carry_carry);
++    (sum_low, sum_high_with_carry, carry)
++}
++
++pub(super) fn normalization_shift(m: &mut Module, block: usize, quotient: V) -> V {
++    // The old result is 1 + number of thresholds 2^25..2^31 reached.
++    // Forcing bit 24 makes the scan nonzero and bounds leading zeros to 0..7,
++    // without changing the quotient consumed by the actual rounding steps.
++    let i32t = m.int(32);
++    let minimum = m.i32(1 << 24);
++    let scan = m.bin(block, Bin::Or, quotient, minimum);
++    let ty = m.func_ty(i32t, vec![i32t; 2]);
++    let first = m.function("dx.op.unaryBits.i32", ty, Some(Attr::ReadNone), false);
++    let opcode = m.i32(33);
++    let leading = m.call(block, first, vec![opcode, scan]);
++    let eight = m.i32(8);
++    m.bin(block, Bin::Sub, eight, leading)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::super::bitcode::{Term, opt};
++    use super::*;
++
++    fn fixture(mad: bool, optimize: bool) -> Module {
++        let mut m = Module::default();
++        let i32t = m.int(32);
++        let void = m.void();
++        let result = m.named_struct("cbuffer", vec![i32t; 4]);
++        let read_type = m.func_ty(result, vec![i32t; 3]);
++        let read = m.function(
++            "dx.op.cbufferLoadLegacy.i32",
++            read_type,
++            Some(Attr::ReadNone),
++            false,
++        );
++        let write_type = m.func_ty(void, vec![i32t; if mad { 3 } else { 1 }]);
++        let write = m.function("integer.result", write_type, None, false);
++        let main_type = m.func_ty(void, vec![]);
++        m.function("main", main_type, None, true);
++        let block = m.new_block();
++        let (op, zero) = (m.i32(59), m.i32(0));
++        let args = m.call(block, read, vec![op, zero, zero]);
++        let words: [V; 4] = std::array::from_fn(|i| m.extract(block, args, i as u32));
++        let outputs = if mad {
++            let (lo, hi, carry) = wide_mad(&mut m, block, words[0], words[1], words[2], words[3]);
++            let carry = m.cast(block, Cast::ZExt, carry, i32t);
++            vec![lo, hi, carry]
++        } else {
++            vec![normalization_shift(&mut m, block, words[0])]
++        };
++        m.call(block, write, outputs);
++        m.terminate(block, Term::Ret);
++        if optimize {
++            m.optimise(opt::ALL);
++        }
++        m
++    }
++
++    #[test]
++    fn word_multiply_add_preserves_all_result_bits_and_the_65th_bit() {
++        let edges = [
++            0,
++            1,
++            2,
++            0xffff,
++            0x1_0000,
++            0x7fff_ffff,
++            0x8000_0000,
++            0xffff_fffe,
++            u32::MAX,
++        ];
++        let mut checked = 0;
++        for optimize in [false, true] {
++            let m = fixture(true, optimize);
++            assert!(!m.usage().int64);
++            let outputs = m.call_args("integer.result").next().unwrap();
++            let mut check = |words: [u32; 4]| {
++                let addend = u128::from(words[2]) | (u128::from(words[3]) << 32);
++                let want = u128::from(words[0]) * u128::from(words[1]) + addend;
++                for (index, &output) in outputs.iter().enumerate() {
++                    assert_eq!(
++                        m.address_value(output, &words),
++                        Some((want >> (32 * index)) as u32),
++                        "optimized={optimize}, words={words:x?}, part={index}"
++                    );
++                }
++                checked += 1;
++            };
++            for &a in &edges {
++                for &b in &edges {
++                    for &lo in &edges {
++                        for &hi in &edges {
++                            check([a, b, lo, hi]);
++                        }
++                    }
++                }
++            }
++            let mut state = 0xA076_1D64_78BD_642Fu64;
++            for _ in 0..100_000 {
++                check(std::array::from_fn(|_| {
++                    state ^= state << 13;
++                    state ^= state >> 7;
++                    state ^= state << 17;
++                    (state ^ (state >> 32)) as u32
++                }));
++            }
++        }
++        println!("wide MAD: {checked} u128 differential cases, before/after optimization");
++    }
++
++    #[test]
++    fn normalized_rounding_scan_preserves_every_exponent_boundary() {
++        let mut checked = 0;
++        for optimize in [false, true] {
++            let m = fixture(false, optimize);
++            let output = m.call_args("integer.result").next().unwrap()[0];
++            let mut check = |q: u32| {
++                let want = 1 + (25..32).filter(|bit| u64::from(q) >= 1u64 << bit).count() as u32;
++                assert_eq!(
++                    m.address_value(output, &[q]),
++                    Some(want),
++                    "optimized={optimize}, q={q:#x}"
++                );
++                checked += 1;
++            };
++            check(0);
++            check(u32::MAX);
++            for bit in 0..32 {
++                let at = 1u32 << bit;
++                for delta in [-2i64, -1, 0, 1, 2] {
++                    if let Ok(q) = u32::try_from(i64::from(at) + delta) {
++                        check(q);
++                    }
++                }
++            }
++            // Exhaust every actual input code to both exact-normalization
++            // widths, and both quotient representations used by that path.
++            for width in [11, 12] {
++                let d = (1u64 << width) - 1;
++                for a in 0..=d {
++                    let scaled = a << 32;
++                    let q = (scaled / d) as u32;
++                    check(q);
++                    let wide = (u64::from(q) << 8) | (((scaled % d) << 8) / d);
++                    check(wide as u32);
++                }
++            }
++            let mut state = 0xD1B5_4A32_D192_ED03u64;
++            for _ in 0..100_000 {
++                state ^= state << 13;
++                state ^= state >> 7;
++                state ^= state << 17;
++                check((state ^ (state >> 32)) as u32);
++            }
++        }
++        println!(
++            "exact normalization shift: {checked} differential cases, before/after optimization"
++        );
++    }
++}
+diff --git a/crates/leila-shader/src/emit/lower/tests.rs b/crates/leila-shader/src/emit/lower/tests.rs
+index e479c72d734f5ddc9972f8a8e3151e61912e73d5..87a662cbe26df3f64a86358ccd559663cd380fad 100644
+--- a/crates/leila-shader/src/emit/lower/tests.rs
++++ b/crates/leila-shader/src/emit/lower/tests.rs
+@@ -1517,3 +1517,95 @@ fn scrub_nan_uses_bitwise_iuge_and_clamp_hdr_replaces_nan_with_zero() {
+         "clamp_hdr must replace NaN with 0.0, not +65024.0"
+     );
+ }
++
++#[test]
++fn phase_four_wide_mad_decodes_to_word_arithmetic_without_int64() {
++    use super::super::{bitcode::census, cost};
++    thread_local! {
++        static PART: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 2)) };
++    }
++    let inspect: fn(&super::super::bitcode::Module) = |m| {
++        let output = m.call_args("dx.op.rawBufferStore.i32").last().unwrap()[4];
++        let (part, third) = PART.get();
++        let values = [0, 1, 2, 0xffff, 0x1_0000, 0x7fff_ffff, 0x8000_0000, u32::MAX];
++        for &a in &values {
++            for &b in &values {
++                for &lo in &values {
++                    for &hi in &values {
++                        let words = [a, b, lo, hi];
++                        let x = u128::from(words[third]) | u128::from(words[third + 1]) << 32;
++                        let sum = u128::from(a) * u128::from(b) + x;
++                        let want = (sum >> (32 * part)) as u32;
++                        assert_eq!(m.address_value(output, &words), Some(want), "part={part}, third={third}, words={words:x?}");
++                    }
++                }
++            }
++        }
++    };
++    for third in [2u32, 3] {
++        for part in 0..3usize {
++            let mut body = vec![
++                0x35 << 26 | 0x176 << 16 | 20 << 8 | 5,
++                0x101 | 0x102 << 9 | (0x100 + third) << 18,
++            ];
++            if part == 2 {
++                body.extend([0x35 << 26 | 0x101 << 16, 0x80 | 0x81 << 9 | 20 << 18]);
++            } else {
++                body.push(0x7E00_0200 | 0x105 + part as u32);
++            }
++            let mut measurements = Vec::new();
++            for optimized in [false, true] {
++                let mask = if optimized { cost::ALL } else { cost::ALL & !(cost::Rewrite::WideMad32 as u32) };
++                if optimized {
++                    PART.set((part, third as usize - 1));
++                    INSPECT_OFFSETS.set(Some(inspect));
++                }
++                let lowered = cost::with(mask, || census::counting(|| lower_valu(&body))).expect("wide multiply/add lowers");
++                assert!(INSPECT_OFFSETS.get().is_none());
++                let counts = census::take(&lowered.dxil).unwrap();
++                let c = crate::dxbc::Container::parse(&lowered.dxil).unwrap();
++                let flags = u64::from_le_bytes(c.part(crate::FourCC::SFI0).unwrap().data[..8].try_into().unwrap());
++                if optimized {
++                    assert_eq!(flags & 0x8000, 0, "word product/add must not request Int64Ops");
++                }
++                measurements.push((counts.counts[0], lowered.dxil.len()));
++                #[cfg(windows)]
++                {
++                    let mut validator = super::super::validator::Validator::load(
++                        super::super::validator::Validator::default_path().as_deref(),
++                    ).expect("DXIL validator required for wide MAD gate");
++                    validator.validate(&mut lowered.dxil.clone()).expect("wide MAD DXIL validates");
++                }
++            }
++            assert!(measurements[1].0 <= measurements[0].0, "{measurements:?}");
++            println!("wide MAD third=v{third}, part={part}: old/new (IR, bytes) {measurements:?}");
++        }
++    }
++}
++
++#[test]
++fn phase_four_exact_unorm_decode_uses_one_scan_instead_of_seven_comparisons() {
++    use super::super::{bitcode::census, cost};
++    // Store a runtime input, then perform the real GFX10 packed 11/11/10
++    // normalized buffer load. The first returned channel exercises exact_norm.
++    let body = [0xE070_0000, 0x8002_0100, 0x3A << 26 | 30 << 19, 0x8002_0000];
++    let mut measurements = Vec::new();
++    for optimized in [false, true] {
++        let mask = if optimized { cost::ALL } else { cost::ALL & !(cost::Rewrite::ExactNormScan as u32) };
++        let lowered = cost::with(mask, || census::counting(|| lower_valu(&body))).expect("normalized buffer kernel lowers");
++        let counts = census::take(&lowered.dxil).unwrap();
++        if optimized {
++            assert_eq!(counts.calls.iter().find(|(n, _)| n == "unaryBits.i32").map(|(_, n)| *n), Some(1));
++        }
++        measurements.push((counts.counts[0], lowered.dxil.len()));
++        #[cfg(windows)]
++        {
++            let mut validator = super::super::validator::Validator::load(
++                super::super::validator::Validator::default_path().as_deref(),
++            ).expect("DXIL validator required for normalized scan gate");
++            validator.validate(&mut lowered.dxil.clone()).expect("normalized scan DXIL validates");
++        }
++    }
++    assert_eq!(measurements[0].0 - measurements[1].0, 18);
++    println!("11-bit UNORM old/new (IR, bytes): {measurements:?}");
++}
+diff --git a/crates/leila-shader/src/emit/valu_tests.rs b/crates/leila-shader/src/emit/valu_tests.rs
+index 2b31d75812659d2792435b587fb05e5cba57ae79..97d0b2fb05d6d441e047907d91b3d28bc94bd01e 100644
+--- a/crates/leila-shader/src/emit/valu_tests.rs
++++ b/crates/leila-shader/src/emit/valu_tests.rs
+@@ -4070,3 +4070,16 @@ fn global_loads_keep_each_lanes_offset_after_exec_is_restored() {
+     }
+     assert!(ran > 0, "neither hardware nor WARP SM 6.6 device available");
+ }
++
++#[test]
++fn phase_four_normalized_11_bit_loads_keep_every_exact_code() {
++    use super::cost::{self, Rewrite};
++    let cases: Vec<[u32; 4]> = (0..2048).map(|n| [n, 0, 0, 0]).collect();
++    for mask in [cost::ALL & !(Rewrite::ExactNormScan as u32), cost::ALL] {
++        let shader = cost::with(mask, || tbuffer_load_of_v1(0, 30));
++        run_cases(&shader, &cases, |backend, _, [a, ..], got| {
++            let want = ((a as f64 / 2047.0) as f32).to_bits();
++            assert_eq!(got, want, "{backend}, mask={mask}, 11-bit code={a}");
++        });
++    }
++}
+diff --git a/docs/phase4-shader.md b/docs/phase4-shader.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc5746a87fcf03d4f11c543055ddcf5613b872c5
+--- /dev/null
++++ b/docs/phase4-shader.md
+@@ -0,0 +1,105 @@
++# Phase 4: remove duplicated BVH loads and expanded integer shader work
++
++This round changes emitted GPU work for the existing Software RT/rendering
++path. It adds no profiling counters, changes no title assets, and does not
++reduce rays, geometry, precision, effects, or output resolution. The expected
++benefit depends on which operations occur in the actual shaders; no game FPS,
++Radeon ISA, register allocation, or GPU-duration improvement is claimed here.
++
++## Shared bounds reads before node-format divergence
++
++`Lower::bvh_boxes` previously emitted the same three 16-byte raw-buffer reads
++inside each of the wide and packed-half branches. Both branches consume the
++same node bytes at offsets 16..63. Those reads now dominate the format branch;
++the wide path retains its additional second-half reads, and the half path
++retains the same half conversions. The existing page-crossing lookup, missing
++page mask, per-view bounds checks, arithmetic order, child IDs and sorting are
++unchanged. In a wave with both formats, the shared read instructions no longer
++have to issue separately for each branch's active lanes.
++
++`LEILA_BVH_SHARED_BOUNDS=0` restores the earlier lowering. This is narrower than
++rewriting the entire intersection algorithm, and it does not claim the separate
++proposal to shorten all 24 coordinate live ranges is complete. Duplicating the
++intersection arithmetic into each format branch was deliberately avoided because
++mixed-format waves could execute both copies.
++
++## Exact 32-bit-word multiply/add
++
++`v_mad_u64_u32` now uses DXIL `UMul` to obtain both words of the exact 32×32
++product, then performs low/high 32-bit additions with explicit carries. The
++65th overflow bit remains observable through the original destination mask.
++A shared `src64_pair` decoder preserves scalar/vector pairs, inline signed
++integer extension, inline floating bit patterns, literal rules and rejection of
++unsupported modifiers. The prior generic i64 multiply/add remains available
++with `LEILA_WIDE_MAD_U32=0`.
++
++The new path does not request the Int64Ops feature merely to represent this
++word operation. Where only one result word is live, ordinary dead-code removal
++can discard the other parts. A tiny shader may have a larger serialized DXIL
++container because the native intrinsic has a declaration, even while its live
++instruction count falls.
++
++## Constant-cost normalized-format shift selection
++
++`exact_norm` for 11/12-bit normalized formats counted seven powers-of-two
++thresholds using seven comparisons, seven selections and seven additions.
++The replacement scans `quotient | (1 << 24)` and subtracts its leading-bit
++position from eight. The forced bit bounds the scan result to 0..7, so the
++result is exactly one below 2^25 and k−23 for a highest set bit k in 25..31.
++The original quotient, remainder, rounding/tie logic, sign and endpoints are
++untouched. `LEILA_EXACT_NORM_SCAN=0` restores the threshold chain.
++
++The [Microsoft DXIL specification](https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst)
++specifies `FirstbitHi` as counting from the most-significant end and `UMul` as
++returning the exact high/low product. The bit-scan argument here is always
++nonzero. This uses the existing shader model; native FP16 or a new wave width is
++not required.
++
++## Executed portable evidence
++
++| Complete decoded-console kernel | Before / after live IR | Before / after DXIL bytes |
++| --- | ---: | ---: |
++| BVH32 node test, shared bounds only | 715 / 697 | 7,600 / 7,496 |
++| BVH64 node test, shared bounds only | 719 / 701 | 7,620 / 7,512 |
++| 11-bit normalized packed-buffer load | 94 / 76 | 2,980 / 2,896 |
++| Wide MAD, independent addend, low result | 42 / 35 | 2,544 / 2,612 |
++| Wide MAD, independent addend, high result | 43 / 41 | 2,548 / 2,636 |
++| Wide MAD, independent addend, carry result | 51 / 45 | 2,600 / 2,656 |
++
++The BVH kernels have three fewer static raw-buffer load calls (25→22).
++Counts are produced after the real console decoder, resource analysis, lowering
++and optimizer. They are not driver instructions or estimates of frame time.
++
++- 213,122 emitted-IR wide-MAD cases compare all three output words to an
++  independent u128 product/add reference, before and after optimization.
++- 224,898 emitted-IR shift cases cover exponent boundaries, every possible
++  11/12-bit input code, both quotient representations and seeded random words,
++  before and after optimization.
++- Decoder-to-IR MAD checks cover low/high/carry outputs and overlapping versus
++  independent vector addends with all combinations of eight boundary patterns.
++- The portable shader suite passes: **361 passed, 0 failed, 6 ignored,
++  1 filtered out**. The filtered test is the unchanged full-u32-domain
++  `oracle64::legacy_mul_forms_are_exact`, not a new failure.
++
++Command:
++
++```sh
++cargo test --locked -p leila-shader --lib -- --skip oracle64::legacy_mul_forms_are_exact
++```
++
++## Native acceptance still required
++
++The compiler gates require DXIL validation when run on Windows. New native
++fixtures compare old/new shared-bound paths against mixed wide/half reference
++scenes and every 11-bit normalized input code; the existing wide-MAD native
++fixture checks the new default implementation's low, high and carry outputs.
++These hardware/WARP fixtures are supplied but were not executed in this Linux
++session. The CPU/compiler filters are `emit::lower::integer_paths::tests`,
++`emit::lower::tests::phase_four_`, and
++`console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64`.
++A broad `phase_four` filter on Windows also selects GPU fixtures.
++
++The manual GPU shader-cache key list must contain all three new switches in
++addition to the build-discovered shader fingerprint. Warm the chosen variants
++separately. Measure the resulting Radeon shaders and matched game route before
++calling a smaller IR representation a faster frame.

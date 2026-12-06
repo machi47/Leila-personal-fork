@@ -1,0 +1,500 @@
+From de854fdfede0540a7c15a66ae32951c6aa7af159 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:05:33 -0700
+Subject: [PATCH] Reuse validated readback copy plans in their existing fetch
+ owners
+
+---
+ crates/leila-gpu/src/host.rs                  |  37 ++--
+ crates/leila-gpu/src/host/readback_copies.rs  | 159 ++++++++++++++++--
+ .../phase4-transfers/readback-plan-bench.txt  |   4 +
+ .../phase4-transfers/readback-plan-tests.txt  |  12 ++
+ docs/phase4-readback-plan.md                  |  47 ++++++
+ tests/fixtures/readback-plan-bench.rs         | 120 +++++++++++++
+ 6 files changed, 348 insertions(+), 31 deletions(-)
+ create mode 100644 docs/evidence/phase4-transfers/readback-plan-bench.txt
+ create mode 100644 docs/evidence/phase4-transfers/readback-plan-tests.txt
+ create mode 100644 docs/phase4-readback-plan.md
+ create mode 100644 tests/fixtures/readback-plan-bench.rs
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index fcbbd9852f0d728cfac0b8b861ece9a12fad213d..dd06713dd4c43876ea698eb5e938f17ef95fbc25 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -18,17 +18,22 @@ mod readback_copies;
+ mod sparse_refresh;
+ mod prelude_policy;
+ 
+-fn joined_readbacks(input:impl IntoIterator<Item=readback_copies::Region>)->Option<Vec<readback_copies::Region>> {
+-    static ON:OnceLock<bool>=OnceLock::new();
+-    if !*ON.get_or_init(||std::env::var_os("LEILA_READBACK_JOIN").is_some_and(|v|v=="1")) {return None;}
+-    let mut before=0u64;
+-    let joined=readback_copies::joined(input.into_iter().inspect(|_|before+=1))?;
+-    static STATS:[AtomicU64;3]=[const {AtomicU64::new(0)};3];
+-    let n=STATS[0].fetch_add(1,Ordering::Relaxed)+1;
+-    STATS[1].fetch_add(before,Ordering::Relaxed);
+-    STATS[2].fetch_add(joined.len() as u64,Ordering::Relaxed);
+-    if n==1||n.is_multiple_of(2048) {
+-        tracing::info!(n,before=STATS[1].load(Ordering::Relaxed),after=STATS[2].load(Ordering::Relaxed),"adjacent readback copy commands joined without changing bytes or waits");
++fn joined_readbacks<'a>(
++    input: impl IntoIterator<Item = readback_copies::Region>,
++    scratch: &'a mut Vec<readback_copies::Region>,
++) -> Option<readback_copies::Joined<'a>> {
++    static ON: OnceLock<bool> = OnceLock::new();
++    if !*ON.get_or_init(|| std::env::var_os("LEILA_READBACK_JOIN").is_some_and(|v| v == "1")) {
++        return None;
++    }
++    let joined = readback_copies::plan(input, scratch)?;
++    static STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
++    let n = STATS[0].fetch_add(1, Ordering::Relaxed) + 1;
++    STATS[1].fetch_add(joined.before, Ordering::Relaxed);
++    STATS[2].fetch_add(joined.after, Ordering::Relaxed);
++    if n == 1 || n.is_multiple_of(2048) {
++        tracing::info!(n, before = STATS[1].load(Ordering::Relaxed), after = STATS[2].load(Ordering::Relaxed),
++            "adjacent readback copy commands joined without changing bytes or waits");
+     }
+     Some(joined)
+ }
+@@ -3638,6 +3643,7 @@ struct CardWork {
+     jobs_taken: u32,
+     fetched: Option<(ID3D12Resource, usize, u64)>,
+     fetched_large_at: u64,
++    readback_regions: Vec<readback_copies::Region>,
+     taken: u32,
+     out: u32,
+     ring: CaptureRing,
+@@ -5948,6 +5954,7 @@ struct RelayFetch {
+     sent: u64,
+     buffer: Option<(ID3D12Resource, usize, u64)>,
+     buffer_large_at: u64,
++    readback_regions: Vec<readback_copies::Region>,
+     suspects: torn::Suspects,
+     had: crate::land::Had,
+ }
+@@ -6951,6 +6958,7 @@ impl Host {
+                     fetch: list()?,
+                     fetched: None,
+                     fetched_large_at: 0,
++                    readback_regions: Vec::new(),
+                     jobs_taken: 0,
+                     taken: 0,
+                     out: 0,
+@@ -7680,6 +7688,7 @@ impl Host {
+                 sent: 0,
+                 buffer: None,
+                 buffer_large_at: 0,
++                readback_regions: Vec::new(),
+                 suspects: torn::Suspects::default(),
+                 had: crate::land::Had::default(),
+             })
+@@ -7963,7 +7972,7 @@ impl Host {
+                 let copies=check.as_ref().map_or(&pieces, |c| &c.copies);
+                 let joined=joined_readbacks(copies.iter().enumerate().map(|(first,(shadow,lo,hi,at))|readback_copies::Region {
+                     owner:std::sync::Arc::as_ptr(shadow) as usize,source:*lo as u64,destination:*at,bytes:(*hi-*lo) as u64,first,
+-                }));
++                }), &mut f.readback_regions);
+                 if let Some(joined)=joined {
+                     for r in joined {
+                         let _m=crate::marks::copy(&*list,"ours: relay card back joined");
+@@ -8328,7 +8337,7 @@ impl Host {
+                     crate::cardmeter::reset(&list, allocator)?;
+                     let joined=joined_readbacks(pieces.iter().enumerate().map(|(first,&(i,lo,hi,at))|readback_copies::Region {
+                         owner:std::sync::Arc::as_ptr(&plan.ranges[i].shadow) as usize,source:lo as u64,destination:at,bytes:(hi-lo) as u64,first,
+-                    }));
++                    }), &mut work.readback_regions);
+                     if let Some(joined)=joined {
+                         for r in joined {
+                             let _m=crate::marks::copy(&*list,"ours: card back joined");
+@@ -17516,7 +17525,7 @@ mod refresh_tests {
+         }
+         let shadow = Shadow::unbacked(src as u64, dst, LEN as u64, false);
+         let mut batch = Batch::default();
+-        let reads = [(32, 64), (PAGE + 128, 64), (2 * PAGE + 16, 32), (2 * PAGE + 48, 32)];
++        let reads = [(32, 64), (256, 64), (PAGE + 128, 64), (2 * PAGE + 16, 32), (2 * PAGE + 48, 32)];
+         crate::watch::ask_once(&[(src, src + LEN)]);
+         for &(offset, size) in &reads {
+             batch.add(&shadow, src + offset, size);
+diff --git a/crates/leila-gpu/src/host/readback_copies.rs b/crates/leila-gpu/src/host/readback_copies.rs
+index feed6b06d39c392d4a8ffd238b12a936e70e8278..5757a5dac206915d6d95608c78f0a73013a64396 100644
+--- a/crates/leila-gpu/src/host/readback_copies.rs
++++ b/crates/leila-gpu/src/host/readback_copies.rs
+@@ -11,25 +11,92 @@ pub(super) struct Region {
+     pub(super) first: usize,
+ }
+ 
+-pub(super) fn joined(input: impl IntoIterator<Item = Region>) -> Option<Vec<Region>> {
+-    let mut result: Vec<Region> = Vec::new();
+-    for region in input {
+-        if region.bytes == 0 {
+-            return None;
+-        }
+-        region.source.checked_add(region.bytes)?;
+-        region.destination.checked_add(region.bytes)?;
+-        if let Some(last) = result.last_mut()
+-            && last.owner == region.owner
+-            && last.source.checked_add(last.bytes)? == region.source
+-            && last.destination.checked_add(last.bytes)? == region.destination
+-        {
+-            last.bytes = last.bytes.checked_add(region.bytes)?;
+-        } else {
+-            result.push(region);
++/// Reusable validated copy-plan storage belongs to the one active CardWork or
++/// RelayFetch owner. The full plan is checked before any GPU command is recorded.
++/// Dropping a plan clears its indices; large outlier buffers are not retained.
++const MAX_KEPT_REGIONS: usize = 16_384;
++
++pub(super) struct Joined<'a> {
++    regions: &'a mut Vec<Region>,
++    next: usize,
++    pub(super) before: u64,
++    pub(super) after: u64,
++}
++
++pub(super) fn plan<'a>(
++    input: impl IntoIterator<Item = Region>,
++    scratch: &'a mut Vec<Region>,
++) -> Option<Joined<'a>> {
++    scratch.clear();
++    let made = (|| {
++        let mut before = 0u64;
++        for region in input {
++            if region.bytes == 0 {
++                return None;
++            }
++            region.source.checked_add(region.bytes)?;
++            region.destination.checked_add(region.bytes)?;
++            before = before.checked_add(1)?;
++            if let Some(last) = scratch.last_mut()
++                && last.owner == region.owner
++                && last.source.checked_add(last.bytes)? == region.source
++                && last.destination.checked_add(last.bytes)? == region.destination
++            {
++                last.bytes = last.bytes.checked_add(region.bytes)?;
++            } else {
++                scratch.push(region);
++            }
+         }
++        Some(before)
++    })();
++    let Some(before) = made else {
++        release(scratch);
++        return None;
++    };
++    let after = scratch.len() as u64;
++    Some(Joined {
++        regions: scratch,
++        next: 0,
++        before,
++        after,
++    })
++}
++
++fn release(scratch: &mut Vec<Region>) {
++    if scratch.capacity() > MAX_KEPT_REGIONS {
++        *scratch = Vec::new();
++    } else {
++        scratch.clear();
+     }
+-    Some(result)
++}
++
++impl Iterator for Joined<'_> {
++    type Item = Region;
++
++    fn next(&mut self) -> Option<Region> {
++        let region = self.regions.get(self.next).copied()?;
++        self.next += 1;
++        Some(region)
++    }
++
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        let left = self.regions.len() - self.next;
++        (left, Some(left))
++    }
++}
++
++impl ExactSizeIterator for Joined<'_> {}
++
++impl Drop for Joined<'_> {
++    fn drop(&mut self) {
++        release(self.regions);
++    }
++}
++
++#[cfg(test)]
++pub(super) fn joined(input: impl IntoIterator<Item = Region>) -> Option<Vec<Region>> {
++    let mut scratch = Vec::new();
++    plan(input, &mut scratch).map(Iterator::collect)
+ }
+ 
+ #[cfg(test)]
+@@ -106,4 +173,62 @@ mod tests {
+         let input = [run(1, 0, 0, 4, 0), run(2, 0, 16, 4, 1), run(1, 4, 4, 4, 2)];
+         assert_eq!(joined(input), Some(input.to_vec()));
+     }
++
++    #[test]
++    fn reused_plan_preserves_first_owner_reference_and_has_exact_command_counts() {
++        let input = [
++            run(1, 8, 20, 4, 11),
++            run(1, 12, 24, 4, 12),
++            run(2, 0, 0, 4, 13),
++        ];
++        let mut scratch = Vec::new();
++        let plan = plan(input, &mut scratch).unwrap();
++        assert_eq!((plan.before, plan.after), (3, 2));
++        assert_eq!(
++            plan.collect::<Vec<_>>(),
++            [run(1, 8, 20, 8, 11), run(2, 0, 0, 4, 13)]
++        );
++    }
++
++    #[test]
++    fn invalid_last_region_refuses_before_any_recording_can_start() {
++        let input = [
++            run(1, 0, 0, 4, 0),
++            run(1, 4, 4, 4, 1),
++            run(1, 8, u64::MAX, 4, 2),
++        ];
++        let mut scratch = Vec::new();
++        assert!(plan(input, &mut scratch).is_none());
++        assert!(scratch.is_empty());
++        let empty = plan([], &mut scratch).unwrap();
++        assert_eq!((empty.before, empty.after), (0, 0));
++        assert_eq!(empty.count(), 0);
++    }
++
++    #[test]
++    fn repeated_plans_reuse_capacity_without_retaining_previous_indices() {
++        let mut scratch = Vec::with_capacity(64);
++        let address = scratch.as_ptr();
++        for owner in 1..256 {
++            let input = [run(owner, 0, 0, 4, 0), run(owner, 4, 4, 4, 1)];
++            let mut joined = plan(input, &mut scratch).unwrap();
++            assert_eq!(joined.next(), Some(run(owner, 0, 0, 8, 0)));
++            drop(joined);
++            assert!(scratch.is_empty());
++            assert_eq!(scratch.as_ptr(), address);
++        }
++    }
++
++    #[test]
++    fn early_iterator_drop_and_failure_release_outlier_storage() {
++        let mut scratch = Vec::new();
++        let input = (0..MAX_KEPT_REGIONS + 1).map(|i| run(i, 0, 0, 4, i));
++        let mut joined = plan(input, &mut scratch).unwrap();
++        assert!(joined.next().is_some());
++        drop(joined);
++        assert_eq!(scratch.capacity(), 0);
++        scratch = Vec::with_capacity(MAX_KEPT_REGIONS * 2);
++        assert!(plan([run(0, 0, 0, 0, 0)], &mut scratch).is_none());
++        assert_eq!(scratch.capacity(), 0);
++    }
+ }
+diff --git a/docs/evidence/phase4-transfers/readback-plan-bench.txt b/docs/evidence/phase4-transfers/readback-plan-bench.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ed364ea243313b96992f80b93e2aefaec79a389
+--- /dev/null
++++ b/docs/evidence/phase4-transfers/readback-plan-bench.txt
+@@ -0,0 +1,4 @@
++pieces=4096 contiguous_group=1 rounds=512 old_median_ns=20301 new_median_ns=13490 old_allocations=5632 new_allocations=0
++pieces=4096 contiguous_group=8 rounds=512 old_median_ns=10135 new_median_ns=9965 old_allocations=4096 new_allocations=0
++pieces=4096 contiguous_group=64 rounds=512 old_median_ns=7271 new_median_ns=7261 old_allocations=2560 new_allocations=0
++pieces=4096 contiguous_group=4096 rounds=512 old_median_ns=6730 new_median_ns=6780 old_allocations=512 new_allocations=0
+diff --git a/docs/evidence/phase4-transfers/readback-plan-tests.txt b/docs/evidence/phase4-transfers/readback-plan-tests.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..62f674ee70f5ae25594dcce1118aa8ebb3e7e9af
+--- /dev/null
++++ b/docs/evidence/phase4-transfers/readback-plan-tests.txt
+@@ -0,0 +1,12 @@
++
++running 7 tests
++test readback_copies::tests::invalid_last_region_refuses_before_any_recording_can_start ... ok
++test readback_copies::tests::rejects_overflow_and_never_crosses_an_intervening_copy ... ok
++test readback_copies::tests::repeated_plans_reuse_capacity_without_retaining_previous_indices ... ok
++test readback_copies::tests::joins_only_adjacent_source_and_destination_ranges_of_one_owner ... ok
++test readback_copies::tests::reused_plan_preserves_first_owner_reference_and_has_exact_command_counts ... ok
++test readback_copies::tests::early_iterator_drop_and_failure_release_outlier_storage ... ok
++test readback_copies::tests::copying_joined_runs_matches_piecewise_bytes_with_gaps_and_overlapping_destinations ... ok
++
++test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
++
+diff --git a/docs/phase4-readback-plan.md b/docs/phase4-readback-plan.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b845f66c74b90996f4e6b7884071d3fd337e056
+--- /dev/null
++++ b/docs/phase4-readback-plan.md
+@@ -0,0 +1,47 @@
++# Reuse validated readback plans in their existing owners
++
++The opt-in adjacent-readback join path previously allocated a fresh output vector
++for every card-back and relay fetch. It now uses scratch owned by `CardWork` or
++`RelayFetch`, the same objects that already serialize the corresponding command
++allocator, buffer and checked completion. No shared global cache or new lock is
++introduced. The first fill may allocate; a warmed plan at the same scale reuses
++its capacity.
++
++The production planner validates the whole batch before exposing a copy command.
++It merges only consecutive contiguous source/destination regions from the same
++retained owner. Original source-reference indices, CPU landing order, captured
++payloads, torn checks, queue submission, and completion waits are unchanged.
++The plan's RAII destructor clears indices on normal or early exit; capacity over
++16,384 regions (640 KiB for the current 40-byte Region) is released rather than
++retained after an outlier. Invalid input selects the original individual-copy
++path before any joined command is recorded. This is scoped to the existing
++`LEILA_READBACK_JOIN=1` experiment; it does not enable that experiment by default.
++
++## Validation
++
++Seven exact production-planner tests pass, including randomized byte comparison,
++owner changes, overlapping destinations, source/destination overflow, failure
++at the final input, early drop, capacity reuse, and outlier release. The other
++texture/journal fixture tests are unchanged.
++
++`tests/fixtures/readback-plan-bench.rs` compares the previous fresh-vector
++implementation with the production reusable planner, including consuming every
++planned copy. It alternates old/new ordering for 512 timed trials per shape after
++warmup. On this Linux editing host, all warmed new shapes allocated **zero**
++times, versus **512–5,632** old allocations/reallocations per 512 trials. The
++4,096-disjoint-piece shape reduced median CPU planning/consumption time by about
++one third; heavily contiguous shapes were approximately unchanged. Exact sample
++results are in `docs/evidence/phase4-transfers/readback-plan-bench.txt`.
++
++An earlier two-pass streaming prototype was rejected because it regressed
++contiguous batches. The committed implementation retains a single validation/
++coalescing pass. These microseconds are CPU planner measurements, not PCIe/GPU
++transfer timings or game FPS. Windows engine integration still needs compiling
++and actual readback/driver execution; no gameplay result is implied.
++
++```powershell
++rustc --edition=2024 --test tests/fixtures/texture-incremental.rs -o texture-incremental-tests.exe
++./texture-incremental-tests.exe readback_copies
++rustc --edition=2024 -O tests/fixtures/readback-plan-bench.rs -o readback-plan-bench.exe
++./readback-plan-bench.exe
++```
+diff --git a/tests/fixtures/readback-plan-bench.rs b/tests/fixtures/readback-plan-bench.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..13f8992bcfdb30d7b3f5445b683d0d0a02849121
+--- /dev/null
++++ b/tests/fixtures/readback-plan-bench.rs
+@@ -0,0 +1,120 @@
++//! CPU-only copy-plan benchmark; this does not time GPU copies or game frames.
++#[path = "../../crates/leila-gpu/src/host/readback_copies.rs"]
++mod readback_copies;
++use readback_copies::{Region, plan};
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::hint::black_box;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::Instant;
++
++struct Counted;
++static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
++#[global_allocator]
++static ALLOCATOR: Counted = Counted;
++unsafe impl GlobalAlloc for Counted {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
++        unsafe { System.alloc(layout) }
++    }
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe { System.dealloc(ptr, layout) }
++    }
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
++        unsafe { System.realloc(ptr, layout, size) }
++    }
++}
++
++fn previous(input: &[Region]) -> Option<Vec<Region>> {
++    let mut result: Vec<Region> = Vec::new();
++    for &region in input {
++        if region.bytes == 0 {
++            return None;
++        }
++        region.source.checked_add(region.bytes)?;
++        region.destination.checked_add(region.bytes)?;
++        if let Some(last) = result.last_mut()
++            && last.owner == region.owner
++            && last.source.checked_add(last.bytes)? == region.source
++            && last.destination.checked_add(last.bytes)? == region.destination
++        {
++            last.bytes = last.bytes.checked_add(region.bytes)?;
++        } else {
++            result.push(region);
++        }
++    }
++    Some(result)
++}
++
++fn record(input: impl IntoIterator<Item = Region>) -> u64 {
++    let mut total = 0;
++    for region in input {
++        total ^= black_box(region).bytes;
++    }
++    total
++}
++
++fn main() {
++    const ROUNDS: usize = 512;
++    for group in [1usize, 8, 64, 4096] {
++        let input: Vec<_> = (0..4096usize)
++            .map(|i| Region {
++                owner: i / group,
++                source: (i % group * 65536) as u64,
++                destination: (i * 65536) as u64,
++                bytes: 65536,
++                first: i,
++            })
++            .collect();
++        let mut scratch = Vec::new();
++        assert_eq!(
++            previous(&input).unwrap(),
++            plan(input.iter().copied(), &mut scratch)
++                .unwrap()
++                .collect::<Vec<_>>()
++        );
++        for _ in 0..32 {
++            black_box(record(previous(black_box(&input)).unwrap()));
++            black_box(record(
++                plan(black_box(input.iter().copied()), &mut scratch).unwrap(),
++            ));
++        }
++        let mut old_ns = Vec::with_capacity(ROUNDS);
++        let mut new_ns = Vec::with_capacity(ROUNDS);
++        let (mut old_allocations, mut new_allocations) = (0, 0);
++        for round in 0..ROUNDS {
++            let mut old = || {
++                ALLOCATIONS.store(0, Ordering::Relaxed);
++                let start = Instant::now();
++                black_box(record(previous(black_box(&input)).unwrap()));
++                old_ns.push(start.elapsed().as_nanos());
++                old_allocations += ALLOCATIONS.load(Ordering::Relaxed);
++            };
++            let mut new = || {
++                ALLOCATIONS.store(0, Ordering::Relaxed);
++                let start = Instant::now();
++                let plan = plan(black_box(input.iter().copied()), &mut scratch).unwrap();
++                black_box((plan.before, plan.after));
++                black_box(record(plan));
++                new_ns.push(start.elapsed().as_nanos());
++                new_allocations += ALLOCATIONS.load(Ordering::Relaxed);
++            };
++            if round % 2 == 0 {
++                old();
++                new();
++            } else {
++                new();
++                old();
++            }
++        }
++        old_ns.sort_unstable();
++        new_ns.sort_unstable();
++        println!(
++            "pieces=4096 contiguous_group={group} rounds={ROUNDS} old_median_ns={} new_median_ns={} old_allocations={} new_allocations={}",
++            old_ns[ROUNDS / 2],
++            new_ns[ROUNDS / 2],
++            old_allocations,
++            new_allocations
++        );
++    }
++}

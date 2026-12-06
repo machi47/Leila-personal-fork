@@ -1,0 +1,839 @@
+From 494e9fe588bfaa41124625c0b9a7573b35d23f2b Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:02:03 -0700
+Subject: [PATCH] Preserve sparse shadow reads through refresh and flight
+ dependency planning
+
+---
+ crates/leila-gpu/src/host.rs                  | 233 +++++++------
+ crates/leila-gpu/src/host/sparse_refresh.rs   | 312 ++++++++++++++++++
+ .../sparse-refresh-portable.txt               |  13 +
+ docs/phase4-sparse-refresh.md                 |  61 ++++
+ tests/fixtures/sparse-refresh.rs              |   3 +
+ 5 files changed, 527 insertions(+), 95 deletions(-)
+ create mode 100644 crates/leila-gpu/src/host/sparse_refresh.rs
+ create mode 100644 docs/evidence/phase4-transfers/sparse-refresh-portable.txt
+ create mode 100644 docs/phase4-sparse-refresh.md
+ create mode 100644 tests/fixtures/sparse-refresh.rs
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index d7047f5f98238dd7c6436b4538b4481930146de4..fcbbd9852f0d728cfac0b8b861ece9a12fad213d 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -15,6 +15,7 @@ use windows::core::{Interface, PCWSTR, w};
+ 
+ mod fence_wait;
+ mod readback_copies;
++mod sparse_refresh;
+ mod prelude_policy;
+ 
+ fn joined_readbacks(input:impl IntoIterator<Item=readback_copies::Region>)->Option<Vec<readback_copies::Region>> {
+@@ -5282,7 +5283,7 @@ fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow:
+ 
+ fn pending_refresh_spans(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+     use std::sync::Arc;
+-    let mut spans: Vec<(Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
++    let mut spans: Vec<(Arc<crate::shadow::Shadow>, sparse_refresh::Ranges)> = Vec::new();
+     let mut places: ByCopy<usize> = ByCopy::default();
+     for list in runs {
+         for step in &list.deferred().copies {
+@@ -5291,14 +5292,15 @@ fn pending_refresh_spans(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shado
+                 continue;
+             }
+             let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
+-                spans.push((shadow.clone(), *address, *address + *len));
++                spans.push((shadow.clone(), sparse_refresh::Ranges::default()));
+                 spans.len() - 1
+             });
+-            let s = &mut spans[*place];
+-            (s.1, s.2) = (s.1.min(*address), s.2.max(*address + *len));
++            spans[*place].1.insert(*address, address.saturating_add(*len));
+         }
+     }
+-    spans
++    spans.into_iter().flat_map(|(shadow, ranges)| {
++        ranges.as_slice().iter().map(|&(from, to)| (shadow.clone(), from, to)).collect::<Vec<_>>()
++    }).collect()
+ }
+ 
+ fn stale_of(
+@@ -6425,11 +6427,13 @@ mod late_tests {
+             Step::Refresh(b.clone(), start + 64, 8),
+         ]);
+         let spans = pending_refresh_spans(&[&first, &second]);
+-        assert_eq!(spans.len(), 2);
+-        assert!(Arc::ptr_eq(&spans[0].0, &b));
+-        assert_eq!((spans[0].1, spans[0].2), (start + 32, start + 72));
+-        assert!(Arc::ptr_eq(&spans[1].0, &a));
+-        assert_eq!((spans[1].1, spans[1].2), (start + 8, start + 128));
++        assert_eq!(spans.len(), 4);
++        assert!(spans[..2].iter().all(|s| Arc::ptr_eq(&s.0, &b)));
++        assert!(spans[2..].iter().all(|s| Arc::ptr_eq(&s.0, &a)));
++        assert_eq!(spans.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [
++            (start + 32, start + 48), (start + 64, start + 72),
++            (start + 8, start + 24), (start + 96, start + 128),
++        ]);
+     }
+ 
+     #[test]
+@@ -12289,6 +12293,8 @@ mod wide_refresh_tests {
+ struct Batch {
+     refreshes: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+     index: ByCopy<usize>,
++    refresh_ranges: ByCopy<sparse_refresh::Ranges>,
++    expanded_refreshes: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+     textures: ByCopy<(usize, usize)>,
+     due: Vec<std::sync::Arc<crate::texture::Staging>>,
+     later: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+@@ -12304,12 +12310,14 @@ struct Batch {
+     front: bool,
+     spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+     spans_at: ByCopy<usize>,
++    span_ranges: ByCopy<sparse_refresh::Ranges>,
+     ranges: Vec<(usize, usize)>,
+     touches: Vec<Touch>,
+     front_at: ByCopy<usize>,
+     front_spans: Vec<(usize, usize, usize)>,
+     front_dirty: Vec<(usize, usize, usize)>,
+     front_given: Vec<u32>,
++    front_ranges: Vec<sparse_refresh::Ranges>,
+     gpu_writes_seen: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+     gpu_owned: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize)>,
+     declared: Vec<Declared>,
+@@ -12443,87 +12451,22 @@ fn promote_one_refresh_preserves_ties_and_all_other_jobs() {
+     }
+ }
+ 
++use sparse_refresh::Touch;
++
+ #[cfg(test)]
+ fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)> {
+     let mut at: ByCopy<usize> = ByCopy::default();
+-    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+-    let mut given: Vec<u32> = Vec::new();
+-    front_spans_into(steps, &mut at, &mut spans, &mut given);
++    let mut spans = Vec::new();
++    let mut given = Vec::new();
++    let mut ranges = Vec::new();
++    front_spans_into(steps, &mut at, &mut spans, &mut given, &mut ranges);
+     spans
+ }
+ 
+-fn front_spans_into(
+-    steps: impl Iterator<Item = Touch>,
+-    at: &mut ByCopy<usize>,
+-    spans: &mut Vec<(usize, usize, usize)>,
+-    given: &mut Vec<u32>,
+-) {
+-    at.clear();
+-    spans.clear();
+-    given.clear();
+-    let (mut part, mut last) = (1, usize::MAX);
+-    for step in steps {
+-        match step {
+-            Touch::Refresh(copy, from, to) => {
+-                let i = if spans.get(last).is_some_and(|s| s.0 == copy) {
+-                    last
+-                } else {
+-                    *at.entry(copy).or_insert_with(|| {
+-                        spans.push((copy, usize::MAX, 0));
+-                        given.push(0);
+-                        spans.len() - 1
+-                    })
+-                };
+-                last = i;
+-                if given[i] != part {
+-                    let span = &mut spans[i];
+-                    (span.1, span.2) = (span.1.min(from), span.2.max(to));
+-                }
+-            }
+-            Touch::Write(copy) => {
+-                let i = *at.entry(copy).or_insert_with(|| {
+-                    spans.push((copy, usize::MAX, 0));
+-                    given.push(0);
+-                    spans.len() - 1
+-                });
+-                given[i] = part;
+-            }
+-            Touch::Part => part += 1,
+-            Touch::Title | Touch::Nothing => {}
+-        }
+-    }
+-    spans.retain(|s| s.1 < s.2);
+-}
+-
+-enum Touch {
+-    Refresh(usize, usize, usize),
+-    Write(usize),
+-    #[cfg_attr(not(test), allow(dead_code))]
+-    Title,
+-    Nothing,
+-    Part,
+-}
++use sparse_refresh::front_spans_into;
+ 
+ fn written_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)> {
+-    let mut spans: ByCopy<(usize, usize, bool)> = ByCopy::default();
+-    for step in steps {
+-        match step {
+-            Touch::Refresh(copy, from, to) => {
+-                let span = spans.entry(copy).or_insert((from, to, false));
+-                if !span.2 {
+-                    (span.0, span.1) = (span.0.min(from), span.1.max(to));
+-                }
+-            }
+-            Touch::Write(copy) => {
+-                if let Some(span) = spans.get_mut(&copy) {
+-                    span.2 = true;
+-                }
+-            }
+-            Touch::Title => break,
+-            Touch::Nothing | Touch::Part => {}
+-        }
+-    }
+-    spans.into_iter().filter(|(_, s)| s.2).map(|(copy, (from, to, _))| (copy, from, to)).collect()
++    sparse_refresh::written_spans::<std::hash::BuildHasherDefault<AddressHash>>(steps)
+ }
+ 
+ #[cfg(test)]
+@@ -12552,7 +12495,7 @@ mod written_spans_tests {
+             ]
+             .into_iter(),
+         );
+-        assert_eq!(found, [(1, 10, 40), (2, 0, 5), (4, 7, 9)]);
++        assert_eq!(found, [(1, 10, 25), (2, 0, 5), (4, 7, 9), (1, 30, 40)]);
+     }
+ 
+     #[test]
+@@ -12588,7 +12531,7 @@ mod written_spans_tests {
+             .into_iter(),
+         );
+         found.sort_unstable();
+-        assert_eq!(found, [(1, 10, 40), (4, 7, 9)]);
++        assert_eq!(found, [(1, 10, 20), (1, 30, 40), (4, 7, 9)]);
+     }
+ }
+ 
+@@ -12611,6 +12554,8 @@ impl Batch {
+         self.flush_copy();
+         self.refreshes.clear();
+         self.index.clear();
++        self.refresh_ranges.clear();
++        self.expanded_refreshes.clear();
+         self.textures.clear();
+         self.due.clear();
+         self.later.clear();
+@@ -12625,12 +12570,14 @@ impl Batch {
+         self.front = false;
+         self.spans.clear();
+         self.spans_at.clear();
++        self.span_ranges.clear();
+         self.ranges.clear();
+         self.touches.clear();
+         self.front_at.clear();
+         self.front_spans.clear();
+         self.front_dirty.clear();
+         self.front_given.clear();
++        self.front_ranges.clear();
+         self.gpu_writes_seen.clear();
+         self.gpu_owned.clear();
+         self.declared.clear();
+@@ -12662,6 +12609,7 @@ impl Batch {
+     fn copy_spans(&mut self, runs: &[&HostList]) {
+         self.spans.clear();
+         self.spans_at.clear();
++        self.span_ranges.clear();
+         let mut last = (0, 0);
+         for list in runs {
+             for step in &list.deferred().copies {
+@@ -12670,6 +12618,7 @@ impl Batch {
+                 };
+                 let (from, to) = (*address, *address + *len);
+                 let key = std::sync::Arc::as_ptr(shadow) as usize;
++                self.span_ranges.entry(key).or_default().insert(from, to);
+                 let at = if last.0 == key && key != 0 {
+                     last.1
+                 } else {
+@@ -12690,7 +12639,15 @@ impl Batch {
+     }
+ 
+     fn stale_under_flights(&self) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+-        stale_of(self.spans.iter().filter(|s| s.0.writes_pending()).cloned().collect())
++        let mut requested = Vec::new();
++        for (shadow, from, to) in self.spans.iter().filter(|s| s.0.writes_pending()) {
++            let key = std::sync::Arc::as_ptr(shadow) as usize;
++            match self.span_ranges.get(&key) {
++                Some(ranges) => requested.extend(ranges.as_slice().iter().map(|&(a, b)| (shadow.clone(), a, b))),
++                None => requested.push((shadow.clone(), *from, *to)),
++            }
++        }
++        stale_of(requested)
+     }
+ 
+     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
+@@ -12706,6 +12663,7 @@ impl Batch {
+                 return;
+             }
+         }
++        self.refresh_ranges.entry(key).or_default().insert(address, end);
+         if self.last_index.0 == key && key != 0 {
+             let r = &mut self.refreshes[self.last_index.1];
+             (r.1, r.2) = (r.1.min(address), r.2.max(end));
+@@ -12722,6 +12680,7 @@ impl Batch {
+                 STATS[ADD_SKIPPED].fetch_add(1, Ordering::Relaxed);
+                 FLUSHES[1].fetch_add(1, Ordering::Relaxed);
+                 FLUSHES[2].fetch_add(1, Ordering::Relaxed);
++                self.refresh_ranges.remove(&key);
+                 return;
+             }
+         }
+@@ -12765,16 +12724,17 @@ impl Batch {
+             self.index.insert(std::sync::Arc::as_ptr(&moved.0) as usize, at);
+         }
+         let started = std::time::Instant::now();
+-        let skipped = if crate::watch::light() {
++        let ranges = self.refresh_ranges.remove(&key).unwrap_or(sparse_refresh::Ranges::One((from, to)));
++        let light = crate::watch::light();
++        if light {
+             self.ensure_ahead_snap();
+-            shadow.nothing_new_with(&self.ahead_snap, from, to - from)
+-        } else {
+-            false
+-        };
+-        if skipped {
+-            FLUSHES[2].fetch_add(1, Ordering::Relaxed);
+-        } else {
+-            Self::update(&shadow, from, to);
++        }
++        for &(from, to) in ranges.as_slice() {
++            if light && shadow.nothing_new_with(&self.ahead_snap, from, to - from) {
++                FLUSHES[2].fetch_add(1, Ordering::Relaxed);
++            } else {
++                Self::update(&shadow, from, to);
++            }
+         }
+         let ns = started.elapsed().as_nanos() as u64;
+         SPLIT[6].fetch_add(ns, Ordering::Relaxed);
+@@ -12864,6 +12824,7 @@ impl Batch {
+             &mut self.front_at,
+             &mut self.front_spans,
+             &mut self.front_given,
++            &mut self.front_ranges,
+         );
+         self.refresh_front_spans(&mut due, |staging| staging.memory().1, &|staging| staging.refresh());
+     }
+@@ -13183,12 +13144,38 @@ impl Batch {
+         }
+     }
+ 
++    fn expand_refreshes(&mut self) {
++        // Keep the bounding entries only for owner lookup. The actual refresh
++        // and write-watch requests must not acquire the holes between reads.
++        let split = self.refreshes.iter().any(|(shadow, _, _)| {
++            self.refresh_ranges.get(&(std::sync::Arc::as_ptr(shadow) as usize))
++                .is_some_and(|ranges| ranges.as_slice().len() > 1)
++        });
++        if !split {
++            for (shadow, _, _) in &self.refreshes {
++                self.refresh_ranges.remove(&(std::sync::Arc::as_ptr(shadow) as usize));
++            }
++            return;
++        }
++        let expanded = &mut self.expanded_refreshes;
++        expanded.clear();
++        for (shadow, from, to) in self.refreshes.drain(..) {
++            let key = std::sync::Arc::as_ptr(&shadow) as usize;
++            match self.refresh_ranges.remove(&key) {
++                Some(ranges) => expanded.extend(ranges.as_slice().iter().map(|&(a, b)| (shadow.clone(), a, b))),
++                None => expanded.push((shadow, from, to)),
++            }
++        }
++        std::mem::swap(&mut self.refreshes, expanded);
++    }
++
+     fn flush_refreshes(&mut self) {
+         self.index.clear();
+         self.last_index = (0, 0);
+         if self.refreshes.is_empty() {
+             return;
+         }
++        self.expand_refreshes();
+         let (began, all) = (std::time::Instant::now(), self.refreshes.len());
+         let _flush = crate::timeline::span("refreshes of copies");
+         self.flush_all();
+@@ -17515,6 +17502,62 @@ mod refresh_tests {
+         crate::watch::ask_once_end();
+     }
+ 
++    #[test]
++    fn phase_four_sparse_refresh_keeps_gap_bytes_and_partial_page_epochs() {
++        let _view = crate::watch::one_view_test();
++        let _one = one_submission();
++        const LEN: usize = 3 * PAGE;
++        let src = title(LEN, false);
++        let dst = memory(LEN);
++        assert!(!dst.is_null());
++        unsafe {
++            std::ptr::write_bytes(src as *mut u8, 0x17, LEN);
++            std::ptr::write_bytes(dst, 0xee, LEN);
++        }
++        let shadow = Shadow::unbacked(src as u64, dst, LEN as u64, false);
++        let mut batch = Batch::default();
++        let reads = [(32, 64), (PAGE + 128, 64), (2 * PAGE + 16, 32), (2 * PAGE + 48, 32)];
++        crate::watch::ask_once(&[(src, src + LEN)]);
++        for &(offset, size) in &reads {
++            batch.add(&shadow, src + offset, size);
++        }
++        batch.flush();
++        let held = unsafe { std::slice::from_raw_parts(dst, LEN) };
++        for (i, &byte) in held.iter().enumerate() {
++            let requested = reads.iter().any(|&(offset, size)| offset <= i && i < offset + size);
++            assert_eq!(byte, if requested { 0x17 } else { 0xee }, "byte {i}");
++        }
++        // Taking only part of a 4 KiB write-watch page must not mark its
++        // unrequested bytes copied. They become visible on a later read.
++        batch.add(&shadow, src + 160, 64);
++        batch.flush();
++        crate::watch::ask_once_end();
++        assert!(held[160..224].iter().all(|&x| x == 0x17));
++        assert!(held[96..160].iter().all(|&x| x == 0xee));
++        assert!(batch.refresh_ranges.is_empty());
++        assert!(batch.index.is_empty());
++    }
++
++    #[test]
++    fn phase_four_sparse_refresh_does_not_wait_for_writes_only_inside_a_gap() {
++        let _view = crate::watch::one_view_test();
++        let _one = one_submission();
++        const LEN: usize = 4 * PAGE;
++        let src = title(LEN, false);
++        let dst = memory(LEN);
++        assert!(!dst.is_null());
++        let shadow = Shadow::unbacked(src as u64, dst, LEN as u64, false);
++        shadow.writing(src + PAGE, PAGE);
++        let key = Arc::as_ptr(&shadow) as usize;
++        let mut batch = Batch::default();
++        batch.spans.push((shadow.clone(), src, src + LEN));
++        let intervals = batch.span_ranges.entry(key).or_default();
++        intervals.insert(src, src + 4096);
++        intervals.insert(src + LEN - 4096, src + LEN);
++        assert!(batch.stale_under_flights().is_empty(), "unread middle bytes cannot force a landing wait");
++        assert!(shadow.writes_pending(), "the real dependency must remain recorded for a later consumer");
++    }
++
+     #[test]
+     #[ignore = "benchmark; run in its own process"]
+     fn write_watched_submission_throughput() {
+diff --git a/crates/leila-gpu/src/host/sparse_refresh.rs b/crates/leila-gpu/src/host/sparse_refresh.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3683c86861273894b457dd7e9b39e1b1ff2f51d9
+--- /dev/null
++++ b/crates/leila-gpu/src/host/sparse_refresh.rs
+@@ -0,0 +1,312 @@
++//! Preserve holes between reads of the same shadow allocation.
++//!
++//! The common contiguous case is allocation-free. Fragmented inputs retain at
++//! most 64 intervals; the 65th disjoint interval conservatively restores the old
++//! covering-envelope behavior. No requested byte can disappear on overflow.
++
++const MAX_RUNS: usize = 64;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(super) enum Ranges {
++    #[default]
++    Empty,
++    One((usize, usize)),
++    Many(Vec<(usize, usize)>),
++    Dense((usize, usize)),
++}
++
++impl Ranges {
++    pub(super) fn insert(&mut self, from: usize, to: usize) {
++        if from >= to {
++            return;
++        }
++        match self {
++            Self::Empty => *self = Self::One((from, to)),
++            Self::One((a, b)) => {
++                if from <= *b && *a <= to {
++                    (*a, *b) = ((*a).min(from), (*b).max(to));
++                } else {
++                    let old = (*a, *b);
++                    *self = Self::Many(if from < old.0 {
++                        vec![(from, to), old]
++                    } else {
++                        vec![old, (from, to)]
++                    });
++                }
++            }
++            Self::Dense((a, b)) => (*a, *b) = ((*a).min(from), (*b).max(to)),
++            Self::Many(runs) => {
++                let first = runs.partition_point(|&(_, b)| b < from);
++                let last = runs.partition_point(|&(a, _)| a <= to);
++                if first == last {
++                    if runs.len() == MAX_RUNS {
++                        *self = Self::Dense((from.min(runs[0].0), to.max(runs[runs.len() - 1].1)));
++                    } else {
++                        runs.insert(first, (from, to));
++                    }
++                } else {
++                    let merged = (from.min(runs[first].0), to.max(runs[last - 1].1));
++                    runs[first] = merged;
++                    runs.drain(first + 1..last);
++                    if runs.len() == 1 {
++                        *self = Self::One(merged);
++                    }
++                }
++            }
++        }
++    }
++
++    pub(super) fn as_slice(&self) -> &[(usize, usize)] {
++        match self {
++            Self::Empty => &[],
++            Self::One(range) | Self::Dense(range) => std::slice::from_ref(range),
++            Self::Many(ranges) => ranges,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(super) enum Touch {
++    Refresh(usize, usize, usize),
++    Write(usize),
++    #[cfg_attr(not(test), allow(dead_code))]
++    Title,
++    Nothing,
++    Part,
++}
++
++pub(super) fn front_spans_into<S: std::hash::BuildHasher>(
++    steps: impl Iterator<Item = Touch>,
++    at: &mut std::collections::HashMap<usize, usize, S>,
++    spans: &mut Vec<(usize, usize, usize)>,
++    given: &mut Vec<u32>,
++    ranges: &mut Vec<Ranges>,
++) {
++    at.clear();
++    spans.clear();
++    given.clear();
++    ranges.clear();
++    let (mut part, mut last) = (1, usize::MAX);
++    for step in steps {
++        match step {
++            Touch::Refresh(copy, from, to) => {
++                let i = if spans.get(last).is_some_and(|s| s.0 == copy) {
++                    last
++                } else {
++                    *at.entry(copy).or_insert_with(|| {
++                        spans.push((copy, usize::MAX, 0));
++                        given.push(0);
++                        ranges.push(Ranges::default());
++                        spans.len() - 1
++                    })
++                };
++                last = i;
++                if given[i] != part {
++                    ranges[i].insert(from, to);
++                }
++            }
++            Touch::Write(copy) => {
++                let i = *at.entry(copy).or_insert_with(|| {
++                    spans.push((copy, usize::MAX, 0));
++                    given.push(0);
++                    ranges.push(Ranges::default());
++                    spans.len() - 1
++                });
++                given[i] = part;
++            }
++            Touch::Part => part += 1,
++            Touch::Title | Touch::Nothing => {}
++        }
++    }
++    for (i, intervals) in ranges.iter().enumerate() {
++        let Some((&(from, to), rest)) = intervals.as_slice().split_first() else {
++            continue;
++        };
++        let copy = spans[i].0;
++        spans[i] = (copy, from, to);
++        spans.extend(rest.iter().map(|&(from, to)| (copy, from, to)));
++    }
++    spans.retain(|s| s.1 < s.2);
++}
++
++pub(super) fn written_spans<S: std::hash::BuildHasher + Default>(
++    steps: impl Iterator<Item = Touch>,
++) -> Vec<(usize, usize, usize)> {
++    let mut spans: std::collections::HashMap<usize, (Ranges, bool), S> = Default::default();
++    for step in steps {
++        match step {
++            Touch::Refresh(copy, from, to) => {
++                let span = spans.entry(copy).or_default();
++                if !span.1 {
++                    span.0.insert(from, to);
++                }
++            }
++            Touch::Write(copy) => {
++                if let Some(span) = spans.get_mut(&copy) {
++                    span.1 = true;
++                }
++            }
++            Touch::Title => break,
++            Touch::Nothing | Touch::Part => {}
++        }
++    }
++    let mut out = Vec::new();
++    for (copy, (ranges, written)) in spans {
++        if written {
++            out.extend(ranges.as_slice().iter().map(|&(from, to)| (copy, from, to)));
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn distant_reads_do_not_request_the_gap_or_its_gpu_writes() {
++        let mut reads = Ranges::default();
++        reads.insert(0, 4096);
++        reads.insert(256 << 20, (256 << 20) + 4096);
++        assert_eq!(
++            reads.as_slice(),
++            &[(0, 4096), (256 << 20, (256 << 20) + 4096)]
++        );
++        let pending = (128 << 20, (128 << 20) + 4096);
++        assert!(
++            !reads
++                .as_slice()
++                .iter()
++                .any(|&(a, b)| a < pending.1 && pending.0 < b)
++        );
++        assert_eq!(
++            reads.as_slice().iter().map(|&(a, b)| b - a).sum::<usize>(),
++            8192
++        );
++    }
++
++    #[test]
++    fn overlapping_and_adjacent_reads_merge_without_an_allocation() {
++        let mut ranges = Ranges::default();
++        for (a, b) in [(30, 40), (32, 38), (20, 30), (40, 64), (64, 64), (8, 4)] {
++            ranges.insert(a, b);
++        }
++        assert_eq!(ranges, Ranges::One((20, 64)));
++    }
++
++    #[test]
++    fn a_bridge_removes_every_interval_it_covers() {
++        let mut ranges = Ranges::default();
++        for (a, b) in [(80, 100), (0, 10), (40, 50), (20, 30), (10, 80)] {
++            ranges.insert(a, b);
++        }
++        assert_eq!(ranges, Ranges::One((0, 100)));
++    }
++
++    #[test]
++    fn fragmentation_limit_preserves_every_requested_byte() {
++        let mut ranges = Ranges::default();
++        for i in 0..MAX_RUNS {
++            ranges.insert(4 * i, 4 * i + 1);
++        }
++        assert_eq!(ranges.as_slice().len(), MAX_RUNS);
++        ranges.insert(4 * MAX_RUNS, 4 * MAX_RUNS + 1);
++        assert_eq!(ranges, Ranges::Dense((0, 4 * MAX_RUNS + 1)));
++        ranges.insert(10000, 10001);
++        assert_eq!(ranges, Ranges::Dense((0, 10001)));
++    }
++
++    #[test]
++    fn randomized_union_matches_byte_reference_including_repeated_partial_pages() {
++        let mut random = 0xb8c9_d3e5_u64;
++        for _ in 0..512 {
++            let mut wanted = [false; 1024];
++            let mut ranges = Ranges::default();
++            for _ in 0..64 {
++                random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
++                let from = (random >> 32) as usize % wanted.len();
++                let to = (from + ((random >> 48) as usize % 65)).min(wanted.len());
++                wanted[from..to].fill(true);
++                ranges.insert(from, to);
++                let mut got = [false; 1024];
++                for &(a, b) in ranges.as_slice() {
++                    got[a..b].fill(true);
++                }
++                assert_eq!(got, wanted);
++                assert!(ranges.as_slice().windows(2).all(|w| w[0].1 < w[1].0));
++            }
++        }
++    }
++
++    #[test]
++    fn address_limit_does_not_wrap() {
++        let mut ranges = Ranges::default();
++        ranges.insert(usize::MAX - 8, usize::MAX);
++        ranges.insert(0, 1);
++        assert_eq!(ranges.as_slice(), &[(0, 1), (usize::MAX - 8, usize::MAX)]);
++        ranges.insert(1, usize::MAX - 8);
++        assert_eq!(ranges, Ranges::One((0, usize::MAX)));
++    }
++
++    #[test]
++    fn front_only_joins_reads_from_before_each_parts_gpu_write() {
++        use Touch::*;
++        let steps = [
++            Refresh(1, 10, 20),
++            Refresh(1, 1000, 1020),
++            Write(1),
++            Refresh(1, 0, 9000),
++            Write(2),
++            Refresh(2, 0, 9000),
++            Part,
++            Refresh(1, 14, 24),
++            Refresh(2, 500, 600),
++            Nothing,
++            Title,
++        ];
++        let mut at = std::collections::HashMap::new();
++        let (mut spans, mut given, mut ranges) = (Vec::new(), Vec::new(), Vec::new());
++        front_spans_into(
++            steps.into_iter(),
++            &mut at,
++            &mut spans,
++            &mut given,
++            &mut ranges,
++        );
++        spans.sort_unstable();
++        assert_eq!(spans, [(1, 10, 24), (1, 1000, 1020), (2, 500, 600)]);
++        front_spans_into(
++            [Refresh(1, 700, 800)].into_iter(),
++            &mut at,
++            &mut spans,
++            &mut given,
++            &mut ranges,
++        );
++        assert_eq!(
++            spans,
++            [(1, 700, 800)],
++            "reused scratch cannot retain the last submission's reads"
++        );
++    }
++
++    #[test]
++    fn ahead_stops_at_title_write_and_never_expands_past_a_shadows_gpu_write() {
++        use Touch::*;
++        let mut spans = written_spans::<std::collections::hash_map::RandomState>(
++            [
++                Refresh(1, 10, 20),
++                Refresh(1, 1000, 1020),
++                Write(1),
++                Refresh(1, 0, 9000),
++                Refresh(2, 5, 6),
++                Nothing,
++                Part,
++                Title,
++                Write(2),
++            ]
++            .into_iter(),
++        );
++        spans.sort_unstable();
++        assert_eq!(spans, [(1, 10, 20), (1, 1000, 1020)]);
++    }
++}
+diff --git a/docs/evidence/phase4-transfers/sparse-refresh-portable.txt b/docs/evidence/phase4-transfers/sparse-refresh-portable.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..02377a36ac94cce9b4624be2e13f5fca95187d24
+--- /dev/null
++++ b/docs/evidence/phase4-transfers/sparse-refresh-portable.txt
+@@ -0,0 +1,13 @@
++
++running 8 tests
++test sparse_refresh::tests::address_limit_does_not_wrap ... ok
++test sparse_refresh::tests::a_bridge_removes_every_interval_it_covers ... ok
++test sparse_refresh::tests::ahead_stops_at_title_write_and_never_expands_past_a_shadows_gpu_write ... ok
++test sparse_refresh::tests::distant_reads_do_not_request_the_gap_or_its_gpu_writes ... ok
++test sparse_refresh::tests::fragmentation_limit_preserves_every_requested_byte ... ok
++test sparse_refresh::tests::front_only_joins_reads_from_before_each_parts_gpu_write ... ok
++test sparse_refresh::tests::overlapping_and_adjacent_reads_merge_without_an_allocation ... ok
++test sparse_refresh::tests::randomized_union_matches_byte_reference_including_repeated_partial_pages ... ok
++
++test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
++
+diff --git a/docs/phase4-sparse-refresh.md b/docs/phase4-sparse-refresh.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..86ee46db868f5571375168970fd856b1eac7391e
+--- /dev/null
++++ b/docs/phase4-sparse-refresh.md
+@@ -0,0 +1,61 @@
++# Preserve sparse shadow reads through submission preparation
++
++## Removed work
++
++The prior pending-refresh, batch, refresh-ahead and refresh-front planners joined
++all reads of one shadow into a minimum/maximum envelope. For two 4 KiB reads
++256 MiB apart, that asks the shadow layer to process **268,439,552 bytes** instead
++of the requested **8,192 bytes**. Dirty/write-watch filtering may reduce the
++actual copy, but the envelope still expands lookup, scanning and possible
++merge-under-flight dependencies into an unread gap. No target-game incidence or
++FPS benefit is assumed here.
++
++`host/sparse_refresh.rs` now keeps an ordered union of actual half-open ranges.
++The production host paths use these intervals for stale-under-flight checks,
++write-watch requests and CPU refreshes. Refreshes before GPU writes retain their
++existing per-part/first-write eligibility. Ordinary `Batch::add` retains its
++single owner/index entry, then expands only fragmented owners at the refresh
++boundary. Single contiguous owners retain their existing vector without a
++second buffer traversal or interval allocation. A selective flush consumes only
++its owners' intervals; owners held for a later flush retain theirs.
++
++## Bounds and correctness
++
++The first contiguous interval is inline. At most 64 disjoint intervals are kept
++per shadow per batch; encountering a 65th disjoint interval conservatively
++returns to the original whole envelope. Empty/reversed intervals are omitted;
++checked/saturating endpoint formation prevents a wrapped pending read.
++
++This does not remove required fences, drop any declared read, alter GPU writes,
++or declare a pending write complete. It avoids a wait only when the preserved
++read union does not intersect that pending write. Existing shadow mapping,
++write-watch epochs, partial-page stamps, copy locks, and GPU ownership checks
++remain the authority for each requested interval. Overlapping intervals are
++joined, so the same owner's fragmented refresh jobs have disjoint byte ranges.
++The upstream `Shadow::copy_stale` only stamps a full page when the refresh covers
++that page; partial refreshes do not silently consume another interval's epoch.
++
++Ahead-cache entries remain a single proven interval, never an envelope falsely
++covering a hole. A shadow with several ahead-refreshed intervals may therefore
++miss that cache for an earlier interval and repeat a safe check. General GPU
++version forwarding, deferred CPU visibility and a complete sparse ahead-cache
++are separate work.
++
++## Validation
++
++Executed portable production-module fixture: **8 passed**. This covers 512 × 64
++randomized union steps against a byte bitmap, adjacent/overlap/bridge shapes,
++address limits, fragmentation fallback, part/write ordering, and the sparse
++read/pending-write-gap case. Command:
++
++```powershell
++rustc --edition=2024 --test tests/fixtures/sparse-refresh.rs -o sparse-refresh-tests.exe
++./sparse-refresh-tests.exe
++```
++
++Two native CPU integration regressions are added under `host::refresh_tests`,
++selected by `phase_four_sparse_refresh`. They exercise the actual Batch path,
++write-watch partial-page behavior and retention of a real pending gap write.
++They require Windows and are **not run on the Linux editing host**. These tests
++do not require a physical GPU. Windows compilation, native execution and target
++Radeon/game parity remain necessary gates; no measured game speedup is claimed.
+diff --git a/tests/fixtures/sparse-refresh.rs b/tests/fixtures/sparse-refresh.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8650e529b841a69152a2ced4fa28654c5b0521c
+--- /dev/null
++++ b/tests/fixtures/sparse-refresh.rs
+@@ -0,0 +1,3 @@
++//! Compile the exact production interval-union planner without a GPU driver.
++#[path = "../../crates/leila-gpu/src/host/sparse_refresh.rs"]
++mod sparse_refresh;

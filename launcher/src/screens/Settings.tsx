@@ -393,7 +393,7 @@ export function Settings({
               {tab === "engine" && (
                 <>
                   <Card title="Performance experiments" description="These changes take effect on the next launch. Your run report records the choices so we can compare results with the same image quality.">
-                    <Toggle title="Incremental texture updates" hint="Reuse unchanged texture levels and copy only verified changed ranges. Experimental; turn off if textures become incorrect." checked={o.textureDirtyMips} onChange={(v) => set({ textureDirtyMips: v })} />
+                    <Toggle title="Incremental texture updates" hint="Reuse unchanged texture levels and rows; reduce eligible CPU conversion and GPU uploads. Unsupported textures keep full updates. Experimental; turn off if textures become incorrect." checked={o.textureDirtyMips} onChange={(v) => set({ textureDirtyMips: v })} />
                     <Toggle title="Combine adjacent readback copies" hint="Reduce copy commands for adjacent ranges while keeping the same bytes and synchronization. Experimental; recorded separately for comparison." checked={o.readbackJoin} onChange={(v) => set({ readbackJoin: v })} />
                     <Toggle title="Include decoded streaming buffers" hint="Include decode and destination buffers in the active streaming budget. Experimental; compare memory use and streaming pauses." checked={o.dstorageLiveStaging} onChange={(v) => set({ dstorageLiveStaging: v })} />
                     <Toggle title="Reuse decoded streaming data" hint="Avoid decoding content again when its destination moves. Experimental; can trade an extra copy for less CPU work." checked={o.dstorageReplay} onChange={(v) => set({ dstorageReplay: v })} />

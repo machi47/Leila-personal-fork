@@ -23,7 +23,7 @@ The **49-patch native run 47701120134 confirmed the scheduling fix**: 36 core,
 passed, as did cache-key, settings-merge and mini-HUD gates. It then failed the
 actual provider-row width assertion, 245 pixels against 244. The follow-up fits
 measured Canvas text to the scaled panel width with ellipsis, keeping the original
-native gate. The **50-patch follow-up's native build is pending**. No target-game,
+native gate. The **50-patch follow-up passed native Windows CPU gates and release packaging** in [run 47702772386](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386). The current deeper candidate has its own status in [VALIDATION.md](../VALIDATION.md). No target-game,
 Radeon, image-parity, cutscene-crash, 60-rendered-FPS or 120-displayed-FPS acceptance
 is established by these source/build results.
 

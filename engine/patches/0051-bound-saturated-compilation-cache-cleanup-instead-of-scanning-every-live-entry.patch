@@ -1,0 +1,300 @@
+From f701cc24af235d82f5fa8e797ebf9e32f3595f04 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:03:50 -0700
+Subject: [PATCH] Bound saturated compilation-cache cleanup instead of scanning
+ every live entry
+
+---
+ crates/leila-pipeline/src/shared_work.rs | 190 +++++++++++++++++++++--
+ docs/phase4-compiler-membership.md       |  27 ++++
+ 2 files changed, 200 insertions(+), 17 deletions(-)
+ create mode 100644 docs/phase4-compiler-membership.md
+
+diff --git a/crates/leila-pipeline/src/shared_work.rs b/crates/leila-pipeline/src/shared_work.rs
+index 446c2a2c91f9359b7509501006d7cb0c6fa753ec..523fd9a363758f9dbbdd90517fa9922abb08c312 100644
+--- a/crates/leila-pipeline/src/shared_work.rs
++++ b/crates/leila-pipeline/src/shared_work.rs
+@@ -3,7 +3,7 @@
+ //! Locks protect membership/publication only; expensive work never holds the map
+ //! lock. Completed results are not retained after their callers release them.
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, VecDeque};
+ use std::hash::Hash;
+ use std::panic::{AssertUnwindSafe, catch_unwind};
+ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+@@ -45,15 +45,70 @@ impl Counters {
+ /// an unrelated key bypasses sharing; an already present key still joins it.
+ pub struct WeakInterner<K, T> {
+     limit: usize,
+-    entries: Mutex<HashMap<K, Weak<T>>>,
++    entries: Mutex<WeakEntries<K, T>>,
+     counts: Counters,
+ }
+ 
+-impl<K: Eq + Hash, T> WeakInterner<K, T> {
++// A saturated cache must not scan all 16K entries while holding its global lock
++// for every new pipeline. Each slot occurs exactly once in the sweep ring;
++// reclamation advances even when every inspected value is still live.
++const SWEEP_STEPS: usize = 32;
++
++struct WeakEntries<K, T> {
++    values: HashMap<K, Weak<T>>,
++    sweep: VecDeque<K>,
++}
++
++impl<K: Eq + Hash + Clone, T> WeakEntries<K, T> {
++    fn new() -> Self {
++        Self {
++            values: HashMap::new(),
++            sweep: VecDeque::new(),
++        }
++    }
++
++    fn len(&self) -> usize {
++        self.values.len()
++    }
++
++    fn get(&self, key: &K) -> Option<Arc<T>> {
++        self.values.get(key).and_then(Weak::upgrade)
++    }
++
++    fn admit(&mut self, key: &K, limit: usize) -> bool {
++        if self.values.contains_key(key) || self.len() < limit {
++            return true;
++        }
++        for _ in 0..SWEEP_STEPS.min(self.sweep.len()) {
++            let next = self.sweep.pop_front().expect("bounded by the sweep length");
++            if self
++                .values
++                .get(&next)
++                .is_none_or(|value| value.strong_count() == 0)
++            {
++                self.values.remove(&next);
++                return self.len() < limit;
++            }
++            self.sweep.push_back(next);
++        }
++        false
++    }
++
++    fn insert(&mut self, key: K, value: Weak<T>) {
++        // Replacing an expired equal key keeps its original sweep position.
++        // This avoids both duplicate ring entries and unbounded stale keys.
++        if !self.values.contains_key(&key) {
++            self.sweep.push_back(key.clone());
++        }
++        self.values.insert(key, value);
++    }
++}
++
++impl<K: Eq + Hash + Clone, T> WeakInterner<K, T> {
+     pub fn new(limit: usize) -> Self {
+         Self {
+             limit,
+-            entries: Mutex::new(HashMap::new()),
++            entries: Mutex::new(WeakEntries::new()),
+             counts: Counters::default(),
+         }
+     }
+@@ -61,17 +116,15 @@ impl<K: Eq + Hash, T> WeakInterner<K, T> {
+     /// `value` is already constructed. No callback runs under the map lock.
+     pub fn intern(&self, key: K, value: T) -> Arc<T> {
+         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+-        if let Some(shared) = entries.get(&key).and_then(Weak::upgrade) {
++        if let Some(shared) = entries.get(&key) {
+             self.counts.joined.fetch_add(1, Relaxed);
+             // Destructors of rejected values must not run while holding the map.
+             drop(entries);
+             return shared;
+         }
+-        if entries.len() >= self.limit {
+-            entries.retain(|_, value| value.strong_count() != 0);
+-        }
++        let admitted = entries.admit(&key, self.limit);
+         let value = Arc::new(value);
+-        if entries.len() < self.limit {
++        if admitted {
+             entries.insert(key, Arc::downgrade(&value));
+             self.counts.created.fetch_add(1, Relaxed);
+         } else {
+@@ -93,15 +146,15 @@ struct Flight<T> {
+ 
+ pub struct SingleFlight<K, T> {
+     limit: usize,
+-    entries: Mutex<HashMap<K, Weak<Flight<T>>>>,
++    entries: Mutex<WeakEntries<K, Flight<T>>>,
+     counts: Counters,
+ }
+ 
+-impl<K: Eq + Hash, T> SingleFlight<K, T> {
++impl<K: Eq + Hash + Clone, T> SingleFlight<K, T> {
+     pub fn new(limit: usize) -> Self {
+         Self {
+             limit,
+-            entries: Mutex::new(HashMap::new()),
++            entries: Mutex::new(WeakEntries::new()),
+             counts: Counters::default(),
+         }
+     }
+@@ -111,14 +164,11 @@ impl<K: Eq + Hash, T> SingleFlight<K, T> {
+     pub fn run(&self, key: K, build: impl FnOnce() -> Result<T, String>) -> Result<Arc<T>, String> {
+         let (flight, leader) = {
+             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+-            if let Some(flight) = entries.get(&key).and_then(Weak::upgrade) {
++            if let Some(flight) = entries.get(&key) {
+                 self.counts.joined.fetch_add(1, Relaxed);
+                 (Some(flight), false)
+             } else {
+-                if entries.len() >= self.limit {
+-                    entries.retain(|_, entry| entry.strong_count() != 0);
+-                }
+-                if entries.len() >= self.limit {
++                if !entries.admit(&key, self.limit) {
+                     self.counts.bypassed.fetch_add(1, Relaxed);
+                     (None, true)
+                 } else {
+@@ -315,4 +365,110 @@ mod tests {
+         let other = inner.intern(1, Reenter(Arc::downgrade(&inner)));
+         assert!(Arc::ptr_eq(&keep, &other));
+     }
++
++    #[test]
++    fn saturated_reclamation_advances_without_scanning_all_live_entries() {
++        let capacity = SWEEP_STEPS * 4;
++        let mut entries = WeakEntries::new();
++        let mut owners: Vec<_> = (0..capacity).map(|value| Some(Arc::new(value))).collect();
++        for (key, owner) in owners.iter().enumerate() {
++            entries.insert(key, Arc::downgrade(owner.as_ref().unwrap()));
++        }
++        owners[capacity - 1] = None;
++        for turn in 1..4 {
++            assert!(!entries.admit(&capacity, capacity));
++            assert_eq!(entries.sweep.front(), Some(&(turn * SWEEP_STEPS)));
++            assert_eq!(entries.len(), capacity);
++        }
++        assert!(entries.admit(&capacity, capacity));
++        assert_eq!(entries.len(), capacity - 1);
++        assert_eq!(entries.sweep.len(), entries.len());
++        for (key, owner) in owners.iter().enumerate().take(capacity - 1) {
++            assert!(Arc::ptr_eq(
++                &entries.get(&key).unwrap(),
++                owner.as_ref().unwrap()
++            ));
++        }
++    }
++
++    #[test]
++    fn expired_equal_keys_reuse_the_slot_without_growing_the_sweep() {
++        let pool = WeakInterner::new(1);
++        for value in 0..10_000 {
++            assert_eq!(*pool.intern(1, value), value);
++            let entries = pool.entries.lock().unwrap();
++            assert_eq!(entries.len(), 1);
++            assert_eq!(entries.sweep.len(), 1);
++        }
++        assert_eq!(pool.counts().bypassed, 0);
++        assert_eq!(pool.counts().created, 10_000);
++    }
++
++    #[test]
++    fn zero_capacity_never_keeps_bookkeeping_or_drops_work() {
++        let pool = WeakInterner::new(0);
++        assert_eq!(*pool.intern(1, 3), 3);
++        assert_eq!(pool.entries.lock().unwrap().sweep.len(), 0);
++        let flights = SingleFlight::new(0);
++        assert_eq!(*flights.run(1, || Ok(7)).unwrap(), 7);
++        assert_eq!(flights.entries.lock().unwrap().sweep.len(), 0);
++    }
++
++    #[test]
++    fn rotating_reclamation_preserves_bounds_across_mixed_live_and_expired_keys() {
++        let mut entries = WeakEntries::new();
++        let mut live = Vec::new();
++        for key in 0..50_000u32 {
++            if entries.admit(&key, 97) {
++                let owner = Arc::new(key);
++                entries.insert(key, Arc::downgrade(&owner));
++                if key % 3 == 0 {
++                    live.push(owner);
++                }
++                if live.len() > 40 {
++                    live.remove(0);
++                }
++            }
++            assert!(entries.len() <= 97);
++            assert_eq!(entries.sweep.len(), entries.len());
++        }
++        let unique: std::collections::HashSet<_> = entries.sweep.iter().collect();
++        assert_eq!(unique.len(), entries.len());
++    }
++
++    #[test]
++    #[ignore = "CPU microbenchmark; reports elapsed time without timing assertions"]
++    fn phase_four_saturated_membership_benchmark() {
++        use std::hint::black_box;
++        const CAPACITY: usize = 16_384;
++        const MISSES: usize = 10_000;
++        let owners: Vec<_> = (0..CAPACITY).map(Arc::new).collect();
++        let mut previous: HashMap<_, _> = owners
++            .iter()
++            .enumerate()
++            .map(|(key, value)| (key, Arc::downgrade(value)))
++            .collect();
++        let mut bounded = WeakEntries::new();
++        for (key, value) in owners.iter().enumerate() {
++            bounded.insert(key, Arc::downgrade(value));
++        }
++        let began = Instant::now();
++        for key in CAPACITY..CAPACITY + MISSES {
++            black_box(previous.get(&key));
++            previous.retain(|_, value| value.strong_count() != 0);
++            assert_eq!(previous.len(), CAPACITY);
++        }
++        let before = began.elapsed();
++        let began = Instant::now();
++        for key in CAPACITY..CAPACITY + MISSES {
++            black_box(bounded.get(&key));
++            assert!(!bounded.admit(&key, CAPACITY));
++        }
++        let after = began.elapsed();
++        eprintln!(
++            "saturated membership: {CAPACITY} live keys, {MISSES} misses; full sweep {before:?}; bounded sweep {after:?}; weak inspections {} -> at most {}",
++            CAPACITY * MISSES,
++            SWEEP_STEPS * MISSES
++        );
++    }
+ }
+diff --git a/docs/phase4-compiler-membership.md b/docs/phase4-compiler-membership.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ceccdf2390c08c39f3a1b786b5b4b5e9ff09c54
+--- /dev/null
++++ b/docs/phase4-compiler-membership.md
+@@ -0,0 +1,27 @@
++# Bounded compiler-cache reclamation
++
++The prior `WeakInterner` and `SingleFlight` implementations scanned every entry
++under their shared mutex whenever a new key arrived at capacity. The pending
++pipeline interner has 16,384 slots. A full live cache therefore did 16,384 weak
++reference checks per miss while preventing other workers from accessing it.
++
++Membership now maintains one rotating sweep position per key. A miss inspects
++at most 32 existing entries, reclaims one expired entry when found, and otherwise
++bypasses sharing while still executing the requested work. Live equal keys join
++as before. Expired equal keys reuse their original slot. There is no eviction
++of live work and no new timing or logging on this path. The map and sweep ring
++are both bounded by the existing capacity. Dead entries beyond the next 32
++positions may remain until a later miss; this trades delayed sharing admission
++for bounded mutex work without dropping required compilation.
++
++Focused tests cover advancing past live entries, eventual reclamation, repeated
++replacement of the same dead key, zero capacity, random mixed lifetimes, shared
++concurrent conversion, recursive conversion, failures, panics, and destruction
++outside the membership lock. Run `cargo test --locked -p leila-pipeline --lib`.
++
++The release CPU microbenchmark `phase_four_saturated_membership_benchmark` uses
++16,384 live keys and 10,000 unrelated misses. On the development Linux host it
++measured 244.614962 ms for the prior full sweep and 7.979462 ms for the bounded
++sweep. Weak reference inspections fall from 163,840,000 to at most 320,000.
++This measures saturated membership only, not shader compilation, frame time,
++driver execution, or the user's 7800X3D. No target-game FPS gain is established.

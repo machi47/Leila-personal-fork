@@ -49,8 +49,13 @@ Do not accidentally implement against an unpatched copy and lose upstream fixes.
 Use the [complete 109-item crosswalk](engineering/SPACE-CHECKLIST-CROSSWALK.md)
 to account for every historical request, including duplicates and open native
 gates. The [formal implementation matrix](engineering/IMPLEMENTATION-ROUND-2.md)
-and [32 new optimization proposals](engineering/NEXT-OPTIMIZATIONS.md) complement
-that record; they do not replace it.
+and [32 tracked optimization proposals](engineering/NEXT-OPTIMIZATIONS.md)
+complement that record; they do not replace it. Read
+[implementation round 3](engineering/IMPLEMENTATION-ROUND-3.md) for the newly
+implemented shader/source/compiler work, sparse shadow ranges and controlled
+texture-row/readback paths, including actual sparse/dense evidence and remaining
+acceptance. N01 coordinate live-range shortening remains open; shared bounds
+loads are a distinct, narrower change.
 
 Detailed reports are copied to root `engineering/` and retained in the resolved
 engine's `docs/`:
@@ -65,6 +70,8 @@ engine's `docs/`:
   [settings/SR outcomes](engineering/phase3-settings-and-upscale.md),
   [late descriptor writes](engineering/late-table-write-handshake.md), and
   [fence waits](engineering/gpu-fence-wait-fixes.md).
+- [Round 3](engineering/IMPLEMENTATION-ROUND-3.md) indexes the resolved engine's
+  `docs/phase4-*.md` reports and their exact portable/native test selectors.
 
 `PERFORMANCE-AUDIT.md` and `ASYNC-FG-DESIGN.md` preserve earlier source findings.
 Their unimplemented/unsafe-baseline statements are historical. Async creation
@@ -76,17 +83,17 @@ fixture now exist; actual native correctness and benefit remain unproven.
 
 | Work | Current behavior | Validation or remaining scope |
 | --- | --- | --- |
-| Immutable XOR plans and exact shader arithmetic | Bounded immutable address preparation, known-bit/high-multiply/BFE/packed-i16 simplification and exact u32 software-BVH address lowering. | Portable translation/format checks pass. Native GPU output, driver ISA/register costs and game timing remain open; native-half/new wave32/full hardware RT are not implemented. |
-| Selective texture preparation | Default-off bundle atomically projects 4 KiB journal parts, copies conservative selected source spans and snapshots eligible CPU-prelude outputs for selective uploads. | Initialization, mapping and alias fallbacks retain full work. Ordinary early uploads, GPU detile and ambiguous storage remain full; native write-watch/GPU-readback parity is open. |
-| Mapping, readback and prelude | Local invalidation history, exact retained placed-view overlap queries, CPU-only parallel prelude and optional adjacent same-owner readback copy joins. | Does not implement a complete backing-generation registry, GPU version forwarding or fewer readback bytes/waits. Four interval-index tests and focused policy tests pass. |
-| Shader/PSO admission | Full-key bounded single-flight sharing, panic-safe translation modes, bounded siblings and age-aware requested-work promotion. | No route-trained demand predictor or general worker starvation guarantee; native cold/warm behavior and gain need execution. |
+| Immutable XOR plans and exact shader arithmetic | Bounded address preparation, exact integer/BVH address lowering, shared node-bound loads, exact word MAD and normalized-format bit-scan selection. | Current shader suite: 361 pass, 6 ignored, 1 explicit legacy filter. Native GPU output, driver ISA/register costs and game timing remain open; N01 live-range shortening/native-half/new wave32/full hardware RT remain unfinished. |
+| Selective texture preparation | Default-off bundle projects 4 KiB journal parts, reuses immutable geometry and carries eligible row bands through source copy, CPU detile, frozen snapshots and reduced-height GPU uploads. | Formats: 110 pass, 7 existing ignores. Dense/distant updates can cost more. Initialization, uncertain geometry/ownership, remap and unsupported copies retain full work; native write-watch, alias and R32/BC7 readback acceptance is open. GPU detile and direct frozen detile remain separate work. |
+| Mapping, readback and prelude | Local mapping history, exact placed-view overlap queries, sparse shadow read/dependency intervals, CPU-only parallel prelude and optional reusable same-owner adjacent-readback plans. | Ten sparse and 27 combined texture/journal/upload/readback helper tests pass. Sparse ranges avoid work and dependencies only in unread gaps; required fences/writes remain. General GPU-version forwarding, first-CPU-consumer readback deferral and readback-byte reduction remain open. |
+| Shader/PSO admission | Retained full source digests, shared immutable bytes/classification, per-key initialization outside membership locks, bounded 32-entry saturated-cache sweeps, full-key single-flight sharing and existing speculative scheduling. | Pipeline: 25 pass, 1 benchmark ignored. Real Shader/Pending identity, native cold/warm behavior and target gain need execution. Immutable graphics-state digest reuse, route-trained demand prediction and general worker starvation guarantees remain open. |
 | FSR input, API and async ownership | Bounded actual owners, matched input/HUD/color slots, serialized API operations, checked failure retirement and default-off async support/configuration; native fixture with separate correctness/overlap modes. | Foreign calls can still hang. Real provider transitions, pixel parity and overlap are native gates; no cutscene-crash cure or FPS gain is claimed. |
 | Native SR outcomes and settings | Queued/recorded/fallback/failed/discarded state follows every list context; stale FG is rejected, concurrent resets survive, pre-provider fallback retains descriptors; F1 preserves owned exclusions/settings. | Thirty-four portable FSR/settings/SR checks pass. Arbitrary failure after provider mutation has no proven rollback; native provider and F1 tests remain open. |
 | Late direct-SRV descriptors | Same-frame synchronous late writes retain the actual shadow owner and add refresh before dependency preparation. | Five portable checks pass; D3D12 fixture compiles. Background raw writes, UAV/CBV and arbitrary cross-frame reuse remain outside scope. |
 | DirectStorage | Initialized scratch reuse, RAII capacity accounting, exact successful write notices and conservative errors; independent default-off full staging reservation/decode-once remap replay. | Eleven portable checks pass. Completion-driven I/O, dynamic per-phase admission and codec/native-workspace accounting remain open; one oversized request may proceed. |
 | HLE/modifications | Immutable export lookup; exact-build non-executable data patches, declared DLL/shader contracts and equal-length read-only outer-file overlays. | No optimized title kernel, general instruction detours, RPF9 internal-resource layer or host-ready asset cache. |
 | Diagnostics and launcher | Normal Play owns a bounded 119-column frame/log/process/phase session and final ZIP; producer-fence query retirement, release Close/empty-list counters, accurate preload/process/exit state. | Portable capture/archive tests and full Windows test compilation pass. Actual Windows GUI/recovery, overhead and game transitions remain open. |
-| Capture kit | Isolated source/save/cache identity, independent texture/readback/async controls, complete host intervals and rejection of equivalent-work gains after erased recordings. | 796 synthetic checks pass. Display cadence and native live collection remain separate from host timing. |
+| Capture kit | Isolated source/save/cache identity, independent texture/readback/async controls including the row-band bundle, complete host intervals and rejection of equivalent-work gains after erased recordings. | 864 synthetic checks pass. Display cadence and native live collection remain separate from host timing. |
 
 Historical isolated integer-kernel measurements: scalar BFE unsigned **41→38** and signed
 **48→38**; vector BFE unsigned **38→34** and signed **44→34** IR instructions. Packed
@@ -104,6 +111,14 @@ shared-host run. Checksums matched. These final measurements follow the layout
 guard changes and supersede the earlier 1.722→0.401 ms tail sample. They exclude
 Windows tracking, D3D12 upload and gameplay; they do not predict 7900 XT FPS.
 Do not add isolated speedup factors together.
+
+The current [round 3 evidence](engineering/IMPLEMENTATION-ROUND-3.md) separately
+measures row refinement, retained shader identity, bounded cache admission and
+reused readback plans. For a 4 KiB change in a 2048×2048 RGBA 64 KiB tiled first
+mip, CPU source-copy/detile coverage falls from 16 MiB to 1 MiB and the isolated
+median falls from 3.917378 to 0.136090 ms. The corresponding all-dirty case is
+6.000127 → 6.008618 ms with no coverage saving; dense linear and 4 KiB tiled
+cases regress more. These Linux CPU samples exclude native uploads and frames.
 
 ## Build, identify and run the existing candidate
 
@@ -127,25 +142,24 @@ cross-target `cargo check` is a compilation gate; it does not prove linking, gam
 startup, DXIL validation or Radeon execution. The final evidence report must say
 which of these actually completed.
 
-The current integrated Windows engine, GPU and HLE test targets pass compilation
-with Rust 1.98.1, clang 19.1.7, Windows SDK 10.0.22621 and normal native
-dependencies. Full Tauri launcher test targets and the frontend production build
-also pass. Exact commands and current evidence are in [VALIDATION.md](VALIDATION.md).
+The preceding **50-patch** checkpoint
+[`f52be2923a4c191474ccfda69c392f976e6d4c00`](https://github.com/machi47/Leila-personal-fork/commit/f52be2923a4c191474ccfda69c392f976e6d4c00)
+completed the native Windows release workflow successfully:
+[run 47702772386](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386),
+[artifact 16011706001](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386/artifacts/16011706001).
+Its scheduling-fixture and measured provider-row corrections retain the original
+acceptance assertions. The old pending-50-patch description is superseded.
 
-The older 26-patch release build succeeded. The 42-patch workflow failed when
-CPU scheduling fixtures initialized the production GPU backend. The subsequent
-49-patch [native run 47701120134](https://github.com/machi47/Leila-personal-fork/actions/runs/47701120134)
-confirmed the fixture correction: 36 core, 105 formats, 102 loader and 22 pipeline
-tests passed, along with three scheduling checks, four phase checks and the
-cache-key, settings-merge and mini-HUD gates. It then failed the actual
-provider-row layout assertion at 245 pixels for a 244-pixel area; it did not
-establish a current release artifact.
-
-The follow-up fits actual Canvas text using scale and panel width, with ellipsis,
-and retains the original native assertion. The 50-patch follow-up's native build
-is pending; use the manifest for exact source identity and `VALIDATION.md` for
-the result. Compilation, release linking, DXIL validation, actual GPU execution
-and gameplay remain separate gates.
+The current round prepares the **63-patch recipe**, including the phase-four
+mechanisms and strengthened CPU-oracle native-upload acceptance. Use the current
+manifest for final source/tree identity. Exact 63-patch reconstruction and
+integrated Windows MSVC-target engine/GPU/HLE test compilation passed. Native
+release linking and execution remain pending at this checkpoint;
+[VALIDATION.md](VALIDATION.md) records later results.
+The successful older artifact does not include these changes. Compilation,
+release linking, DXIL validation, actual GPU execution and gameplay are separate
+gates; a WARP shader preflight must establish a real supported device before its
+replay can count as executed.
 
 Run `performance-kit/Run-Leila-Performance.cmd`; choose the **CLI runtime** from
 the desired build, game folder, source data snapshot and SDK directory. The GUI
@@ -172,12 +186,17 @@ used as a Software RT speedup. Hardware RT remains a separate fidelity project.
 The kit's independent `-TextureDirtyMips`, `-ReadbackJoin` and `-FsrAsync`
 controls default off. Texture selects `LEILA_TEXTURE_DIRTY_MIPS`,
 `LEILA_TEXTURE_DIRTY_PARTS`, `LEILA_TEXTURE_SOURCE_SPANS`,
-`LEILA_TEXTURE_LOCAL_MAPPING` and `LEILA_TEXTURE_SELECTIVE_UPLOADS`, plus
+`LEILA_TEXTURE_LOCAL_MAPPING`, `LEILA_TEXTURE_SELECTIVE_UPLOADS` and
+`LEILA_TEXTURE_ROW_BANDS`, plus
 `LEILA_RANGE_LOCK=1` and `LEILA_PRELUDE_UPLOADS=1`. Readback joining and async FG
 remain separate choices. The main launcher additionally exposes
 `LEILA_DSTORAGE_LIVE_STAGING` and `LEILA_DSTORAGE_REPLAY`; those also default off.
 Record the complete switch identity and compare individual paths before
 combining them. These options do not lower the requested Series X/4K quality.
+The new shader lowering, sparse-shadow preparation and compiler/source reuse
+run on the ordinary paths by default. The shader changes each retain their
+documented restoration switch; texture row refinement and readback joining
+remain controlled experiments, with full conservative fallbacks.
 
 An explicit non-GUI invocation is documented in `performance-kit/README.md`; its
 primary mode arguments are `-Mode DiagnosticUncapped -RayTracing Software`.

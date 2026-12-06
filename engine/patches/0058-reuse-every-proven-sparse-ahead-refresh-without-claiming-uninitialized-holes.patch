@@ -1,0 +1,280 @@
+From 3b61619adf0076c331c208c0d19dfdca43b87f57 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:07:10 -0700
+Subject: [PATCH] Reuse every proven sparse ahead refresh without claiming
+ uninitialized holes
+
+---
+ crates/leila-gpu/src/host.rs                  | 52 ++++++++++-----
+ crates/leila-gpu/src/host/sparse_refresh.rs   | 66 +++++++++++++++++++
+ .../sparse-refresh-portable.txt               |  8 ++-
+ docs/phase4-sparse-refresh.md                 | 20 +++---
+ 4 files changed, 118 insertions(+), 28 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index dd06713dd4c43876ea698eb5e938f17ef95fbc25..40f72ad8a3704b11d1be9506b3c5c4a31b71d027 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -12313,7 +12313,7 @@ struct Batch {
+     copy: Option<(usize, usize, usize)>,
+     forwards: Vec<place::Forward>,
+     kept: Vec<((usize, usize), Vec<u8>)>,
+-    ahead: ByCopy<(usize, usize)>,
++    ahead: ByCopy<sparse_refresh::Coverage>,
+     ahead_snap: Vec<(usize, usize)>,
+     ahead_gen: u64,
+     front: bool,
+@@ -12662,15 +12662,14 @@ impl Batch {
+     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
+         let end = address + len;
+         let key = std::sync::Arc::as_ptr(shadow) as usize;
+-        if self.last_ahead.0 == key && key != 0 {
+-            if self.last_ahead.1 <= address && end <= self.last_ahead.2 {
+-                return;
+-            }
+-        } else if let Some(&(from, to)) = self.ahead.get(&key) {
++        if self.last_ahead.0 == key && key != 0
++            && self.last_ahead.1 <= address && end <= self.last_ahead.2
++        {
++            return;
++        }
++        if let Some((from, to)) = self.ahead.get(&key).and_then(|ranges| ranges.covering(address, end)) {
+             self.last_ahead = (key, from, to);
+-            if from <= address && end <= to {
+-                return;
+-            }
++            return;
+         }
+         self.refresh_ranges.entry(key).or_default().insert(address, end);
+         if self.last_index.0 == key && key != 0 {
+@@ -12795,7 +12794,7 @@ impl Batch {
+         let end = dst.saturating_add(len);
+         let overlaps = |from: usize, to: usize| written_over(from, to, dst, end, aliases);
+         if !self.ahead.is_empty() {
+-            self.ahead.retain(|_, &mut (from, to)| !overlaps(from, to));
++            self.ahead.retain(|_, ranges| !ranges.overlaps(overlaps));
+             self.last_ahead = (0, 0, 0);
+         }
+         if !self.textures.is_empty() {
+@@ -12869,7 +12868,7 @@ impl Batch {
+                     continue;
+                 };
+                 all += 1;
+-                self.ahead.insert(key, (from, to));
++                self.ahead.entry(key).or_default().remember(from, to);
+                 if !shadow.nothing_new_with(ahead_snap, from, to - from) {
+                     self.front_dirty.push((span_idx, from, to));
+                 }
+@@ -12887,7 +12886,7 @@ impl Batch {
+                     continue;
+                 }
+                 all += 1;
+-                self.ahead.insert(key, (from, to));
++                self.ahead.entry(key).or_default().remember(from, to);
+                 self.front_dirty.push((span_idx, from, to));
+             }
+             if parallel_sift {
+@@ -12987,7 +12986,7 @@ impl Batch {
+             .collect();
+         self.last_ahead = (0, 0, 0);
+         for (shadow, from, to) in &due {
+-            self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));
++            self.ahead.entry(std::sync::Arc::as_ptr(shadow) as usize).or_default().remember(*from, *to);
+         }
+         let started = std::time::Instant::now();
+         if !due.is_empty() {
+@@ -17511,6 +17510,25 @@ mod refresh_tests {
+         crate::watch::ask_once_end();
+     }
+ 
++    #[test]
++    fn phase_four_sparse_refresh_reuses_all_proven_ahead_intervals() {
++        let start = 0x1_0000_0000usize;
++        let shadow = Shadow::unbacked(start as u64, std::ptr::null_mut(), PAGE as u64, false);
++        let key = Arc::as_ptr(&shadow) as usize;
++        let mut batch = Batch::default();
++        let ahead = batch.ahead.entry(key).or_default();
++        ahead.remember(start + 32, start + 96);
++        ahead.remember(start + 256, start + 320);
++        for _ in 0..8 {
++            batch.add(&shadow, start + 40, 16);
++            batch.add(&shadow, start + 264, 16);
++        }
++        assert!(batch.refreshes.is_empty(), "alternating sparse readers must reuse both proven refreshes");
++        batch.add(&shadow, start + 160, 16);
++        assert_eq!(batch.refreshes.len(), 1, "a hole in coverage must still be refreshed");
++        assert_eq!(batch.refresh_ranges[&key].as_slice(), &[(start + 160, start + 176)]);
++    }
++
+     #[test]
+     fn phase_four_sparse_refresh_keeps_gap_bytes_and_partial_page_epochs() {
+         let _view = crate::watch::one_view_test();
+@@ -17749,7 +17767,7 @@ mod refresh_tests {
+                     if ahead[c] {
+                         let (at, n) = spans[c];
+                         shadow.update(region + at, n);
+-                        batch.ahead.insert(Arc::as_ptr(shadow) as usize, (region + at, region + at + n));
++                        batch.ahead.insert(Arc::as_ptr(shadow) as usize, (region + at, region + at + n).into());
+                     }
+                 }
+                 for step in &steps {
+@@ -18630,9 +18648,9 @@ mod batch {
+         assert!(batch.texture_due_range(&a, 0x10_0000, 0x1_0000));
+         assert!(batch.texture_due_range(&b, 0x20_0000, 0x1_0000));
+         assert!(batch.texture_due_range(&c, 0x30_0000, 0x1_0000));
+-        batch.ahead.insert(1, (0x10_0000, 0x11_0000));
+-        batch.ahead.insert(2, (0x20_0000, 0x21_0000));
+-        batch.ahead.insert(3, (0x30_0000, 0x31_0000));
++        batch.ahead.insert(1, (0x10_0000, 0x11_0000).into());
++        batch.ahead.insert(2, (0x20_0000, 0x21_0000).into());
++        batch.ahead.insert(3, (0x30_0000, 0x31_0000).into());
+ 
+         batch.invalidate_written(0x10_2000, 0x1000, &[0x30_0000]);
+         assert!(batch.texture_due_range(&a, 0x10_0000, 0x1_0000));
+diff --git a/crates/leila-gpu/src/host/sparse_refresh.rs b/crates/leila-gpu/src/host/sparse_refresh.rs
+index 3683c86861273894b457dd7e9b39e1b1ff2f51d9..c20fbc8c774fdb3f64d9fe0c246e39e4def7c053 100644
+--- a/crates/leila-gpu/src/host/sparse_refresh.rs
++++ b/crates/leila-gpu/src/host/sparse_refresh.rs
+@@ -65,6 +65,42 @@ impl Ranges {
+     }
+ }
+ 
++/// Coverage is a proof of bytes already refreshed, not requested work. When its
++/// bound is reached it may forget old proofs, but it must never fill a hole.
++#[derive(Clone, Debug, Default)]
++pub(super) struct Coverage(Ranges);
++
++impl Coverage {
++    pub(super) fn remember(&mut self, from: usize, to: usize) {
++        if from >= to {
++            return;
++        }
++        self.0.insert(from, to);
++        if matches!(self.0, Ranges::Dense(_)) {
++            self.0 = Ranges::One((from, to));
++        }
++    }
++
++    pub(super) fn covering(&self, from: usize, to: usize) -> Option<(usize, usize)> {
++        let spans = self.0.as_slice();
++        let i = spans.partition_point(|&(a, _)| a <= from).checked_sub(1)?;
++        let (a, b) = spans[i];
++        (from <= to && to <= b).then_some((a, b))
++    }
++
++    pub(super) fn overlaps(&self, mut overlaps: impl FnMut(usize, usize) -> bool) -> bool {
++        self.0.as_slice().iter().any(|&(a, b)| overlaps(a, b))
++    }
++}
++
++impl From<(usize, usize)> for Coverage {
++    fn from((from, to): (usize, usize)) -> Self {
++        let mut coverage = Self::default();
++        coverage.remember(from, to);
++        coverage
++    }
++}
++
+ #[derive(Clone, Copy, Debug)]
+ pub(super) enum Touch {
+     Refresh(usize, usize, usize),
+@@ -309,4 +345,34 @@ mod tests {
+         spans.sort_unstable();
+         assert_eq!(spans, [(1, 10, 20), (1, 1000, 1020)]);
+     }
++
++    #[test]
++    fn ahead_coverage_remembers_sparse_reads_without_claiming_the_gap() {
++        let mut held = Coverage::default();
++        for (a, b) in [(8, 16), (1024, 1040), (12, 20), (40, 48)] {
++            held.remember(a, b);
++        }
++        assert_eq!(held.covering(9, 19), Some((8, 20)));
++        assert_eq!(held.covering(1028, 1032), Some((1024, 1040)));
++        assert_eq!(held.covering(1028, 1048), None);
++        assert_eq!(held.covering(100, 104), None);
++        assert!(!held.overlaps(|a, b| a < 500 && 100 < b));
++        assert!(held.overlaps(|a, b| a < 1048 && 1028 < b));
++    }
++
++    #[test]
++    fn coverage_overflow_forgets_proofs_instead_of_inventing_initialized_bytes() {
++        let mut held = Coverage::default();
++        for i in 0..MAX_RUNS + 1 {
++            held.remember(i * 4, i * 4 + 1);
++        }
++        assert_eq!(held.covering(0, 1), None, "older proofs may be forgotten");
++        assert_eq!(
++            held.covering(MAX_RUNS * 4, MAX_RUNS * 4 + 1),
++            Some((MAX_RUNS * 4, MAX_RUNS * 4 + 1))
++        );
++        for gap in 0..MAX_RUNS {
++            assert_eq!(held.covering(gap * 4 + 1, gap * 4 + 2), None);
++        }
++    }
+ }
+diff --git a/docs/evidence/phase4-transfers/sparse-refresh-portable.txt b/docs/evidence/phase4-transfers/sparse-refresh-portable.txt
+index 02377a36ac94cce9b4624be2e13f5fca95187d24..a39f02efa1da1227f5ba338c2920299af2ca7709 100644
+--- a/docs/evidence/phase4-transfers/sparse-refresh-portable.txt
++++ b/docs/evidence/phase4-transfers/sparse-refresh-portable.txt
+@@ -1,13 +1,15 @@
+ 
+-running 8 tests
++running 10 tests
++test sparse_refresh::tests::ahead_coverage_remembers_sparse_reads_without_claiming_the_gap ... ok
+ test sparse_refresh::tests::address_limit_does_not_wrap ... ok
+ test sparse_refresh::tests::a_bridge_removes_every_interval_it_covers ... ok
+-test sparse_refresh::tests::ahead_stops_at_title_write_and_never_expands_past_a_shadows_gpu_write ... ok
++test sparse_refresh::tests::coverage_overflow_forgets_proofs_instead_of_inventing_initialized_bytes ... ok
+ test sparse_refresh::tests::distant_reads_do_not_request_the_gap_or_its_gpu_writes ... ok
++test sparse_refresh::tests::ahead_stops_at_title_write_and_never_expands_past_a_shadows_gpu_write ... ok
+ test sparse_refresh::tests::fragmentation_limit_preserves_every_requested_byte ... ok
+ test sparse_refresh::tests::front_only_joins_reads_from_before_each_parts_gpu_write ... ok
+ test sparse_refresh::tests::overlapping_and_adjacent_reads_merge_without_an_allocation ... ok
+ test sparse_refresh::tests::randomized_union_matches_byte_reference_including_repeated_partial_pages ... ok
+ 
+-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
++test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+ 
+diff --git a/docs/phase4-sparse-refresh.md b/docs/phase4-sparse-refresh.md
+index 86ee46db868f5571375168970fd856b1eac7391e..0b3ff825d3687455c05713b5c7d4384abadf0700 100644
+--- a/docs/phase4-sparse-refresh.md
++++ b/docs/phase4-sparse-refresh.md
+@@ -35,15 +35,18 @@ joined, so the same owner's fragmented refresh jobs have disjoint byte ranges.
+ The upstream `Shadow::copy_stale` only stamps a full page when the refresh covers
+ that page; partial refreshes do not silently consume another interval's epoch.
+ 
+-Ahead-cache entries remain a single proven interval, never an envelope falsely
+-covering a hole. A shadow with several ahead-refreshed intervals may therefore
+-miss that cache for an earlier interval and repeat a safe check. General GPU
+-version forwarding, deferred CPU visibility and a complete sparse ahead-cache
+-are separate work.
++The ahead-of-write cache now retains up to 64 proven intervals per owner, so
++alternating reads of already-refreshed sparse regions do not repeat the work.
++Its overflow rule deliberately differs from the request planner: it forgets old
++proofs and retains only the newest interval. It never labels a hole initialized.
++A cached last interval is only a fast positive lookup; a miss checks the other
++proven intervals instead of immediately scheduling another refresh. Existing
++title-write and alias invalidation still removes affected owners' proofs.
++General GPU version forwarding and deferred CPU visibility remain separate work.
+ 
+ ## Validation
+ 
+-Executed portable production-module fixture: **8 passed**. This covers 512 × 64
++Executed portable production-module fixture: **10 passed**. This covers 512 × 64
+ randomized union steps against a byte bitmap, adjacent/overlap/bridge shapes,
+ address limits, fragmentation fallback, part/write ordering, and the sparse
+ read/pending-write-gap case. Command:
+@@ -53,9 +56,10 @@ rustc --edition=2024 --test tests/fixtures/sparse-refresh.rs -o sparse-refresh-t
+ ./sparse-refresh-tests.exe
+ ```
+ 
+-Two native CPU integration regressions are added under `host::refresh_tests`,
++Three native CPU integration regressions are added under `host::refresh_tests`,
+ selected by `phase_four_sparse_refresh`. They exercise the actual Batch path,
+-write-watch partial-page behavior and retention of a real pending gap write.
++write-watch partial-page behavior retention of a real pending gap write, and repeated alternating reads from the
++actual ahead cache.
+ They require Windows and are **not run on the Linux editing host**. These tests
+ do not require a physical GPU. Windows compilation, native execution and target
+ Radeon/game parity remain necessary gates; no measured game speedup is claimed.

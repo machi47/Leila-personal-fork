@@ -1,0 +1,574 @@
+From ada3ff935ab7f9a4ed175ad76d5c80c66f563bb8 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:05:12 -0700
+Subject: [PATCH] Carry sparse texture row coverage into immutable GPU upload
+ versions
+
+---
+ crates/leila-gpu/src/texture.rs             | 107 ++++++++---
+ crates/leila-gpu/src/texture/upload_plan.rs | 198 +++++++++++++++++++-
+ docs/phase4-texture-rows.md                 |  55 +++++-
+ 3 files changed, 328 insertions(+), 32 deletions(-)
+
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index 1a29418c01703b5a40495579d536f6d15e166ac9..000f468ce569959cba69bc74e85651a823b86e25 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -1574,6 +1574,20 @@ struct PreparedUpload {
+     pieces:Vec<upload_plan::Piece>,
+ }
+ 
++fn prepared_copy_footprint(
++    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
++    offset: u64,
++    piece: Option<&upload_plan::Piece>,
++    block: u32,
++) -> (D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32) {
++    let mut source = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {Offset:offset,..*footprint};
++    let y = if let Some(piece) = piece && let Some(rows) = piece.row_count {
++        source.Footprint.Height = rows * block;
++        piece.first_row * block
++    } else { 0 };
++    (source,y)
++}
++
+ fn is_host_written(resource: usize) -> bool {
+     HOST_WRITTEN.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&resource))
+ }
+@@ -1635,12 +1649,25 @@ impl PreludeUpload {
+             && (self.staging.layout.slices==1 || self.staging.first==self.staging.level0)
+         {
+             let selection=ledger.selection(self.staging.serial,submission,first_upload,self.staging.footprints.len());
+-            let footprints:Option<Vec<_>>=self.staging.footprints.iter().zip(&self.staging.rows).map(|(f,&rows)|{
++            let footprints:Option<Vec<_>>=self.staging.footprints.iter().zip(&self.staging.rows).enumerate().map(|(i,(f,&rows))|{
+                 let bytes=u64::from(f.Footprint.RowPitch).checked_mul(u64::from(rows))?.checked_mul(u64::from(f.Footprint.Depth))?
+                     .min(self.staging.bytes.checked_sub(f.Offset)?);
+-                Some((f.Offset,bytes))
++                let (mip, _) = self.staging.part(i);
++                let layout = &self.staging.layout;
++                let m = layout.mips.get(mip as usize)?;
++                // Subresource-wide copies remain mandatory for depth/stencil,
++                // volumes, mismatched planes, or partial compressed block edges.
++                let row_cuts = row_bands() && f.Footprint.Depth == 1
++                    && layout.desc.dimension == leila_formats::texture::Dimension::Tex2d
++                    && layout.desc.samples == 1
++                    && m.width.checked_mul(layout.desc.block) == Some(f.Footprint.Width)
++                    && m.height.checked_mul(layout.desc.block) == Some(f.Footprint.Height)
++                    && (layout.desc.height >> mip).max(1) == f.Footprint.Height
++                    && leila_formats::texture::format(f.Footprint.Format.0 as u32).is_some_and(|format|
++                        !format.stencil && format.block == layout.desc.block && format.bytes == layout.desc.element_bytes);
++                Some(upload_plan::Footprint {source:f.Offset,bytes,row_pitch:f.Footprint.RowPitch,rows,row_cuts})
+             }).collect();
+-            let frozen=footprints.and_then(|footprints|upload_plan::pack(&footprints,&selection.indices,self.staging.bytes))
++            let frozen=footprints.and_then(|footprints|upload_plan::pack_rows(&footprints,&selection,self.staging.bytes))
+                 .and_then(|(pieces,bytes)|{
+                     // An empty, already initialized selection needs no copy.
+                     // Keep a resource reference for the uniform record path;
+@@ -1702,17 +1729,13 @@ impl PreludeUpload {
+                     SubresourceIndex: self.staging.first - self.staging.level0 + i as u32,
+                 },
+             };
++            let (source_footprint,destination_y) = prepared_copy_footprint(footprint,offset,packed,self.staging.layout.desc.block);
+             let from = D3D12_TEXTURE_COPY_LOCATION {
+                 pResource: unsafe { std::mem::transmute_copy(source) },
+                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+-                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+-                        Offset: offset,
+-                        ..*footprint
+-                    },
+-                },
++                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {PlacedFootprint:source_footprint},
+             };
+-            { let _m = crate::marks::copy(list, "ours: texture staging upload"); unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) }; }
++            { let _m = crate::marks::copy(list, "ours: texture staging upload"); unsafe { list.CopyTextureRegion(&to, 0, destination_y, 0, &from, None) }; }
+         }
+     }
+ }
+@@ -2732,7 +2755,15 @@ impl Staging {
+                 }
+             }
+         }
+-        if let Some(ledger)=ledger.as_mut() {ledger.refreshed(selected,true,mapping_generation);}
++        if let Some(ledger)=ledger.as_mut() {
++            if let Some(plan) = row_plan {
++                let rows:Vec<_> = plan.indices().filter_map(|index| {
++                    let band = plan.rows(index)?;
++                    Some(upload_plan::RowBand {index,first:band.start,end:band.end})
++                }).collect();
++                ledger.refreshed_rows(selected,&rows,true,mapping_generation);
++            } else { ledger.refreshed(selected,true,mapping_generation); }
++        }
+         true
+     }
+ }
+@@ -3834,10 +3865,14 @@ mod alias_copy_tests {
+         format: DXGI_FORMAT,
+         flags: D3D12_RESOURCE_FLAGS,
+     ) -> ID3D12Resource {
++        texture_sized(device,format,flags,WIDTH,HEIGHT)
++    }
++
++    fn texture_sized(device:&ID3D12Device,format:DXGI_FORMAT,flags:D3D12_RESOURCE_FLAGS,width:u64,height:u32) -> ID3D12Resource {
+         let desc = D3D12_RESOURCE_DESC {
+             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+-            Width: WIDTH,
+-            Height: HEIGHT,
++            Width: width,
++            Height: height,
+             DepthOrArraySize: LAYERS,
+             MipLevels: LEVELS,
+             Format: format,
+@@ -4087,11 +4122,25 @@ mod alias_copy_tests {
+     #[test]
+     #[ignore = "requires a Windows D3D12 device; run explicitly for selective upload acceptance"]
+     fn immutable_selected_uploads_match_full_gpu_readback_after_later_refreshes() {
+-        use super::upload_plan::{Ledger,pack};
++        check_immutable_uploads(false,DXGI_FORMAT_R32_UINT);
++    }
++
++    #[test]
++    #[ignore = "requires a Windows D3D12 device; run explicitly for row-band upload acceptance"]
++    fn immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7() {
++        check_immutable_uploads(true,DXGI_FORMAT_R32_UINT);
++        check_immutable_uploads(true,DXGI_FORMAT_BC7_UNORM);
++    }
++
++    fn check_immutable_uploads(row_cuts:bool,format:DXGI_FORMAT) {
++        use super::upload_plan::{Footprint,Ledger,RowBand,pack,pack_rows};
+         let host=crate::host::host().expect("selective upload acceptance requires D3D12");
+         let device=&host.device;
+-        let candidate=texture(device,DXGI_FORMAT_R32_UINT,D3D12_RESOURCE_FLAG_NONE);
+-        let reference=texture(device,DXGI_FORMAT_R32_UINT,D3D12_RESOURCE_FLAG_NONE);
++        let (width,height)=if format==DXGI_FORMAT_BC7_UNORM {(64,32)} else {(WIDTH,HEIGHT)};
++        let block=if format==DXGI_FORMAT_BC7_UNORM {4} else {1};
++        let element_bytes=if block==4 {16} else {4};
++        let candidate=texture_sized(device,format,D3D12_RESOURCE_FLAG_NONE,width,height);
++        let reference=texture_sized(device,format,D3D12_RESOURCE_FLAG_NONE,width,height);
+         let mut rows=[D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();PARTS];
+         let mut row_counts=[0u32;PARTS];
+         let mut total=0;
+@@ -4111,16 +4160,26 @@ mod alias_copy_tests {
+                 3=>Vec::new(),
+                 _=>vec![0,3],
+             };
++            let mut bands=Vec::new();
+             for &part in &changed {
+                 let row=&rows[part];let f=row.Footprint;
+-                for y in 0..f.Height as usize {for x in 0..f.Width as usize {
++                let first=if row_cuts && turn!=0 && turn!=8 {(turn as u32*3)%row_counts[part]} else {0};
++                let end=if row_cuts && turn!=0 && turn!=8 {(first+2).min(row_counts[part])} else {row_counts[part]};
++                bands.push(RowBand{index:part,first,end});
++                let words=f.Width.div_ceil(block) as usize*element_bytes/4;
++                for y in first as usize..end as usize {for x in 0..words {
+                     let offset=row.Offset as usize+y*f.RowPitch as usize+x*4;
+-                    staging[offset..offset+4].copy_from_slice(&word(part+turn*PARTS,y*f.Width as usize+x).to_ne_bytes());
++                    staging[offset..offset+4].copy_from_slice(&word(part+turn*PARTS,y*words+x).to_ne_bytes());
+                 }}
+             }
+-            ledger.refreshed(if turn==0||turn==8 {None} else {Some(&changed)},true,Some((turn as u64+1)*2));
++            ledger.refreshed_rows(if turn==0||turn==8 {None} else {Some(&changed)},if row_cuts {&bands} else {&[]},true,Some((turn as u64+1)*2));
+             let selection=ledger.selection(if turn==8 {2} else {1},turn as u64+1,turn==0,PARTS);
+-            let (pieces,bytes)=pack(&spans,&selection.indices,total).expect("valid packed D3D12 footprints");
++            let (pieces,bytes)=if row_cuts {
++                let geometry:Vec<_>=spans.iter().zip(rows).zip(row_counts).map(|((&(source,bytes),row),n)|Footprint{
++                    source,bytes,row_pitch:row.Footprint.RowPitch,rows:n,row_cuts:true
++                }).collect();
++                pack_rows(&geometry,&selection,total)
++            } else {pack(&spans,&selection.indices,total)}.expect("valid packed D3D12 footprints");
+             let frozen=buffer(device,D3D12_HEAP_TYPE_UPLOAD,bytes.max(512),D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
+             let full=buffer(device,D3D12_HEAP_TYPE_UPLOAD,total,D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
+             unsafe {
+@@ -4145,8 +4204,8 @@ mod alias_copy_tests {
+         unsafe {
+             for (turn,(frozen,full,pieces,backs)) in plans.iter().enumerate() {
+                 for piece in pieces {
+-                    let row=D3D12_PLACED_SUBRESOURCE_FOOTPRINT{Offset:piece.destination,..rows[piece.index]};
+-                    cmds.CopyTextureRegion(&subresource(&candidate,piece.index),0,0,0,&placed(frozen,&row),None);
++                    let (row,y)=super::prepared_copy_footprint(&rows[piece.index],piece.destination,Some(piece),block);
++                    cmds.CopyTextureRegion(&subresource(&candidate,piece.index),0,y,0,&placed(frozen,&row),None);
+                 }
+                 for (part,row) in rows.iter().enumerate() {
+                     cmds.CopyTextureRegion(&subresource(&reference,part),0,0,0,&placed(full,row),None);
+@@ -4169,9 +4228,9 @@ mod alias_copy_tests {
+             unsafe {
+                 for (back,data) in backs.iter().zip(&mut data) {back.Map(0,Some(&D3D12_RANGE{Begin:0,End:total as usize}),Some(data)).unwrap();}
+                 for (part,row) in rows.iter().enumerate() {
+-                    for y in 0..row.Footprint.Height as usize {
++                    for y in 0..row_counts[part] as usize {
+                         let offset=row.Offset as usize+y*row.Footprint.RowPitch as usize;
+-                        let bytes=row.Footprint.Width as usize*4;
++                        let bytes=row.Footprint.Width.div_ceil(block) as usize*element_bytes;
+                         let actual=std::slice::from_raw_parts(data[0].cast::<u8>().add(offset),bytes);
+                         let expected=std::slice::from_raw_parts(data[1].cast::<u8>().add(offset),bytes);
+                         assert_eq!(actual,expected,"turn {turn}, part {part}, row {y}");
+diff --git a/crates/leila-gpu/src/texture/upload_plan.rs b/crates/leila-gpu/src/texture/upload_plan.rs
+index aceb91d655870b375e359c21dccbd04f1dfdf34a..dcd588cec7140c31159973fcc2b0db6a3136dc9f 100644
+--- a/crates/leila-gpu/src/texture/upload_plan.rs
++++ b/crates/leila-gpu/src/texture/upload_plan.rs
+@@ -49,12 +49,14 @@ pub(super) struct Selection {
+     pub(super) revision: u64,
+     pub(super) mapping_generation: Option<u64>,
+     pub(super) indices: Vec<usize>,
++    pub(super) rows: Vec<RowBand>,
+ }
+ 
+ #[derive(Default)]
+ pub(super) struct Ledger {
+     revision: u64,
+     pending: Option<Vec<usize>>,
++    pending_rows: Vec<RowBand>,
+     valid: bool,
+     initialized: Option<(u64, u64)>,
+     mapping_generation: Option<u64>,
+@@ -66,11 +68,22 @@ impl Ledger {
+         selected: Option<&[usize]>,
+         complete: bool,
+         mapping_generation: Option<u64>,
++    ) {
++        self.refreshed_rows(selected, &[], complete, mapping_generation);
++    }
++
++    pub(super) fn refreshed_rows(
++        &mut self,
++        selected: Option<&[usize]>,
++        rows: &[RowBand],
++        complete: bool,
++        mapping_generation: Option<u64>,
+     ) {
+         self.revision = self.revision.saturating_add(1);
+         self.mapping_generation = mapping_generation;
+         if !complete {
+             self.pending = None;
++            self.pending_rows.clear();
+             self.valid = false;
+             self.initialized = None;
+             return;
+@@ -80,15 +93,22 @@ impl Ledger {
+         if selected.is_none() {
+             self.valid = true;
+         }
++        // Invalid refinement metadata widens the upload, never omits bytes.
++        let rows = if rows.windows(2).any(|pair| pair[0].index >= pair[1].index)
++            || rows.iter().any(|row| row.first >= row.end
++                || selected.is_none_or(|indices| indices.binary_search(&row.index).is_err())) {
++            &[][..]
++        } else { rows };
+         self.pending = match (&self.pending, selected) {
+             (Some(before), Some(after)) => {
+                 let mut all = before.clone();
+                 all.extend_from_slice(after);
+                 all.sort_unstable();
+                 all.dedup();
++                self.pending_rows = merge_rows(before, &self.pending_rows, after, rows, &all);
+                 Some(all)
+             }
+-            _ => None,
++            _ => { self.pending_rows.clear(); None },
+         };
+     }
+ 
+@@ -115,6 +135,7 @@ impl Ledger {
+             submission,
+             revision: self.revision,
+             mapping_generation: self.mapping_generation,
++            rows: if partial && self.pending.is_some() { self.pending_rows.clone() } else { Vec::new() },
+             indices,
+         }
+     }
+@@ -125,15 +146,41 @@ impl Ledger {
+             .valid
+             .then_some((selection.serial, selection.submission));
+         self.pending = Some(Vec::new());
++        self.pending_rows.clear();
+     }
+ }
+ 
++/// Whole-width element/block rows for a particular initialized subresource.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) struct RowBand {
++    pub(super) index: usize,
++    pub(super) first: u32,
++    pub(super) end: u32,
++}
++
++fn merge_rows(before: &[usize], old: &[RowBand], after: &[usize], new: &[RowBand], all: &[usize]) -> Vec<RowBand> {
++    let find = |rows: &[RowBand], index| rows.binary_search_by_key(&index, |row| row.index).ok()
++        .map(|at| rows[at].clone()).filter(|r| r.first < r.end);
++    all.iter().filter_map(|&index| {
++        let old = before.binary_search(&index).ok().map(|_| find(old, index));
++        let new = after.binary_search(&index).ok().map(|_| find(new, index));
++        match (old, new) {
++            (Some(Some(a)), Some(Some(b))) => Some(RowBand {index,first:a.first.min(b.first),end:a.end.max(b.end)}),
++            (Some(Some(a)), None) | (None, Some(Some(a))) => Some(a),
++            // A complete subresource on either side dominates any partial band.
++            _ => None,
++        }
++    }).collect()
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(super) struct Piece {
+     pub(super) index: usize,
+     pub(super) source: u64,
+     pub(super) destination: u64,
+     pub(super) bytes: u64,
++    pub(super) first_row: u32,
++    pub(super) row_count: Option<u32>,
+ }
+ 
+ pub(super) fn pack(
+@@ -158,11 +205,62 @@ pub(super) fn pack(
+             source,
+             destination,
+             bytes,
++            first_row: 0,
++            row_count: None,
+         });
+     }
+     Some((pieces, end))
+ }
+ 
++/// Copyable geometry from the actual D3D12 footprint. Rows are in elements or
++/// compressed blocks. Callers only enable row cuts for compatible 2D formats
++/// and exact texel/block heights; all other pieces retain a full footprint.
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Footprint {
++    pub(super) source: u64,
++    pub(super) bytes: u64,
++    pub(super) row_pitch: u32,
++    pub(super) rows: u32,
++    pub(super) row_cuts: bool,
++}
++
++pub(super) fn pack_rows(
++    footprints: &[Footprint],
++    selection: &Selection,
++    source_bytes: u64,
++) -> Option<(Vec<Piece>, u64)> {
++    if selection.indices.windows(2).any(|pair| pair[0] >= pair[1])
++        || selection.rows.windows(2).any(|pair| pair[0].index >= pair[1].index)
++        || selection.rows.iter().any(|row| selection.indices.binary_search(&row.index).is_err()) {
++        return None;
++    }
++    let mut pieces = Vec::with_capacity(selection.indices.len());
++    let mut end = 0u64;
++    for &index in &selection.indices {
++        let footprint = footprints.get(index)?;
++        let mut source = footprint.source;
++        let mut bytes = footprint.bytes;
++        if bytes == 0 || source.checked_add(bytes)? > source_bytes { return None; }
++        let mut first_row = 0;
++        let mut row_count = None;
++        if footprint.row_cuts && let Ok(at) = selection.rows.binary_search_by_key(&index, |row| row.index) {
++            let band = &selection.rows[at];
++            if band.first >= band.end || band.end > footprint.rows || footprint.row_pitch == 0 { return None; }
++            let skip = u64::from(band.first).checked_mul(u64::from(footprint.row_pitch))?;
++            let available = bytes.checked_sub(skip)?;
++            bytes = u64::from(band.end - band.first).checked_mul(u64::from(footprint.row_pitch))?.min(available);
++            if bytes == 0 { return None; }
++            source = source.checked_add(skip)?;
++            first_row = band.first;
++            row_count = Some(band.end - band.first);
++        }
++        let destination = end.checked_add(511)? / 512 * 512;
++        end = destination.checked_add(bytes)?;
++        pieces.push(Piece {index,source,destination,bytes,first_row,row_count});
++    }
++    Some((pieces,end))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -218,13 +316,17 @@ mod tests {
+                         index: 0,
+                         source: 0,
+                         destination: 0,
+-                        bytes: 300
++                        bytes: 300,
++                        first_row: 0,
++                        row_count: None
+                     },
+                     Piece {
+                         index: 2,
+                         source: 1024,
+                         destination: 512,
+-                        bytes: 600
++                        bytes: 600,
++                        first_row: 0,
++                        row_count: None
+                     }
+                 ],
+                 1112
+@@ -269,4 +371,94 @@ mod tests {
+         });
+         assert_eq!(budget.live.load(Ordering::Relaxed), 0);
+     }
++
++    #[test]
++    fn row_coverage_accumulates_and_full_changes_dominate_without_consuming_a_failed_claim() {
++        let mut ledger = Ledger::default();
++        ledger.refreshed(None, true, Some(2));
++        let initial = ledger.selection(9, 1, true, 4);
++        assert!(initial.rows.is_empty());
++        ledger.claimed(&initial);
++        ledger.refreshed_rows(Some(&[2]), &[RowBand {index:2,first:3,end:5}], true, Some(2));
++        let frozen = ledger.selection(9, 2, false, 4);
++        assert_eq!(frozen.rows, [RowBand {index:2,first:3,end:5}]);
++        // A failed snapshot allocation does not claim/consume these rows.
++        ledger.refreshed_rows(Some(&[1,2]), &[RowBand {index:2,first:8,end:10}], true, Some(2));
++        let next = ledger.selection(9, 3, false, 4);
++        assert_eq!(next.indices, [1,2]);
++        assert_eq!(next.rows, [RowBand {index:2,first:3,end:10}]);
++        assert_eq!(frozen.rows, [RowBand {index:2,first:3,end:5}]);
++        ledger.refreshed(Some(&[2]), true, Some(2));
++        assert!(ledger.selection(9, 4, false, 4).rows.is_empty());
++        assert!(ledger.selection(10, 4, false, 4).rows.is_empty());
++        assert_eq!(ledger.selection(10, 4, false, 4).indices, [0,1,2,3]);
++        ledger.refreshed_rows(Some(&[2]), &[RowBand {index:2,first:1,end:2}], false, None);
++        assert_eq!(ledger.selection(9, 5, false, 4).indices, [0,1,2,3]);
++        assert!(ledger.selection(9, 5, false, 4).rows.is_empty());
++    }
++
++    #[test]
++    fn packed_rows_keep_alignment_offsets_and_last_row_bounds() {
++        let footprints = [
++            Footprint {source:0,bytes:8192*2048,row_pitch:8192,rows:2048,row_cuts:true},
++            Footprint {source:8192*2048,bytes:600,row_pitch:256,rows:3,row_cuts:true},
++        ];
++        let size = 8192*2048+600;
++        let selection = Selection {serial:1,submission:2,revision:3,mapping_generation:Some(2),
++            indices:vec![0,1],rows:vec![RowBand {index:0,first:128,end:256},RowBand {index:1,first:2,end:3}]};
++        let (pieces, bytes) = pack_rows(&footprints, &selection, size).unwrap();
++        assert_eq!(pieces[0], Piece {index:0,source:8192*128,destination:0,bytes:8192*128,first_row:128,row_count:Some(128)});
++        assert_eq!(pieces[1], Piece {index:1,source:8192*2048+512,destination:8192*128,bytes:88,first_row:2,row_count:Some(1)});
++        assert_eq!(bytes,8192*128+88);
++        assert!(pieces.iter().all(|piece| piece.destination.is_multiple_of(512)));
++        let mut full = footprints; full[0].row_cuts = false;
++        let (pieces, _) = pack_rows(&full,&selection,size).unwrap();
++        assert_eq!(pieces[0].bytes,8192*2048);
++        assert_eq!(pieces[0].row_count,None);
++        let mut bad=selection.clone();bad.rows[0].end=2049;
++        assert!(pack_rows(&footprints,&bad,size).is_none());
++        let mut bad=selection.clone();bad.rows.swap(0,1);
++        assert!(pack_rows(&footprints,&bad,size).is_none());
++        assert!(pack_rows(&footprints,&selection,size-1).is_none());
++    }
++
++    #[test]
++    fn frozen_row_versions_replay_complete_images_after_mutable_staging_is_overwritten() {
++        let rows=16u32;
++        let pitch=256u32;
++        let bytes=u64::from(rows)*u64::from(pitch);
++        let footprints:Vec<_>=(0..6).map(|i|Footprint{source:i*bytes,bytes,row_pitch:pitch,rows,row_cuts:true}).collect();
++        let total=6*bytes;
++        let mut staging=vec![0xa5;total as usize];
++        let mut ledger=Ledger::default();
++        let mut plans=Vec::new();
++        for turn in 0..10usize {
++            let index=turn%6;
++            let first=(turn as u32*3)%(rows-2);
++            let band=RowBand{index,first,end:first+2};
++            let start=footprints[index].source as usize+first as usize*pitch as usize;
++            staging[start..start+2*pitch as usize].fill(turn as u8+1);
++            if turn==0 || turn==9 {ledger.refreshed(None,true,Some(2));}
++            else {ledger.refreshed_rows(Some(&[index]),std::slice::from_ref(&band),true,Some(2));}
++            let selection=ledger.selection(if turn==9 {2} else {1},turn as u64+1,turn==0,6);
++            let (pieces,n)=pack_rows(&footprints,&selection,total).unwrap();
++            let mut frozen=vec![0xde;n as usize];
++            for piece in &pieces {
++                frozen[piece.destination as usize..(piece.destination+piece.bytes) as usize]
++                    .copy_from_slice(&staging[piece.source as usize..(piece.source+piece.bytes) as usize]);
++            }
++            ledger.claimed(&selection);
++            plans.push((pieces,frozen,staging.clone()));
++        }
++        staging.fill(0x77);
++        let mut actual=vec![0;total as usize];
++        for (pieces,frozen,expected) in plans {
++            for piece in pieces {
++                let to=footprints[piece.index].source+u64::from(piece.first_row)*u64::from(pitch);
++                actual[to as usize..(to+piece.bytes) as usize]
++                    .copy_from_slice(&frozen[piece.destination as usize..(piece.destination+piece.bytes) as usize]);
++            }
++            assert_eq!(actual,expected);
++        }
++    }
+ }
+diff --git a/docs/phase4-texture-rows.md b/docs/phase4-texture-rows.md
+index bbbf4715c4af2bd27bab89320aaf514194ff783b..fdc0264603046fb1361cbf71b09297ad4113f5b6 100644
+--- a/docs/phase4-texture-rows.md
++++ b/docs/phase4-texture-rows.md
+@@ -1,6 +1,6 @@
+ # Texture work reduction: immutable geometry and row bands
+ 
+-This implements N09 and the CPU/source-copy portion of N14. It removes repeated
++This implements N09 and the CPU/source-copy/eligible-upload portions of N14. It removes repeated
+ layout work and the whole-mip amplification of sparse source writes. It does not
+ claim a Radeon frame-rate result, nor change resolution, filtering, mip quality,
+ or rendered work.
+@@ -31,10 +31,29 @@ fragmentation does not produce one copy per row. Padding-only changes do no
+ pixel work. CPU detile modifies selected output rows and preserves all other
+ pixels and destination padding.
+ 
+-This first checkpoint still freezes/uploads entire selected subresources in
+-the immutable prelude path. It therefore reduces CPU conversion and console
+-source-copy work, not yet GPU upload bandwidth. GPU-detile, on-demand, uncertain
+-mapping, and initial refreshes remain full paths.
++The second source checkpoint carries row coverage through the initialized
++upload ledger into command-list-owned snapshots and reduced-height GPU copies.
++Changes accumulate until a successful immutable claim. Overlapping/disjoint
++bands form a bounding band; a whole-subresource write dominates earlier or later
++partial bands. First use, failed refresh, a changed resource serial, unknown
++coverage and out-of-order submission retain full initialization. Failed snapshot
++allocation does not consume pending changes. Snapshot data is frozen under the
++existing ledger lock and held through the existing command-list lifetime.
++
++Eligible uploads pack only the chosen rows at 512-byte-aligned offsets, preserve
++row pitch, and use a smaller source footprint with the matching destination Y.
++The last row's actual allocated byte count remains checked. The runtime verifies
++actual footprint dimensions against the console layout, compatible element/block
++format, single-sample 2D storage and full block edges. Depth/stencil, volumes,
++partial BC edges, uncertain/mismatched planes and ineligible ownership keep whole
++subresources. GPU-detile, on-demand, uncertain mapping, and initial refreshes
++remain full paths. The existing selective-upload opt-in and row-band opt-in must
++both be active for the new GPU copy path; ordinary uploads remain unchanged.
++
++For the 2048×2048 RGBA, 64 KiB tiled sparse-write case, the copy plan reduces both
++frozen snapshot and GPU source bytes from 16 MiB to 1 MiB after initialization.
++This also reduces the CPU read of write-combined staging required to create that
++snapshot. It is a byte-count reduction, not a measured GPU transfer time.
+ 
+ ## Verification and reproducible benchmark
+ 
+@@ -63,3 +82,29 @@ small regions of eligible CPU-staged textures; they do not predict an FPS gain.
+ Native Windows type checking, title remap/alias stress and GPU readback acceptance
+ remain separate integration gates. This source checkpoint does not establish
+ that the new opt-in path has passed those gates.
++
++## Immutable upload checks
++
++`rustc --edition=2024 --test tests/fixtures/texture-incremental.rs` runs the exact
++production helpers. This checkpoint passes 23 tests, including new row-band
++accumulation/full-write dominance, immutable earlier selections, initialization
++and failed-claim behavior, 512-byte packing, last-row truncation, rejected invalid
++geometry, and replay of ten frozen versions after mutable staging is overwritten.
++The complete destination bytes match their full-upload references at each turn.
++
++The native fixture `immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7`
++adds real D3D12 readback parity for R32 and aligned BC7 rows, array/mip subresources,
++empty updates, source overwrites before recording and changed resource ownership.
++It uses the same footprint-construction helper as runtime. It is deliberately
++ignored by default and **has not been run on a Windows D3D12 device here**:
++
++```powershell
++cargo test -p leila-gpu --features diagnostics immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7 -- --ignored --test-threads=1 --nocapture
++```
++
++D3D12 copy contracts followed here:
++[CopyTextureRegion](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-copytextureregion),
++[placed footprints](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_placed_subresource_footprint),
++and [upload/readback layout](https://learn.microsoft.com/en-us/windows/win32/direct3d12/upload-and-readback-of-texture-data).
++The implementation does not relax pitch/alignment constraints based on optional
++newer device features.

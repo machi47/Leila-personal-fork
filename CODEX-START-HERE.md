@@ -15,9 +15,12 @@ Read these current records before editing:
 2. `engineering/SPACE-CHECKLIST-CROSSWALK.md`: all **109 historical items**,
    including duplicates, incomplete implementations and native gates.
 3. `engineering/IMPLEMENTATION-ROUND-2.md`: the formal ticket matrix;
-   `engineering/NEXT-OPTIMIZATIONS.md`: **32 additional source-grounded proposals**.
+   `engineering/IMPLEMENTATION-ROUND-3.md`: actual phase-four work removal,
+   activation, sparse/dense measurements and native gates;
+   `engineering/NEXT-OPTIMIZATIONS.md`: **32 tracked source-grounded proposals**,
+   including the exact implemented subsets of N09, N14, N16 and N25.
 4. `WINDOWS-PERFORMANCE-HANDOFF.md`: contracts, source entry points, build and
-   measurement protocol. Read the relevant phase-two/phase-three engine reports
+   measurement protocol. Read the relevant phase-two/phase-three/phase-four reports
    under `engineering/`, also retained in resolved-engine `docs/`.
 
 `ASYNC-FG-DESIGN.md` preserves the original design and baseline source audit. Its
@@ -38,24 +41,26 @@ Show diagnostics reveals it after exit/crash/Stop. For isolated engine A/B work,
 sources, binaries, logs and manifests. A changed GitHub source tree does not
 change the user's installed executable.
 
-The current integrated engine/GPU/HLE and launcher test targets compile for
-Windows; frontend and focused portable tests pass. The older 26-patch release
-succeeded. The 42-patch fixture failure is resolved: the 49-patch native run
-passed all three scheduling checks plus its library, phase, cache-key, settings
-merge and mini-HUD gates. It then failed the actual provider-row fit assertion
-(245 pixels versus 244). The follow-up uses measured Canvas text, scale and
-panel width with ellipsis, preserving the original assertion. The 50-patch
-follow-up awaits its native build. Consult `VALIDATION.md`, the manifest and the
-workflow for exact identities and results; neither an old release nor
-cross-target checking establishes the latest native link, GPU behavior or
-target gameplay.
+The preceding 50-patch checkpoint at `f52be2923a4c191474ccfda69c392f976e6d4c00`
+successfully completed the native Windows release workflow:
+[run 47702772386](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386),
+[artifact 16011706001](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386/artifacts/16011706001).
+Its measured-font provider-row correction preserved the failing assertion.
+The current round prepares the 63-patch source recipe, with new shader, sparse
+refresh, texture-row and compiler work plus strengthened native-upload acceptance
+described in Round 3. Exact reconstruction and integrated Windows MSVC-target
+engine/GPU/HLE test compilation passed. Native release linking and execution
+remain pending at this checkpoint; consult `VALIDATION.md` and the current
+manifest for later results and exact identities. The older successful artifact does not
+contain or validate the new work, and neither release linking nor portable
+checks establishes Radeon behavior, the cutscene fix or target gameplay.
 
 ## Preserve the integrated work
 
 | Area | Implemented scope | Remaining boundary |
 | --- | --- | --- |
-| Texture/memory | Atomic 4 KiB journal projection, selective CPU source spans, immutable eligible CPU-prelude uploads, local mapping history, CPU-only prelude parallelism, adjacent readback command joins and exact placed-view coverage. | Incremental GPU detile, first-CPU-consumer readback deferral, general GPU-version forwarding and wider selective-upload eligibility remain open. |
-| Shader/compilation | Exact integer/BVH address lowering, immutable XOR plans, panic-safe modes, bounded full-key shader/PSO sharing and bounded age-aware speculative scheduling. | Native-half chains, new wave32 promotion, faithful complete hardware RT, driver ISA/spill analysis and route-demand scheduling remain open. |
+| Texture/memory | Atomic 4 KiB journal projection, cached immutable geometry, controlled row-band source copy/CPU detile/frozen GPU uploads, local mapping history, sparse shadow refresh/dependency ranges, CPU-only prelude parallelism, reusable adjacent-readback plans and exact placed-view coverage. | Native row/readback acceptance, incremental GPU detile, direct frozen detile, first-CPU-consumer readback deferral, general GPU-version forwarding and wider selective-upload eligibility remain open. |
+| Shader/compilation | Exact integer/BVH address lowering, shared bounds reads, word MAD/normalized scan lowering, retained immutable source digests/classification, shorter registry lock scope, bounded saturated-cache sweeps, immutable XOR plans, panic-safe modes and full-key shader/PSO sharing/scheduling. | Native phase-four replay, N01 live-range shortening, native-half chains, new wave32 promotion, faithful complete hardware RT, driver ISA/spill analysis and route-demand scheduling remain open. |
 | FSR | API serialization, bounded actual input owners, safe retirement, matched HUD/color association, erased-list rejection, default-off async flags, native fixture, explicit SR outcomes/history resets and observed provider/status labels. | Actual provider/image/overlap tests remain open. Pre-provider spatial fallback is owned; arbitrary failure after the provider may mutate state has no proven rollback. |
 | Runtime/storage | Immutable HLE lookup, initialized scratch reuse, RAII live capacity accounting, separate opt-in staging reservations/decode replay and exact success/conservative failure write notices. | General hot-shim replacement, shared CPU admission, completion-driven file I/O and complete codec/native-workspace budgeting remain open. |
 | Descriptors/settings | Same-frame synchronous late writes to direct read-only buffer SRVs retain owners and refresh before preparation; F1 preserves external exclusions and saved controls across restart. | Background raw writes, UAV/CBV cases, arbitrary cross-frame list reuse and native settings/descriptor tests remain open. |
@@ -64,11 +69,15 @@ target gameplay.
 
 The main launcher and capture kit expose independent default-off texture,
 readback-join and async-FG experiments. `-TextureDirtyMips` in the kit selects all
-five texture feature flags plus `LEILA_RANGE_LOCK=1` and
+six texture feature flags, including `LEILA_TEXTURE_ROW_BANDS`, plus `LEILA_RANGE_LOCK=1` and
 `LEILA_PRELUDE_UPLOADS=1`; the parent flag alone is not the complete bundle.
 The main launcher also exposes the separate default-off DirectStorage live
 reservation and decode-replay options. Record actual switches and compare an
 isolated path off/on before combining experiments.
+The phase-four shader, sparse-shadow and compiler/source improvements use the
+ordinary paths by default. Shader lowering retains independent restoration
+switches; do not confuse those changes with the controlled texture/readback
+experiments. Round 3 lists exact activation and conservative fallbacks.
 
 ## First working session
 
@@ -94,11 +103,14 @@ isolated path off/on before combining experiments.
 
 ## Evidence and interpretation
 
-The current validation record contains the exact test commands and counts,
-including 34 FSR/settings/SR checks, 22 recorder checks, four interval-index
-checks, 11 DirectStorage checks, five descriptor-handshake checks and 796 kit
-checks. The unchanged prior library suites and archive suite retain their
-versioned evidence. Native provider/gameplay acceptance remains separate.
+The current validation record retains the earlier 34 FSR/settings/SR checks,
+22 recorder checks, four interval-index checks, 11 DirectStorage checks and five
+descriptor-handshake checks with their exact commands. Current phase-four evidence includes 110
+formats tests, 25 pipeline tests, 361 shader tests, 27 texture/journal/upload/
+readback helper tests, 10 sparse-range tests and 864 kit checks; explicit ignored
+and filtered cases are recorded in Round 3 and `VALIDATION.md`. Prior suites
+retain their versioned evidence. Native provider/gameplay acceptance remains
+separate.
 
 The earlier dirty-mip CPU experiment measured **2.139248→0.580288 ms** for a tail
 write on a shared Linux EPYC host. Both paths copied the same whole source;

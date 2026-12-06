@@ -1,0 +1,158 @@
+   Compiling leila-formats v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-formats)
+   Compiling leila-pipeline v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-pipeline)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.57s
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root/debug/deps/leila_formats-4ee4f84985d650ce)
+
+running 117 tests
+test bcpack::tests::bcpack_throughput ... ignored, benchmark
+test bcpack::tests::bcpack_throughput_builtin ... ignored, benchmark
+test bcpack::tests::bc7_dictionary_indices_line_up ... ok
+test bcpack::tests::bc7_mode6_block ... ok
+test bcpack::tests::lanes_take_bytes_in_schedule_order_and_long_fragments ... ok
+test bcpack::tests::malformed_input_is_an_error ... ok
+test bcpack::tests::bc4_blocks_with_and_without_references ... ok
+test bcpack::tests::oracle_parity_all_bc6_modes ... ok
+test bcpack::tests::oracle_parity_all_bc7_modes_rotations_subsets ... ok
+test bcpack::tests::reference_chunks ... ignored, needs the format tables and reference chunks
+test bcpack::tests::the_shipped_tables_parse ... ok
+test gfx::tests::a_body_that_names_no_shape_once_is_refused ... ok
+test gfx::tests::a_clockwise_triangle_is_filled_with_style_zero ... ok
+test gfx::tests::a_contour_that_does_not_end_where_it_starts_is_refused ... ok
+test gfx::tests::a_curve_is_written_as_a_control_and_an_anchor_delta ... ok
+test gfx::tests::a_header_names_a_movie_of_its_own_length ... ok
+test gfx::tests::a_movie_with_a_button_says_so ... ok
+test gfx::tests::a_placement_too_short_for_its_fields_is_refused ... ok
+test gfx::tests::a_shape_gives_its_bounds_and_solid_colour ... ok
+test gfx::tests::a_shape_tag_too_short_for_an_id_names_no_shape ... ok
+test gfx::tests::a_shape_without_contours_is_empty ... ok
+test gfx::tests::a_sprite_lists_what_each_placement_does_frame_by_frame ... ok
+test gfx::tests::a_tag_past_its_range_is_refused ... ok
+test gfx::tests::an_edge_too_long_for_its_record_is_refused ... ok
+test gfx::tests::an_outline_moves_into_other_points ... ok
+test gfx::tests::bytes_that_are_no_movie_are_not_parsed ... ok
+test gfx::tests::classes_are_read_name_by_name_and_a_cut_table_is_refused ... ok
+test gfx::tests::only_the_first_contour_sets_the_fill_and_every_contour_moves ... ok
+test gfx::tests::replacing_a_shape_keeps_every_other_tag_and_fixes_the_length ... ok
+test gfx::tests::tags_with_short_and_long_headers_are_listed_up_to_the_end_tag ... ok
+test bcpack::tests::every_layout_round_trips_through_the_lanes ... ok
+test texture::refresh_tests::a_tail_write_selects_all_tail_levels_in_that_slice_only ... ok
+test texture::refresh_tests::cached_geometry_matches_original_selection_and_source_union ... ok
+test bcpack::tests::noise_never_panics ... ok
+test texture::refresh_tests::configured_xor_and_packed_tails_keep_whole_source_coverage ... ok
+test texture::refresh_tests::empty_outside_overlapping_and_unordered_ranges_are_conservative ... ok
+test texture::refresh_tests::a_late_mip_change_keeps_the_large_first_mip_untouched ... ok
+test texture::refresh_tests::large_single_mip_sparse_writes_do_not_refresh_the_whole_image ... ok
+test texture::refresh_tests::mutated_xor_geometry_is_not_accepted_as_an_incremental_proof ... ok
+test bcpack::goldens::independent_synthetic_goldens ... ok
+test texture::refresh_tests::retained_mips_and_array_slices_match_full_with_rebased_destination_order ... ok
+test texture::refresh_tests::poison_snapshot_parity_includes_different_views_of_the_same_backing ... ok
+test texture::refresh_tests::row_plans_reject_invalid_ranges_and_geometry_and_keep_padding_untouched ... ok
+test texture::refresh_tests::source_plan_merges_shared_tails_and_adjacent_allocations_without_gaps ... ok
+test texture::refresh_tests::source_plan_rejects_stale_unsorted_duplicate_or_out_of_range_selection ... ok
+test texture::refresh_tests::incremental_detile_matches_full_after_repeated_writes ... ok
+test texture::refresh_tests::unsupported_or_overflowing_metadata_requires_full_refresh ... ok
+test texture::refresh_tests::writes_crossing_subresource_boundaries_select_both_sides ... ok
+test texture::refresh_tests::source_spans_cover_every_address_read_by_supported_layouts ... ok
+test texture::tests::a_copy_rebuilds_the_plan_when_public_layout_fields_no_longer_match ... ok
+test bcpack::tests::bc7_rotation_applies_only_to_modes_4_and_5 ... ok
+test texture::tests::bad_descriptions_and_buffers_are_refused ... ok
+test texture::tests::bc_1d_formats_are_rejected ... ok
+test texture::tests::bc_1d_layouts_are_rejected ... ok
+test texture::tests::bc_1d_validation_preserves_2d_and_3d_bc_layouts ... ok
+test texture::tests::bc_1d_validation_preserves_height_restrictions ... ok
+test texture::tests::bc_1d_validation_preserves_uncompressed_layouts ... ok
+test texture::tests::bc_formats_accept_single_sample_layouts ... ok
+test texture::tests::bc_formats_reject_multisampled_layouts ... ok
+test texture::tests::blocks_hold_their_size_in_elements ... ok
+test texture::tests::console_formats_have_layouts ... ok
+test bcpack::tests::oracle_parity_errors_and_noise ... ok
+test texture::tests::coordinates_invert_configured_xor_standard_blocks ... ok
+test texture::tests::deep_volumes_keep_their_chain_in_each_slabs_tail ... ok
+test texture::tests::depth_pitch_accepts_exact_and_padded_slices ... ok
+test texture::tests::depth_pitch_rejects_overlapping_detile ... ok
+test texture::tests::depth_pitch_rejects_overlapping_tile ... ok
+test texture::tests::depth_stencil_is_two_planes ... ok
+test texture::tests::addresses_are_a_bijection_and_copies_round_trip ... ok
+test texture::tests::every_prepared_xor_plan_matches_the_scalar_address_equations ... ok
+test texture::tests::extents_past_the_hardware_limit_are_invalid ... ok
+test texture::tests::hand_checked_addresses ... ok
+test texture::tests::layout_fields_name_their_modes ... ok
+test texture::tests::detile_params_address_every_element_as_offset_does ... ok
+test texture::tests::layouts_share_identical_swizzle_tables ... ok
+test texture::tests::linear_layouts_require_one_sample ... ok
+test texture::tests::linear_mips_keep_smallest_first_offsets ... ok
+test texture::tests::mip_tail_comes_first ... ok
+test texture::tests::layouts_match_addrlib ... ok
+test texture::tests::prepared_xor_copies_match_scalar_bytes_for_every_family ... ok
+test texture::tests::smaller_mips_need_only_the_start_of_the_texture ... ok
+test texture::tests::texture_copies_reject_overflowing_pitches ... ok
+test texture::tests::render_xor_water_matches_both_consoles_with_padded_rows ... ok
+test texture::tests::tiled_standard_mips_fill_the_validated_limit ... ok
+test texture::tests::tiled_tail_only_mips_keep_their_offsets ... ok
+test texture::tests::uncompressed_formats_keep_multisample_layout_rules ... ok
+test texture::tests::volume_copy_rejects_overflowing_depth_pitch ... ok
+test texture::tests::tiled_chunks_match_element_offsets_with_odd_row_pitches ... ok
+test texture::tests::xor_plans_are_shared_across_concurrent_configurations ... ok
+test xma::tests::a_carried_stream_goes_on_in_another_decoder ... ok
+test xma::tests::a_stereo_frame_decodes_to_its_pinned_samples ... ok
+test xma::tests::a_zero_length_frame_before_the_start_ends_the_search ... ok
+test xma::tests::cached_rotations_match_their_sizes ... ok
+test xma::tests::fast_imdct_matches_the_direct_sum ... ok
+test xma::tests::imdct_and_window_reconstruct_a_signal ... ok
+test xma::tests::imdct_throughput ... ignored, benchmark
+test xma::tests::matches_a_reference_decoder ... ignored, needs reference files outside the repository
+test xma::tests::noise_frames_decode_to_a_frame_of_samples ... ok
+test xma::tests::noise_frames_with_bit_counts_past_the_data ... ok
+test xma::tests::noise_offsets_read_a_frame_or_nothing ... ok
+test xma::tests::noise_packets_walk_and_decode ... ok
+test xma::tests::packet_headers_and_frame_walk ... ok
+test xma::tests::packet_rejects_out_of_range_indices_and_partial_headers ... ok
+test xma::tests::payload_bytes_match_bit_reads_at_packet_edges ... ok
+test bcpack::tests::oracle_parity_all_formats_and_strip_boundaries ... ok
+test xma::tests::the_frame_after_continuation_packets_starts_in_the_next_packet_with_frames ... ok
+test xma::tests::vlc_tables_match_prefix_binary_search ... ok
+test xma::tests::walks_saved_streams ... ignored, needs streams outside the repository
+test xma::tests::xma_throughput ... ignored, benchmark
+test xma::tests::tabled_imdct_gives_the_same_bits ... ok
+test texture::tests::xor_modes_tile_where_offset_points ... ok
+test texture::refresh_tests::xor_incremental_poison_snapshots_retain_identical_pixels_and_padding ... ok
+test texture::tests::coordinates_invert_offsets ... ok
+test texture::refresh_tests::configured_xor_spans_bound_all_addresses_on_both_console_pipe_layouts ... ok
+test texture::refresh_tests::row_bands_match_complete_outputs_after_boundary_random_and_coarse_writes ... ok
+test bcpack::tests::bucket_lookup_matches_a_scan_of_the_starts ... ok
+test bcpack::tests::payload_step_matches_the_reference_decode ... ok
+
+test result: ok. 110 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 16.72s
+
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root/debug/deps/leila_pipeline-8c1a4a000625a09d)
+
+running 26 tests
+test cache::tests::a_hit_marks_an_old_entry_used ... ok
+test cache::tests::failed_publication_removes_the_staging_file ... ok
+test cache::tests::independent_keys_do_not_share_a_gate_and_registry_drains ... ok
+test cache::tests::prune_removes_old_entries_only_once_hits_are_marked ... ok
+test cache::tests::failed_rename_without_a_destination_returns_the_error ... ok
+test cache::tests::staging_does_not_retry_other_io_errors ... ok
+test cache::tests::converts_once_then_hits ... ok
+test cache::tests::staging_collision_retries_are_bounded ... ok
+test shared_work::tests::capacity_never_drops_required_work ... ok
+test cache::tests::version_bump_invalidates ... ok
+test cache::tests::refuses_cache_inside_repo ... ok
+test cache::tests::rename_race_returns_the_other_publishers_file ... ok
+test cache::tests::staging_retries_collisions_without_changing_existing_files ... ok
+test cache::tests::failed_conversion_releases_gate_for_retry ... ok
+test shared_work::tests::phase_four_saturated_membership_benchmark ... ignored, CPU microbenchmark; reports elapsed time without timing assertions
+test shared_work::tests::different_keys_build_concurrently_without_a_global_work_lock ... ok
+test shared_work::tests::recursive_key_fails_instead_of_deadlocking ... ok
+test shared_work::tests::rejected_interned_value_is_dropped_outside_the_lock ... ok
+test shared_work::tests::interner_shares_live_keys_and_reclaims_dead_entries ... ok
+test shared_work::tests::saturated_reclamation_advances_without_scanning_all_live_entries ... ok
+test shared_work::tests::expired_equal_keys_reuse_the_slot_without_growing_the_sweep ... ok
+test shared_work::tests::zero_capacity_never_keeps_bookkeeping_or_drops_work ... ok
+test shared_work::tests::failures_and_panics_release_waiters_and_allow_retry ... ok
+test shared_work::tests::identical_concurrent_work_executes_once_and_returns_one_object ... ok
+test cache::tests::concurrent_identical_misses_share_one_conversion ... ok
+test shared_work::tests::rotating_reclamation_preserves_bounds_across_mixed_live_and_expired_keys ... ok
+
+test result: ok. 25 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.13s
+

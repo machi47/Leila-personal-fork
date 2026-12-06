@@ -1,0 +1,123 @@
+From c853c69a34bdfb5dd0c134d94d26c9056b9dd31c Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:08:01 -0700
+Subject: [PATCH] Make native shader replay availability explicit and honor
+ WARP-only selection
+
+---
+ crates/leila-shader/src/emit/host.rs          | 22 +++++++++++++++++++
+ .../leila-shader/src/emit/intersect_tests.rs  | 16 ++++++++++----
+ crates/leila-shader/src/emit/valu_tests.rs    |  9 +++++++-
+ docs/phase4-shader.md                         | 19 ++++++++++++++++
+ 4 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/host.rs b/crates/leila-shader/src/emit/host.rs
+index bb670e36c83e9d04eaf6f95c81f7c304f19a184f..2c993ce68798037137c3a6fb9d4ded0023c0ce2f 100644
+--- a/crates/leila-shader/src/emit/host.rs
++++ b/crates/leila-shader/src/emit/host.rs
+@@ -134,6 +134,28 @@ mod adapter_tests {
+         );
+     }
+ 
++    /// An explicit CI prerequisite, unlike the optional adapter smoke check.
++    /// Keep this separately selectable so unavailable native replay is reported
++    /// as unavailable rather than hidden behind a successful compiler-only job.
++    #[test]
++    fn phase_four_warp_sm66_and_dxil_validator_are_available() {
++        use super::*;
++        let _turn = super::super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
++        let host = Host::new(true).expect("native replay requires a WARP SM 6.6 device");
++        let desc = unsafe {
++            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
++            let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(host.device.GetAdapterLuid()).unwrap();
++            adapter.GetDesc1().unwrap()
++        };
++        assert_ne!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32, 0);
++        let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
++        let name = String::from_utf16_lossy(&desc.Description[..end]);
++        let path = super::super::validator::Validator::default_path();
++        let _validator = super::super::validator::Validator::load(path.as_deref())
++            .expect("native replay requires dxil.dll; set LEILA_DXIL to the SDK x64 DLL path");
++        eprintln!("native replay ready: {name}, software adapter {:04x}:{:04x}, SM >= 6.6, DXIL validator {path:?}", desc.VendorId, desc.DeviceId);
++    }
++
+     #[test]
+     fn the_card_with_the_most_own_memory_unless_one_is_named() {
+         assert_eq!(name(cards(), None), "NVIDIA GeForce RTX 4070 Ti");
+diff --git a/crates/leila-shader/src/emit/intersect_tests.rs b/crates/leila-shader/src/emit/intersect_tests.rs
+index f0586ef8e59a19ed84553da4d753745909579acc..57e20f09da70301954c6183efc0e736e1c6d2ee7 100644
+--- a/crates/leila-shader/src/emit/intersect_tests.rs
++++ b/crates/leila-shader/src/emit/intersect_tests.rs
+@@ -469,10 +469,18 @@ fn run(wide: bool, descriptor: Descriptor, pointers: u64, sort: bool) {
+         .lock()
+         .unwrap_or_else(|e| e.into_inner());
+     let mut ran = 0;
+-    for (label, warp) in [("hardware", false), ("warp", true)] {
+-        let Ok(host) = Host::new(warp) else {
+-            eprintln!("no SM 6.6 {label} device; skipped");
+-            continue;
++    let devices: &[(&str, bool)] = if std::env::var("LEILA_WARP").is_ok_and(|v| v == "1") {
++        &[("warp", true)]
++    } else {
++        &[("hardware", false), ("warp", true)]
++    };
++    for &(label, warp) in devices {
++        let host = match Host::new(warp) {
++            Ok(host) => host,
++            Err(error) => {
++                eprintln!("no SM 6.6 {label} device ({error}); skipped");
++                continue;
++            }
+         };
+         let (root, pso) = host
+             .compute_pipeline(&shader)
+diff --git a/crates/leila-shader/src/emit/valu_tests.rs b/crates/leila-shader/src/emit/valu_tests.rs
+index 97d0b2fb05d6d441e047907d91b3d28bc94bd01e..386fc11c98c0f9ae720003ad2be9cd81a6d0dd52 100644
+--- a/crates/leila-shader/src/emit/valu_tests.rs
++++ b/crates/leila-shader/src/emit/valu_tests.rs
+@@ -213,7 +213,14 @@ fn run_cases(
+     cases: &[[u32; 4]],
+     check: impl FnMut(&str, usize, [u32; 4], u32),
+ ) {
+-    run_cases_on(shader, cases, &[("hardware", false), ("warp", true)], check);
++    // Host::new also honors this override, so asking for both devices would
++    // otherwise run WARP twice and mislabel the first replay as hardware.
++    let devices: &[(&str, bool)] = if std::env::var("LEILA_WARP").is_ok_and(|v| v == "1") {
++        &[("warp", true)]
++    } else {
++        &[("hardware", false), ("warp", true)]
++    };
++    run_cases_on(shader, cases, devices, check);
+ }
+ 
+ fn run_cases_on(
+diff --git a/docs/phase4-shader.md b/docs/phase4-shader.md
+index bc5746a87fcf03d4f11c543055ddcf5613b872c5..606384e2baff89f669a2edfd5cadc1a0af07d4e3 100644
+--- a/docs/phase4-shader.md
++++ b/docs/phase4-shader.md
+@@ -99,6 +99,25 @@ session. The CPU/compiler filters are `emit::lower::integer_paths::tests`,
+ `console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64`.
+ A broad `phase_four` filter on Windows also selects GPU fixtures.
+ 
++For a separate Windows WARP acceptance job, set `LEILA_WARP=1` and `LEILA_DXIL`
++to the provisioned x64 `dxil.dll`, then select each of the following with
++`cargo test --locked -p leila-shader --lib <selector> -- --exact --nocapture --test-threads=1`:
++
++- `emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available`
++- `emit::intersect_tests::phase_four_shared_bounds_keep_mixed_node_intersections_exact`
++- `emit::valu_tests::phase_four_normalized_11_bit_loads_keep_every_exact_code`
++- `emit::valu_tests::v_mad_u64_u32_matches_its_definition`
++
++The preflight fails explicitly when the software adapter, SM 6.6, or validator
++is unavailable. Every listed arithmetic replay asserts that a device actually
++ran it. Forced-WARP replay runs once with the correct backend label. These
++fixtures need the system D3D12/DXGI runtime and a WARP adapter supporting feature
++level 12.0 and shader model 6.6; SDK/DXC installation alone does not establish
++that runtime capability. The existing host does not provision an Agility SDK or
++an app-local WARP build. A `windows-2022` runner can attempt the preflight, but
++its compiler/validator availability must not be reported as successful native
++shader execution. The fixtures emit their own DXIL and do not call DXC.
++
+ The manual GPU shader-cache key list must contain all three new switches in
+ addition to the build-discovered shader fingerprint. Warm the chosen variants
+ separately. Measure the resulting Radeon shaders and matched game route before

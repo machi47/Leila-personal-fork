@@ -33,7 +33,20 @@
     "213a85dee8d7a562eb229b535a9da9b68d3746b4",
     "247cc3ea0cae4e6291a7b0a03d66b59d30a29223",
     "7cd1d99019157289a8c33bde25a6d0ba344ad3f8",
-    "76fc36a553d2a9308ae58f7d6745c2df50887ba1"
+    "76fc36a553d2a9308ae58f7d6745c2df50887ba1",
+    "f701cc24af235d82f5fa8e797ebf9e32f3595f04",
+    "8e0ebd553c4e57640e3744505a1f0dcf303d0000",
+    "957ad61ebf2c796368f971857b9d360b3d684228",
+    "ada3ff935ab7f9a4ed175ad76d5c80c66f563bb8",
+    "494e9fe588bfaa41124625c0b9a7573b35d23f2b",
+    "de854fdfede0540a7c15a66ae32951c6aa7af159",
+    "9c659aab0479e2ebf8c39e16dbd608b14eeb38d5",
+    "3b61619adf0076c331c208c0d19dfdca43b87f57",
+    "c601145919fe7c897f00568de2615a3a21b749a1",
+    "ddaacb6282518c88ecf5b3138e6f46b8f018342f",
+    "c853c69a34bdfb5dd0c134d94d26c9056b9dd31c",
+    "180f516246515fff4475a7e687f285a3531eaad1",
+    "7e56be6d80e8639efe3b68c6c77fff170ac420a7"
   ],
   "baselinePatches": [
     {
@@ -237,9 +250,61 @@
     {
       "path": "engine/patches/0050-fit-provider-panel-metadata-using-actual-font-metrics.patch",
       "sha256": "65b59d222d49fdb97f4be7d88ea198c416b6d033eb4f8ce81531478287436f11"
+    },
+    {
+      "path": "engine/patches/0051-bound-saturated-compilation-cache-cleanup-instead-of-scanning-every-live-entry.patch",
+      "sha256": "81f72b84a561959376029ffcbe6f1afaea605ec9b166220ee84bc3aba0179b4c"
+    },
+    {
+      "path": "engine/patches/0052-share-immutable-shader-sources-and-eliminate-repeated-digest-and-role-scans.patch",
+      "sha256": "7fa8a8d5edbab5a42afc9a454f96d2b9565edf60beb8247b2cda30cdab53086f"
+    },
+    {
+      "path": "engine/patches/0053-refresh-sparse-texture-writes-by-immutable-row-band-geometry.patch",
+      "sha256": "7d56f3abe59f886346d6c811e6e6729c568c673ddbd485115853c510306da191"
+    },
+    {
+      "path": "engine/patches/0054-carry-sparse-texture-row-coverage-into-immutable-gpu-upload-versions.patch",
+      "sha256": "f3e70554db0a798c81c8a24f3c38181db173ac4735ff21caf81abadfb7b80287"
+    },
+    {
+      "path": "engine/patches/0055-preserve-sparse-shadow-reads-through-refresh-and-flight-dependency-planning.patch",
+      "sha256": "e92734c2a0d293c345b82b9611b694e0b18acee3239a7872fa024b0114721d68"
+    },
+    {
+      "path": "engine/patches/0056-reuse-validated-readback-copy-plans-in-their-existing-fetch-owners.patch",
+      "sha256": "e9d9ea455c01d2fefe41a522c634c6a76da8f27400ecfd66d3a9ec1730b975c3"
+    },
+    {
+      "path": "engine/patches/0057-reduce-duplicated-bvh-bounds-reads-and-emit-exact-native-word-shader-arithmetic.patch",
+      "sha256": "40624fc39ed20d8deb18d5e95bed6281df3dfe91715aa07a19df9afd29f5be98"
+    },
+    {
+      "path": "engine/patches/0058-reuse-every-proven-sparse-ahead-refresh-without-claiming-uninitialized-holes.patch",
+      "sha256": "e06237d08e4c76e30dcd5e4d4f8be5c3ab92b8652e21c336a3b7ec5437950a0b"
+    },
+    {
+      "path": "engine/patches/0059-end-native-readback-borrows-before-the-next-refresh-writes.patch",
+      "sha256": "1e6942d4207ee95291278e02f9461cfbd971cb8a558d6d2679ef82c83783a47f"
+    },
+    {
+      "path": "engine/patches/0060-separate-cached-shader-variants-for-shared-bounds-and-native-word-lowering.patch",
+      "sha256": "8d5a955b3b9a29fa2994cda2c01b8e6b3e11e9095e7e291b3462e97c21a2d60d"
+    },
+    {
+      "path": "engine/patches/0061-make-native-shader-replay-availability-explicit-and-honor-warp-only-selection.patch",
+      "sha256": "e61c7f6d9b34d0ee27a5524b23e79cf33260a42e6882e8bb4cf62c2fe5e23c14"
+    },
+    {
+      "path": "engine/patches/0062-require-cpu-oracle-texel-parity-for-native-immutable-upload-acceptance.patch",
+      "sha256": "bcc22b868e5a44bd9a5299d58d3cbaf151fb0ba12546dcb5104122a07d7df0aa"
+    },
+    {
+      "path": "engine/patches/0063-use-immutable-shader-bytes-and-retained-identity-in-known-pipeline-recording.patch",
+      "sha256": "3dc4ed9eb1c9311a553bec079b59399767104a4ff26daad9ea6564e58b065986"
     }
   ],
-  "status": "Integrated source with native scheduling/settings/HUD passes at preceding49-patch checkpoint; measured provider-panel fitting correction included; current native Windows release CI pending; no title/Radeon execution or FPS validation",
+  "status": "Phase 4 integrated work-reduction candidate: exact 63-patch replay, portable differential suites, and integrated Windows MSVC-target engine/GPU/HLE test compilation passed. Current native Windows execution/release pending. Previous 50-patch release passed native Windows. No Radeon/title execution or FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -247,7 +312,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "e4926bf6fca465feb83057b2129312095553a8c6",
+  "preparedEngineTree": "a30bee5c1d2e3d49dbe7af8a55528f8840a63010",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 16777216,
@@ -256,5 +321,16 @@
     "nativeWindowsValidated": false,
     "phaseSnapshotMaxBytes": 65536,
     "modificationSummaryMaxBytes": 16384
+  },
+  "previousVerifiedRelease": {
+    "sourceCommit": "f52be2923a4c191474ccfda69c392f976e6d4c00",
+    "orderedPatchCount": 50,
+    "workflowRun": 47702772386,
+    "artifactId": 16011706001,
+    "artifactSha256": "2808460350fa81694b4ff39a3fc84305726485f017b2299e0c779e3ec4504bdb",
+    "nativeWindowsCpuValidated": true,
+    "nativeWindowsReleaseBuilt": true,
+    "hardwareGpuValidated": false,
+    "gameValidated": false
   }
 }

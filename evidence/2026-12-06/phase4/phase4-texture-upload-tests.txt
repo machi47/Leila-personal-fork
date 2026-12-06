@@ -1,0 +1,28 @@
+
+running 23 tests
+test incremental::tests::copying_policy_preserves_offsets_and_rejects_dense_fragmented_or_invalid_spans ... ok
+test incremental::tests::parts_clip_merge_and_reject_unprovable_addresses ... ok
+test incremental::tests::remap_after_partial_copy_recopies_every_byte_before_fallback ... ok
+test mapping_history::tests::a_write_between_two_observations_invalidates_the_snapshot ... ok
+test incremental::tests::stable_partial_copy_does_not_read_or_validate_untouched_scratch ... ok
+test mapping_history::tests::active_overlap_unknown_operation_and_lost_history_fail_closed ... ok
+test mapping_history::tests::epoch_saturation_cannot_revive_an_old_validity_proof ... ok
+test mapping_history::tests::unrelated_mappings_retain_validity_but_alias_reassignment_and_reuse_do_not ... ok
+test parts_projection::tests::an_immutable_projection_does_not_change_when_later_writes_arrive ... ok
+test parts_projection::tests::coarse_or_missing_precision_never_loses_a_write ... ok
+test parts_projection::tests::independent_observers_keep_their_own_part_history ... ok
+test readback_copies::tests::joins_only_adjacent_source_and_destination_ranges_of_one_owner ... ok
+test readback_copies::tests::rejects_overflow_and_never_crosses_an_intervening_copy ... ok
+test upload_plan::tests::a_discarded_unclaimed_selection_does_not_consume_pending_changes ... ok
+test upload_plan::tests::a_new_owner_failed_refresh_or_out_of_order_submission_requires_full_initialization ... ok
+test upload_plan::tests::full_initialization_precedes_partial_claims_and_changes_accumulate ... ok
+test upload_plan::tests::frozen_row_versions_replay_complete_images_after_mutable_staging_is_overwritten ... ok
+test upload_plan::tests::live_snapshot_budget_rounds_allocations_releases_and_fails_without_overcommit ... ok
+test upload_plan::tests::packed_snapshot_preserves_512_byte_alignment_and_rejects_invalid_geometry ... ok
+test upload_plan::tests::row_coverage_accumulates_and_full_changes_dominate_without_consuming_a_failed_claim ... ok
+test upload_plan::tests::packed_rows_keep_alignment_offsets_and_last_row_bounds ... ok
+test readback_copies::tests::copying_joined_runs_matches_piecewise_bytes_with_gaps_and_overlapping_destinations ... ok
+test upload_plan::tests::concurrent_snapshot_claims_never_exceed_the_live_byte_cap ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

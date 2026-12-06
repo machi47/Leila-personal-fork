@@ -1,0 +1,111 @@
+{
+  "workflow": {
+    "jobs": [
+      {
+        "id": 146250363502,
+        "name": "build",
+        "status": "completed",
+        "conclusion": "success",
+        "run_id": 47702772386,
+        "logs_url": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Preserve source bytes",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Run actions/checkout@v7",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          },
+          {
+            "name": "Run actions/setup-node@v7",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Install pinned Rust",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Reconstruct and verify exact engine",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 6
+          },
+          {
+            "name": "Native CPU correctness gates",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 7
+          },
+          {
+            "name": "Build full launcher and embedded release engine",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 8
+          },
+          {
+            "name": "Upload candidate",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 9
+          },
+          {
+            "name": "Post Run actions/setup-node@v7",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 17
+          },
+          {
+            "name": "Post Run actions/checkout@v7",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 18
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 19
+          }
+        ]
+      }
+    ]
+  },
+  "artifacts": {
+    "artifacts": [
+      {
+        "id": 16011706001,
+        "name": "Leila-candidate-f52be2923a4c191474ccfda69c392f976e6d4c00",
+        "size_in_bytes": 68302707,
+        "url": "https://api.github.com/repos/machi47/Leila-personal-fork/actions/artifacts/16011706001",
+        "archive_download_url": "https://api.github.com/repos/machi47/Leila-personal-fork/actions/artifacts/16011706001/zip",
+        "expired": false,
+        "created_at": "2026-12-06T21:53:08Z",
+        "expires_at": "2026-12-20T21:53:04Z",
+        "updated_at": "2026-12-06T21:53:08Z",
+        "digest": "sha256:2808460350fa81694b4ff39a3fc84305726485f017b2299e0c779e3ec4504bdb",
+        "workflow_run": {
+          "id": 47702772386,
+          "repository_id": 1485972705,
+          "head_repository_id": 1485972705,
+          "head_branch": "performance/7900xt-4k",
+          "head_sha": "f52be2923a4c191474ccfda69c392f976e6d4c00"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+From ddaacb6282518c88ecf5b3138e6f46b8f018342f Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Sun, 6 Dec 2026 16:08:03 -0700
+Subject: [PATCH] Separate cached shader variants for shared bounds and
+ native-word lowering
+
+---
+ crates/leila-gpu/src/shader_cache.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index c263c854ec4a323cd3012177cb1e5141673e7146..a43c29e32a4cf7052efcc93f83326860864ef975 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -52,10 +52,13 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 60] = [
++const KEYED: [&str; 63] = [
+     "LEILA_NATIVE_BITFIELD_EXTRACT",
+     "LEILA_PACKED_INTEGER_WRAP",
+     "LEILA_BVH_U32_ADDRESS",
++    "LEILA_BVH_SHARED_BOUNDS",
++    "LEILA_WIDE_MAD_U32",
++    "LEILA_EXACT_NORM_SCAN",
+     "LEILA_EXACT64",
+     "LEILA_HWRT_MIN_T",
+     "LEILA_VIEW_START_REMAINDER",

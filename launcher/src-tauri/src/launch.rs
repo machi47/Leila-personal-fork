@@ -262,7 +262,7 @@ pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
     set("LEILA_FIRST_START_PRELOAD", "0".into());
     set("LEILA_FILL_TITLE", "1".into());
     set("LEILA_TEXTURE_DIRTY_MIPS", if o.texture_dirty_mips { "1".into() } else { "0".into() });
-    for key in ["LEILA_TEXTURE_DIRTY_PARTS", "LEILA_TEXTURE_SOURCE_SPANS", "LEILA_TEXTURE_LOCAL_MAPPING", "LEILA_TEXTURE_SELECTIVE_UPLOADS"] {
+    for key in ["LEILA_TEXTURE_DIRTY_PARTS", "LEILA_TEXTURE_SOURCE_SPANS", "LEILA_TEXTURE_LOCAL_MAPPING", "LEILA_TEXTURE_SELECTIVE_UPLOADS", "LEILA_TEXTURE_ROW_BANDS"] {
         set(key, if o.texture_dirty_mips { "1".into() } else { "0".into() });
     }
     if o.texture_dirty_mips {

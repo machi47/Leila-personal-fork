@@ -8,8 +8,8 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 6134,
-      "sha256": "37cee5a73f07ed296c6d9822de687dd6ce3c2364fc683a7074fd095fb3075c40"
+      "bytes": 17873,
+      "sha256": "0b0847e1662122ab26ca70064de2301792d9709ce0a444c130ba85f1af78041e"
     },
     ".gitignore": {
       "bytes": 164,
@@ -20,8 +20,8 @@
       "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 10447,
-      "sha256": "246b3b599541fdfe6bd850b8db0b31e13001f9e4ab03e7132635bd53d253aeba"
+      "bytes": 11760,
+      "sha256": "51a8e226b3617d4175384369ff5b6ae76b221ec6d0a830086777e8c1331c0b7c"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -36,16 +36,16 @@
       "sha256": "fcb04f78793518c48e0fd0068b4d9b7e3332f576e953dc9f295df63377917dc3"
     },
     "START-HERE.md": {
-      "bytes": 6153,
-      "sha256": "0004ce5fd8912533172ad736a11bc9875c03b32c427395e6cec15554bbb8c243"
+      "bytes": 6090,
+      "sha256": "5a2a2f082717ce5285e7d6811cf74751c9be5934530a2abf56cdd12c97bcda2f"
     },
     "VALIDATION.md": {
-      "bytes": 10315,
-      "sha256": "dbe977eeaab8224112c209283edd43f3a9e1ff4aace310964598f83a2fae7332"
+      "bytes": 8180,
+      "sha256": "6f6dd3eef04fe5cca139487f22aa9ec1bdc01a75c5724411959b6cee33048250"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
-      "bytes": 50132,
-      "sha256": "f962caaaff3543e48cd79088f809e6d4a2d025acd6161ac306ff9d74f7646264"
+      "bytes": 52140,
+      "sha256": "e09352bcd949de519c87a45b914800a2ea1aca7178e10d7147844880e7a6ca91"
     },
     "engine/base-d/.gitattributes": {
       "bytes": 85,
@@ -2079,6 +2079,58 @@
       "bytes": 9281,
       "sha256": "65b59d222d49fdb97f4be7d88ea198c416b6d033eb4f8ce81531478287436f11"
     },
+    "engine/patches/0051-bound-saturated-compilation-cache-cleanup-instead-of-scanning-every-live-entry.patch": {
+      "bytes": 12489,
+      "sha256": "81f72b84a561959376029ffcbe6f1afaea605ec9b166220ee84bc3aba0179b4c"
+    },
+    "engine/patches/0052-share-immutable-shader-sources-and-eliminate-repeated-digest-and-role-scans.patch": {
+      "bytes": 29072,
+      "sha256": "7fa8a8d5edbab5a42afc9a454f96d2b9565edf60beb8247b2cda30cdab53086f"
+    },
+    "engine/patches/0053-refresh-sparse-texture-writes-by-immutable-row-band-geometry.patch": {
+      "bytes": 36836,
+      "sha256": "7d56f3abe59f886346d6c811e6e6729c568c673ddbd485115853c510306da191"
+    },
+    "engine/patches/0054-carry-sparse-texture-row-coverage-into-immutable-gpu-upload-versions.patch": {
+      "bytes": 29781,
+      "sha256": "f3e70554db0a798c81c8a24f3c38181db173ac4735ff21caf81abadfb7b80287"
+    },
+    "engine/patches/0055-preserve-sparse-shadow-reads-through-refresh-and-flight-dependency-planning.patch": {
+      "bytes": 33394,
+      "sha256": "e92734c2a0d293c345b82b9611b694e0b18acee3239a7872fa024b0114721d68"
+    },
+    "engine/patches/0056-reuse-validated-readback-copy-plans-in-their-existing-fetch-owners.patch": {
+      "bytes": 21501,
+      "sha256": "e9d9ea455c01d2fefe41a522c634c6a76da8f27400ecfd66d3a9ec1730b975c3"
+    },
+    "engine/patches/0057-reduce-duplicated-bvh-bounds-reads-and-emit-exact-native-word-shader-arithmetic.patch": {
+      "bytes": 43324,
+      "sha256": "40624fc39ed20d8deb18d5e95bed6281df3dfe91715aa07a19df9afd29f5be98"
+    },
+    "engine/patches/0058-reuse-every-proven-sparse-ahead-refresh-without-claiming-uninitialized-holes.patch": {
+      "bytes": 13476,
+      "sha256": "e06237d08e4c76e30dcd5e4d4f8be5c3ab92b8652e21c336a3b7ec5437950a0b"
+    },
+    "engine/patches/0059-end-native-readback-borrows-before-the-next-refresh-writes.patch": {
+      "bytes": 1852,
+      "sha256": "1e6942d4207ee95291278e02f9461cfbd971cb8a558d6d2679ef82c83783a47f"
+    },
+    "engine/patches/0060-separate-cached-shader-variants-for-shared-bounds-and-native-word-lowering.patch": {
+      "bytes": 1077,
+      "sha256": "8d5a955b3b9a29fa2994cda2c01b8e6b3e11e9095e7e291b3462e97c21a2d60d"
+    },
+    "engine/patches/0061-make-native-shader-replay-availability-explicit-and-honor-warp-only-selection.patch": {
+      "bytes": 6644,
+      "sha256": "e61c7f6d9b34d0ee27a5524b23e79cf33260a42e6882e8bb4cf62c2fe5e23c14"
+    },
+    "engine/patches/0062-require-cpu-oracle-texel-parity-for-native-immutable-upload-acceptance.patch": {
+      "bytes": 3580,
+      "sha256": "bcc22b868e5a44bd9a5299d58d3cbaf151fb0ba12546dcb5104122a07d7df0aa"
+    },
+    "engine/patches/0063-use-immutable-shader-bytes-and-retained-identity-in-known-pipeline-recording.patch": {
+      "bytes": 2000,
+      "sha256": "3dc4ed9eb1c9311a553bec079b59399767104a4ff26daad9ea6564e58b065986"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2091,17 +2143,21 @@
       "bytes": 30924,
       "sha256": "3efcb37efccc85cd0ad6cbd65d177b7efaea0c8a101be3af83455cb31fb0f909"
     },
+    "engineering/IMPLEMENTATION-ROUND-3.md": {
+      "bytes": 15280,
+      "sha256": "f1c117885fff892568d98b6693fc2705446a94d26832ee3820f528ceb0e4d72c"
+    },
     "engineering/NEXT-OPTIMIZATIONS.md": {
-      "bytes": 30222,
-      "sha256": "08bec991ae43bb6f6e8c3ba6703c4ccb1ef7b6dc5c33120af5e05da18f56cee0"
+      "bytes": 32273,
+      "sha256": "09444ff65182b75777b30974b5db2b7da4543d8b1153cc310fefbc52ef17d4e7"
     },
     "engineering/SCREENSHOT-PRIORITIES.md": {
       "bytes": 6641,
       "sha256": "69ce10ee7eedb3ad5d93995e108fc4c14fa9d8ed9719313d2e6fb45604752305"
     },
     "engineering/SPACE-CHECKLIST-CROSSWALK.md": {
-      "bytes": 56361,
-      "sha256": "79f359cfb055171c59793980f5d41681c6d508828ebd39293aa6366b34e91cb0"
+      "bytes": 56569,
+      "sha256": "ceadb93a604dcb84635e77fc02039993d4fb6b154c2d57da3db05c63efdee263"
     },
     "engineering/frame-csv-schema.md": {
       "bytes": 8822,
@@ -2147,6 +2203,30 @@
       "bytes": 7994,
       "sha256": "b2362e9c0a7d742d353e0707c0d0e3c95b8bbf47d79ebc36445027fa9bccb5fd"
     },
+    "engineering/phase4-compiler-membership.md": {
+      "bytes": 1759,
+      "sha256": "3207b1720f9dd6f68e8227bfd4dad593c4c39099a10d53497bb5cc2c5e3f7e3a"
+    },
+    "engineering/phase4-readback-plan.md": {
+      "bytes": 2777,
+      "sha256": "1cd1a8d9879c78137593aab76ffedeeb0eb6e12d5d539bf0a147a1fabcb99fdb"
+    },
+    "engineering/phase4-shader-source.md": {
+      "bytes": 2550,
+      "sha256": "38ac342a6f4f9c4fcb1d495e783e3dac451920f9c1d4ff371a79aa43caa7eef0"
+    },
+    "engineering/phase4-shader.md": {
+      "bytes": 7101,
+      "sha256": "a2fde0fb54d1b45363a183f2d2a88955c811216bc448976cfc117429462d9723"
+    },
+    "engineering/phase4-sparse-refresh.md": {
+      "bytes": 3742,
+      "sha256": "aac2e008b06e0535c5047693d875a356d2ab59bab32ea8cbbd3f0f9263fd2856"
+    },
+    "engineering/phase4-texture-rows.md": {
+      "bytes": 6978,
+      "sha256": "a03a9d34159eaba029e0fdc70ebf132698c6059edc65f580d60f837a929b3602"
+    },
     "engineering/shader-performance-next.md": {
       "bytes": 16598,
       "sha256": "d32faa226763ad7fd4f94f360462bae1a81142b2f9712fd71ffa6c30e96cc344"
@@ -2154,6 +2234,10 @@
     "engineering/texture-performance-next.md": {
       "bytes": 14355,
       "sha256": "5fb57153a0d9af65448179febfa7d2dddad483e29af0d5670c45dbaf037fa3f5"
+    },
+    "engineering/validation-phase3-checkpoint.md": {
+      "bytes": 10765,
+      "sha256": "f58f470672aeed82f45f8c5ef5d5bfad3dbf5cc5d16473143bbf2a90e19c750f"
     },
     "evidence/2026-12-06/automatic-diagnostics/build-script-parser-check.txt": {
       "bytes": 232,
@@ -2387,6 +2471,50 @@
       "bytes": 566,
       "sha256": "f06e5df5de500c48dc23b11dc32853416445cf4c1bdac7426cfc13a97462e955"
     },
+    "evidence/2026-12-06/phase4/checkpoint.json": {
+      "bytes": 1462,
+      "sha256": "a3e909b3a1b8a46328e2b4b96df2af5958226324b518132c8fa75343862bdc92"
+    },
+    "evidence/2026-12-06/phase4/phase4-combined-portable.txt": {
+      "bytes": 11450,
+      "sha256": "8d91a4e6e974f46a97b5e3015d799ae1a16ab53a8268fc63136aa6249156352a"
+    },
+    "evidence/2026-12-06/phase4/phase4-kit-tests.txt": {
+      "bytes": 697,
+      "sha256": "73e2bd84baefce02d69679ac97ddd36501d25bdd977094c687de8d308394bad1"
+    },
+    "evidence/2026-12-06/phase4/phase4-replay-final.txt": {
+      "bytes": 1222,
+      "sha256": "77470508dcbbe29869cfbfcd874aaddcc12a8cc04cb62d0c90d1fd290ea101c3"
+    },
+    "evidence/2026-12-06/phase4/phase4-shader-tests.txt": {
+      "bytes": 31982,
+      "sha256": "cf49232237beb94e7dbee2a2b5efe87b5db18a88b1d64d80caef3a81cf4d87b3"
+    },
+    "evidence/2026-12-06/phase4/phase4-source-bench.txt": {
+      "bytes": 1072,
+      "sha256": "b3962797c8488f275ef78418588af4f476e84d5f5de2c650d610be99ebbb0f51"
+    },
+    "evidence/2026-12-06/phase4/phase4-texture-bench.json": {
+      "bytes": 4480,
+      "sha256": "1943118040d324bebfbf5e673b3d189da305bcc8d20c99506844a6e682b96509"
+    },
+    "evidence/2026-12-06/phase4/phase4-texture-tests.txt": {
+      "bytes": 9043,
+      "sha256": "3755146a45f91b2622afb7f39abf6a2d3ffdf1da37b9ff1c2edb19741eafb16f"
+    },
+    "evidence/2026-12-06/phase4/phase4-texture-upload-tests.txt": {
+      "bytes": 2403,
+      "sha256": "9a77a9d5f31e3a97a30351766cbfc9f3d385881880f6139faef93b844e1bb7e9"
+    },
+    "evidence/2026-12-06/phase4/phase4-windows-check-final.txt": {
+      "bytes": 935,
+      "sha256": "48f3891d9fb99b52b9518cc47d09667f93d99d4e887b3443c0e2d179f90148d4"
+    },
+    "evidence/2026-12-06/phase4/previous-native-50-success.json": {
+      "bytes": 3251,
+      "sha256": "48fe985924b79c452b080468e0c24a8f19446398eb0b295dc444d5bf08821a20"
+    },
     "evidence/2026-12-06/windows-check/engine-check.log": {
       "bytes": 2048,
       "sha256": "d7c5409b09807fd05ad7be0b474875b177d0e6d4f858b5b98a94a735d7f1197e"
@@ -2588,8 +2716,8 @@
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 60680,
-      "sha256": "9d02f320658aeee4d8468759122d36c975237f875ddfb253f3179ed98be27cbb"
+      "bytes": 60707,
+      "sha256": "3f8f0c23156836f94e7c415dad386384d90ae376fe13a4f5eef1cf6e5454a3c5"
     },
     "launcher/src-tauri/src/launch_log.rs": {
       "bytes": 13821,
@@ -2708,8 +2836,8 @@
       "sha256": "e915d368bb03114a17197f0f3d6042560ce964023f06f254501e74a944a3a1cd"
     },
     "launcher/src/screens/Settings.tsx": {
-      "bytes": 26377,
-      "sha256": "d4e04848c9d95580b1b4aa0a730159c43bbfd0d55c7885cc6bfae63b11cbc5f3"
+      "bytes": 26436,
+      "sha256": "d64e9eaeeb6c2654a1b89336e8640978bff7fbf6edc8e8007986c8538e2d3dd5"
     },
     "launcher/src/styles.css": {
       "bytes": 42293,
@@ -2736,8 +2864,8 @@
       "sha256": "f7b3b77ef8f230ea10a0a9361301b6707405ab1a91f85e9cfdb5b0e8528ccf52"
     },
     "performance-kit/Leila.Performance.psm1": {
-      "bytes": 27781,
-      "sha256": "4807bfd638e42177d0578db978741881a53141c699bd71ba249e5a2dfd6977c7"
+      "bytes": 27941,
+      "sha256": "2167d1d73dced968a3d0f4f748e050e1374f50c89d57e30378578645df722e76"
     },
     "performance-kit/ProcessHost.cs": {
       "bytes": 5598,
@@ -2752,8 +2880,8 @@
       "sha256": "900f9f5f4350615dbb97943b242fe1865b835380fb5f24ab6f4b0e2b28fa54cb"
     },
     "performance-kit/README.md": {
-      "bytes": 21772,
-      "sha256": "531b9f29c4c0f504a8a202801e579a841c02f71f48404d9b7e419fc8e44c4241"
+      "bytes": 22135,
+      "sha256": "950d6ed8417c7c6e269fcf6c072f1975ef350eaa1237b37c1a59725403906d9f"
     },
     "performance-kit/Run-Leila-Performance.cmd": {
       "bytes": 157,
@@ -2764,12 +2892,12 @@
       "sha256": "b622cc6a6388ca30a615fc852c12941ff68d6c71612cb38d44acd5710fa10987"
     },
     "performance-kit/Test-Analysis.ps1": {
-      "bytes": 26970,
-      "sha256": "66dad9d209258cb8372fc3d50d5462717d015d0e5544fd29dc88e69d2004f883"
+      "bytes": 27170,
+      "sha256": "cbde9e71997ccf0f78267b8c1b665174b9c21f584b3f1c98f8109bd23516c3b9"
     },
     "performance-provenance.json": {
-      "bytes": 11646,
-      "sha256": "19968c9af16c996f2cbe3ab6515bad7754bd51f4895157824a41c19b856cda3d"
+      "bytes": 15527,
+      "sha256": "9442a83ca90cd7b432d5051ab150185505081431a262f500cef42888dd879fad"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,

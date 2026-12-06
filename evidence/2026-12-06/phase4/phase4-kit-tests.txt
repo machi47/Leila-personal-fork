@@ -1,0 +1,7 @@
+Host present cadence: 60.00 FPS; p95 16.666 ms; p99 16.666 ms. Displayed FPS: unmeasured.
+WARNING: Empty-recovery telemetry is missing in some rows; an older capture cannot rule out erased command-list work.
+Report: /tmp/leila-analysis-test-3a02cbbd42b14382a57000018bfc6a43/integration/report.html
+Host present cadence: 60.00 FPS; p95 16.666 ms; p99 16.666 ms. Displayed FPS: unmeasured.
+WARNING: Empty-recovery telemetry is missing in some rows; an older capture cannot rule out erased command-list work.
+Report: /tmp/leila-analysis-test-3a02cbbd42b14382a57000018bfc6a43/integration/report.html
+PASS: 864 analysis/quoting/syntax checks. Synthetic fixtures only; no game performance was measured.
