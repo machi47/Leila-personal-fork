@@ -23,6 +23,8 @@ function Get-LeilaLaunchProfile {
         [Parameter(Mandatory=$true)][string]$GameExecutable,
         [ValidateSet('Software','Off')][string]$RayTracing = 'Software',
         [switch]$TextureDirtyMips,
+        [switch]$ReadbackJoin,
+        [switch]$FsrAsync,
         [Collections.IDictionary]$Switches = @{}
     )
     $uncapped = $Mode -in @('DiagnosticUncapped','DiagnosticUncappedFG')
@@ -43,9 +45,23 @@ function Get-LeilaLaunchProfile {
         LEILA_MENU_RT = $RayTracing.ToLowerInvariant()
     }
     foreach ($entry in $rtSwitches.GetEnumerator()) { $effectiveSwitches[$entry.Key] = $entry.Value }
-    # ProcessHost clears inherited LEILA_* values. This explicit, default-off
-    # option is the only capture-kit entry point for the experimental path.
-    $effectiveSwitches['LEILA_TEXTURE_DIRTY_MIPS'] = $(if ($TextureDirtyMips) { '1' } else { '0' })
+    # ProcessHost clears inherited LEILA_* values. Keep these opt-ins explicit,
+    # and match the launcher's texture bundle including its prerequisites.
+    $textureValue = if ($TextureDirtyMips) { '1' } else { '0' }
+    $optimizationSwitches = [ordered]@{
+        LEILA_TEXTURE_DIRTY_MIPS = $textureValue
+        LEILA_TEXTURE_DIRTY_PARTS = $textureValue
+        LEILA_TEXTURE_SOURCE_SPANS = $textureValue
+        LEILA_TEXTURE_LOCAL_MAPPING = $textureValue
+        LEILA_TEXTURE_SELECTIVE_UPLOADS = $textureValue
+        LEILA_READBACK_JOIN = $(if ($ReadbackJoin) { '1' } else { '0' })
+        LEILA_FSR_ASYNC = $(if ($FsrAsync) { '1' } else { '0' })
+    }
+    if ($TextureDirtyMips) {
+        $optimizationSwitches['LEILA_RANGE_LOCK'] = '1'
+        $optimizationSwitches['LEILA_PRELUDE_UPLOADS'] = '1'
+    }
+    foreach ($entry in $optimizationSwitches.GetEnumerator()) { $effectiveSwitches[$entry.Key] = $entry.Value }
     foreach ($entry in $effectiveSwitches.GetEnumerator()) { $arguments += @('--set', ($entry.Key + '=' + $entry.Value)) }
     [pscustomobject]@{
         Arguments = $arguments
@@ -56,7 +72,9 @@ function Get-LeilaLaunchProfile {
         RayTracing = $RayTracing.ToLowerInvariant()
         RayTracingSwitches = $rtSwitches
         RayTracingQualityComparison = $(if ($RayTracing -eq 'Software') { 'software RT requested; verify runtime and visual parity' } else { 'RT-off diagnostic changes lighting workload; not a Software-RT optimization result' })
-        OptimizationFlags = [ordered]@{ textureDirtyMips = [bool]$TextureDirtyMips }
+        OptimizationFlags = [ordered]@{ textureDirtyMips = [bool]$TextureDirtyMips; readbackJoin = [bool]$ReadbackJoin; fsrAsync = [bool]$FsrAsync }
+        OptimizationSwitches = $optimizationSwitches
+        FsrAsyncApplicability = $(if (-not $FsrAsync) { 'not requested' } elseif (-not $frameGeneration) { 'requested, but this mode has frame generation off; no async generation workload' } else { 'requested for 2x frame generation; runtime eligibility and provider acceptance must be verified' })
     }
 }
 
@@ -292,6 +310,36 @@ function Write-LeilaHtmlReport {
     param([Parameter(Mandatory=$true)]$Analysis, [Parameter(Mandatory=$true)][string]$Path, [string]$Title = 'Leila capture')
     $encode = { param($value) [Net.WebUtility]::HtmlEncode([string]$value) }
     $format = { param($value) if ($null -eq $value) { 'unknown' } else { ([double]$value).ToString('0.###', $script:Invariant) } }
+    # Older manifests did not record optimization requests. Preserve unknown
+    # rather than turning absent fields into false under StrictMode.
+    $member = {
+        param($object, [string]$name)
+        if ($object -is [Collections.IDictionary]) {
+            if ($object.Contains($name)) { return $object[$name] }
+        } elseif ($null -ne $object -and $null -ne $object.PSObject.Properties[$name]) { return $object.$name }
+        return $null
+    }
+    $profile = & $member $Analysis 'requestedProfile'
+    $flags = & $member $profile 'optimizationFlags'
+    $optimizationRows = New-Object Text.StringBuilder
+    foreach ($control in @(
+        @('textureDirtyMips','Dirty texture bundle','Eligible CPU detile, source spans, local mappings and immutable selective uploads; Windows parity review required.'),
+        @('readbackJoin','Adjacent readback joins','Joins compatible adjacent copy commands; does not remove required copied bytes or waits.'),
+        @('fsrAsync','Asynchronous FidelityFX generation','Needs a frame-generation mode, supported provider and eligible owned inputs; can fall back to ordinary presents.')
+    )) {
+        $value = & $member $flags $control[0]
+        $request = if ($value -is [bool]) { if ($value) { 'on (requested)' } else { 'off' } } else { 'unknown (not recorded)' }
+        [void]$optimizationRows.Append('<tr><th>' + (& $encode $control[1]) + '</th><td>' + (& $encode $request) + '</td><td>' + (& $encode $control[2]) + '</td></tr>')
+    }
+    $optimizationSwitches = & $member $profile 'optimizationSwitches'
+    $switches = New-Object Text.StringBuilder
+    foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEILA_TEXTURE_SOURCE_SPANS','LEILA_TEXTURE_LOCAL_MAPPING','LEILA_TEXTURE_SELECTIVE_UPLOADS','LEILA_RANGE_LOCK','LEILA_PRELUDE_UPLOADS','LEILA_READBACK_JOIN','LEILA_FSR_ASYNC')) {
+        $value = & $member $optimizationSwitches $name
+        if ($null -ne $value) { [void]$switches.Append('<li><code>' + (& $encode ($name + '=' + $value)) + '</code></li>') }
+    }
+    $switchDetails = if ($switches.Length -gt 0) { '<details><summary>Exact requested optimization switches</summary><ul>' + $switches + '</ul></details>' } else { '<p>Exact optimization switch identity was not recorded in this manifest. Consult its original arguments.</p>' }
+    $asyncApplicability = & $member $profile 'fsrAsyncApplicability'
+    if ($null -eq $asyncApplicability) { $asyncApplicability = 'not recorded; consult capture mode and runtime logs' }
     $timing = $Analysis.timing
     $rows = New-Object Text.StringBuilder
     $mapping = [ordered]@{ 'Complete host intervals' = $Analysis.samples.selected; 'Average host presents / second' = $timing.averageHostFps; 'Mean interval (ms)' = $timing.meanMs; 'p50 (ms)' = $timing.p50Ms; 'p95 (ms)' = $timing.p95Ms; 'p99 (ms)' = $timing.p99Ms; 'p99.9 (ms)' = $timing.p999Ms; 'Worst interval (ms)' = $timing.maxMs; 'Percent within strict 16.667 ms budget' = $timing.percentWithinBudget; 'Intervals above 33.333 ms' = $timing.over33_333Ms; 'Intervals above 50 ms' = $timing.over50Ms; 'Intervals above 100 ms' = $timing.over100Ms; 'Sample coverage (%)' = (100 * $Analysis.capture.coverageFraction); 'Missing host sequence rows' = $Analysis.samples.missingHostSequenceRows; 'Failed presents' = $Analysis.presentation.failed; 'Displayed FPS' = $null }
@@ -306,6 +354,7 @@ function Write-LeilaHtmlReport {
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>$(& $encode $Title)</title><style>body{font:16px system-ui,sans-serif;max-width:1050px;margin:32px auto;padding:0 24px;color:#172539;background:#f7f9fc}h1,h2{color:#153c65}table{border-collapse:collapse;background:white;width:100%;margin:18px 0}th,td{text-align:left;border-bottom:1px solid #dbe3ed;padding:9px 12px}th{font-weight:500}td{font-variant-numeric:tabular-nums}.notice{padding:18px;background:#e6effa;border-left:4px solid #2868a4}li{margin:10px 0}code{overflow-wrap:anywhere}small{color:#516176}</style>
 <h1>$(& $encode $Title)</h1><p class="notice">These are host/application present intervals. Displayed FPS, unique game simulation rate, visual correctness, and a locked 60/120 result are <strong>not established</strong> by this CSV.</p>
+<h2>Requested optimization controls</h2><table><tr><th>Control</th><th>Request</th><th>Runtime qualification</th></tr>$optimizationRows</table><p>These are launch requests, not proof that a path stayed active or improved performance. All three controls preserve the requested Series X, 4K, FSR Quality and explicit RT profile. Compare the same build and scene with one control changed.</p><p><strong>Async FG applicability:</strong> $(& $encode $asyncApplicability).</p>$switchDetails
 <h2>Timing</h2><table>$rows</table><p>$(& $encode $Analysis.timing.percentileMethod).</p><p><strong>Practical near-60 screen:</strong> $(& $encode $Analysis.assessment.near60HostCadence). $(& $encode $Analysis.assessment.near60Criterion)</p>
 <h2>Evidence checks</h2><ul>$warnings</ul><p>Keep all slow frames in the marked interval. Repeat the same save, route, weather, settings and warm-up. Compare several A-B-B-A runs, including the worst route segment.</p>
 <h2>Work and pressure counters</h2><p>Missing values remain unknown. Counter sums and asynchronous phase timings cannot be added together into total frame time; CPU and GPU work can overlap. Gauge counters use the stated min/max/mean aggregation.</p><table><tr><th>Counter</th><th>Value</th><th>Aggregation</th><th>Observed rows</th><th>Missing rows</th></tr>$counterRows</table>

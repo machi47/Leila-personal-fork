@@ -458,6 +458,8 @@ fn source_specs() -> Vec<SourceSpec> {
         ("frames-worst.csv", 256 * KIB, false),
         ("frames-first.csv", 256 * KIB, false),
         ("process-summary.json", 64 * KIB, false),
+        ("modifications.toml", 16 * KIB, false),
+        ("phase-state.json", 64 * KIB, false),
     ] {
         specs.push(SourceSpec {
             name: name.into(),

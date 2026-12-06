@@ -1,0 +1,491 @@
+From 3d35a1e86339056079d09644d29bc9a0d802f122 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:21:33 -0700
+Subject: [PATCH] Document texture phase-two acceptance, evidence and remaining
+ memory opportunities
+
+---
+ docs/phase2-texture.md                        | 210 ++++++++++++++++++
+ evidence/phase2-texture/formats.log           | 126 +++++++++++
+ evidence/phase2-texture/portable-planning.log |  25 +++
+ evidence/phase2-texture/rangelock.log         |  16 ++
+ evidence/phase2-texture/results.json          |  44 ++++
+ evidence/phase2-texture/windows-check.log     |  13 ++
+ 6 files changed, 434 insertions(+)
+ create mode 100644 docs/phase2-texture.md
+ create mode 100644 evidence/phase2-texture/formats.log
+ create mode 100644 evidence/phase2-texture/portable-planning.log
+ create mode 100644 evidence/phase2-texture/rangelock.log
+ create mode 100644 evidence/phase2-texture/results.json
+ create mode 100644 evidence/phase2-texture/windows-check.log
+
+diff --git a/docs/phase2-texture.md b/docs/phase2-texture.md
+new file mode 100644
+index 0000000..f6811c0
+--- /dev/null
++++ b/docs/phase2-texture.md
+@@ -0,0 +1,210 @@
++# Texture and memory phase 2
++
++This change implements a connected, opt-in reduction in repeated texture work:
++one journal observation selects dirty subresources; their required console bytes
++can be copied selectively; CPU detile retains unchanged destinations; eligible
++preludes freeze only changed linear outputs in command-list-owned storage. It also
++joins adjacent readback copy commands without changing any synchronization or
++CPU-visible merging. No resolution, mip quality, shader semantics or game files
++are changed.
++
++The target is a Ryzen 7 7800X3D, RX 7900 XT 20 GB and 64 GB system. These changes
++have **no measured FPS result on that system**. The existing 70.2 ms frame / 65.8 ms
++reported GPU-busy screenshot does not establish the share spent in these paths.
++Acceptance requires fewer bytes or dispatches **and** lower corresponding critical
++path time, with identical contents and stability.
++
++## Ticket state
++
++| Ticket | Implemented | Remaining acceptance or work |
++| --- | --- | --- |
++| TEX-01 | Atomic 4 KiB journal projection, independent observer epochs, coarse fallback; integration into CPU dirty-subresource selection | Run the new real Windows write-watch regression and native remap/alias stress; portable tests are not an OS write-watch test |
++| TEX-02 | Merged selected source spans, clipped offsets, dense/fragmented fallback, full recopy after a mapping race, actual requested-byte accounting | Measure source-copy and detile time on the title; native mapping/sparse-memory concurrency acceptance |
++| TEX-03 | Immutable per-claim CPU upload selection and source snapshot, resource/submission identity, initialized-destination ledger, bounded live allocation, full fallback | Run the explicit GPU readback test and title scenarios; address-created/aliased views, GPU detile, on-demand storage and ordinary early-recorded uploads remain full paths |
++| TEX-04 | No incremental GPU detile enabled | Mutable raw upload and persistent linear output need per-version input coverage and ordered lifetime proof; submission deduplication alone cannot establish that |
++| MEM-01 | Bounded local mapping observations in the existing range-lock registry; overlapping/unknown/lost-history invalidation and global fallback | Native concurrency/alias/free-reuse validation; this is local observation, not a replacement backing allocator or full per-allocation ownership system |
++| MEM-02 | Contiguous same-source readback copy-command joining in both relay and synchronous paths | Consumer-driven GPU version forwarding and delaying readback remain open; this change preserves every existing wait and CPU merge piece |
++
++## Runtime flags and dependencies
++
++All new switches default off and require `=1`. They are independent experiments,
++not a claim that enabling them together is universally faster.
++
++| Flag | Effect | Dependency / conservative limit |
++| --- | --- | --- |
++| `LEILA_TEXTURE_DIRTY_MIPS` | Existing parent switch for retaining unchanged CPU detile destinations | First use, uncertainty, unsupported layouts, volume, on-demand and GPU detile still refresh fully |
++| `LEILA_TEXTURE_DIRTY_PARTS` | Project 4 KiB parts under the journal guard | Dirty mip selection; missing/coarse precision selects the whole 64 KiB page |
++| `LEILA_TEXTURE_SOURCE_SPANS` | Copy only conservative source spans needed by selected mips/slices | Dirty mip selection; more than 32 runs or more than 75% coverage uses a whole copy |
++| `LEILA_TEXTURE_LOCAL_MAPPING` | Preserve texture mapping validity across proven disjoint changes | Useful with existing `LEILA_RANGE_LOCK=1`; global declarations otherwise remain global invalidations |
++| `LEILA_TEXTURE_SELECTIVE_UPLOADS` | Freeze selected linear outputs into existing list-owned upload storage | Existing `LEILA_PRELUDE_UPLOADS=1` or hoisted prelude path; CPU staging only, safe sampled texture ownership, no address-created or aliased render-target views |
++| `LEILA_READBACK_JOIN` | Join adjacent contiguous readback commands | No texture flag dependency; original byte coverage, order, CPU merge pieces and waits are preserved |
++
++When selective uploads are disabled, their ledger mutex and additional alias
++queries are avoided. When local mapping is disabled, its invalidation callbacks
++do not acquire the range-lock mutex. The history itself allocates only once a
++mapping observer has requested a stamp.
++
++## What the implementation proves
++
++### Atomic dirty observations and source copies
++
++`watch.rs::write_parts_after` uses the existing `writes_with` transaction. It
++does not perform an independent Windows write-watch reset, and the new epoch and
++fine masks are projected while the same journal guard is held. A reader cannot
++consume another texture's notifications. A changed page with missing or
++inconsistent fine history becomes a full mask.
++
++`Layout::selected_source_spans` merges overlap and adjacency after selecting
++conservative mip/slice bounds. Shared packed tails retain the full tail block.
++`texture/incremental.rs` clips 4 KiB parts to the actual source allocation and
++validates integer arithmetic, order, coverage and run count. Copies preserve
++original source offsets. Unselected scratch is never used by an unrestricted
++detiler. If mapping changes after a partial copy, the whole source is copied
++again before full detile, and the previous validity proof is discarded.
++
++The layout library also now proves conservative spans for **configured** thin 2D
++XOR layouts. XOR contributes only low allocation-block bits; geometry and table
++identity must match before that proof is accepted. Portable tests cover both
++console pipe configurations and all eight supported thin XOR families. This is
++validated layout support, **not an enabled sampled-XOR upload path**: runtime
++`texture.rs::staging` and several `resource.rs` gates still reject XOR sampled
++staging. Those gates were deliberately not changed in this patch.
++
++### Immutable upload versions
++
++`Host::submit` refreshes all lists before parallel prelude recording. Therefore a
++dirty mask or buffer read at recording time can belong to a later refresh. The
++new `upload_plan::Ledger` accumulates changed subresources until a successful
++claim and returns a selection carrying resource serial, submission, refresh
++revision and observed mapping generation. A fresh/failed/replaced/out-of-order
++destination requires full initialization.
++
++`PreludeUpload::finish_refresh` holds the same ledger mutex used while CPU detile
++writes its destination. It copies selected outputs into `HostList::upload`
++storage before releasing that lock. The existing deferred upload pool owns that
++storage until its command list retires. `PreludeUpload::record` uses the frozen
++source and selection, not the mutable staging destination. The existing texture
++state transitions and first-use alias barrier are retained. Array numbering is
++accepted only when its subresource indexing is unambiguous; rebased single-slice
++textures remain supported.
++
++The live snapshot budget is **256 MiB**, charged at the upload pool's rounded
++allocation size and released by `HostList::hold` at retirement. This bounds extra
++live versions; it does not replace the existing spare-pool budget. Allocation,
++budget or geometry failure keeps the old full path and does not consume the
++pending selection. An initialized empty selection records no texture copies.
++The prelude's final COM cast now fails explicitly instead of silently dropping
++a command list after its upload state has been claimed.
++
++This mechanism can add CPU reads of upload memory, which may be write combined.
++First initialization must freeze all outputs. Consequently the native test must
++measure CPU snapshot cost and peak shared-memory use alongside GPU copy savings.
++It is not sufficient to count fewer `CopyTextureRegion` calls.
++
++### Local mapping observations
++
++`rangelock::RangeLock` retains at most 256 invalidation intervals, with monotonic
++epochs, under its existing state lock. Declared writers mark their ranges before
++waiting for readers; observers reject overlapping active writers. Free/remap and
++alias callbacks invalidate relevant ranges. Unclassified callbacks, missing
++extents, lost history and epoch saturation fail closed. Recycled virtual addresses
++cannot reuse an older stamp. The unchanged early-return path rechecks mapping
++after the write-journal query, closing the gap between its first proof and return.
++
++The precise-range benefit relies on the existing
++`modules/xmem.rs::remapping_and_views` / `LEILA_RANGE_LOCK` contract. If that path
++declares `ALL`, the observer also sees `ALL`. `HOST_WRITTEN_AT`,
++`HOST_WRITTEN_PLACED`, `SEEDS`, host serials and GPU ownership remain authoritative.
++
++### Readback command joining
++
++`host/readback_copies.rs` joins only immediately consecutive copies with the same
++source owner and contiguous source **and** destination offsets. It never sorts,
++fills gaps, crosses an intervening copy, changes source resource identity or
++reorders overlapping destinations. `card_back` and `relay_card_back` keep their
++original piece vectors for torn checks, CPU landing, accounting and merge order.
++The difference pass, copy queue, producer dependency and CPU fence waits remain.
++
++## Evidence and acceptance
++
++Recorded portable results are in `evidence/phase2-texture/`:
++
++- `formats.log`: 105 passed, 7 existing ignored, no failures. Includes complete
++  retained-output parity after repeated writes; poisoned untouched scratch;
++  tails, compressed formats, arrays and rebased views; exhaustive supported XOR
++  address bounds on both console pipe layouts; mutated geometry rejection.
++- `portable-planning.log`: 20 passed. Tests the exact production helper modules,
++  including independent observer epochs, remap recopy, immutable claim coverage,
++  checked packing, concurrent live-budget saturation/release and byte-identical
++  readback coalescing with gaps and overlapping destinations.
++- `rangelock.log`: 11 passed, including actual threaded range-lock exclusion and
++  local mapping observations across disjoint writes, overlap, address reuse and
++  unknown invalidation.
++- `windows-check.log`: Windows cross-typecheck including tests and diagnostics.
++  This is compile evidence, not native GPU execution.
++
++Reproduce portable checks from the engine checkout:
++
++```sh
++cargo test --offline --locked -p leila-formats
++rustc --edition 2024 --test tests/fixtures/texture-incremental.rs -o texture-incremental-tests
++./texture-incremental-tests
++rustc --edition 2024 --test crates/leila-gpu/src/rangelock.rs -o texture-rangelock-tests
++./texture-rangelock-tests
++cargo check --offline --locked -p leila-gpu --tests --features diagnostics --target x86_64-pc-windows-msvc --jobs 2
++```
++
++Explicit native checks (Windows with the configured SDK/toolchain):
++
++```powershell
++cargo test -p leila-gpu --features diagnostics atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset -- --test-threads=1
++cargo test -p leila-gpu --features diagnostics immutable_selected_uploads_match_full_gpu_readback_after_later_refreshes -- --ignored --test-threads=1 --nocapture
++```
++
++The GPU test freezes nine versions, including an empty update and changed owner,
++overwrites mutable source before recording, then compares every pixel of all six
++array mip subresources against full uploads through GPU readback. It does not
++stand in for title aliasing, driver failure, cutscene or sustained memory-pressure
++testing. Also run launch/intro/skip, replayed streaming routes and repeated
++load/save/restart with cold and warm caches. An acceptance report must identify
++the actual source/build, switches, coverage and omitted native tests.
++
++Runtime counters/logs distinguish selected source bytes, merged runs, dense and
++fragmented fallbacks, remap recopies, frozen linear bytes, selected subresources,
++snapshot allocation fallback and readback commands before/after. Compare these
++with `tex_refresh_ms`, copyback/wait stages, true rendered frame time and memory
++use. A counter reduction without a critical-path reduction is not an FPS gain.
++
++## Further source-grounded opportunities
++
++These are new bounded follow-ups identified by this implementation, beyond the
++original six tickets. None is represented as a measured speedup.
++
++| Opportunity | Actual entry points and rationale | Dependency and acceptance test |
++| --- | --- | --- |
++| Cache immutable source-span geometry | `Layout::affected_subresources`, `selected_source_spans`, `Staging::part` rebuild the same span geometry each refresh | Store a compact plan with the immutable staging layout/first/serial; differential tests against current planner for every layout, tail and view; require lower planner CPU time |
++| Detile directly into frozen storage or a write-back intermediate | `Staging::detile_selected` writes upload memory, then `finish_refresh` reads it again; write-combined CPU reads may offset saved GPU traffic | Design retained output ownership without a second full-texture cache; compare CPU cycles/bytes, upload latency and peak memory; preserve old in-flight versions |
++| Address-created sampled-view ownership | `resource::at_title_address`, `texture::PreludeUpload::selection_safe`, `HOST_WRITTEN_PLACED`, `SEEDS` conservatively exclude potentially important streaming textures | Attach selected content to actual backing/view/serial provenance; tests with overlapping format views, host copy destinations, remap/free/reuse, and queued older consumers before widening eligibility |
++| Activate configured XOR staging deliberately | `texture.rs::staging`, `resource.rs::texture_layout`, `parkable`, `hosted` and `console::current().pipes` still reject sampled XOR staging despite validated format support | Review all ownership and format gates together, configure the correct console pattern, preserve full fallback; native byte readback and render parity for both consoles, not merely address-bound tests |
++| Batch CPU accessibility for sparse source runs | `incremental::snapshot` calls `host::copy_mapped` once per span; each calls GPU-ownership and mapping/accessibility handling | Add an existing-registry range-batch API, not unchecked memcpy; test sparse/unmapped/guarded runs and CPU/GPU dependencies; measure per-run overhead and same requested-byte coverage |
++| Row/block granularity within large dirty mips | Current conservative span/selection retains whole mip/slice output when one 4 KiB source part changes | Derive complete tile-to-row/block coverage for a narrow supported layout first; pixel and padding parity with random boundary writes; compare dispatch/fragmentation overhead against current whole-mip fallback |
++| Snapshot budget admission by avoided work | `upload_plan::Budget`, `finish_refresh`, `HostList::upload` currently admit in claim order, so large initial full snapshots can consume room before sparse updates | Preserve first-initialization correctness while preferring high saving-to-allocation ratio; test deterministic saturation and starvation; measure total frozen bytes and GPU savings under streaming pressure |
++| Reuse readback copy plans without allocating per settlement | `joined_readbacks`, `relay_card_back`, `card_back` allocate a region vector for each batch | Use existing `CardWork` / `RelayFetch` scratch or a streaming coalescer; preserve piece-reference identity and torn-check order; exact byte differential tests and allocation-count/CPU-time benchmark |
++
++### Why TEX-04 and full MEM-02 still need a separate implementation
++
++`Staging::record_detile` reads a persistent mutable raw upload buffer and deduplicates
++using `gpu.recorded.swap(submission)`. Filtering jobs without freezing raw input,
++including mask/tables and every selected byte, can read a newer CPU refresh from
++an older GPU consumer. Its shared linear destination also needs an initialization
++and queue-order proof across ordinary, prelude and baking paths. The next bounded
++implementation should restrict to one proven path, use list-retained input
++versions, select immutable jobs, and run repeated/discarded-submission GPU readback
++tests before exposing a switch.
++
++For MEM-02, `settle`, `stale_under_flights`, `relay_card_back`, `card_steps`,
++`gpu_owned` and `beside` already encode different CPU-consumer and ownership
++contracts. The next change must identify a concrete first CPU read and forward
++compatible GPU versions through intervening consumers while preserving atomics,
++read-modify-write order, alias interpretation and producer completion. The new
++copy-command coalescer deliberately does not claim to provide that contract.
+diff --git a/evidence/phase2-texture/formats.log b/evidence/phase2-texture/formats.log
+new file mode 100644
+index 0000000..3cb7315
+--- /dev/null
++++ b/evidence/phase2-texture/formats.log
+@@ -0,0 +1,126 @@
++   Compiling leila-formats v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-texture/crates/leila-formats)
++    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.93s
++     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-texture/debug/deps/leila_formats-4ee4f84985d650ce)
++
++running 112 tests
++test bcpack::tests::bcpack_throughput ... ignored, benchmark
++test bcpack::tests::bcpack_throughput_builtin ... ignored, benchmark
++test bcpack::tests::bc7_dictionary_indices_line_up ... ok
++test bcpack::tests::bc4_blocks_with_and_without_references ... ok
++test bcpack::tests::bc7_mode6_block ... ok
++test bcpack::tests::lanes_take_bytes_in_schedule_order_and_long_fragments ... ok
++test bcpack::tests::malformed_input_is_an_error ... ok
++test bcpack::tests::oracle_parity_all_bc7_modes_rotations_subsets ... ok
++test bcpack::tests::noise_never_panics ... ok
++test bcpack::tests::reference_chunks ... ignored, needs the format tables and reference chunks
++test bcpack::tests::the_shipped_tables_parse ... ok
++test gfx::tests::a_body_that_names_no_shape_once_is_refused ... ok
++test gfx::tests::a_clockwise_triangle_is_filled_with_style_zero ... ok
++test gfx::tests::a_contour_that_does_not_end_where_it_starts_is_refused ... ok
++test gfx::tests::a_curve_is_written_as_a_control_and_an_anchor_delta ... ok
++test gfx::tests::a_header_names_a_movie_of_its_own_length ... ok
++test gfx::tests::a_movie_with_a_button_says_so ... ok
++test gfx::tests::a_placement_too_short_for_its_fields_is_refused ... ok
++test gfx::tests::a_shape_gives_its_bounds_and_solid_colour ... ok
++test gfx::tests::a_shape_tag_too_short_for_an_id_names_no_shape ... ok
++test gfx::tests::a_shape_without_contours_is_empty ... ok
++test gfx::tests::a_sprite_lists_what_each_placement_does_frame_by_frame ... ok
++test gfx::tests::a_tag_past_its_range_is_refused ... ok
++test gfx::tests::an_edge_too_long_for_its_record_is_refused ... ok
++test gfx::tests::an_outline_moves_into_other_points ... ok
++test gfx::tests::bytes_that_are_no_movie_are_not_parsed ... ok
++test gfx::tests::classes_are_read_name_by_name_and_a_cut_table_is_refused ... ok
++test gfx::tests::only_the_first_contour_sets_the_fill_and_every_contour_moves ... ok
++test gfx::tests::replacing_a_shape_keeps_every_other_tag_and_fixes_the_length ... ok
++test gfx::tests::tags_with_short_and_long_headers_are_listed_up_to_the_end_tag ... ok
++test bcpack::tests::oracle_parity_all_bc6_modes ... ok
++test texture::refresh_tests::a_tail_write_selects_all_tail_levels_in_that_slice_only ... ok
++test bcpack::goldens::independent_synthetic_goldens ... ok
++test texture::refresh_tests::empty_outside_overlapping_and_unordered_ranges_are_conservative ... ok
++test bcpack::tests::every_layout_round_trips_through_the_lanes ... ok
++test texture::refresh_tests::mutated_xor_geometry_is_not_accepted_as_an_incremental_proof ... ok
++test texture::refresh_tests::incremental_detile_matches_full_after_repeated_writes ... ok
++test texture::refresh_tests::retained_mips_and_array_slices_match_full_with_rebased_destination_order ... ok
++test texture::refresh_tests::source_plan_merges_shared_tails_and_adjacent_allocations_without_gaps ... ok
++test texture::refresh_tests::source_plan_rejects_stale_unsorted_duplicate_or_out_of_range_selection ... ok
++test texture::refresh_tests::poison_snapshot_parity_includes_different_views_of_the_same_backing ... ok
++test texture::refresh_tests::unsupported_or_overflowing_metadata_requires_full_refresh ... ok
++test texture::refresh_tests::writes_crossing_subresource_boundaries_select_both_sides ... ok
++test texture::refresh_tests::a_late_mip_change_keeps_the_large_first_mip_untouched ... ok
++test texture::tests::a_copy_rebuilds_the_plan_when_public_layout_fields_no_longer_match ... ok
++test bcpack::tests::bc7_rotation_applies_only_to_modes_4_and_5 ... ok
++test texture::tests::addresses_are_a_bijection_and_copies_round_trip ... ok
++test texture::tests::bad_descriptions_and_buffers_are_refused ... ok
++test texture::tests::bc_1d_formats_are_rejected ... ok
++test texture::tests::bc_1d_layouts_are_rejected ... ok
++test texture::tests::bc_1d_validation_preserves_2d_and_3d_bc_layouts ... ok
++test texture::tests::bc_1d_validation_preserves_height_restrictions ... ok
++test texture::tests::bc_1d_validation_preserves_uncompressed_layouts ... ok
++test texture::tests::bc_formats_reject_multisampled_layouts ... ok
++test texture::tests::bc_formats_accept_single_sample_layouts ... ok
++test texture::tests::console_formats_have_layouts ... ok
++test texture::tests::blocks_hold_their_size_in_elements ... ok
++test texture::tests::coordinates_invert_configured_xor_standard_blocks ... ok
++test texture::tests::deep_volumes_keep_their_chain_in_each_slabs_tail ... ok
++test texture::tests::depth_pitch_accepts_exact_and_padded_slices ... ok
++test texture::tests::depth_pitch_rejects_overlapping_detile ... ok
++test texture::tests::depth_pitch_rejects_overlapping_tile ... ok
++test texture::tests::depth_stencil_is_two_planes ... ok
++test texture::tests::detile_params_address_every_element_as_offset_does ... ok
++test texture::tests::every_prepared_xor_plan_matches_the_scalar_address_equations ... ok
++test texture::tests::extents_past_the_hardware_limit_are_invalid ... ok
++test texture::tests::hand_checked_addresses ... ok
++test texture::tests::layout_fields_name_their_modes ... ok
++test bcpack::tests::oracle_parity_errors_and_noise ... ok
++test texture::tests::layouts_share_identical_swizzle_tables ... ok
++test texture::tests::linear_layouts_require_one_sample ... ok
++test texture::tests::linear_mips_keep_smallest_first_offsets ... ok
++test texture::tests::mip_tail_comes_first ... ok
++test texture::tests::layouts_match_addrlib ... ok
++test texture::refresh_tests::source_spans_cover_every_address_read_by_supported_layouts ... ok
++test texture::tests::smaller_mips_need_only_the_start_of_the_texture ... ok
++test texture::tests::texture_copies_reject_overflowing_pitches ... ok
++test texture::tests::prepared_xor_copies_match_scalar_bytes_for_every_family ... ok
++test texture::tests::render_xor_water_matches_both_consoles_with_padded_rows ... ok
++test texture::tests::tiled_standard_mips_fill_the_validated_limit ... ok
++test texture::tests::tiled_tail_only_mips_keep_their_offsets ... ok
++test texture::tests::uncompressed_formats_keep_multisample_layout_rules ... ok
++test texture::tests::volume_copy_rejects_overflowing_depth_pitch ... ok
++test texture::tests::xor_plans_are_shared_across_concurrent_configurations ... ok
++test xma::tests::a_carried_stream_goes_on_in_another_decoder ... ok
++test xma::tests::a_stereo_frame_decodes_to_its_pinned_samples ... ok
++test xma::tests::a_zero_length_frame_before_the_start_ends_the_search ... ok
++test xma::tests::cached_rotations_match_their_sizes ... ok
++test xma::tests::fast_imdct_matches_the_direct_sum ... ok
++test xma::tests::imdct_and_window_reconstruct_a_signal ... ok
++test xma::tests::imdct_throughput ... ignored, benchmark
++test xma::tests::matches_a_reference_decoder ... ignored, needs reference files outside the repository
++test texture::tests::tiled_chunks_match_element_offsets_with_odd_row_pitches ... ok
++test xma::tests::noise_frames_with_bit_counts_past_the_data ... ok
++test xma::tests::noise_offsets_read_a_frame_or_nothing ... ok
++test xma::tests::noise_frames_decode_to_a_frame_of_samples ... ok
++test xma::tests::packet_headers_and_frame_walk ... ok
++test xma::tests::packet_rejects_out_of_range_indices_and_partial_headers ... ok
++test xma::tests::payload_bytes_match_bit_reads_at_packet_edges ... ok
++test xma::tests::noise_packets_walk_and_decode ... ok
++test xma::tests::the_frame_after_continuation_packets_starts_in_the_next_packet_with_frames ... ok
++test xma::tests::vlc_tables_match_prefix_binary_search ... ok
++test xma::tests::tabled_imdct_gives_the_same_bits ... ok
++test xma::tests::walks_saved_streams ... ignored, needs streams outside the repository
++test xma::tests::xma_throughput ... ignored, benchmark
++test texture::tests::coordinates_invert_offsets ... ok
++test texture::tests::xor_modes_tile_where_offset_points ... ok
++test texture::refresh_tests::configured_xor_spans_bound_all_addresses_on_both_console_pipe_layouts ... ok
++test bcpack::tests::oracle_parity_all_formats_and_strip_boundaries ... ok
++test texture::refresh_tests::xor_incremental_poison_snapshots_retain_identical_pixels_and_padding ... ok
++test bcpack::tests::bucket_lookup_matches_a_scan_of_the_starts ... ok
++test bcpack::tests::payload_step_matches_the_reference_decode ... ok
++
++test result: ok. 105 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 15.63s
++
++   Doc-tests leila_formats
++
++running 0 tests
++
++test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
++
+diff --git a/evidence/phase2-texture/portable-planning.log b/evidence/phase2-texture/portable-planning.log
+new file mode 100644
+index 0000000..5de9ea5
+--- /dev/null
++++ b/evidence/phase2-texture/portable-planning.log
+@@ -0,0 +1,25 @@
++
++running 20 tests
++test incremental::tests::copying_policy_preserves_offsets_and_rejects_dense_fragmented_or_invalid_spans ... ok
++test incremental::tests::remap_after_partial_copy_recopies_every_byte_before_fallback ... ok
++test incremental::tests::parts_clip_merge_and_reject_unprovable_addresses ... ok
++test mapping_history::tests::a_write_between_two_observations_invalidates_the_snapshot ... ok
++test incremental::tests::stable_partial_copy_does_not_read_or_validate_untouched_scratch ... ok
++test mapping_history::tests::active_overlap_unknown_operation_and_lost_history_fail_closed ... ok
++test mapping_history::tests::epoch_saturation_cannot_revive_an_old_validity_proof ... ok
++test mapping_history::tests::unrelated_mappings_retain_validity_but_alias_reassignment_and_reuse_do_not ... ok
++test parts_projection::tests::an_immutable_projection_does_not_change_when_later_writes_arrive ... ok
++test parts_projection::tests::coarse_or_missing_precision_never_loses_a_write ... ok
++test parts_projection::tests::independent_observers_keep_their_own_part_history ... ok
++test readback_copies::tests::joins_only_adjacent_source_and_destination_ranges_of_one_owner ... ok
++test readback_copies::tests::rejects_overflow_and_never_crosses_an_intervening_copy ... ok
++test upload_plan::tests::a_discarded_unclaimed_selection_does_not_consume_pending_changes ... ok
++test upload_plan::tests::a_new_owner_failed_refresh_or_out_of_order_submission_requires_full_initialization ... ok
++test upload_plan::tests::full_initialization_precedes_partial_claims_and_changes_accumulate ... ok
++test upload_plan::tests::live_snapshot_budget_rounds_allocations_releases_and_fails_without_overcommit ... ok
++test upload_plan::tests::packed_snapshot_preserves_512_byte_alignment_and_rejects_invalid_geometry ... ok
++test readback_copies::tests::copying_joined_runs_matches_piecewise_bytes_with_gaps_and_overlapping_destinations ... ok
++test upload_plan::tests::concurrent_snapshot_claims_never_exceed_the_live_byte_cap ... ok
++
++test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
++
+diff --git a/evidence/phase2-texture/rangelock.log b/evidence/phase2-texture/rangelock.log
+new file mode 100644
+index 0000000..c995330
+--- /dev/null
++++ b/evidence/phase2-texture/rangelock.log
+@@ -0,0 +1,16 @@
++
++running 11 tests
++test mapping_history::tests::a_write_between_two_observations_invalidates_the_snapshot ... ok
++test mapping_history::tests::epoch_saturation_cannot_revive_an_old_validity_proof ... ok
++test mapping_history::tests::unrelated_mappings_retain_validity_but_alias_reassignment_and_reuse_do_not ... ok
++test mapping_history::tests::active_overlap_unknown_operation_and_lost_history_fail_closed ... ok
++test tests::a_reader_apart_from_the_writer_does_not_wait_and_one_that_meets_it_does ... ok
++test tests::joined_overlap_search_matches_the_linear_reference ... ok
++test tests::mapping_observations_share_the_writer_registry_and_do_not_revive_reused_ranges ... ok
++test tests::ranges_are_joined_sorted_and_apart ... ok
++test tests::writers_come_one_at_a_time_even_apart ... ok
++test tests::a_writer_waits_for_readers_that_meet_it_and_not_for_others ... ok
++test tests::a_reader_never_sees_a_page_in_the_middle_of_a_change ... ok
++
++test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
++
+diff --git a/evidence/phase2-texture/results.json b/evidence/phase2-texture/results.json
+new file mode 100644
+index 0000000..0330b61
+--- /dev/null
++++ b/evidence/phase2-texture/results.json
+@@ -0,0 +1,44 @@
++{
++  "date": "2026-12-06",
++  "code_commit": "1ebdc19e01d460901c74d4dc63a3dcbebef6d820",
++  "baseline": "373953a700754f7cf0f0be375c05e8dfcb711e97",
++  "portable": {
++    "formats": {
++      "passed": 105,
++      "failed": 0,
++      "ignored": 7
++    },
++    "production_helpers": {
++      "passed": 20,
++      "failed": 0
++    },
++    "range_lock": {
++      "passed": 11,
++      "failed": 0,
++      "note": "Includes four mapping-history tests also exercised by production_helpers; do not sum as unique cases."
++    }
++  },
++  "windows": {
++    "target": "x86_64-pc-windows-msvc",
++    "command": "cargo check --offline --locked -p leila-gpu --tests --features diagnostics --target x86_64-pc-windows-msvc --jobs 2",
++    "exit_code": 0,
++    "native_execution": false,
++    "warning": "Existing unused Bench::start."
++  },
++  "native_pending": [
++    "Real Windows write-watch observer test",
++    "Immutable selected-upload GPU readback fixture",
++    "Title cutscene, streaming, alias/remap, free/reuse and memory-pressure tests"
++  ],
++  "fps_measured": false,
++  "experimental_default": "off",
++  "status": {
++    "TEX01": "implemented; native acceptance pending",
++    "TEX02": "implemented; native acceptance pending",
++    "TEX03": "implemented only for eligible CPU prelude path; native acceptance pending",
++    "TEX04": "not implemented",
++    "MEM01": "bounded existing-registry local mapping observations; native acceptance pending",
++    "MEM02": "adjacent copy-command joining implemented; GPU version forwarding not implemented",
++    "XOR": "format span proof implemented; sampled runtime eligibility unchanged"
++  }
++}
+diff --git a/evidence/phase2-texture/windows-check.log b/evidence/phase2-texture/windows-check.log
+new file mode 100644
+index 0000000..4e5ef0b
+--- /dev/null
++++ b/evidence/phase2-texture/windows-check.log
+@@ -0,0 +1,13 @@
++   Compiling leila-gpu v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-texture/crates/leila-gpu)
++warning: associated function `start` is never used
++   --> crates/leila-gpu/src/bench.rs:306:19
++    |
++305 | impl Bench {
++    | ---------- associated function in this implementation
++306 |     pub(crate) fn start(path: &Path, now: Instant) -> io::Result<Bench> {
++    |                   ^^^^^
++    |
++    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
++
++warning: `leila-gpu` (lib) generated 1 warning
++    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.42s

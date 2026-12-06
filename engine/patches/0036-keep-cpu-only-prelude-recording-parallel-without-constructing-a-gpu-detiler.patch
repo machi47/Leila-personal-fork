@@ -1,0 +1,241 @@
+From 17ee1bf0dd9a701a48bd811c898f05b3a71a2066 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:25:05 -0700
+Subject: [PATCH] Keep CPU-only prelude recording parallel without constructing
+ a GPU detiler
+
+---
+ crates/leila-gpu/src/host.rs                | 34 ++--------
+ crates/leila-gpu/src/host/prelude_policy.rs | 74 +++++++++++++++++++++
+ crates/leila-gpu/src/texture.rs             | 11 ++-
+ docs/phase2-texture.md                      | 17 +++++
+ evidence/phase2-texture/prelude-policy.log  |  8 +++
+ tests/fixtures/prelude-policy.rs            |  3 +
+ 6 files changed, 118 insertions(+), 29 deletions(-)
+ create mode 100644 crates/leila-gpu/src/host/prelude_policy.rs
+ create mode 100644 evidence/phase2-texture/prelude-policy.log
+ create mode 100644 tests/fixtures/prelude-policy.rs
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 6634ee8..bd66692 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -15,6 +15,7 @@ use windows::core::{Interface, PCWSTR, w};
+ 
+ mod fence_wait;
+ mod readback_copies;
++mod prelude_policy;
+ 
+ fn joined_readbacks(input:impl IntoIterator<Item=readback_copies::Region>)->Option<Vec<readback_copies::Region>> {
+     static ON:OnceLock<bool>=OnceLock::new();
+@@ -2350,25 +2351,15 @@ impl PreludeSlots {
+     }
+ }
+ 
+-fn all_unique_ptrs(ptrs: &[usize]) -> bool {
+-    if ptrs.len() < 2 {
+-        return true;
+-    }
+-    let mut sorted = ptrs.to_vec();
+-    sorted.sort_unstable();
+-    sorted.windows(2).all(|w| w[0] != w[1])
+-}
+-
+ fn record_preludes(jobs: &[(usize, PreludeJob)]) -> Vec<Option<ID3D12CommandList>> {
+     if jobs.is_empty() {
+         return Vec::new();
+     }
+-    let detiles_serial = crate::gpudetile::detiler().is_some()
+-        && jobs.iter().any(|(_, j)| !j.plan.detiles.is_empty() || !j.plan.uploads.is_empty());
+-    let parallel = jobs.len() >= 4 && !detiles_serial && {
+-        let ptrs: Vec<usize> = jobs.iter().map(|(_, j)| j.list as usize).collect();
+-        all_unique_ptrs(&ptrs)
+-    };
++    let parallel = prelude_policy::parallel(jobs.iter().map(|(_,job)| (
++        job.list as usize,
++        job.plan.uploads.iter().any(|(upload,_)|upload.is_gpu()),
++        job.plan.detiles.iter().any(|staging|staging.is_gpu()),
++    )));
+     if !parallel {
+         return jobs
+             .iter()
+@@ -2386,19 +2377,6 @@ fn record_preludes(jobs: &[(usize, PreludeJob)]) -> Vec<Option<ID3D12CommandList
+     slots.0.into_iter().map(std::cell::UnsafeCell::into_inner).collect()
+ }
+ 
+-#[cfg(test)]
+-mod prelude_tests {
+-    use super::all_unique_ptrs;
+-
+-    #[test]
+-    fn unique_ptr_check_guards_parallel_prelude_recording() {
+-        assert!(all_unique_ptrs(&[]));
+-        assert!(all_unique_ptrs(&[1]));
+-        assert!(all_unique_ptrs(&[30, 10, 20, 40]));
+-        assert!(!all_unique_ptrs(&[10, 20, 10, 30]));
+-    }
+-}
+-
+ const PLANE_CORNERS: &str = r#"
+ float4 corner(uint i : SV_VertexID) : SV_Position {
+     return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, 0.0, 1.0);
+diff --git a/crates/leila-gpu/src/host/prelude_policy.rs b/crates/leila-gpu/src/host/prelude_policy.rs
+new file mode 100644
+index 0000000..ec6c4f9
+--- /dev/null
++++ b/crates/leila-gpu/src/host/prelude_policy.rs
+@@ -0,0 +1,74 @@
++//! Recording policy depends on actual producers, never on constructing a GPU
++//! detiler to ask whether one could exist. GPU submissions keep their old order.
++
++pub(super) fn parallel(plans: impl ExactSizeIterator<Item = (usize, bool, bool)>) -> bool {
++    if plans.len() < 4 {
++        return false;
++    }
++    let mut lists = Vec::with_capacity(plans.len());
++    for (list, gpu_upload, deferred_gpu_detile) in plans {
++        // Both producers eventually call Staging::record_detile, whose
++        // submission deduplication must choose the earliest ordered prelude.
++        if gpu_upload || deferred_gpu_detile {
++            return false;
++        }
++        lists.push(list);
++    }
++    lists.sort_unstable();
++    lists.windows(2).all(|pair| pair[0] != pair[1])
++}
++
++#[cfg(test)]
++mod tests {
++    use super::parallel;
++
++    #[test]
++    fn independent_cpu_only_upload_preludes_can_record_in_parallel() {
++        assert!(parallel(
++            [
++                (4, false, false),
++                (1, false, false),
++                (3, false, false),
++                (2, false, false)
++            ]
++            .into_iter()
++        ));
++    }
++
++    #[test]
++    fn gpu_uploads_and_deferred_detiles_each_preserve_serial_recording() {
++        for index in 0..4 {
++            for deferred in [false, true] {
++                let mut plans = [
++                    (1, false, false),
++                    (2, false, false),
++                    (3, false, false),
++                    (4, false, false),
++                ];
++                plans[index].1 = !deferred;
++                plans[index].2 = deferred;
++                assert!(
++                    !parallel(plans.into_iter()),
++                    "producer {index}, deferred {deferred}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn small_batches_and_reused_command_lists_remain_serial() {
++        assert!(!parallel([].into_iter()));
++        assert!(!parallel(
++            [(1, false, false), (2, false, false), (3, false, false)].into_iter()
++        ));
++        assert!(!parallel(
++            [
++                (1, false, false),
++                (2, false, false),
++                (1, false, false),
++                (3, false, false)
++            ]
++            .into_iter()
++        ));
++    }
++}
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index 9a3e48d..988b30c 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -1581,6 +1581,10 @@ fn prelude_recheck() -> bool {
+ }
+ 
+ impl PreludeUpload {
++    pub(crate) fn is_gpu(&self) -> bool {
++        self.staging.is_gpu()
++    }
++
+     pub(crate) fn staging(&self) -> Arc<Staging> {
+         self.staging.clone()
+     }
+@@ -2606,7 +2610,12 @@ impl Staging {
+ 
+     pub(crate) fn record_detile(&self, list: &ID3D12GraphicsCommandList, submission: u64) -> bool {
+         use std::sync::atomic::Ordering::Relaxed;
+-        let (Some(gpu), Some(detiler)) = (&self.gpu, crate::gpudetile::detiler()) else {
++        // Tuple matching evaluates both operands: a CPU staging upload must
++        // return before the lazily compiled GPU detiler is requested.
++        let Some(gpu) = &self.gpu else {
++            return false;
++        };
++        let Some(detiler) = crate::gpudetile::detiler() else {
+             return false;
+         };
+         if gpu.recorded.swap(submission, Relaxed) == submission {
+diff --git a/docs/phase2-texture.md b/docs/phase2-texture.md
+index f6811c0..d150d62 100644
+--- a/docs/phase2-texture.md
++++ b/docs/phase2-texture.md
+@@ -177,6 +177,23 @@ use. A counter reduction without a critical-path reduction is not an FPS gain.
+ 
+ ## Further source-grounded opportunities
+ 
++### Additional implemented fix found during integration review
++
++`Host::record_preludes` previously asked whether `gpudetile::detiler()` could be
++created, then serialized any batch containing an upload. That could lazily compile
++the GPU detile pipeline and serialize a CPU-only batch. It now checks the actual
++`Staging::is_gpu()` producer state, including both upload preludes and deferred
++detiles. `Staging::record_detile` also returns before requesting the lazy detiler
++when staging is CPU-only; the old tuple pattern evaluated the detiler even when
++its other operand was `None`. Four or more distinct CPU-only lists can use the
++existing parallel recorder. Any actual GPU producer, small batch or repeated
++command-list pointer retains serial recording and submission deduplication.
++
++`evidence/phase2-texture/prelude-policy.log` records three passing tests of the
++production policy. The standalone harness is `tests/fixtures/prelude-policy.rs`.
++This final policy fix is additionally subject to the combined Windows engine
++typecheck after integration; it has no measured frame-rate claim.
++
+ These are new bounded follow-ups identified by this implementation, beyond the
+ original six tickets. None is represented as a measured speedup.
+ 
+diff --git a/evidence/phase2-texture/prelude-policy.log b/evidence/phase2-texture/prelude-policy.log
+new file mode 100644
+index 0000000..2ee612c
+--- /dev/null
++++ b/evidence/phase2-texture/prelude-policy.log
+@@ -0,0 +1,8 @@
++
++running 3 tests
++test prelude_policy::tests::independent_cpu_only_upload_preludes_can_record_in_parallel ... ok
++test prelude_policy::tests::gpu_uploads_and_deferred_detiles_each_preserve_serial_recording ... ok
++test prelude_policy::tests::small_batches_and_reused_command_lists_remain_serial ... ok
++
++test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
++
+diff --git a/tests/fixtures/prelude-policy.rs b/tests/fixtures/prelude-policy.rs
+new file mode 100644
+index 0000000..dac7c52
+--- /dev/null
++++ b/tests/fixtures/prelude-policy.rs
+@@ -0,0 +1,3 @@
++//! Compile the actual recording policy without Windows or D3D12.
++#[path = "../../crates/leila-gpu/src/host/prelude_policy.rs"]
++mod prelude_policy;

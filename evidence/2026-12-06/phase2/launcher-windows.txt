@@ -1,0 +1,22 @@
+   Compiling leila v2.0.0 (/workspace/scratch/26b3efab91b4/leila-auto-capture/launcher/src-tauri)
+warning: leila@2.0.0: Compiler family detection failed due to error: ToolExecError: command did not execute successfully (status code exit status: 1): "/workspace/scratch/26b3efab91b4/toolchain/llvm/usr/lib/llvm-19/bin/clang-cl" "-E" "/workspace/scratch/26b3efab91b4/toolchain/target-windows/x86_64-pc-windows-msvc/debug/build/leila-ce8f5ea7cac8acfb/out/7320224714312543893detect_compiler_family.c"
+warning: leila@2.0.0: Compiler family detection failed due to error: ToolExecError: command did not execute successfully (status code exit status: 1): "/workspace/scratch/26b3efab91b4/toolchain/llvm/usr/lib/llvm-19/bin/clang-cl" "-E" "/workspace/scratch/26b3efab91b4/toolchain/target-windows/x86_64-pc-windows-msvc/debug/build/leila-ce8f5ea7cac8acfb/out/15199096248414612827detect_compiler_family.c"
+warning: method `events_path` is never used
+   --> src/diagnostics.rs:152:12
+    |
+ 79 | impl DiagnosticsSession {
+    | ----------------------- method in this implementation
+...
+152 |     pub fn events_path(&self) -> PathBuf {
+    |            ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `latest` is never used
+   --> src/diagnostics.rs:394:8
+    |
+394 | pub fn latest(root: &Path) -> Option<DiagnosticsStatus> {
+    |        ^^^^^^
+
+warning: `leila` (lib) generated 2 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.72s

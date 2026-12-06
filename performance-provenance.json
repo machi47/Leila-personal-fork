@@ -9,7 +9,23 @@
     "2c5d9aabc798a347102748b74344e5e4418dc8e8",
     "d84b852cc2d2e000c778e6db3fa0d2057583ec96",
     "d94629cacf8962ee5f7eb5602792048d8642eb8a",
-    "373953a700754f7cf0f0be375c05e8dfcb711e97"
+    "373953a700754f7cf0f0be375c05e8dfcb711e97",
+    "9a3dd5b16d10fcab578a43f21f2c3886544d5b96",
+    "c64865a420867d7788201183e6aa693ad54f3229",
+    "730630764da8a0d26409c3e30eab4eda07fad9f2",
+    "ed0d967814b4a15d782a79520aa44944e1a50aa5",
+    "0e9bfdbe7057e7ab036932b434ab3424b844d275",
+    "a60131fba3c345459e8c7dd3f8cb968e02ba3507",
+    "3d35a1e86339056079d09644d29bc9a0d802f122",
+    "a115879f92e3f4d850f641914896e5840d779952",
+    "0b16a378c6e85ac2ef7ddb2cb63b3533dafcd3fb",
+    "17ee1bf0dd9a701a48bd811c898f05b3a71a2066",
+    "ed7d2185d52c67c30cf9d1aed035288be1f2147d",
+    "7f743d05f590222d7b3b3c1d45b7220187c02f19",
+    "4e395548d773b449e47dc6af9b1811d69b1d046a",
+    "a1e3f2ae4b04415bbbd1fc927ff8fdc22203f388",
+    "9682e5daf1a1ff8850e9fa4427605fca4627060b",
+    "c1a3a69d0267216f33f4d95e83fc39d2cd483360"
   ],
   "baselinePatches": [
     {
@@ -117,9 +133,73 @@
     {
       "path": "engine/patches/0026-bounded-automatic-diagnostics.patch",
       "sha256": "0c2978b517400ef12f47d4e37147136c74a7ff050fd2b15a0582a65e071a03d7"
+    },
+    {
+      "path": "engine/patches/0027-share-compilation-work-and-add-exact-build-modification-contracts-and-phase-capture.patch",
+      "sha256": "8bcf452c4f80a75e9b9d2d822ea98f4f2788109bb9105afb0d643c1783aac6d5"
+    },
+    {
+      "path": "engine/patches/0028-restore-shader-translation-modes-when-a-worker-unwinds.patch",
+      "sha256": "c4b4cfba44fd22dc29576f7d753a20398e7ecec7d16bc2b1f35caac8b3963f8f"
+    },
+    {
+      "path": "engine/patches/0029-lower-software-bvh-node-addresses-with-exact-u32-limbs.patch",
+      "sha256": "8eb1382617c2d43dc17806da5dbae99c757186b3a601dc3a20652d088c3f731b"
+    },
+    {
+      "path": "engine/patches/0030-retire-gpu-queries-by-producer-fences-and-sample-hot-pipelines-automatically.patch",
+      "sha256": "3d90272168e4558cc81cb8c00e5098ad793c085ea5596b9fd296a22435f816c6"
+    },
+    {
+      "path": "engine/patches/0031-document-automatic-frame-schema-and-verify-every-column.patch",
+      "sha256": "ee833d8a4841058d31812d3aea918e9887c4646aced5d6921ca3f0b43371b166"
+    },
+    {
+      "path": "engine/patches/0032-reduce-repeated-texture-copies-with-atomic-dirty-spans-and-immutable-prelude-uploads.patch",
+      "sha256": "b3a8d8208d658d3809fb60d612fde48d6eeb4d2552bd7894fc18b485a7297127"
+    },
+    {
+      "path": "engine/patches/0033-document-texture-phase-two-acceptance-evidence-and-remaining-memory-opportunities.patch",
+      "sha256": "626d182b97cce4f3e09f2023ad1e9289f5547bab37daeeb96a11af1076b2327b"
+    },
+    {
+      "path": "engine/patches/0034-protect-fsr-frame-inputs-and-serialize-provider-presentation.patch",
+      "sha256": "703c9a63fab322f9873e263bc1c36d4a2bb65811c941fc06a3b01a7520d2b520"
+    },
+    {
+      "path": "engine/patches/0035-trace-provider-and-present-stalls-and-count-requested-work-age-correctly.patch",
+      "sha256": "362aff011db4a4671618e3bc1420155c6f7aee7a091a7686600ff270a147c7d4"
+    },
+    {
+      "path": "engine/patches/0036-keep-cpu-only-prelude-recording-parallel-without-constructing-a-gpu-detiler.patch",
+      "sha256": "9337b0effa9a6c7d5efe982e2ce7729a05056bc1403411d4719c00508ac58519"
+    },
+    {
+      "path": "engine/patches/0037-abort-fsr-presentation-when-list-recovery-erases-prepare.patch",
+      "sha256": "78c5c06a7562bc4c29040c6d47a2a621bfebdac4c0ab2075893fe49b4b60ea83"
+    },
+    {
+      "path": "engine/patches/0038-release-gpu-submission-and-name-locks-before-formatting-timing-reports.patch",
+      "sha256": "3b4f2d167ac13b34589101469e72c56c112058d5c36784b0ee39549a20fc0a06"
+    },
+    {
+      "path": "engine/patches/0039-distinguish-provider-disable-drain-and-destruction-in-stall-reports.patch",
+      "sha256": "cc5b89c4ada0db99e0eb98cb1c310012d40765fda7e74cf859f0018ac79526c6"
+    },
+    {
+      "path": "engine/patches/0040-run-complete-automatic-capture-schema-and-phase-tests-on-windows-too.patch",
+      "sha256": "41a59fe5f0fcdc33e970db24e1e4899b9fe0e4620ddfcd8a451c4071ef30aa91"
+    },
+    {
+      "path": "engine/patches/0041-discard-frame-inputs-when-their-producer-recording-is-erased.patch",
+      "sha256": "91abcd5c02972948a762f2c48d92559860df6f49a2c66d8eafdf9afe1c1184e1"
+    },
+    {
+      "path": "engine/patches/0042-expire-consumed-hud-captures-without-releasing-gpu-owners.patch",
+      "sha256": "cf48317e75e3396f51fded772e62a334d09b36d356a8fd5e154a2dda8d42ea43"
     }
   ],
-  "status": "Full Windows engine and launcher checks, frontend build and portable automatic-capture tests passed; no Windows release link, native game/GPU validation or target-machine FPS/capture-overhead measurement",
+  "status": "Integrated phase-two source: Windows engine/test and launcher type-checks, frontend build and portable correctness gates passed; native Windows CI/release build in progress; no title/Radeon execution or FPS validation",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -127,12 +207,14 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "5d038588c0834ac256af61465b1cc22d6293835f",
+  "preparedEngineTree": "0fae561ac392048cb8228821be0041f81665d77d",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 16777216,
     "enginePatch": "engine/patches/0026-bounded-automatic-diagnostics.patch",
     "launcherBuildScript": "scripts/build-auto-capture.ps1",
-    "nativeWindowsValidated": false
+    "nativeWindowsValidated": false,
+    "phaseSnapshotMaxBytes": 65536,
+    "modificationSummaryMaxBytes": 16384
   }
 }

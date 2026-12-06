@@ -1,0 +1,262 @@
+From 0b16a378c6e85ac2ef7ddb2cb63b3533dafcd3fb Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:25:30 -0700
+Subject: [PATCH] Trace provider and Present stalls and count requested work
+ age correctly
+
+---
+ crates/leila-gpu/src/bench/phases.rs   | 24 ++++++++++++++---
+ crates/leila-gpu/src/host.rs           |  4 +++
+ crates/leila-gpu/src/pipeline/make.rs  | 37 ++++++++++++++++++++++++++
+ crates/leila-gpu/src/streamline/fsr.rs | 14 ++++++----
+ crates/leila-hle/src/modules/files.rs  |  2 +-
+ 5 files changed, 71 insertions(+), 10 deletions(-)
+
+diff --git a/crates/leila-gpu/src/bench/phases.rs b/crates/leila-gpu/src/bench/phases.rs
+index f5a49df..1504971 100644
+--- a/crates/leila-gpu/src/bench/phases.rs
++++ b/crates/leila-gpu/src/bench/phases.rs
+@@ -11,7 +11,7 @@ use std::sync::atomic::{
+ use std::time::Instant;
+ 
+ const SLOTS: usize = 128;
+-const NAMES: [&str; 7] = [
++const NAMES: [&str; 15] = [
+     "idle",
+     "residency_wait",
+     "queue_residency",
+@@ -19,6 +19,14 @@ const NAMES: [&str; 7] = [
+     "relay_wait",
+     "readback",
+     "pipeline_build",
++    "fsr_api_wait",
++    "fsr_retire",
++    "fsr_configure",
++    "fsr_prepare",
++    "present",
++    "fsr_create",
++    "fsr_callback",
++    "fsr_drain",
+ ];
+ 
+ #[derive(Clone, Copy)]
+@@ -30,6 +38,14 @@ pub(crate) enum Phase {
+     Relay,
+     Readback,
+     Pipeline,
++    FsrApiWait,
++    FsrRetire,
++    FsrConfigure,
++    FsrPrepare,
++    Present,
++    FsrCreate,
++    FsrCallback,
++    FsrDrain,
+ }
+ 
+ #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+@@ -97,9 +113,9 @@ impl Slot {
+ static ACTIVE: [Slot; SLOTS] = [const { Slot::new() }; SLOTS];
+ static NEXT: AtomicU64 = AtomicU64::new(1);
+ static LOST: AtomicU64 = AtomicU64::new(0);
+-static FINISHED: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+-static DURATION: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+-static LONGEST: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++static FINISHED: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
++static DURATION: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
++static LONGEST: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
+ 
+ fn now() -> u64 {
+     static START: OnceLock<Instant> = OnceLock::new();
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index ffc85fc..6634ee8 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -8560,6 +8560,7 @@ impl Host {
+         let _showing = crate::timeline::span("the host's Present call");
+         let Showing { chain, tearing, frame, presenting, called } = s;
+         let called = called.map(|_| std::time::Instant::now());
++        let present_phase = crate::bench::phases::scope(crate::bench::phases::Phase::Present, frame, 0);
+         let fsr_call = crate::streamline::fsr::present_lock();
+         let shown = unsafe { chain.Present(0, if tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }) };
+         let retry = (shown.is_err() && tearing).then(|| unsafe { chain.Present(0, DXGI_PRESENT(0)) }.0);
+@@ -8567,6 +8568,7 @@ impl Host {
+         crate::streamline::present_ends(presenting);
+         crate::streamline::fsr::presented(&chain, frame, retry.unwrap_or(shown.0), 1 + u32::from(retry.is_some()), fsr_call.as_ref());
+         drop(fsr_call);
++        drop(present_phase);
+         SHOWN_SENT[1].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+         let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+         let Some(p) = presentation.presenter.as_mut() else {
+@@ -14473,6 +14475,7 @@ impl Presenter {
+         }
+         let issued = Instant::now();
+         let call_began = crate::bench::get().map(|_| Instant::now());
++        let present_phase = crate::bench::phases::scope(crate::bench::phases::Phase::Present, frame, 0);
+         let fsr_call = crate::streamline::fsr::present_lock();
+         let shown = match (self.own.as_mut(), own) {
+             (Some(theirs), Some((queue, back))) => {
+@@ -14498,6 +14501,7 @@ impl Presenter {
+         crate::streamline::present_ends(presenting);
+         crate::streamline::fsr::presented(&self.swap_chain, frame, retry.unwrap_or(shown.0), 1 + u32::from(retry.is_some()), fsr_call.as_ref());
+         drop(fsr_call);
++        drop(present_phase);
+         let call_us = call_began.map(|began| began.elapsed().as_micros() as u64);
+         if let Some(smooth) = self.smooth.as_mut() {
+             let (count, display) = unsafe {
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index 5d6e010..a7edeb5 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -848,6 +848,8 @@ fn requested_max_age() -> u64 {
+ }
+ 
+ fn oldest_aged(list: &mut VecDeque<Arc<Pending>>, now: u64, max_age: u64) -> Option<Arc<Pending>> {
++    // This is an age boost within requested work. Screen/blocked dependencies
++    // still take precedence, so the threshold is not a global queue-wait bound.
+     if max_age == 0 { return None; }
+     let at = list.iter().enumerate()
+         .filter(|(_, p)| p.queue_state.load(Ordering::Relaxed) == REQUESTED)
+@@ -1461,6 +1463,8 @@ impl Queue {
+         p.queue_state.store(priority, Ordering::Relaxed);
+         if prev == NOT_QUEUED {
+             p.expedited.store(false, Ordering::Relaxed);
++        }
++        if prev == NOT_QUEUED || priority == REQUESTED {
+             p.queued_at_ms.store(crate::host::now_ms(), Ordering::Relaxed);
+         }
+         if priority == REQUESTED || !slow {
+@@ -1951,6 +1955,39 @@ bbbbbbbbbbbbbbbb {}
+         }
+     }
+ 
++    #[test]
++    fn phase_two_requested_age_restarts_on_prefetch_promotion() {
++        let p = Arc::new(Pending::new(Vec::new(), None));
++        let mut queue = Queue::new();
++        assert!(queue.push_as(&p, EARLY, false).is_some());
++        p.queued_at_ms.store(u64::MAX, Ordering::Relaxed);
++        assert!(queue.push_as(&p, REQUESTED, false).is_some());
++        assert!(p.queued_at_ms.load(Ordering::Relaxed) <= crate::host::now_ms());
++        p.queued_at_ms.store(123, Ordering::Relaxed);
++        assert!(queue.push_as(&p, REQUESTED, false).is_none());
++        assert_eq!(p.queued_at_ms.load(Ordering::Relaxed), 123);
++    }
++
++    #[test]
++    fn phase_two_age_boost_ignores_speculative_and_claimed_work() {
++        let make = |state, at| {
++            let p = Arc::new(Pending::new(Vec::new(), None));
++            p.queue_state.store(state, Ordering::Relaxed);
++            p.queued_at_ms.store(at, Ordering::Relaxed);
++            p
++        };
++        let early = make(EARLY, 0);
++        let claimed = make(MAKING, 0);
++        let recent = make(REQUESTED, 1900);
++        let old = make(REQUESTED, 100);
++        let mut list = VecDeque::from([early, recent.clone(), claimed, old.clone()]);
++        assert!(oldest_aged(&mut list, 2000, 0).is_none());
++        assert!(Arc::ptr_eq(&oldest_aged(&mut list, 2000, 1000).unwrap(), &old));
++        assert!(oldest_aged(&mut list, 2000, 1000).is_none());
++        assert!(Arc::ptr_eq(&oldest_aged(&mut list, 3000, 1000).unwrap(), &recent));
++        assert_eq!(list.len(), 2);
++    }
++
+     #[test]
+     fn the_slow_limit_is_lifted_with_a_warm_library() {
+         assert_eq!(slow_limit_for(None, false, 3), 3, "cold: a quarter of the workers");
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index 880e914..136ae05 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -299,6 +299,7 @@ static CALLBACK_FAILED: AtomicBool = AtomicBool::new(false);
+ static API: Mutex<()> = Mutex::new(());
+ pub(crate) struct ApiGuard { _guard: std::sync::MutexGuard<'static, ()> }
+ fn api() -> ApiGuard {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrApiWait, crate::frame::current(), 0);
+     let began = std::time::Instant::now();
+     let guard = API.lock().unwrap_or_else(|e| e.into_inner());
+     API_WAIT_US.fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+@@ -587,7 +588,7 @@ fn make_swap_chain(
+     };
+     create.header.next = if ml.is_some() { &raw mut selected.header } else { &raw mut version.header };
+     let mut context: Box<Context> = Box::new(std::ptr::null_mut());
+-    let code = unsafe { (ffx.create)(&mut *context, (&raw mut create).cast(), std::ptr::null()) };
++    let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrCreate, crate::frame::current(), 0); unsafe { (ffx.create)(&mut *context, (&raw mut create).cast(), std::ptr::null()) } };
+     if code != OK {
+         tracing::warn!(code, "FSR 3 frame generation: FidelityFX swap chain creation failed");
+         return None;
+@@ -678,6 +679,7 @@ pub(crate) fn drop_swap_chain() -> bool {
+ }
+ 
+ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrRetire, crate::frame::current(), live.frame_id);
+     use lifecycle::RetireStep;
+ 
+     live.history.invalidate();
+@@ -732,6 +734,7 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+ }
+ 
+ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrCallback, crate::frame::current(), 0);
+     let Some(ffx) = FFX.get() else { return 1 };
+     if params.is_null() || user.is_null() { GENERATION_FAILED.fetch_add(1, Relaxed); CALLBACK_FAILED.store(true, Relaxed); return 1; }
+     GENERATION_ATTEMPTS.fetch_add(1, Relaxed);
+@@ -895,7 +898,7 @@ pub(crate) fn before_present(
+     };
+     // The SDK contract configures this frame before PrepareV2. In particular,
+     // async resources are selected using the same ID in both API operations.
+-    let code = unsafe { (ffx.configure)(&mut **context, &configure.header) };
++    let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrConfigure, host_frame, frame_id); unsafe { (ffx.configure)(&mut **context, &configure.header) } };
+     if code != OK {
+         FAILED.fetch_add(1, Relaxed); live.frames.failed(); live.history.invalidate(); ON.store(false, Relaxed);
+         tracing::warn!(code, frame_id, host_frame, "FidelityFX configure failed; defer Present and retain inputs until a verified drain");
+@@ -917,7 +920,7 @@ pub(crate) fn before_present(
+             camera_position: pose.position, camera_up: pose.up, camera_right: pose.right, camera_forward: pose.forward,
+         };
+         let began = std::time::Instant::now();
+-        let code = unsafe { (ffx.dispatch)(&mut **context, (&raw mut prepare).cast()) };
++        let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrPrepare, host_frame, frame_id); unsafe { (ffx.dispatch)(&mut **context, (&raw mut prepare).cast()) } };
+         prepared = code == OK;
+         if prepared { PREPARED.fetch_add(1, Relaxed); }
+         if code != OK || began.elapsed().as_millis() >= 100 {
+@@ -932,7 +935,7 @@ pub(crate) fn before_present(
+         configure.hudless_color = Resource::NONE;
+         configure.frame_generation_callback = None;
+         configure.frame_generation_callback_user = std::ptr::null_mut();
+-        let code = unsafe { (ffx.configure)(&mut **context, &configure.header) };
++        let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrConfigure, host_frame, frame_id); unsafe { (ffx.configure)(&mut **context, &configure.header) } };
+         if code != OK {
+             FAILED.fetch_add(1, Relaxed); live.frames.failed(); live.history.invalidate(); ON.store(false, Relaxed);
+             tracing::warn!(code, frame_id, host_frame, "FidelityFX could not disable a failed Prepare; defer Present and retain input owners");
+@@ -1000,6 +1003,7 @@ pub(crate) fn presented(swap_chain: &IDXGISwapChain3, frame: u64, code: i32, att
+ /// Intrusive correctness-fixture operation, never used by normal gameplay or
+ /// overlap measurement. A provider error does not grant resource reuse.
+ pub(crate) fn check_drain() -> bool {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrDrain, crate::frame::current(), 0);
+     if !super::CHECKING.load(Relaxed) { return false; }
+     let Some(ffx) = FFX.get() else { return false; };
+     let _api = api();
+@@ -1044,7 +1048,7 @@ fn create_context(
+     };
+     create.header.next = if ml.is_some() { &raw mut selected.header } else { &raw mut version.header };
+     let mut context: Box<Context> = Box::new(std::ptr::null_mut());
+-    let code = unsafe { (ffx.create)(&mut *context, (&raw mut create).cast(), std::ptr::null()) };
++    let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrCreate, crate::frame::current(), 0); unsafe { (ffx.create)(&mut *context, (&raw mut create).cast(), std::ptr::null()) } };
+     if code != OK || context.is_null() {
+         tracing::warn!(code, display = ?size, max_render = ?render, format = format.0, "FSR 3 frame generation: its context was not made; presents stay plain");
+         return None;
+diff --git a/crates/leila-hle/src/modules/files.rs b/crates/leila-hle/src/modules/files.rs
+index 9d9eef5..1a92936 100644
+--- a/crates/leila-hle/src/modules/files.rs
++++ b/crates/leila-hle/src/modules/files.rs
+@@ -5,7 +5,7 @@
+ use std::ffi::{CStr, c_char, c_void};
+ use std::os::windows::ffi::OsStrExt;
+ use std::path::Path;
+-use std::sync::{Mutex, RwLock, RwLockWriteGuard};
++use std::sync::{RwLock, RwLockWriteGuard};
+ 
+ use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+ use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;

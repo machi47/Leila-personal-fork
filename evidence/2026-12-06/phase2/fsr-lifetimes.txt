@@ -1,0 +1,35 @@
+   Compiling leila-fsr-lifetime-tests v0.1.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/tests/fsr-lifetimes)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running unittests lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root-portable/debug/deps/leila_fsr_lifetime_tests-54ed50ce5fbd84ff)
+
+running 21 tests
+test integration::prepare_failure_then_ordinary_present_keeps_current_owner_until_proven_complete ... ok
+test lifecycle::tests::a_retry_can_drain_before_destroying_the_retained_context ... ok
+test integration::all_retirement_failures_preserve_both_callback_and_input_owners ... ok
+test integration::successful_drain_does_not_make_a_previously_used_input_identity_fresh_again ... ok
+test integration::delayed_duplicate_present_cannot_release_current_or_later_input ... ok
+test lifecycle::tests::an_absent_context_allows_resize_without_calling_the_provider ... ok
+test lifecycle::tests::context_is_destroyed_only_after_its_consumers_are_disabled_and_drained ... ok
+test lifecycle::tests::every_failed_operation_preserves_ownership_and_stops_later_operations ... ok
+test lifecycle::tests::camera_cut_and_context_retirement_invalidate_an_active_history ... ok
+test lifecycle::tests::failed_retirement_keeps_the_callback_owner_until_a_successful_retry ... ok
+test lifecycle::tests::first_frame_and_first_frame_after_each_gap_reset_history ... ok
+test ownership::tests::a_failed_present_and_even_a_later_success_cannot_recycle_unknown_work ... ok
+test ownership::tests::a_successfully_closed_empty_recording_is_not_a_recovered_failed_recording ... ok
+test ownership::tests::capture_expiry_does_not_release_an_independent_gpu_owner ... ok
+test ownership::tests::erased_prepare_blocks_present_and_keeps_owners_until_verified_retirement ... ok
+test ownership::tests::exhausted_slots_return_the_unsubmitted_owner_without_overwriting_live_data ... ok
+test ownership::tests::latest_matching_capture_wins_and_newer_same_target_capture_survives ... ok
+test ownership::tests::ordinary_present_after_missing_input_releases_only_proven_previous_frame ... ok
+test ownership::tests::repeated_or_reordered_inputs_and_provider_frames_are_refused ... ok
+test ownership::tests::stale_other_targets_cannot_strand_all_hud_slots_after_a_transition ... ok
+test ownership::tests::successful_present_releases_previous_pixels_but_keeps_current_pixels ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests leila_fsr_lifetime_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

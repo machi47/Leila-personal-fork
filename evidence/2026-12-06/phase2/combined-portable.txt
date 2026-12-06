@@ -1,0 +1,688 @@
+   Compiling leila-core v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-core)
+   Compiling leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-shader)
+   Compiling leila-loader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-loader)
+warning: unused import: `super::bitcode::Attr`
+    --> crates/leila-shader/src/emit/mod.rs:1670:9
+     |
+1670 |     use super::bitcode::Attr;
+     |         ^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `super::shader::Shader`
+    --> crates/leila-shader/src/emit/mod.rs:1855:9
+     |
+1855 |     use super::shader::Shader;
+     |         ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `asked` is never used
+  --> crates/leila-loader/src/detail.rs:18:4
+   |
+18 | fn asked(var: &str, range: std::ops::RangeInclusive<f32>) -> Option<f32> {
+   |    ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `matches` is never used
+  --> crates/leila-loader/src/detail.rs:38:4
+   |
+38 | fn matches(base: usize, size: usize, (at, bytes): (usize, &[u8])) -> bool {
+   |    ^^^^^^^
+
+warning: `leila-loader` (lib test) generated 2 warnings
+   Compiling leila-pipeline v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-pipeline)
+   Compiling leila-formats v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-formats)
+warning: unused variable: `out`
+    --> crates/leila-shader/src/emit/mod.rs:2313:17
+     |
+2313 |             let out = emit(&c, &native, &p, &st, &io, &res).unwrap();
+     |                 ^^^ help: if this is intentional, prefix it with an underscore: `_out`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ms`
+    --> crates/leila-shader/src/emit/mod.rs:3131:17
+     |
+3131 |             let ms = triangle_mesh(prim).unwrap_or_else(|e| panic!("{prim:#x}: {e}"));
+     |                 ^^ help: if this is intentional, prefix it with an underscore: `_ms`
+
+warning: variable does not need to be mutable
+    --> crates/leila-shader/src/emit/mod.rs:4001:13
+     |
+4001 |         let mut dxil = l.dxil;
+     |             ----^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dxil`
+    --> crates/leila-shader/src/emit/mod.rs:4001:13
+     |
+4001 |         let mut dxil = l.dxil;
+     |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dxil`
+
+warning: function `with_shader_opt` is never used
+   --> crates/leila-shader/src/emit/mod.rs:256:15
+    |
+256 | pub(crate) fn with_shader_opt<R>(passes: u32, f: impl FnOnce() -> R) -> R {
+    |               ^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `barrier_modes` is never used
+   --> crates/leila-shader/src/emit/bitcode/census.rs:100:15
+    |
+100 | pub(crate) fn barrier_modes(dxil: &[u8]) -> Option<Vec<u32>> {
+    |               ^^^^^^^^^^^^^
+
+warning: function `with_test_write_only_ok` is never used
+   --> crates/leila-shader/src/emit/lds.rs:129:15
+    |
+129 | pub(super) fn with_test_write_only_ok<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    |               ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `has_abort` is never read
+  --> crates/leila-shader/src/emit/lower.rs:75:9
+   |
+57 | pub(crate) struct Lowered {
+   |                   ------- field in this struct
+...
+75 |     pub has_abort: bool,
+   |         ^^^^^^^^^
+
+warning: function `emit_native` is never used
+    --> crates/leila-shader/src/emit/mod.rs:2529:8
+     |
+2529 |     fn emit_native(words: &[u32], input_addr: u32) -> NativeProgram {
+     |        ^^^^^^^^^^^
+
+warning: `leila-shader` (lib test) generated 11 warnings (run `cargo fix --lib -p leila-shader --tests` to apply 6 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.78s
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root-portable/debug/deps/leila_core-4f295d6b565a8da7)
+
+running 39 tests
+test config::tests::data_dir_inside_cache_dir_is_refused ... ok
+test config::tests::data_dir_equal_to_cache_dir_is_refused ... ok
+test config::tests::cache_inside_repo_is_refused ... ok
+test config::tests::dangling_default_config_link_is_not_treated_as_missing ... ok
+test config::tests::data_inside_repo_is_refused ... ok
+test config::tests::empty_config_env_is_ignored ... ok
+test config::tests::default_config_path_cannot_be_a_directory ... ok
+test config::tests::default_config_can_link_to_a_regular_file ... ok
+test config::tests::empty_env_values_are_ignored ... ok
+test config::tests::empty_test_titles_env_is_ignored ... ok
+test config::tests::environment_overrides_file ... ok
+test config::tests::example_config_parses ... ok
+test config::tests::page_file_directory_inside_repo_is_refused ... ok
+test config::tests::missing_default_config_is_optional ... ok
+test config::tests::invalid_page_file_directory_fails_instead_of_falling_back ... ok
+test config::tests::missing_explicit_config_does_not_fall_back_to_default ... ok
+test config::tests::sibling_with_similar_prefix_and_cache_inside_data_are_allowed ... ok
+test config::tests::explicit_config_path_cannot_be_a_directory ... ok
+test folders::tests::folders_compare_without_case_or_a_last_slash ... ok
+test folders::tests::the_last_line_of_a_key_wins_and_comments_are_skipped ... ok
+test modpack::tests::hex_bytes_are_bounded_and_exact ... ok
+test modpack::tests::paths_reject_parent_absolute_stream_and_ambiguous_components ... ok
+test config::tests::page_files_are_opt_in_and_respect_the_override ... ok
+test pad::tests::every_control_has_a_key_of_its_own ... ok
+test modpack::tests::symlink_payload_is_not_followed ... ok
+test modpack::tests::only_the_exact_build_and_schema_load ... ok
+test pad::tests::the_letters_read_by_place_are_named_as_the_layout_prints_them ... ok
+test modpack::tests::asset_overlay_is_pinned_verified_read_only_and_same_length ... ok
+test modpack::tests::module_payload_cannot_be_reused_for_changed_original ... ok
+test config::tests::test_titles_env_splits_paths ... ok
+test policy::tests::rejects_other_clones_via_marker ... ok
+test modpack::tests::unknown_manifest_fields_and_duplicate_ids_are_refused ... ok
+test policy::tests::accepts_unrelated_directories ... ok
+test policy::tests::rejects_dotdot_escapes_back_into_repo ... ok
+test renamed::tests::old_setting_names_become_the_new_ones ... ok
+test policy::tests::rejects_paths_inside_this_repo ... ok
+test renamed::tests::an_old_settings_file_is_copied_once_and_kept ... ok
+test policy::tests::resolves_dot_dot_in_a_path_that_does_not_exist_yet ... ok
+test folders::tests::a_cache_moves_and_a_home_copies_without_writing_over ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root-portable/debug/deps/leila_formats-4ee4f84985d650ce)
+
+running 112 tests
+test bcpack::tests::bcpack_throughput ... ignored, benchmark
+test bcpack::tests::bcpack_throughput_builtin ... ignored, benchmark
+test bcpack::tests::bc7_dictionary_indices_line_up ... ok
+test bcpack::tests::malformed_input_is_an_error ... ok
+test bcpack::tests::bc7_mode6_block ... ok
+test bcpack::tests::bc4_blocks_with_and_without_references ... ok
+test bcpack::tests::lanes_take_bytes_in_schedule_order_and_long_fragments ... ok
+test bcpack::tests::oracle_parity_all_bc6_modes ... ok
+test bcpack::tests::every_layout_round_trips_through_the_lanes ... ok
+test bcpack::tests::reference_chunks ... ignored, needs the format tables and reference chunks
+test bcpack::tests::the_shipped_tables_parse ... ok
+test gfx::tests::a_body_that_names_no_shape_once_is_refused ... ok
+test gfx::tests::a_clockwise_triangle_is_filled_with_style_zero ... ok
+test gfx::tests::a_contour_that_does_not_end_where_it_starts_is_refused ... ok
+test gfx::tests::a_curve_is_written_as_a_control_and_an_anchor_delta ... ok
+test gfx::tests::a_header_names_a_movie_of_its_own_length ... ok
+test gfx::tests::a_movie_with_a_button_says_so ... ok
+test gfx::tests::a_placement_too_short_for_its_fields_is_refused ... ok
+test gfx::tests::a_shape_gives_its_bounds_and_solid_colour ... ok
+test gfx::tests::a_shape_tag_too_short_for_an_id_names_no_shape ... ok
+test gfx::tests::a_shape_without_contours_is_empty ... ok
+test gfx::tests::a_sprite_lists_what_each_placement_does_frame_by_frame ... ok
+test gfx::tests::a_tag_past_its_range_is_refused ... ok
+test gfx::tests::an_edge_too_long_for_its_record_is_refused ... ok
+test gfx::tests::an_outline_moves_into_other_points ... ok
+test gfx::tests::bytes_that_are_no_movie_are_not_parsed ... ok
+test gfx::tests::classes_are_read_name_by_name_and_a_cut_table_is_refused ... ok
+test gfx::tests::only_the_first_contour_sets_the_fill_and_every_contour_moves ... ok
+test gfx::tests::replacing_a_shape_keeps_every_other_tag_and_fixes_the_length ... ok
+test gfx::tests::tags_with_short_and_long_headers_are_listed_up_to_the_end_tag ... ok
+test bcpack::tests::oracle_parity_all_bc7_modes_rotations_subsets ... ok
+test texture::refresh_tests::a_tail_write_selects_all_tail_levels_in_that_slice_only ... ok
+test bcpack::tests::noise_never_panics ... ok
+test texture::refresh_tests::empty_outside_overlapping_and_unordered_ranges_are_conservative ... ok
+test bcpack::goldens::independent_synthetic_goldens ... ok
+test texture::refresh_tests::mutated_xor_geometry_is_not_accepted_as_an_incremental_proof ... ok
+test texture::refresh_tests::incremental_detile_matches_full_after_repeated_writes ... ok
+test texture::refresh_tests::retained_mips_and_array_slices_match_full_with_rebased_destination_order ... ok
+test texture::refresh_tests::source_plan_merges_shared_tails_and_adjacent_allocations_without_gaps ... ok
+test texture::refresh_tests::source_plan_rejects_stale_unsorted_duplicate_or_out_of_range_selection ... ok
+test texture::refresh_tests::a_late_mip_change_keeps_the_large_first_mip_untouched ... ok
+test texture::refresh_tests::unsupported_or_overflowing_metadata_requires_full_refresh ... ok
+test texture::refresh_tests::writes_crossing_subresource_boundaries_select_both_sides ... ok
+test texture::refresh_tests::poison_snapshot_parity_includes_different_views_of_the_same_backing ... ok
+test texture::tests::a_copy_rebuilds_the_plan_when_public_layout_fields_no_longer_match ... ok
+test texture::refresh_tests::source_spans_cover_every_address_read_by_supported_layouts ... ok
+test texture::tests::bad_descriptions_and_buffers_are_refused ... ok
+test texture::tests::bc_1d_formats_are_rejected ... ok
+test texture::tests::bc_1d_layouts_are_rejected ... ok
+test texture::tests::bc_1d_validation_preserves_2d_and_3d_bc_layouts ... ok
+test texture::tests::bc_1d_validation_preserves_height_restrictions ... ok
+test texture::tests::bc_1d_validation_preserves_uncompressed_layouts ... ok
+test texture::tests::bc_formats_accept_single_sample_layouts ... ok
+test texture::tests::bc_formats_reject_multisampled_layouts ... ok
+test bcpack::tests::oracle_parity_errors_and_noise ... ok
+test texture::tests::blocks_hold_their_size_in_elements ... ok
+test texture::tests::console_formats_have_layouts ... ok
+test texture::tests::addresses_are_a_bijection_and_copies_round_trip ... ok
+test texture::tests::deep_volumes_keep_their_chain_in_each_slabs_tail ... ok
+test texture::tests::depth_pitch_accepts_exact_and_padded_slices ... ok
+test texture::tests::depth_pitch_rejects_overlapping_detile ... ok
+test texture::tests::depth_pitch_rejects_overlapping_tile ... ok
+test texture::tests::depth_stencil_is_two_planes ... ok
+test texture::tests::coordinates_invert_configured_xor_standard_blocks ... ok
+test texture::tests::every_prepared_xor_plan_matches_the_scalar_address_equations ... ok
+test texture::tests::extents_past_the_hardware_limit_are_invalid ... ok
+test texture::tests::hand_checked_addresses ... ok
+test texture::tests::layout_fields_name_their_modes ... ok
+test bcpack::tests::bc7_rotation_applies_only_to_modes_4_and_5 ... ok
+test texture::tests::layouts_share_identical_swizzle_tables ... ok
+test texture::tests::linear_layouts_require_one_sample ... ok
+test texture::tests::linear_mips_keep_smallest_first_offsets ... ok
+test texture::tests::mip_tail_comes_first ... ok
+test texture::tests::detile_params_address_every_element_as_offset_does ... ok
+test texture::tests::layouts_match_addrlib ... ok
+test texture::tests::smaller_mips_need_only_the_start_of_the_texture ... ok
+test texture::tests::texture_copies_reject_overflowing_pitches ... ok
+test texture::tests::prepared_xor_copies_match_scalar_bytes_for_every_family ... ok
+test texture::tests::tiled_standard_mips_fill_the_validated_limit ... ok
+test texture::tests::tiled_tail_only_mips_keep_their_offsets ... ok
+test texture::tests::uncompressed_formats_keep_multisample_layout_rules ... ok
+test texture::tests::volume_copy_rejects_overflowing_depth_pitch ... ok
+test texture::tests::render_xor_water_matches_both_consoles_with_padded_rows ... ok
+test texture::tests::xor_plans_are_shared_across_concurrent_configurations ... ok
+test xma::tests::a_carried_stream_goes_on_in_another_decoder ... ok
+test xma::tests::a_stereo_frame_decodes_to_its_pinned_samples ... ok
+test xma::tests::a_zero_length_frame_before_the_start_ends_the_search ... ok
+test xma::tests::cached_rotations_match_their_sizes ... ok
+test xma::tests::fast_imdct_matches_the_direct_sum ... ok
+test texture::tests::tiled_chunks_match_element_offsets_with_odd_row_pitches ... ok
+test xma::tests::imdct_throughput ... ignored, benchmark
+test xma::tests::matches_a_reference_decoder ... ignored, needs reference files outside the repository
+test xma::tests::imdct_and_window_reconstruct_a_signal ... ok
+test xma::tests::noise_frames_with_bit_counts_past_the_data ... ok
+test xma::tests::noise_offsets_read_a_frame_or_nothing ... ok
+test xma::tests::noise_frames_decode_to_a_frame_of_samples ... ok
+test xma::tests::packet_headers_and_frame_walk ... ok
+test xma::tests::packet_rejects_out_of_range_indices_and_partial_headers ... ok
+test xma::tests::payload_bytes_match_bit_reads_at_packet_edges ... ok
+test xma::tests::noise_packets_walk_and_decode ... ok
+test xma::tests::the_frame_after_continuation_packets_starts_in_the_next_packet_with_frames ... ok
+test xma::tests::vlc_tables_match_prefix_binary_search ... ok
+test xma::tests::walks_saved_streams ... ignored, needs streams outside the repository
+test xma::tests::xma_throughput ... ignored, benchmark
+test xma::tests::tabled_imdct_gives_the_same_bits ... ok
+test bcpack::tests::oracle_parity_all_formats_and_strip_boundaries ... ok
+test texture::tests::xor_modes_tile_where_offset_points ... ok
+test texture::refresh_tests::xor_incremental_poison_snapshots_retain_identical_pixels_and_padding ... ok
+test texture::refresh_tests::configured_xor_spans_bound_all_addresses_on_both_console_pipe_layouts ... ok
+test texture::tests::coordinates_invert_offsets ... ok
+test bcpack::tests::bucket_lookup_matches_a_scan_of_the_starts ... ok
+test bcpack::tests::payload_step_matches_the_reference_decode ... ok
+
+test result: ok. 105 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 15.82s
+
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root-portable/debug/deps/leila_loader-7463432cabce512a)
+
+running 22 tests
+test detail::tests::the_scale_is_held_with_its_distance ... ok
+test detail::tests::out_of_range_values_are_not_taken ... ok
+test frame_rate::tests::intervals_and_rates ... ok
+test detail::tests::the_reads_store_into_the_globals_held ... ok
+test frame_rate::tests::the_longest_step_points_at_the_quarter_second ... ok
+test frame_rate::tests::the_replacements_load_the_rate_and_the_sites_are_hashes ... ok
+test frame_rate::tests::the_titles_intervals ... ok
+test leila_actions::tests::names_hash_as_the_game_hashes_them ... ok
+test leila_actions::tests::nothing_is_done_while_online ... ok
+test leila_actions::tests::patterns_read_and_find ... ok
+test modifications::tests::applies_transaction_and_rolls_back_exact_bytes_and_identity ... ok
+test modifications::tests::mismatch_overlap_bounds_and_code_sections_are_atomic_refusals ... ok
+test modifications::tests::patch_identity_covers_all_previous_changes ... ok
+test prepare::tests::tls_directory_at_the_top_of_the_rva_space_is_prepared ... ok
+test modifications::tests::stale_rollback_does_not_write ... ok
+test publish::tests::a_failed_publication_removes_its_staging_file ... ok
+test publish::tests::failed_rename_without_destination_returns_the_error ... ok
+test publish::tests::rename_race_accepts_destination_with_expected_bytes ... ok
+test publish::tests::rename_race_rejects_unexpected_destination_bytes ... ok
+test scenes::tests::the_store_is_the_titles_own ... ok
+test scenes::tests::settings ... ok
+test publish::tests::concurrent_publishers_do_not_share_a_staging_file ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root-portable/debug/deps/leila_pipeline-8c1a4a000625a09d)
+
+running 21 tests
+test cache::tests::failed_rename_without_a_destination_returns_the_error ... ok
+test cache::tests::a_hit_marks_an_old_entry_used ... ok
+test cache::tests::refuses_cache_inside_repo ... ok
+test cache::tests::converts_once_then_hits ... ok
+test cache::tests::rename_race_returns_the_other_publishers_file ... ok
+test cache::tests::staging_retries_collisions_without_changing_existing_files ... ok
+test cache::tests::independent_keys_do_not_share_a_gate_and_registry_drains ... ok
+test cache::tests::failed_publication_removes_the_staging_file ... ok
+test cache::tests::staging_does_not_retry_other_io_errors ... ok
+test cache::tests::prune_removes_old_entries_only_once_hits_are_marked ... ok
+test cache::tests::failed_conversion_releases_gate_for_retry ... ok
+test shared_work::tests::capacity_never_drops_required_work ... ok
+test cache::tests::version_bump_invalidates ... ok
+test shared_work::tests::interner_shares_live_keys_and_reclaims_dead_entries ... ok
+test shared_work::tests::recursive_key_fails_instead_of_deadlocking ... ok
+test shared_work::tests::rejected_interned_value_is_dropped_outside_the_lock ... ok
+test shared_work::tests::different_keys_build_concurrently_without_a_global_work_lock ... ok
+test shared_work::tests::failures_and_panics_release_waiters_and_allow_retry ... ok
+test shared_work::tests::identical_concurrent_work_executes_once_and_returns_one_object ... ok
+test cache::tests::staging_collision_retries_are_bounded ... ok
+test cache::tests::concurrent_identical_misses_share_one_conversion ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-root-portable/debug/deps/leila_shader-184a027689c99bdf)
+
+running 363 tests
+test bvh::tests::a_ray_starting_inside_a_box_enters_it_at_its_origin ... ok
+test bvh::tests::an_empty_slot_is_never_entered ... ok
+test bvh::tests::a_box_switched_off_and_a_missing_child_return_none ... ok
+test bvh::tests::a_triangle_is_missed_beside_behind_and_edge_on ... ok
+test bvh::tests::a_triangle_returns_distance_and_weights_over_one_denominator ... ok
+test bvh::tests::boxes_are_returned_nearest_first_and_misses_last ... ok
+test bvh::tests::node_pointers_name_64_byte_nodes_past_the_descriptors_base ... ok
+test bvh::tests::instances_and_procedural_nodes_return_all_ones ... ok
+test bvh::tests::a_ray_through_a_shared_edge_misses_neither_triangle ... ok
+test bvh::tests::axis_aligned_rays_and_origins_on_a_face_make_no_nan ... ok
+test bvh::tests::halves_convert_exactly ... ok
+test bvh::tests::the_id_dword_says_which_vertices_the_weights_belong_to ... ok
+test bvh::tests::the_largest_axis_and_its_sign_do_not_change_the_answer ... ok
+test bvh::tests::triangles_one_to_three_take_their_vertices_and_their_id_byte ... ok
+test dxbc::tests::rejects_bad_input ... ok
+test dxbc::tests::extreme_offsets_and_lengths_return_errors_without_panicking ... ok
+test dxbc::tests::rejects_parts_aliasing_header_and_offset_table ... ok
+test bvh::tests::equal_distances_keep_child_order ... ok
+test dxil::tests::detects_xbox_layout ... ok
+test dxbc::tests::round_trips_parts ... ok
+test dxil::tests::parses_standard_layout ... ok
+test dxil::tests::rejects_missing_bitcode_magic ... ok
+test emit::barycentric_tests::an_unused_packed_input_matches_its_provoking_vertex_sibling ... ok
+test emit::barycentric_tests::a_standalone_first_half_reads_the_vertices ... ok
+test emit::barycentric_tests::a_first_half_read_beside_its_pair_keeps_its_partial_value ... ok
+test emit::barycentric_tests::barycentrics_read_as_values_are_sv_barycentrics ... ok
+test emit::barycentric_tests::computed_and_loaded_barycentrics_on_one_attribute ... ok
+test emit::barycentric_tests::computed_barycentrics_read_the_vertices ... ok
+test emit::barycentric_tests::a_pixel_first_lane_loop_serves_helper_lanes ... ok
+test emit::barycentric_tests::interpolation_alone_declares_no_barycentrics ... ok
+test emit::barycentric_tests::interpolation_and_a_barycentric_value_together ... ok
+test emit::barycentric_tests::constant_weights_need_no_barycentrics ... ok
+test emit::barycentric_tests::two_barycentric_modes_get_two_elements ... ok
+test emit::barycentric_tests::p10_of_an_interpolated_attribute ... ok
+test emit::bitcode::census::tests::an_empty_module_takes_no_constants_over_back_edges ... ok
+test emit::barycentric_tests::mixed_input_interpolation_center_and_centroid_f16 ... ok
+test emit::bitcode::opt::tests::a_branch_on_a_constant_goes_one_way ... ok
+test emit::bitcode::opt::tests::a_branch_taken_says_what_its_condition_is ... ok
+test emit::atomic_tests::heap_texture_atomic_widths ... ok
+test emit::bitcode::opt::tests::a_join_of_one_value_and_two_equal_joins ... ok
+test emit::bitcode::opt::tests::a_read_is_reused_within_its_block_until_a_store ... ok
+test emit::bitcode::opt::tests::branch_conditions_and_phi_cycles ... ok
+test emit::bitcode::opt::tests::adjacent_redundant_barrier_elimination_and_negative_controls ... ok
+test emit::barycentric_tests::mixed_input_interpolation_incompatible_modes_fail ... ok
+test emit::bitcode::opt::tests::canonical_facts_propagate_flipped_comparisons ... ok
+test emit::bitcode::opt::tests::a_value_is_reused_below_its_block_and_not_beside_it ... ok
+test emit::bitcode::opt::tests::compare_select_zext_fold_and_nan_safety ... ok
+test emit::bitcode::opt::tests::constants_and_identities_fold ... ok
+test emit::bitcode::opt::tests::extended_fold_algebraic_bitwise_shifts_and_strength_reduction ... ok
+test emit::bitcode::opt::tests::float_arithmetic_is_not_folded ... ok
+test emit::bitcode::opt::tests::guarded_demand_negative_controls_preserve_traps_lanes_reads_and_narrowed_false_arm ... ok
+test emit::bitcode::opt::tests::escaped_private_global_and_loop_header_do_not_misforward ... ok
+test emit::bitcode::opt::tests::known_bits_bounds_and_unknown_values_are_conservative ... ok
+test emit::bitcode::opt::tests::known_and_or_collapses_nested_selects ... ok
+test emit::bitcode::opt::tests::guarded_demand_unwraps_chains_conjunctions_and_bitcast_selects ... ok
+test emit::bitcode::opt::tests::licm_hoists_pure_invariants_splits_cond_entry_and_respects_traps ... ok
+test emit::bitcode::opt::tests::only_reachable_exchange_arrays_survive_and_their_uses_are_remapped ... ok
+test emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic ... ok
+test emit::bitcode::opt::tests::licm_negative_controls_speculative_resources_uniformity_discard_and_signed_const_gep ... ok
+test emit::bitcode::opt::tests::local_and_shared_memory_forwarding_non_aliasing_and_dse ... ok
+test emit::bitcode::opt::tests::unread_results_without_effect_are_dropped ... ok
+test emit::bitcode::opt::tests::ptr_path_aliasing_scalar_aggregate_signed_multidim_and_deep_gep ... ok
+test emit::bitcode::opt::tests::simplify_cfg_coalesces_chains_dead_diamonds_and_unlocks_cross_block_opts ... ok
+test emit::bitcode::opt::tests::wave_operations_have_no_effect_of_their_own ... ok
+test emit::bitcode::tests::bench_write ... ignored, benchmark: cargo test --release -p leila-shader bitcode -- --ignored --nocapture
+test emit::bitcode::tests::a_header_with_two_back_edges_joins_phi_inputs ... ok
+test emit::bitcode::tests::a_block_branching_back_to_two_headers_keeps_phi_consumers ... ok
+test emit::barycentric_tests::mixed_input_interpolation_center_and_centroid ... ok
+test emit::bitcode::tests::empty_latches_to_two_headers_fold_once ... ok
+test emit::bitcode::opt::tests::read_after_read_barrier_coalescing_and_soundness_negatives ... ok
+test emit::bitcode::tests::successors_of_each_terminator ... ok
+test emit::bitcode::tests::unread_phis_are_dropped ... ok
+test emit::bitcode::tests::vbr_and_blocks ... ok
+test emit::card_cost_tests::translate_hot_programs ... ignored
+test emit::bitcode::tests::empty_latch_with_dead_phis_is_folded ... ok
+test emit::container::tests::mesh_output_bytes_at_the_limit ... ok
+test emit::container::tests::md5_core_matches_the_standard ... ok
+test emit::container::tests::mesh_output_bytes_round_the_maxima_up ... ok
+test emit::container::tests::mesh_outputs_and_pixel_inputs_read_psv_interpolation ... ok
+test emit::container::tests::packed_vertex_outputs_preserve_name_order_and_declared_interpolation ... ok
+test emit::cost::tests::legacy_forms_only_where_exact ... ok
+test emit::cost::tests::every_rewrite_has_a_switch_in_the_fingerprint ... ok
+test emit::cost::tests::the_rewrites_are_on_unless_a_switch_says_0 ... ok
+test emit::keep_old_tests::free_guards_are_exact ... ignored
+test emit::keep_old_tests::one_half_lds_runs_hold ... ignored
+test emit::keep_old_tests::pair_first_takes_the_shadow_programs ... ignored
+test emit::bitcode::tests::worklist_liveness_matches_passes ... ok
+test emit::bitcode::opt::tests::fcmp_opposite_matches_ieee754_for_all_predicates_including_nans ... ok
+test emit::folded_join_tests::a_folded_loop_header_reads_the_mask_join_on_its_back_edge ... ok
+test emit::lds::tests::a_write_under_its_own_lane_mask_reads_the_constants_made_under_it ... ok
+test emit::lds::tests::disjoint_constant_offsets_recover_wave32 ... ok
+test emit::lds::tests::dual_offset_and_st64_disjoint_vs_overlap ... ok
+test emit::lds::tests::a_loop_counter_stepping_by_the_group_keeps_each_thread_in_its_own_slots ... ok
+test emit::lds::tests::atomics_are_rmw_and_require_lane_privacy ... ok
+test emit::lds::tests::integer_wrap_tricks_are_refused ... ok
+test bvh::tests::half_float_boxes_test_like_their_widened_values ... ok
+test emit::lds::tests::mbcnt_half_only_is_refused_full_pair_is_lane_private ... ok
+test emit::lds::tests::overlapping_constant_offsets_refuse_wave32 ... ok
+test emit::lds::tests::lane_private_slots_bounds_masks_and_2d ... ok
+test emit::lds::tests::refinement_a_refuses_uniform_address_write_with_lane_varying_data ... ok
+test emit::lds::tests::shared_atomic_add_stays_wave64_after_a_loop_that_can_return ... ok
+test emit::lds::tests::partial_workgroup_byte_alias_is_refused ... ok
+test emit::lds::tests::shared_atomic_add_stays_wave64_when_the_other_path_reads_lds ... ok
+test emit::lds::tests::non_uniform_sop_cycles_smem_and_shift_overflow_refused ... ok
+test emit::lds::tests::shared_dag_eval_val_stays_linear_time ... ok
+test emit::lds::tests::unordered_lds_accesses_are_ignored_in_analyze ... ok
+test emit::lds::tests::multi_cluster_mixed_width_loop_phi_and_unknown_ds_refused ... ok
+test emit::lds::tests::the_same_constant_written_in_a_lane_loop_is_accepted_and_two_constants_are_not ... ok
+test emit::lds::tests::uniform_base_shared_disjoint_and_mismatch_refused ... ok
+test emit::lds::tests::wave64_why_distinguishes_write_write_atomic_and_mixed_read_write ... ok
+test emit::lds::tests::wide_b128_disjoint_and_overlap_checks ... ok
+test emit::lds::tests::valu_carry_scratch_sgpr_divergent_barrier_and_special_const_refused ... ok
+test emit::bitcode::tests::written_bytes_unchanged ... ok
+test emit::lds::with_last_resort_restores_after_unwind ... ok
+test emit::lower::analysis::exact64_values ... ok
+test emit::lower::analysis::tests::a_nested_with_program_gives_the_outer_program_back ... ok
+test emit::lds::tests::waw_and_byte_access_and_u24_checks ... ok
+test emit::lower::analysis::tests::an_lds_bounds_exempt_entry_names_a_whole_program_hash ... ok
+test emit::lower::analysis::tests::a_panicking_translation_leaves_the_program_it_found ... ok
+test emit::lower::analysis::tests::lds_bounds_exempt_zero_is_none_and_unset_is_the_face_programs ... ok
+test emit::lds::tests::unproven_write_only_regions_refused_by_default_and_allowed_only_with_opt_in ... ok
+test emit::lds_loop_tests::split_wave_lds_loop ... ok
+test emit::lower::cube_array::tests::cube_array_encodings_and_linked_resinfo_lower ... ok
+test emit::lower::pair::tests::a_program_is_kept_out_of_the_pair_form_by_the_hash_the_log_names_it_by ... ok
+test emit::lower::scoped_mode_tests::local_any_unwind_restores_both_nested_wave_modes ... ok
+test emit::lower::scoped_mode_tests::translation_modes_restore_across_nested_calls_and_panics ... ok
+test emit::lower::tests::a_missing_value_stays_missing_through_two_live_joins ... ignored, ours marks joins read through joins only with LEILA_STRICT_JOINS (40 programs stop otherwise)
+test emit::lower::tests::a_descriptor_selected_by_scc_picks_its_heap_index ... ok
+test emit::lower::tests::a_scalar_carry_chain_reaches_the_select ... ok
+test emit::lower::tests::buffer_formats_by_number ... ok
+test emit::lower::tests::buffer_cache_invalidations_lower_as_no_ops ... ok
+test emit::lower::tests::divergent_broadcast_quad_read_is_guarded ... ok
+test emit::lower::tests::global_load_adds_the_root_view_index_and_computed_vgpr_offset ... ok
+test emit::lower::tests::global_loads_into_lds_are_side_effects ... ok
+test emit::lower::tests::computed_3d_sample_offsets_keep_all_three_signed_fields ... ok
+test emit::lower::tests::half_meet_orders_a_128_thread_lds_region ... ok
+test emit::lds::tests::write_only_ok_flag_handles_atomics_without_plain_read_and_four_kernels ... ok
+test emit::lower::tests::mul_hi_uses_exact_32_bit_dxil_intrinsics ... ok
+test emit::lower::tests::oob_select_one_checks_only_indexed_elements_past_num_records ... ok
+test emit::lower::tests::packed_buffer_formats_by_number ... ok
+test emit::lower::tests::packed_elements_behind_another_take_the_first_free_dword ... ok
+test emit::lower::tests::packed_pixel_inputs_find_their_second_row ... ok
+test emit::lower::intersect::address_tests::console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64 ... ok
+test emit::lower::tests::perm_constant_selector_needs_no_int64 ... ok
+test emit::lower::tests::perm_dynamic_selector_needs_no_int64 ... ok
+test emit::lower::tests::pixel_3d_sample_offsets_make_all_three_in_range_fields_immediate ... ok
+test emit::lower::tests::sample_offsets_do_not_apply_to_array_slices ... ok
+test emit::lower::tests::scalar_bit_tests_lower ... ok
+test emit::lower::tests::scalar_load_clears_the_two_low_address_bits ... ok
+test emit::lower::tests::scalar_table_load_uses_the_base_index_and_computed_soffset ... ok
+test emit::lower::tests::scrub_nan_uses_bitwise_iuge_and_clamp_hdr_replaces_nan_with_zero ... ok
+test emit::lower::tests::sdwa_16bit_reserved_dst_unused_is_refused ... ok
+test emit::lower::tests::small_floats_widen_as_halves ... ok
+test emit::lower::tests::native_bitfield_constant_widths_keep_zero_and_full_word_fast_paths ... ok
+test emit::lds::tests::exhaustive_byte_access_oracle_has_zero_false_accepts ... ok
+test emit::lower::tests::the_code_table_starts_after_the_instructions ... ok
+test emit::lower::tests::the_24_bit_multiplies_lower_both_halves ... ok
+test emit::lower::tests::sums_of_absolute_differences_lower ... ok
+test emit::lower::tests::whole_wave_round_mode_changes_the_later_conversion ... ok
+test emit::lower::tests::waterfall_loops_over_per_lane_descriptors_sample_with_each_lanes_own ... ok
+test emit::mesh_link::tests::linking_is_on_unless_turned_off ... ok
+test emit::own_bits::tests::a_bit_number_read_after_the_loop_is_not_the_lanes_own ... ok
+test emit::own_bits::tests::a_count_of_the_rounds_is_not_the_lanes_own ... ok
+test emit::own_bits::tests::a_loop_whose_lanes_all_work_at_every_bit_needs_the_whole_waves_or ... ok
+test emit::own_bits::tests::a_wave_or_that_only_steers_a_loop_over_own_bits_is_found ... ok
+test emit::lower::tests::whole_wave_sections_reject_side_effects ... ok
+test emit::own_bits::tests::an_effect_where_every_lane_passes_is_not_the_lanes_own ... ok
+test emit::rect::tests::rectangle_stages_that_cannot_be_made_are_refused ... ok
+test emit::own_bits::tests::the_bits_still_to_visit_read_in_the_body_are_not_the_lanes_own ... ok
+test emit::sampler::tests::anisotropic_samplers_preserve_mip_point_filtering ... ok
+test emit::sampler::tests::console_compiled_samplers_decode ... ok
+test emit::sampler::tests::host_filter_falls_back_without_changing_reduction_or_lod ... ok
+test emit::sampler::tests::host_filter_keeps_other_filters_unchanged ... ok
+test emit::sampler::tests::mip_lod_bias_for_host_clamps_to_d3d12_bounds ... ok
+test emit::shader::tests::reconcile_row_interp_matches_constant_and_used_siblings ... ok
+test emit::tests::a_backward_permute_reads_the_lane_its_address_names ... ok
+test emit::rect::tests::the_rectangle_stage_is_a_geometry_shader ... ok
+test emit::tests::a_carry_in_from_a_divergent_join_is_refused ... ok
+test emit::tests::a_stencil_export_declares_the_stencil_ref_feature ... ok
+test emit::tests::an_exec_high_write_does_not_overflow_the_stack ... ok
+test emit::tests::a_mask_whose_high_dword_is_rewritten_is_refused ... ok
+test emit::lower::tests::waterfall_loops_over_descriptors_joined_per_lane_sample_with_each_lanes_own ... ok
+test emit::tests::div_fixup_corner_program_lowers_without_gpu ... ok
+test emit::tests::early_depth_is_given_where_the_console_tests_before_the_program ... ok
+test emit::tests::calculate_lod_on_array_textures_validates ... ok
+test emit::tests::mesh_stride_multiplies_psv_thread_dimensions_and_applies_output_maxima ... ok
+test emit::tests::an_ordered_section_uses_rasterizer_ordered_views ... ok
+test emit::tests::reading_a_channel_below_an_input_element_does_not_underflow ... ok
+test emit::tests::primitive_export_indices_drop_the_edge_flags ... ok
+test emit::tests::refused_programs_fold_with_ordered_lds ... ok
+test emit::tests::the_clean_up_switch_parses_or_runs_every_pass ... ok
+test emit::tests::the_code_table_starts_after_the_instructions ... ok
+test emit::tests::sample_interpolated_inputs_set_psv_sample_frequency ... ok
+test emit::tests::immediate_sampler_slots_distinguish_comparison_uses ... ok
+test emit::tests::the_loop_limit_switch_parses_or_falls_back ... ok
+test emit::tests::the_waters_tiled_light_is_folded_first ... ok
+test emit::threading::tests::leaves_unknown_flags_and_divergent_forks_alone ... ok
+test emit::threading::tests::only_the_buffer_load_reaches_the_numeric_read ... ok
+test emit::wave::tests::a_sum_of_halves_over_the_wave_is_followed_in_the_order_of_its_tree ... ok
+test emit::wave::tests::buddies_are_the_two_halves_of_an_aligned_run ... ok
+test emit::wave::tests::constant_decodes_width_and_inline_kinds ... ok
+test emit::wave::tests::dpp_lanes_follow_the_isa ... ok
+test emit::wave::tests::exec_minus_two_masks_lane_zero_and_enforces_dpp_guard ... ok
+test emit::tests::valu_div_f32_sequence_executes_on_gpu ... ok
+test emit::wave::tests::nv05a_uniform_readlane_control ... ok
+test emit::wave::tests::nv05a_readlane_does_not_become_own_lane ... ok
+test emit::wave::tests::nv05b_symbolic_lane_provenance ... ok
+test emit::wave::tests::per_lane_prefix_soundness ... ok
+test emit::wave::tests::prefixes_are_recognised ... ok
+test emit::wave::tests::one_lane_of_what_a_section_leaves_is_read_after_it ... ok
+test emit::tests::the_consoles_early_depth_test_is_declared_with_the_switch ... ok
+test emit::wave::tests::wave32_mov_b64_all_lanes_keeps_exec_masked_for_dpp ... ok
+test gfx10::opcodes::tests::s_ttracedata_imm_is_sopp_0x28 ... ok
+test gfx10::sp3::tests::atc_probe_immediate_is_not_a_register ... ok
+test gfx10::sp3::tests::fields_the_instruction_lacks_are_not_printed ... ok
+test gfx10::sp3::tests::image_d16_data_is_packed ... ok
+test gfx10::sp3::tests::lane_masks_follow_the_wave_size ... ok
+test emit::wave::tests::v_add_f16_inline_float_constants_are_not_zero_identity ... ok
+test gfx10::sp3::tests::memory_and_export ... ok
+test gfx10::sp3::tests::one_sided_packed_negation_is_printed ... ok
+test gfx10::sp3::tests::scalar ... ok
+test emit::with_wide_fallback_restores_after_unwind ... ok
+test gfx10::sp3::tests::vector_modifiers ... ok
+test gfx10::tests::flat_offsets_ignore_bit_eleven ... ok
+test gfx10::tests::follows_branches_and_skips_data ... ok
+test gfx10::tests::follows_far_jumps_backward ... ok
+test gfx10::tests::lengths_and_names ... ok
+test gfx10::tests::rejects_bad_code ... ok
+test gfx10::tests::follows_far_jumps ... ok
+test gfx10::tests::tables_are_sorted ... ok
+test io::tests::a_standalone_f16_first_half_is_weighted ... ok
+test io::tests::computed_barycentrics_evaluate_each_half ... ok
+test io::tests::first_halves_read_through_a_phi_keep_their_partial_values ... ok
+test io::tests::pixel_vgprs_follow_the_input_address ... ok
+test io::tests::interpolation_pairs_and_color_exports ... ok
+test io::tests::unpaired_or_unknown_interpolation_fails ... ok
+test io::tests::mesh_inputs_and_primitive_export ... ok
+test ir::tests::a_scalar_counted_loop_behind_a_skip_does_not_keep_it ... ok
+test ir::tests::a_skip_is_left_out_when_the_scalars_it_changes_come_back_or_are_not_read ... ok
+test ir::tests::buffer_cache_invalidations_do_not_create_phantom_phis ... ok
+test ir::tests::buffer_cache_invalidations_have_no_register_effects ... ok
+test ir::tests::drops_scheduling_and_follows_far_jumps ... ok
+test ir::tests::in_place_scalar_ops_read_their_destination ... ok
+test ir::tests::an_empty_wave_keeps_its_skip_around_a_loop_that_can_reach_the_watchdog ... ok
+test ir::tests::joins_get_phis_only_where_values_differ ... ok
+test ir::tests::loops_carry_values_through_phis ... ok
+test ir::tests::relative_vgpr_access_spans_up_to_the_vgpr_count ... ok
+test ir::tests::non_trivial_phis_preserve_compressed_representatives ... ok
+test ir::tests::reports_what_it_cannot_express ... ok
+test ir::tests::a_live_set_walked_by_its_bits_is_every_place_tested ... ok
+test ir::tests::scalar_codes_past_the_registers_do_not_panic ... ok
+test native::tests::code_for_ir_borrows_without_export_words ... ok
+test native::tests::compute_dispatch_settings ... ok
+test native::tests::finds_graphics_programs ... ok
+test native::tests::finds_mesh_and_compute_programs ... ok
+test native::tests::finds_unpacked_programs ... ok
+test native::tests::initialized_sgprs_covers_user_system_and_scratch ... ok
+test native::tests::loose_compute_parts_make_a_container ... ok
+test native::tests::loose_metadata_reads_both_versions ... ok
+test native::tests::loose_metadata_reads_version_0x403 ... ok
+test native::tests::mesh_stage_io_ignores_unused_vs_input_count ... ok
+test ir::tests::remove_trivial_phis_compresses_reverse_chain_in_bounded_steps ... ok
+test native::tests::nv06_linked_pixel_preserves_mask_metadata ... ok
+test native::tests::oversized_mesh_outputs_fit_linked_at_the_title_maxima ... ok
+test native::tests::pc_layout_has_none ... ok
+test native::tests::reads_mesh_outputs_and_limits ... ok
+test native::tests::reads_every_native_blob ... ok
+test native::tests::reads_mixed_xdat_entries_in_order ... ok
+test native::tests::reads_root_tables ... ok
+test native::tests::reads_pixel_io_and_applies_the_full_export_patch ... ok
+test native::tests::rejects_corrupt_blobs ... ok
+test native::tests::rejects_invalid_unpacked_headers ... ok
+test native::tests::rejects_out_of_bounds_unpacked_entries ... ok
+test native::tests::short_loose_metadata_and_huge_thread_groups_are_refused ... ok
+test native::tests::rejects_truncated_oversized_and_bad_checksum_xbch_streams ... ok
+test oracle64::halves_round_trip ... ok
+test replacement::tests::only_program_body_may_change_under_equal_contract ... ok
+test oracle64::refused_programs_fold_exactly ... ok
+test resource::tests::a_code_table_address_taken_from_the_first_lane ... ok
+test resource::tests::a_compare_that_does_not_mask_the_access_is_no_waterfall ... ok
+test resource::tests::a_descriptor_kept_per_lane_is_its_load_and_needs_no_waterfall ... ok
+test resource::tests::a_buffer_descriptor_joined_per_lane_is_traced_on_the_paths_of_lanes_that_load ... ok
+test resource::tests::a_descriptor_made_raw_is_the_loaded_one ... ok
+test resource::tests::a_descriptor_read_from_the_first_lane_of_a_loop_phi_fails_naming_it ... ok
+test resource::tests::a_first_lane_offset_does_not_prove_a_two_term_address ... ok
+test resource::tests::a_descriptor_used_after_exec_is_restored_is_no_waterfall ... ok
+test resource::tests::a_first_lane_read_outside_a_loop_is_no_waterfall ... ok
+test resource::tests::a_first_lane_offset_read_after_its_loop_is_none_by_shape ... ok
+test resource::tests::a_guarded_access_excludes_dead_lane_edges_at_a_join ... ok
+test resource::tests::a_first_lane_read_without_its_compare_is_no_waterfall ... ok
+test resource::tests::a_guarded_move_is_folded_only_for_lanes_that_run_it ... ok
+test resource::tests::a_guarded_high_half_carry_requires_exec_coverage ... ok
+test resource::tests::a_lane_spilled_to_again_later_does_not_split_an_earlier_pair ... ok
+test resource::tests::a_merged_geometry_shader_keeps_a_raw_address_and_its_table ... ok
+test resource::tests::a_merged_geometry_shaders_root_descriptor_high_half_is_at_s17 ... ok
+test resource::tests::a_merged_geometry_shaders_table_pointer_is_at_s16 ... ok
+test resource::tests::a_pc_relative_address_still_refuses_two_computed_terms ... ok
+test resource::tests::a_loop_that_drops_unmatched_lanes_is_no_waterfall ... ok
+test resource::tests::a_per_lane_descriptor_some_lanes_do_not_write_fails ... ok
+test resource::tests::a_root_indexed_view_needs_at_most_one_computed_term ... ok
+test resource::tests::a_retry_that_keeps_other_lanes_than_those_waiting_is_no_waterfall ... ok
+test resource::tests::a_scalar_load_with_no_traced_base_can_still_supply_descriptor_words ... ok
+test resource::tests::a_selection_that_mixes_two_descriptors_fails ... ok
+test resource::tests::a_vgpr_used_before_holds_spilled_sgprs_from_its_first_save ... ok
+test resource::tests::a_v_cmpx_waterfall_whose_retry_drops_lanes_is_none ... ok
+test resource::tests::a_waterfall_comparing_another_lane_value_is_none_by_shape ... ok
+test resource::tests::a_waterfall_loop_with_other_work_in_it_is_none_by_shape ... ok
+test resource::tests::a_waterfall_narrowing_after_an_access_is_none_by_shape ... ok
+test resource::tests::a_waterfall_nested_in_another_is_refused_by_name ... ok
+test resource::tests::a_waterfall_narrowed_by_v_cmpx_is_one ... ok
+test resource::tests::a_waterfall_whose_lanes_to_do_are_not_exec_is_none_by_shape ... ok
+test resource::tests::a_wave64_access_with_exec_hi_overwritten_is_no_waterfall ... ok
+test resource::tests::a_wave64_retry_of_one_half_is_no_waterfall ... ok
+test resource::tests::add_scc_carries_into_address_high_halves ... ok
+test resource::tests::descriptors_joined_by_control_flow_are_traced_per_edge ... ok
+test resource::tests::an_access_under_a_further_mask_is_no_waterfall ... ok
+test resource::tests::descriptors_read_from_the_first_lane_of_a_per_lane_choice_are_traced_per_lane ... ok
+test resource::tests::descriptors_joined_from_a_per_lane_load_and_a_per_lane_choice_are_traced_per_path ... ok
+test resource::tests::descriptors_read_from_the_first_lane_of_lds_fail_naming_it ... ok
+test resource::tests::descriptors_read_from_the_first_lane_of_per_lane_loads_are_traced_to_them ... ok
+test resource::tests::descriptors_selected_by_scc_are_traced_per_outcome ... ok
+test resource::tests::descriptors_read_from_the_first_lane_of_an_if_else_join_are_traced_per_path ... ok
+test resource::tests::guarded_add_folds_inside_guard_and_stays_dynamic_after_restore ... ok
+test resource::tests::heap_indices_from_root_constants_in_a_merged_stage ... ok
+test resource::tests::loads_at_one_first_lane_offset_have_one_address ... ok
+test resource::tests::root_constant_zero_offsets_tables_and_root_descriptors ... ok
+test resource::tests::root_descriptors_are_built_in_code ... ok
+test resource::tests::sampler_words_from_bit_masks_and_wide_literals_are_constants ... ok
+test resource::tests::spilled_sgprs_are_followed_through_vgpr_lanes ... ok
+test resource::tests::table_descriptors_are_loaded_from_their_range ... ok
+test resource::tests::root_constant_zero_offsets_emit_to_dxil ... ok
+test resource::tests::the_console_waterfall_over_a_first_lane_offset_is_one ... ok
+test resource::tests::the_console_waterfall_over_a_first_lane_offset_holds_by_its_shape ... ok
+test resource::tests::the_console_waterfall_over_a_first_lane_offset_is_one_in_a_wave_of_64 ... ok
+test resource::tests::three_xor_swap_preserves_phi_origins_and_non_cancelling_xor_stays_opaque ... ok
+test resource::tests::three_xor_swap_tracks_32bit_64bit_and_vcc_exchanges ... ok
+test resource::tests::untraceable_addresses_fail_with_a_reason ... ok
+test resource::tests::two_paths_into_one_code_table_load ... ok
+test spill::tests::a_used_dword_no_parameter_declares_keeps_its_load ... ok
+test spill::tests::loads_of_the_spilled_table_become_entry_registers ... ok
+test spill::tests::parameters_in_registers_are_left_alone ... ok
+test structure::tests::a_mask_joined_over_a_back_edge_with_a_rewritten_high_dword_is_not_the_compare ... ok
+test structure::tests::a_mask_whose_high_dword_is_rewritten_is_not_the_compare ... ok
+test structure::tests::a_select_on_the_condition_a_lane_loop_ended_with_takes_its_second_operand ... ok
+test structure::tests::divergent_if_becomes_a_lane_branch ... ok
+test structure::tests::divergent_loop_exits_per_lane ... ok
+test structure::tests::exec_narrowed_without_a_branch_leaves_a_guard ... ok
+test structure::tests::guards_follow_exec_and_block_reachability ... ok
+test structure::tests::irreducible_loops_are_split ... ok
+test structure::tests::loop_mask_accumulator_from_zero_tracks_phi_and_edges ... ok
+test structure::tests::loop_mask_phi_reset_to_constant_on_back_edge ... ok
+test structure::tests::mask_phi_joining_constant_and_compare_records_edge_bools ... ok
+test structure::tests::scalar_branches_stay_uniform ... ok
+test structure::tests::selecting_lane_masks_preserves_both_branches ... ok
+test structure::tests::split_scalar_copies_across_a_branch_preserve_both_words_of_a_wave64_mask ... ok
+test emit::census_tests::every_opcode_translate_or_refuse_never_panic ... ok
+test structure::tests::a_search_that_remembers_answers_as_one_made_anew ... ok
+test ir::tests::reverse_order_diamond_chain_eliminates_trivial_phis ... ok
+test emit::lower::tests::native_bitfield_extract_preserves_decoded_scalar_and_vector_semantics ... ok
+test emit::lower::intersect::address_tests::emitted_u32_bvh_addresses_match_full_width_reference ... ok
+test emit::bitcode::opt::tests::known_bits_pack_extract_differential ... ok
+test emit::lower::tests::packed_wrapping_arithmetic_preserves_half_selection_and_signed_controls ... ok
+test emit::bitcode::opt::tests::every_pass_leaves_what_random_programs_store ... ok
+
+test result: ok. 357 passed; 0 failed; 6 ignored; 0 measured; 1 filtered out; finished in 4.87s
+

@@ -9,6 +9,8 @@ param(
     [ValidateSet('DiagnosticUncapped','DiagnosticUncappedFG','Target120','Baseline60')][string]$Mode = 'DiagnosticUncapped',
     [ValidateSet('Software','Off')][string]$RayTracing = 'Software',
     [switch]$TextureDirtyMips,
+    [switch]$ReadbackJoin,
+    [switch]$FsrAsync,
     [ValidateRange(30,1800)][int]$CaptureSeconds = 120,
     [string]$RunLabel = 'busy-street',
     [string]$SceneNotes = '',
@@ -60,7 +62,7 @@ function Show-Setup {
     param([hashtable]$Defaults)
     $form = New-Object Windows.Forms.Form
     $form.Text = 'Leila - RX 7900 XT performance capture'
-    $form.Size = New-Object Drawing.Size(850, 740)
+    $form.Size = New-Object Drawing.Size(850, 800)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -138,15 +140,25 @@ function Show-Setup {
     $form.Controls.Add($notesBox)
     $dirtyMipsBox = New-Object Windows.Forms.CheckBox
     $dirtyMipsBox.Location = New-Object Drawing.Point(18, 565); $dirtyMipsBox.Size = New-Object Drawing.Size(790, 32)
-    $dirtyMipsBox.Text = 'Enable experimental dirty-mip CPU detile (candidate only; validate on Windows)'
+    $dirtyMipsBox.Text = 'Experimental dirty texture bundle: CPU detile, source spans, local mapping, selective uploads'
     $dirtyMipsBox.Checked = [bool]$Defaults.TextureDirtyMips
     $form.Controls.Add($dirtyMipsBox)
+    $readbackBox = New-Object Windows.Forms.CheckBox
+    $readbackBox.Location = New-Object Drawing.Point(18, 599); $readbackBox.Size = New-Object Drawing.Size(790, 32)
+    $readbackBox.Text = 'Experimental adjacent readback joins (same copied bytes and required waits)'
+    $readbackBox.Checked = [bool]$Defaults.ReadbackJoin
+    $form.Controls.Add($readbackBox)
+    $asyncBox = New-Object Windows.Forms.CheckBox
+    $asyncBox.Location = New-Object Drawing.Point(18, 633); $asyncBox.Size = New-Object Drawing.Size(790, 32)
+    $asyncBox.Text = 'Experimental asynchronous FidelityFX generation (only applies in a 2x FG mode)'
+    $asyncBox.Checked = [bool]$Defaults.FsrAsync
+    $form.Controls.Add($asyncBox)
     $hint = New-Object Windows.Forms.Label
-    $hint.Location = New-Object Drawing.Point(18, 610); $hint.Size = New-Object Drawing.Size(575, 60)
+    $hint.Location = New-Object Drawing.Point(18, 679); $hint.Size = New-Object Drawing.Size(575, 60)
     $hint.Text = "Load your save and warm the route. Ctrl+Alt+F8 starts/stops the marked capture in game. A fresh cache needs warm-up. A requested 60/120 profile is not a measured result."
     $form.Controls.Add($hint)
     $start = New-Object Windows.Forms.Button
-    $start.Location = New-Object Drawing.Point(618, 622); $start.Size = New-Object Drawing.Size(190, 40); $start.Text = 'Launch and capture'
+    $start.Location = New-Object Drawing.Point(618, 691); $start.Size = New-Object Drawing.Size(190, 40); $start.Text = 'Launch and capture'
     $start.DialogResult = [Windows.Forms.DialogResult]::OK
     $form.Controls.Add($start); $form.AcceptButton = $start
     try {
@@ -156,6 +168,8 @@ function Show-Setup {
         $answer.Mode = $modeKeys[$modeBox.SelectedIndex]
         $answer.RayTracing = $rtKeys[$rtBox.SelectedIndex]
         $answer.TextureDirtyMips = $dirtyMipsBox.Checked
+        $answer.ReadbackJoin = $readbackBox.Checked
+        $answer.FsrAsync = $asyncBox.Checked
         $answer.CaptureSeconds = [int]$durationBox.Value
         $answer.RunLabel = $routeBox.Text.Trim(); $answer.SceneNotes = $notesBox.Text.Trim()
         return $answer
@@ -328,10 +342,10 @@ try {
             if (Test-Path -LiteralPath $candidate -PathType Leaf) { $EnginePath = $candidate; break }
         }
     }
-    $choices = @{ EnginePath = $EnginePath; GameDirectory = $GameDirectory; SourceDataDirectory = $SourceDataDirectory; SdkDirectory = $SdkDirectory; Mode = $Mode; RayTracing = $RayTracing; TextureDirtyMips = [bool]$TextureDirtyMips; CaptureSeconds = $CaptureSeconds; RunLabel = $RunLabel; SceneNotes = $SceneNotes }
+    $choices = @{ EnginePath = $EnginePath; GameDirectory = $GameDirectory; SourceDataDirectory = $SourceDataDirectory; SdkDirectory = $SdkDirectory; Mode = $Mode; RayTracing = $RayTracing; TextureDirtyMips = [bool]$TextureDirtyMips; ReadbackJoin = [bool]$ReadbackJoin; FsrAsync = [bool]$FsrAsync; CaptureSeconds = $CaptureSeconds; RunLabel = $RunLabel; SceneNotes = $SceneNotes }
     if (-not $NoGui) { $choices = Show-Setup $choices; if ($null -eq $choices) { return } }
     $EnginePath = $choices.EnginePath; $GameDirectory = $choices.GameDirectory; $SourceDataDirectory = $choices.SourceDataDirectory; $SdkDirectory = $choices.SdkDirectory
-    $Mode = $choices.Mode; $RayTracing = $choices.RayTracing; $TextureDirtyMips = $choices.TextureDirtyMips; $CaptureSeconds = $choices.CaptureSeconds; $RunLabel = $choices.RunLabel; $SceneNotes = $choices.SceneNotes
+    $Mode = $choices.Mode; $RayTracing = $choices.RayTracing; $TextureDirtyMips = $choices.TextureDirtyMips; $ReadbackJoin = $choices.ReadbackJoin; $FsrAsync = $choices.FsrAsync; $CaptureSeconds = $choices.CaptureSeconds; $RunLabel = $choices.RunLabel; $SceneNotes = $choices.SceneNotes
     if (-not $EnginePath -or -not (Test-Path -LiteralPath $EnginePath -PathType Leaf)) { throw 'Choose the actual runtime at <install>\engine\leila.exe, or the release runtime produced by the build script.' }
     $EnginePath = (Resolve-Path -LiteralPath $EnginePath).Path
     if (-not $GameDirectory) { throw 'Choose the folder containing game_scarlett_master.exe.' }
@@ -404,7 +418,7 @@ try {
     if (Get-ConfigValue $options 'englishKeyboard' $false) { $switches.LEILA_IME_ENGLISH = '1' }
     if (Get-ConfigValue $options 'modMenu' $false) { $switches.LEILA_MOD_MENU = '1' }
     # Upstream deliberately uses the fsr4 selector for PC FidelityFX. On RDNA3 the provider may be FSR3.x; record it from logs.
-    $launchProfile = Get-LeilaLaunchProfile -Mode $Mode -GameExecutable $gameExe -RayTracing $RayTracing -TextureDirtyMips:$TextureDirtyMips -Switches $switches
+    $launchProfile = Get-LeilaLaunchProfile -Mode $Mode -GameExecutable $gameExe -RayTracing $RayTracing -TextureDirtyMips:$TextureDirtyMips -ReadbackJoin:$ReadbackJoin -FsrAsync:$FsrAsync -Switches $switches
     $arguments = $launchProfile.Arguments
     $environment = [ordered]@{ LEILA_HOME = $runHome; LEILA_CONFIG = (Join-Path $runHome 'leila.toml'); LEILA_CACHE_DIR = $cache; LEILA_DATA_DIR = $runData; LEILA_GAME_DIR = $GameDirectory; LEILA_FIDELITYFX_DIR = $SdkDirectory }
     # Deliberately omit HOME_PICKED/CACHE_DIR_PICKED: explicit paths are external and the engine must not rotate/delete this named cache.
@@ -413,7 +427,7 @@ try {
     $metadataText = if (Test-Path -LiteralPath $engineMetadata -PathType Leaf) { [IO.File]::ReadAllText($engineMetadata) } else { $null }
     $script:manifest = [ordered]@{
         schemaVersion = 1; createdUtc = [DateTime]::UtcNow.ToString('o'); runLabel = $RunLabel; mode = $Mode
-        requestedProfile = [ordered]@{ console = 'series-x'; outputWidth = 3840; outputHeight = 2160; expectedQualityInputWidth = 2560; expectedQualityInputHeight = 1440; upscaler = 'PC FidelityFX Quality'; titleFpsCap = $launchProfile.EngineFpsValue; fpsLimitMode = $launchProfile.FpsLimitMode; diagnostic = $launchProfile.Diagnostic; requestedFrameGenerationFactor = $launchProfile.FrameGenerationFactor; providerVersion = 'must be verified from runtime logs'; rayTracing = $launchProfile.RayTracing; rayTracingSwitches = $launchProfile.RayTracingSwitches; rayTracingQualityComparison = $launchProfile.RayTracingQualityComparison; optimizationFlags = $launchProfile.OptimizationFlags; graphics = 'cloned game settings; UI resolution and HDR adjusted; explicit RT selection recorded separately' }
+        requestedProfile = [ordered]@{ console = 'series-x'; outputWidth = 3840; outputHeight = 2160; expectedQualityInputWidth = 2560; expectedQualityInputHeight = 1440; upscaler = 'PC FidelityFX Quality'; titleFpsCap = $launchProfile.EngineFpsValue; fpsLimitMode = $launchProfile.FpsLimitMode; diagnostic = $launchProfile.Diagnostic; requestedFrameGenerationFactor = $launchProfile.FrameGenerationFactor; providerVersion = 'must be verified from runtime logs'; rayTracing = $launchProfile.RayTracing; rayTracingSwitches = $launchProfile.RayTracingSwitches; rayTracingQualityComparison = $launchProfile.RayTracingQualityComparison; optimizationFlags = $launchProfile.OptimizationFlags; optimizationSwitches = $launchProfile.OptimizationSwitches; fsrAsyncApplicability = $launchProfile.FsrAsyncApplicability; graphics = 'cloned game settings; UI resolution and HDR adjusted; explicit RT selection recorded separately' }
         engine = $engineIdentity; engineMetadata = $metadataText; sdk = $sdkIdentity; gameExe = (Get-LeilaFileIdentity $gameExe); system = $system
         kitFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in @('.ps1','.psm1','.cs','.cmd') } | ForEach-Object { Get-LeilaFileIdentity $_.FullName })
         scene = [ordered]@{ notes = $SceneNotes; seedDataSha256 = $sourceInventory.sha256; preparedDataSha256 = $preparedInventory.sha256; automatedInputReplay = $false; qualityVerified = $false }
@@ -430,7 +444,8 @@ try {
     $script:manifest.process.id = $script:child.Id; $script:manifest.process.startedUtc = [DateTime]::UtcNow.ToString('o'); Save-Manifest
     Write-Host "Runtime started. Evidence: $script:run"
     Write-Host ("Ray tracing: " + $launchProfile.RayTracingQualityComparison)
-    Write-Host ("Experimental dirty-mip CPU detile requested: " + $launchProfile.OptimizationFlags.textureDirtyMips)
+    Write-Host ("Experimental controls requested: dirty texture bundle=" + $launchProfile.OptimizationFlags.textureDirtyMips + "; readback join=" + $launchProfile.OptimizationFlags.readbackJoin + "; async FG=" + $launchProfile.OptimizationFlags.fsrAsync)
+    Write-Host ("Async FG applicability: " + $launchProfile.FsrAsyncApplicability)
     Write-Host 'Capture data measures host frames; actual displayed 120 FPS requires an independent presentation trace.'
 
     if ($NoGui) {

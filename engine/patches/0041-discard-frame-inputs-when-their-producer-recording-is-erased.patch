@@ -1,0 +1,101 @@
+From 9682e5daf1a1ff8850e9fa4427605fca4627060b Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:32:25 -0700
+Subject: [PATCH] Discard frame inputs when their producer recording is erased
+
+---
+ crates/leila-gpu/src/host.rs       | 11 +++++++++--
+ crates/leila-gpu/src/streamline.rs | 17 ++++++++++++-----
+ docs/phase2-fg.md                  |  7 +++++++
+ 3 files changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index b768e06..829d3ea 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -2183,6 +2183,7 @@ impl Drop for HostList {
+             crate::cardmeter::discard(list);
+         }
+         crate::streamline::discard_pending(*self.upscale.get_mut());
++        crate::streamline::discard_pending_hudless(*self.hudless.get_mut());
+         if self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
+             PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
+         }
+@@ -10068,6 +10069,11 @@ impl HostList {
+             tracing::error!(error = %again, "a host command list that did not close could not be closed empty either");
+             return false;
+         }
++        // Recovery erased the producer CopyResource commands too. Publishing
++        // their IDs would advertise snapshots/HUD pixels that never existed.
++        crate::streamline::discard_pending(self.take_upscale());
++        crate::streamline::discard_pending_hudless(self.take_hudless());
++        self.deferred().framegen_camera = Default::default();
+         if n <= 20 || n.is_power_of_two() {
+             tracing::error!(
+                 error = %e,
+@@ -10184,7 +10190,7 @@ impl HostList {
+         let _resetting = crate::timeline::span("resetting a host list");
+         self._alive.used();
+         crate::streamline::discard_pending(self.take_upscale());
+-        self.hudless.store(0, Ordering::Relaxed);
++        crate::streamline::discard_pending_hudless(self.take_hudless());
+         if let Some((_, coming)) = self.coming.lock().unwrap_or_else(|e| e.into_inner()).take() {
+             coming.wait();
+         }
+@@ -11610,7 +11616,8 @@ impl HostList {
+     }
+ 
+     pub(crate) fn mark_hudless(&self, id: u64) {
+-        self.hudless.store(id, Ordering::Relaxed);
++        let previous = self.hudless.swap(id, Ordering::Relaxed);
++        if previous != id { crate::streamline::discard_pending_hudless(previous); }
+     }
+ 
+     pub(crate) fn hudless(&self) -> u64 {
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index 5262835..d5d4638 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2122,12 +2122,19 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
+     textures.as_ref().map(|t| t.textures[(id % 2) as usize].clone())
+ }
+ 
++fn take_pending_hudless(id: u64) -> Option<Copied> {
++    if id == 0 { return None; }
++    let mut pending = lock(&HUD_PENDING);
++    let at = pending.iter().position(|copy| copy.id == id)?;
++    Some(pending.swap_remove(at))
++}
++
++pub(crate) fn discard_pending_hudless(id: u64) {
++    drop(take_pending_hudless(id));
++}
++
+ pub(crate) fn hudless_submitted(id: u64, before_upscale: u64) {
+-    let copied = {
+-        let mut pending = lock(&HUD_PENDING);
+-        let at = pending.iter().position(|c| c.id == id);
+-        at.map(|i| pending.swap_remove(i))
+-    };
++    let copied = take_pending_hudless(id);
+     if let Some(mut copied) = copied {
+         // If this list had already recorded an upscale at the copy point, keep
+         // that exact identity. Otherwise use the preceding submitted list's
+diff --git a/docs/phase2-fg.md b/docs/phase2-fg.md
+index 61af936..ca23c38 100644
+--- a/docs/phase2-fg.md
++++ b/docs/phase2-fg.md
+@@ -81,6 +81,13 @@ and retains/quarantines admitted provider owners until verified retirement.
+ Ordinary callers keep `HostList::close()` and their existing recovery behavior;
+ a successfully closed empty helper list is not treated as a failed recording.
+ The native fixture checks its producer recordings for the same distinction.
++Successful empty recovery also discards that command list's pending upscale,
++HUD capture and camera annotations. Its producer copies did not execute, so
++submission cannot publish them as valid inputs. Reset, replacement and Drop
++remove pending HUD captures as well; otherwise discarded recordings could
++strand all four ownership-pool slots. This only removes unpublished annotations.
++Submitted captures and provider-held owners retain their existing completion
++requirements, including failed-recovery quarantine.
+ 
+ The API cannot cancel a provider call that never returns. Returned failures are
+ handled conservatively; this patch does not turn a driver/provider hang into a

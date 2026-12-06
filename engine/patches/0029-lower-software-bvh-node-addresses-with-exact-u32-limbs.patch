@@ -1,0 +1,329 @@
+From 730630764da8a0d26409c3e30eab4eda07fad9f2 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:18:02 -0700
+Subject: [PATCH] Lower software BVH node addresses with exact u32 limbs
+
+---
+ crates/leila-shader/src/emit/cost.rs      |   6 +-
+ crates/leila-shader/src/emit/intersect.rs | 278 ++++++++++++++++++++++
+ 2 files changed, 282 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/cost.rs b/crates/leila-shader/src/emit/cost.rs
+index 46caa3f..e2130c3 100644
+--- a/crates/leila-shader/src/emit/cost.rs
++++ b/crates/leila-shader/src/emit/cost.rs
+@@ -7,17 +7,19 @@ pub(crate) enum Rewrite {
+     LegacyMulForms = 4,
+     BitfieldExtract = 8,
+     PackedIntegerWrap = 16,
++    BvhAddress32 = 32,
+ }
+ 
+ #[cfg(test)]
+-pub(crate) const ALL: u32 = 31;
++pub(crate) const ALL: u32 = 63;
+ 
+-const SWITCHES: [(Rewrite, &str); 5] = [
++const SWITCHES: [(Rewrite, &str); 6] = [
+     (Rewrite::MinMaxNonzero, "LEILA_MINMAX_NONZERO"),
+     (Rewrite::Med3Clamp, "LEILA_MED3_CLAMP"),
+     (Rewrite::LegacyMulForms, "LEILA_LEGACY_MUL_FORMS"),
+     (Rewrite::BitfieldExtract, "LEILA_NATIVE_BITFIELD_EXTRACT"),
+     (Rewrite::PackedIntegerWrap, "LEILA_PACKED_INTEGER_WRAP"),
++    (Rewrite::BvhAddress32, "LEILA_BVH_U32_ADDRESS"),
+ ];
+ 
+ const OFF_BY_DEFAULT: u32 = Rewrite::LegacyMulForms as u32;
+diff --git a/crates/leila-shader/src/emit/intersect.rs b/crates/leila-shader/src/emit/intersect.rs
+index 7e34792..e672ecf 100644
+--- a/crates/leila-shader/src/emit/intersect.rs
++++ b/crates/leila-shader/src/emit/intersect.rs
+@@ -383,6 +383,9 @@ impl<'a> Lower<'a> {
+     }
+ 
+     fn bvh_address(&mut self, word0: V, word1: V, pointer: V, pointer_high: Option<V>) -> (V, V) {
++        if super::super::cost::on(super::super::cost::Rewrite::BvhAddress32) {
++            return bvh_address32(&mut self.s.m, self.cur, word0, word1, pointer, pointer_high);
++        }
+         let c = self.cur;
+         let i64t = self.s.m.int(64);
+         let (zero, byte) = (self.s.m.i32(0), self.s.m.i32(0xff));
+@@ -639,3 +642,278 @@ impl<'a> Lower<'a> {
+         })
+     }
+ }
++
++// Console address = ((word1[7:0] : word0) << 8) + ((pointer >> 3) << 6).
++// Keep the exact modulo-2^64 result using u32 limbs. This removes the i64
++// feature requirement at this site, without changing node contents or rays.
++fn bvh_address32(
++    m: &mut super::super::bitcode::Module,
++    c: usize,
++    word0: V,
++    word1: V,
++    pointer: V,
++    pointer_high: Option<V>,
++) -> (V, V) {
++    let (zero, one, byte, pointer_mask) = (m.i32(0), m.i32(1), m.i32(0xff), m.i32(!7));
++    let (k3, k8, k24, k29) = (m.i32(3), m.i32(8), m.i32(24), m.i32(29));
++    let base_low = m.bin(c, Bin::Shl, word0, k8);
++    let base_top = m.bin(c, Bin::And, word1, byte);
++    let base_top = m.bin(c, Bin::Shl, base_top, k8);
++    let base_carry = m.bin(c, Bin::LShr, word0, k24);
++    let base_high = m.bin(c, Bin::Or, base_top, base_carry);
++    let low = m.bin(c, Bin::And, pointer, pointer_mask);
++    let low = m.bin(c, Bin::Shl, low, k3);
++    let high = m.bin(c, Bin::Shl, pointer_high.unwrap_or(zero), k3);
++    let from_low = m.bin(c, Bin::LShr, pointer, k29);
++    let high = m.bin(c, Bin::Or, high, from_low);
++    let result_low = m.bin(c, Bin::Add, base_low, low);
++    let carry = m.cmp(c, pred::IULT, result_low, base_low);
++    let carry = m.select(c, carry, one, zero);
++    let result_high = m.bin(c, Bin::Add, base_high, high);
++    let result_high = m.bin(c, Bin::Add, result_high, carry);
++    (result_low, result_high)
++}
++
++#[cfg(test)]
++mod address_tests {
++    use super::super::super::bitcode::{Module, opt};
++    use super::*;
++
++    fn fixture(wide: bool) -> Module {
++        let mut m = Module::default();
++        let i32t = m.int(32);
++        let void = m.void();
++        let result = m.named_struct("cbuffer", vec![i32t; 4]);
++        let read_type = m.func_ty(result, vec![i32t; 3]);
++        let read = m.function(
++            "dx.op.cbufferLoadLegacy.i32",
++            read_type,
++            Some(Attr::ReadNone),
++            false,
++        );
++        let write_type = m.func_ty(void, vec![i32t; 2]);
++        let write = m.function("address.result", write_type, None, false);
++        let main_type = m.func_ty(void, Vec::new());
++        m.function("main", main_type, None, true);
++        let c = m.new_block();
++        let (op, zero) = (m.i32(59), m.i32(0));
++        let args = m.call(c, read, vec![op, zero, zero]);
++        let words: [V; 4] = std::array::from_fn(|i| m.extract(c, args, i as u32));
++        let (low, high) = bvh_address32(
++            &mut m,
++            c,
++            words[0],
++            words[1],
++            words[2],
++            wide.then_some(words[3]),
++        );
++        m.call(c, write, vec![low, high]);
++        m.terminate(c, Term::Ret);
++        m
++    }
++
++    fn check(m: &Module, wide: bool, words: [u32; 4]) {
++        // Independent wide-integer reference: strip the three tag bits by
++        // integer division, scale by the console's 64-byte node unit, then
++        // truncate after adding the separately decoded base address.
++        let base = (u128::from(words[0]) + (u128::from(words[1] & 255) << 32)) * 256;
++        let pointer = u128::from(words[2]) + if wide { u128::from(words[3]) << 32 } else { 0 };
++        let want = (base + (pointer / 8) * 64) as u64;
++        let output = m.call_args("address.result").next().unwrap();
++        let lo = m
++            .address_value(output[0], &words)
++            .expect("u32 address IR evaluates");
++        let hi = m
++            .address_value(output[1], &words)
++            .expect("u32 address IR evaluates");
++        assert_eq!(
++            u64::from(lo) | (u64::from(hi) << 32),
++            want,
++            "wide={wide}, words={words:x?}"
++        );
++    }
++
++    #[test]
++    fn emitted_u32_bvh_addresses_match_full_width_reference() {
++        let edges = [
++            0,
++            1,
++            7,
++            8,
++            255,
++            256,
++            0x00ff_ffff,
++            0x0100_0000,
++            0x1fff_ffff,
++            0x2000_0000,
++            0x8000_0000,
++            u32::MAX,
++        ];
++        for wide in [false, true] {
++            for optimize in [false, true] {
++                let mut m = fixture(wide);
++                if optimize {
++                    m.optimise(opt::ALL);
++                }
++                assert!(
++                    !m.usage().int64,
++                    "this node address must use only u32 limbs"
++                );
++                for &a in &edges {
++                    for &b in &edges {
++                        for &c in &edges {
++                            for &d in &edges {
++                                check(&m, wide, [a, b, c, d]);
++                            }
++                        }
++                    }
++                }
++                let mut state = 0xA076_1D64_78BD_642Fu64;
++                for _ in 0..100_000 {
++                    let words = std::array::from_fn(|_| {
++                        state ^= state << 13;
++                        state ^= state >> 7;
++                        state ^= state << 17;
++                        (state ^ (state >> 32)) as u32
++                    });
++                    check(&m, wide, words);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64() {
++        use super::super::super::{bitcode::census, cost};
++        use crate::native::{ResourceType, RootParam, RootType, UsedResource};
++        for wide in [false, true] {
++            // Real console instruction words: load a ray, intersect a node via
++            // a memory descriptor, and store its four-word result.
++            let mut words = vec![
++                0xBE85_0380,
++                0xF408_0202,
++                0xFA00_0000,
++                0xF408_0302,
++                0xFA00_0020,
++                0x3428_0086,
++                0xE038_1000,
++                0x8002_0114,
++                0xE038_1010,
++                0x8002_0514,
++                0xE038_1020,
++                0x8002_0914,
++                0xE030_1030,
++                0x8002_1114,
++            ];
++            for k in 0..4 {
++                words.push(0x7E00_0200 | (13 + k) << 17 | (0x81 + k));
++            }
++            words.extend([
++                0xBE98_03FF,
++                0,
++                0xBE99_0B81,
++                0xBE9A_03C1,
++                0xBE9B_03FF,
++                0x8900_03FF,
++                0xBE94_037E,
++                0x7DAA_2280,
++            ]);
++            if wide {
++                words.extend([
++                    0xF19C_9F07,
++                    0x0006_0D01,
++                    0x0504_0302,
++                    0x0908_0706,
++                    0x000C_0B0A,
++                ]);
++            } else {
++                words.extend([
++                    0xF198_9F07,
++                    0x0006_0D01,
++                    0x0605_0403,
++                    0x0A09_0807,
++                    0x0000_0C0B,
++                ]);
++            }
++            words.extend([
++                0xBEFE_0314,
++                0x342A_0084,
++                0xE078_1000,
++                0x8003_0D15,
++                0xBF81_0000,
++            ]);
++            let mut counts = Vec::new();
++            for optimized in [false, true] {
++                let mask = if optimized {
++                    cost::ALL
++                } else {
++                    cost::ALL & !(cost::Rewrite::BvhAddress32 as u32)
++                };
++                let lowered = census::counting(|| {
++                    cost::with(mask, || {
++                        super::super::tests::lower_with(
++                            &words,
++                            vec![
++                                RootParam {
++                                    root: RootType::Constants,
++                                    table_offset_dwords: 0,
++                                    sgprs: 4,
++                                    base_register: 0,
++                                    user_data: 0,
++                                    slot: 0,
++                                },
++                                RootParam {
++                                    root: RootType::Table,
++                                    table_offset_dwords: 0,
++                                    sgprs: 1,
++                                    base_register: 0,
++                                    user_data: 4,
++                                    slot: 1,
++                                },
++                            ],
++                            [ResourceType::Srv, ResourceType::Uav]
++                                .into_iter()
++                                .enumerate()
++                                .map(|(i, kind)| UsedResource {
++                                    kind,
++                                    root: RootType::Table,
++                                    table_offset_dwords: i as u32 * 8,
++                                    lower_bound: 0,
++                                    stride: 4,
++                                    dwords: 4,
++                                    user_data: 4,
++                                    slot: 1,
++                                })
++                                .collect(),
++                        )
++                    })
++                })
++                .expect("real console BVH kernel translates");
++                let counted = census::take(&lowered.dxil).expect("kernel census");
++                let container = crate::dxbc::Container::parse(&lowered.dxil).unwrap();
++                let flags = container.part(crate::FourCC::SFI0).unwrap();
++                let flags = u64::from_le_bytes(flags.data[..8].try_into().unwrap());
++                assert_eq!(
++                    flags & 0x8000 != 0,
++                    !optimized,
++                    "wide={wide}, optimized={optimized}"
++                );
++                counts.push((counted.counts[0], lowered.dxil.len()));
++                #[cfg(windows)]
++                {
++                    let mut validator = super::super::super::validator::Validator::load(
++                        super::super::super::validator::Validator::default_path().as_deref(),
++                    )
++                    .expect("DXIL validator required for the BVH address gate");
++                    validator
++                        .validate(&mut lowered.dxil.clone())
++                        .expect("BVH address DXIL validates");
++                }
++            }
++            println!(
++                "bvh{} address old/new (IR instructions, DXIL bytes): {counts:?}",
++                if wide { 64 } else { 32 }
++            );
++        }
++    }
++}

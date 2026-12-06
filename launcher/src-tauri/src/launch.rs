@@ -261,6 +261,17 @@ pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
     set("LEILA_LAUNCHER", "1".into());
     set("LEILA_FIRST_START_PRELOAD", "0".into());
     set("LEILA_FILL_TITLE", "1".into());
+    set("LEILA_TEXTURE_DIRTY_MIPS", if o.texture_dirty_mips { "1".into() } else { "0".into() });
+    for key in ["LEILA_TEXTURE_DIRTY_PARTS", "LEILA_TEXTURE_SOURCE_SPANS", "LEILA_TEXTURE_LOCAL_MAPPING", "LEILA_TEXTURE_SELECTIVE_UPLOADS"] {
+        set(key, if o.texture_dirty_mips { "1".into() } else { "0".into() });
+    }
+    if o.texture_dirty_mips {
+        set("LEILA_RANGE_LOCK", "1".into());
+        set("LEILA_PRELUDE_UPLOADS", "1".into());
+    }
+    set("LEILA_FSR_ASYNC", if o.fsr_async { "1".into() } else { "0".into() });
+    set("LEILA_READBACK_JOIN", if o.readback_join { "1".into() } else { "0".into() });
+    if let Some(path) = &o.mod_manifest { set("LEILA_MOD_MANIFEST", path.to_string_lossy().into_owned()); }
     set("LEILA_AMBIENT", format!("{:.2}", o.ambient.clamp(0.0, 2.0)));
     set("LEILA_WATER_LIGHT", if o.water_light { "1".into() } else { "0".into() });
     if !matches!(o.preset.as_str(), "medium" | "high") {
@@ -269,11 +280,11 @@ pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
     }
     set("LEILA_MOD_MENU", if o.mod_menu { "1".into() } else { "0".into() });
     set("LEILA_RT_HARDWARE", "0".into());
+    set("LEILA_HW_RT", "0".into());
+    set("LEILA_MENU_RT", if o.ray_tracing { "software".into() } else { "off".into() });
+    set("LEILA_BVH_BUILDER", if o.ray_tracing { "1".into() } else { "0".into() });
     for (k, v) in amd_switches(specs) {
         set(k, (*v).into());
-    }
-    if o.ray_tracing {
-        set("LEILA_BVH_BUILDER", "1".into());
     }
     if o.fullscreen {
         set("LEILA_FULLSCREEN", "1".into());
@@ -788,7 +799,7 @@ impl Drop for Hidden<'_> {
     }
 }
 
-const OURS: [&str; 6] = ["LEILA_MENU_CONSOLE", "LEILA_MENU_DLSS", "LEILA_MENU_FG_TYPE", "LEILA_MENU_FPS", "LEILA_MENU_FRAMEGEN", "LEILA_MENU_RES"];
+const OURS: [&str; 7] = ["LEILA_MENU_CONSOLE", "LEILA_MENU_DLSS", "LEILA_MENU_FG_TYPE", "LEILA_MENU_FPS", "LEILA_MENU_FRAMEGEN", "LEILA_MENU_RES", "LEILA_MENU_RT"];
 
 fn without_ours(text: &str) -> String {
     text.split_inclusive('\n')
@@ -1205,8 +1216,23 @@ mod tests {
 
     #[test]
     fn the_launcher_keeps_its_own_choices_out_of_the_engine_menu_file() {
-        let text = "LEILA_MENU_DLSS=quality\r\nLEILA_MNK=1\r\nLEILA_MENU_RES=4k\r\nLEILA_MENU_PRESET=low\r\n";
+        let text = "LEILA_MENU_DLSS=quality\r\nLEILA_MNK=1\r\nLEILA_MENU_RES=4k\r\nLEILA_MENU_RT=hardware\r\nLEILA_MENU_PRESET=low\r\n";
         assert_eq!(without_ours(text), "LEILA_MNK=1\r\nLEILA_MENU_PRESET=low\r\n");
+    }
+
+    #[test]
+    fn ray_tracing_selection_is_explicit_and_agrees_with_menu_state() {
+        let mut cfg = Config::default();
+        let mut amd = specs("AMD Radeon RX 7900 XT");
+        amd.gpu.as_mut().unwrap().vendor = "AMD".into();
+        for (on, menu, builder) in [(false, "off", "0"), (true, "software", "1")] {
+            cfg.options.ray_tracing = on;
+            let values: std::collections::HashMap<_, _> = switches(&cfg, &amd).into_iter().collect();
+            assert_eq!(values["LEILA_MENU_RT"], menu);
+            assert_eq!(values["LEILA_BVH_BUILDER"], builder);
+            assert_eq!(values["LEILA_HW_RT"], "0");
+            assert_eq!(values["LEILA_RT_HARDWARE"], "0");
+        }
     }
 
     #[test]

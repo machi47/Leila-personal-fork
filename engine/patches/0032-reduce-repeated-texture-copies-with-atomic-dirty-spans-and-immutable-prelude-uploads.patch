@@ -1,0 +1,1908 @@
+From a60131fba3c345459e8c7dd3f8cb968e02ba3507 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:21:06 -0700
+Subject: [PATCH] Reduce repeated texture copies with atomic dirty spans and
+ immutable prelude uploads
+
+---
+ crates/leila-formats/src/texture.rs           |  47 ++-
+ .../src/texture/refresh_tests.rs              | 115 ++++++-
+ crates/leila-gpu/src/host.rs                  |  62 +++-
+ crates/leila-gpu/src/host/readback_copies.rs  | 109 +++++++
+ crates/leila-gpu/src/rangelock.rs             |  45 ++-
+ crates/leila-gpu/src/texture.rs               | 304 ++++++++++++++++--
+ crates/leila-gpu/src/texture/incremental.rs   | 189 +++++++++++
+ crates/leila-gpu/src/texture/upload_plan.rs   | 272 ++++++++++++++++
+ crates/leila-gpu/src/watch.rs                 |  57 +++-
+ crates/leila-gpu/src/watch/mapping_history.rs | 137 ++++++++
+ .../leila-gpu/src/watch/parts_projection.rs   |  85 +++++
+ tests/fixtures/texture-incremental.rs         |  11 +
+ 12 files changed, 1386 insertions(+), 47 deletions(-)
+ create mode 100644 crates/leila-gpu/src/host/readback_copies.rs
+ create mode 100644 crates/leila-gpu/src/texture/incremental.rs
+ create mode 100644 crates/leila-gpu/src/texture/upload_plan.rs
+ create mode 100644 crates/leila-gpu/src/watch/mapping_history.rs
+ create mode 100644 crates/leila-gpu/src/watch/parts_projection.rs
+ create mode 100644 tests/fixtures/texture-incremental.rs
+
+diff --git a/crates/leila-formats/src/texture.rs b/crates/leila-formats/src/texture.rs
+index 4332684..bd94783 100644
+--- a/crates/leila-formats/src/texture.rs
++++ b/crates/leila-formats/src/texture.rs
+@@ -1038,13 +1038,27 @@ impl Layout {
+     pub fn subresource_source_span(&self, mip: u32, slice: u32) -> Option<std::ops::Range<u64>> {
+         if self.desc.dimension == Dimension::Tex3d
+             || self.desc.samples != 1
+-            || self.desc.swizzle.xor()
+             || !self.addressable()
+             || slice >= self.slices
+         {
+             return None;
+         }
+         let m = self.mips.get(mip as usize)?;
++        if self.desc.swizzle.xor() {
++            let plan=self.xor?;
++            let [bw,bh,_]=self.block;
++            // XOR changes only the low block-address bits. Even when array
++            // slice bits participate, it cannot move a byte into another
++            // allocation block. Validate the public geometry before using
++            // that bound; configured tables alone do not validate mutations.
++            if !bw.is_power_of_two() || !bh.is_power_of_two()
++                || !self.alignment.is_power_of_two()
++                || !self.desc.element_bytes.is_power_of_two()
++                || !plan.fits(self.alignment.trailing_zeros(),self.desc.element_bytes.trailing_zeros())
++                || u64::from(bw).checked_mul(u64::from(bh))?.checked_mul(u64::from(self.desc.element_bytes))?!=self.alignment
++                || (m.tail.is_none() && (!m.pitch.is_multiple_of(bw)||!m.rows.is_multiple_of(bh)))
++            {return None;}
++        }
+         if self.thick
+             || self.block[2] != 1
+             || m.depth != 1
+@@ -1100,6 +1114,37 @@ impl Layout {
+         Some(selected)
+     }
+ 
++    /// Merge conservative source intervals for an immutable selection of output
++    /// subresources. Every returned interval is in the original allocation's
++    /// coordinates; callers may copy it into the same scratch offsets and detile
++    /// only `selected`. Unselected scratch bytes have no validity guarantee.
++    pub fn selected_source_spans(
++        &self,
++        subresources: impl IntoIterator<Item = (u32, u32)>,
++        selected: &[usize],
++    ) -> Option<Vec<std::ops::Range<u64>>> {
++        if selected.windows(2).any(|pair| pair[0] >= pair[1]) { return None; }
++        let mut spans = Vec::with_capacity(selected.len());
++        let mut next = 0;
++        for (i, (mip, slice)) in subresources.into_iter().enumerate() {
++            if selected.get(next) == Some(&i) {
++                spans.push(self.subresource_source_span(mip, slice)?);
++                next += 1;
++            }
++        }
++        if next != selected.len() { return None; }
++        spans.sort_unstable_by_key(|span| span.start);
++        let mut joined: Vec<std::ops::Range<u64>> = Vec::with_capacity(spans.len());
++        for span in spans {
++            if let Some(last) = joined.last_mut() && span.start <= last.end {
++                last.end = last.end.max(span.end);
++            } else {
++                joined.push(span);
++            }
++        }
++        Some(joined)
++    }
++
+     pub fn detile(
+         &self,
+         tiled: &[u8],
+diff --git a/crates/leila-formats/src/texture/refresh_tests.rs b/crates/leila-formats/src/texture/refresh_tests.rs
+index e478525..6f74a09 100644
+--- a/crates/leila-formats/src/texture/refresh_tests.rs
++++ b/crates/leila-formats/src/texture/refresh_tests.rs
+@@ -57,7 +57,14 @@ fn exercise(layout: &Layout, first: u32) {
+         let granularity = [1, 4096, 65536][turn as usize % 3];
+         let dirty = [(start / granularity * granularity) as u64..end.div_ceil(granularity).min(source.len().div_ceil(granularity)) as u64 * granularity as u64];
+         let selected = layout.affected_subresources(parts.iter().copied(), &dirty).unwrap();
+-        detile(layout, &source, &parts, &selected, &mut incremental);
++        // Poison every byte not selected for copying. This catches any address
++        // calculation that escapes a conservative span, including packed tails.
++        let mut scratch=vec![0xde;source.len()];
++        for span in layout.selected_source_spans(parts.iter().copied(),&selected).unwrap() {
++            let range=span.start as usize..span.end as usize;
++            scratch[range.clone()].copy_from_slice(&source[range]);
++        }
++        detile(layout, &scratch, &parts, &selected, &mut incremental);
+         detile(layout, &source, &parts, &all, &mut reference);
+         assert_eq!(incremental, reference, "{layout:?}, first {first}, turn {turn}, dirty {dirty:?}, selected {selected:?}");
+     }
+@@ -171,8 +178,11 @@ fn unsupported_or_overflowing_metadata_requires_full_refresh() {
+     msaa.desc.samples = 2;
+     assert_eq!(msaa.subresource_source_span(0, 0), None);
+     let mut xor = layout(25, 4, 1, 1, 129, 65);
++    assert_eq!(xor.subresource_source_span(0, 0), None);
+     xor.configure_xor(PipeConfig::Pipes8Packers4);
+     assert!(xor.addressable());
++    assert!(xor.subresource_source_span(0, 0).is_some());
++    xor.alignment*=2;
+     assert_eq!(xor.subresource_source_span(0, 0), None);
+     let mut beyond = original.clone();
+     beyond.mips[0].offset = u64::MAX - 1;
+@@ -191,3 +201,106 @@ fn unsupported_or_overflowing_metadata_requires_full_refresh() {
+     tail.mips[first_tail as usize].tail.as_mut().unwrap().x = u32::MAX;
+     assert_eq!(tail.subresource_source_span(first_tail, 0), None);
+ }
++
++#[test]
++fn source_plan_merges_shared_tails_and_adjacent_allocations_without_gaps() {
++    let layout=layout(9,4,1,2,1024,512);
++    let parts=parts(&layout,0);
++    let selected:Vec<_>=(layout.first_tail_mip as usize..layout.desc.mips as usize).collect();
++    let spans=layout.selected_source_spans(parts.iter().copied(),&selected).unwrap();
++    assert_eq!(spans,[layout.subresource_source_span(layout.first_tail_mip,0).unwrap()]);
++    let all:Vec<_>=(0..parts.len()).collect();
++    let joined=layout.selected_source_spans(parts.iter().copied(),&all).unwrap();
++    assert!(joined.windows(2).all(|w|w[0].end<w[1].start));
++    for span in joined {assert!(span.start<span.end && span.end<=layout.size);}
++}
++
++#[test]
++fn source_plan_rejects_stale_unsorted_duplicate_or_out_of_range_selection() {
++    let layout=layout(5,4,1,2,257,129);
++    let parts=parts(&layout,2);
++    for selected in [vec![1,0],vec![0,0],vec![parts.len()],vec![usize::MAX]] {
++        assert_eq!(layout.selected_source_spans(parts.iter().copied(),&selected),None);
++    }
++    assert_eq!(layout.selected_source_spans(parts.iter().copied(),&[]),Some(vec![]));
++    assert_eq!(layout.selected_source_spans([(u32::MAX,0)],&[0]),None);
++}
++
++#[test]
++fn poison_snapshot_parity_includes_different_views_of_the_same_backing() {
++    let a=layout(9,4,1,2,513,257);
++    let b=layout(9,4,1,2,513,257);
++    let parts=parts(&a,0);let all:Vec<_>=(0..parts.len()).collect();
++    let mut source:Vec<_>=(0..a.size as usize).map(|i|(i.wrapping_mul(79)^i/11) as u8).collect();
++    let mut first=outputs(&a,&parts);let mut second=outputs(&b,&parts);
++    detile(&a,&source,&parts,&all,&mut first);detile(&b,&source,&parts,&all,&mut second);
++    let changed=a.subresource_source_span(a.first_tail_mip,1).unwrap();
++    source[changed.start as usize..changed.end as usize].fill(0x3b);
++    for (layout,output) in [(&a,&mut first),(&b,&mut second)] {
++        let selected=layout.affected_subresources(parts.iter().copied(),std::slice::from_ref(&changed)).unwrap();
++        let mut scratch=vec![0x91;source.len()];
++        for span in layout.selected_source_spans(parts.iter().copied(),&selected).unwrap() {
++            let range=span.start as usize..span.end as usize;scratch[range.clone()].copy_from_slice(&source[range]);
++        }
++        detile(layout,&scratch,&parts,&selected,output);
++    }
++    let mut reference=outputs(&a,&parts);detile(&a,&source,&parts,&all,&mut reference);
++    assert_eq!(first,reference);assert_eq!(second,reference);
++}
++
++#[test]
++fn configured_xor_spans_bound_all_addresses_on_both_console_pipe_layouts() {
++    for config in [PipeConfig::Pipes8Packers4,PipeConfig::Pipes32Packers8] {
++        for swizzle in [17,18,21,22,24,25,26,27] {
++            for element in [1,2,4,8,16] {
++                for block in [1,4] {
++                    let mut layout=layout(swizzle,element,block,3,129,65);
++                    layout.configure_xor(config);
++                    for (mip,slice) in parts(&layout,0) {
++                        let span=layout.subresource_source_span(mip,slice).unwrap();
++                        let m=layout.mips[mip as usize];
++                        for y in 0..m.height {for x in 0..m.width {
++                            let at=layout.offset(mip,x,y,slice).unwrap();
++                            assert!(span.start<=at && at+u64::from(element)<=span.end,
++                                "{config:?} mode {swizzle}, element {element}, mip {mip}, slice {slice}, ({x},{y}) at {at} outside {span:?}");
++                        }}
++                    }
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn xor_incremental_poison_snapshots_retain_identical_pixels_and_padding() {
++    for config in [PipeConfig::Pipes8Packers4,PipeConfig::Pipes32Packers8] {
++        for swizzle in [17,18,21,22,24,25,26,27] {
++            for element in [1,4,16] {
++                for block in [1,4] {
++                    let mut layout=layout(swizzle,element,block,2,65,33);
++                    layout.configure_xor(config);
++                    exercise(&layout,0);
++                    exercise(&layout,2);
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn mutated_xor_geometry_is_not_accepted_as_an_incremental_proof() {
++    let mut original=layout(25,4,1,2,129,65);
++    original.configure_xor(PipeConfig::Pipes32Packers8);
++    for field in 0..6 {
++        let mut bad=original.clone();
++        match field {
++            0=>bad.block[0]=0,
++            1=>bad.block[1]*=2,
++            2=>bad.mips[0].pitch+=1,
++            3=>bad.mips[0].rows+=1,
++            4=>bad.desc.element_bytes=3,
++            _=>bad.slice_size=1,
++        }
++        assert_eq!(bad.subresource_source_span(0,0),None,"mutation {field}");
++    }
++}
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index ee6588d..b0c405c 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -14,6 +14,22 @@ use windows::Win32::UI::WindowsAndMessaging::*;
+ use windows::core::{Interface, PCWSTR, w};
+ 
+ mod fence_wait;
++mod readback_copies;
++
++fn joined_readbacks(input:impl IntoIterator<Item=readback_copies::Region>)->Option<Vec<readback_copies::Region>> {
++    static ON:OnceLock<bool>=OnceLock::new();
++    if !*ON.get_or_init(||std::env::var_os("LEILA_READBACK_JOIN").is_some_and(|v|v=="1")) {return None;}
++    let mut before=0u64;
++    let joined=readback_copies::joined(input.into_iter().inspect(|_|before+=1))?;
++    static STATS:[AtomicU64;3]=[const {AtomicU64::new(0)};3];
++    let n=STATS[0].fetch_add(1,Ordering::Relaxed)+1;
++    STATS[1].fetch_add(before,Ordering::Relaxed);
++    STATS[2].fetch_add(joined.len() as u64,Ordering::Relaxed);
++    if n==1||n.is_multiple_of(2048) {
++        tracing::info!(n,before=STATS[1].load(Ordering::Relaxed),after=STATS[2].load(Ordering::Relaxed),"adjacent readback copy commands joined without changing bytes or waits");
++    }
++    Some(joined)
++}
+ 
+ pub(crate) fn pc_state(state: u32) -> u32 {
+     state & 0x01ff_ffff
+@@ -7947,8 +7963,19 @@ impl Host {
+             (|| -> windows::core::Result<u64> {
+                 allocator.Reset()?;
+                 crate::cardmeter::reset(&list, &allocator)?;
+-                for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
+-                    { let _m = crate::marks::copy(&*list, "ours: relay card back"); list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64); }
++                let copies=check.as_ref().map_or(&pieces, |c| &c.copies);
++                let joined=joined_readbacks(copies.iter().enumerate().map(|(first,(shadow,lo,hi,at))|readback_copies::Region {
++                    owner:std::sync::Arc::as_ptr(shadow) as usize,source:*lo as u64,destination:*at,bytes:(*hi-*lo) as u64,first,
++                }));
++                if let Some(joined)=joined {
++                    for r in joined {
++                        let _m=crate::marks::copy(&*list,"ours: relay card back joined");
++                        list.CopyBufferRegion(&buffer,r.destination,&copies[r.first].0.buffer,r.source,r.bytes);
++                    }
++                } else {
++                    for (shadow, lo, hi, at) in copies {
++                        let _m = crate::marks::copy(&*list, "ours: relay card back"); list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
++                    }
+                 }
+                 list.Close()?;
+                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
+@@ -8302,8 +8329,18 @@ impl Host {
+                 (|| -> windows::core::Result<()> {
+                     allocator.Reset()?;
+                     crate::cardmeter::reset(&list, allocator)?;
+-                    for &(i, lo, hi, at) in &pieces {
+-                        { let _m = crate::marks::copy(&*list, "ours: card back"); list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64); }
++                    let joined=joined_readbacks(pieces.iter().enumerate().map(|(first,&(i,lo,hi,at))|readback_copies::Region {
++                        owner:std::sync::Arc::as_ptr(&plan.ranges[i].shadow) as usize,source:lo as u64,destination:at,bytes:(hi-lo) as u64,first,
++                    }));
++                    if let Some(joined)=joined {
++                        for r in joined {
++                            let _m=crate::marks::copy(&*list,"ours: card back joined");
++                            list.CopyBufferRegion(fetched,r.destination,&plan.ranges[pieces[r.first].0].shadow.buffer,r.source,r.bytes);
++                        }
++                    } else {
++                        for &(i, lo, hi, at) in &pieces {
++                            let _m = crate::marks::copy(&*list, "ours: card back"); list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
++                        }
+                     }
+                     list.Close()?;
+                     before_send(&self.queue);
+@@ -9072,7 +9109,7 @@ impl Host {
+             let mut claimed = Vec::new();
+             if run_idx == first_title_run && !hoisted.is_empty() {
+                 batch.flush_copy();
+-                claimed = list.claim_hoisted(&mut batch, std::mem::take(&mut hoisted));
++                claimed = list.claim_hoisted(&mut batch, std::mem::take(&mut hoisted),this_submission);
+             }
+             let prelude_uploads = list.has_prelude_uploads.load(Ordering::Relaxed);
+             if prelude_uploads {
+@@ -9084,7 +9121,7 @@ impl Host {
+             if prelude_uploads {
+                 batch.flush_copy();
+             }
+-            let mut uploads = list.prelude_uploads(&mut batch);
++            let mut uploads = list.prelude_uploads(&mut batch,this_submission);
+             if !claimed.is_empty() {
+                 claimed.append(&mut uploads);
+                 uploads = claimed;
+@@ -10869,7 +10906,7 @@ impl HostList {
+                     upload.staging().record_detile(list, plan.submission);
+                 }
+                 for (upload, _) in &plan.uploads {
+-                    upload.record(list);
++                    upload.record(list,plan.submission);
+                 }
+                 if !plan.barriers.is_empty() {
+                     crate::barstat::rb(list, &plan.barriers);
+@@ -10916,7 +10953,7 @@ impl HostList {
+         if let Err(e) = recorded {
+             fail(format_args!("a host state prelude did not record ({e})"));
+         }
+-        list.cast().ok()
++        Some(list.cast().unwrap_or_else(|error|fail(format_args!("a recorded prelude could not be exposed as a command list ({error})"))))
+     }
+ 
+     #[cfg(feature = "diagnostics")]
+@@ -11615,7 +11652,7 @@ impl HostList {
+         self.has_prelude_uploads.store(true, Ordering::Relaxed);
+     }
+ 
+-    fn prelude_uploads(&self, batch: &mut Batch) -> Vec<(crate::texture::PreludeUpload, bool)> {
++    fn prelude_uploads(&self, batch: &mut Batch,submission:u64) -> Vec<(crate::texture::PreludeUpload, bool)> {
+         if !self.has_prelude_uploads.load(Ordering::Relaxed) {
+             return Vec::new();
+         }
+@@ -11626,8 +11663,8 @@ impl HostList {
+         batch.refresh_textures();
+         waiting
+             .into_iter()
+-            .filter_map(|upload| {
+-                let first = upload.finish_refresh();
++            .filter_map(|mut upload| {
++                let first = upload.finish_refresh(self,submission);
+                 if upload.was_hoisted() {
+                     crate::texture::hoist::own_list(first.is_some());
+                 }
+@@ -11640,6 +11677,7 @@ impl HostList {
+         &self,
+         batch: &mut Batch,
+         hoisted: Vec<crate::texture::PreludeUpload>,
++        submission:u64,
+     ) -> Vec<(crate::texture::PreludeUpload, bool)> {
+         for upload in &hoisted {
+             let staging = upload.staging();
+@@ -11651,7 +11689,7 @@ impl HostList {
+         let total = hoisted.len();
+         let claimed: Vec<_> = hoisted
+             .into_iter()
+-            .filter_map(|upload| upload.finish_refresh().map(|first| (upload, first)))
++            .filter_map(|mut upload| upload.finish_refresh(self,submission).map(|first| (upload, first)))
+             .collect();
+         crate::texture::hoist::claimed(claimed.len(), total - claimed.len());
+         let mut deferred = self.deferred();
+diff --git a/crates/leila-gpu/src/host/readback_copies.rs b/crates/leila-gpu/src/host/readback_copies.rs
+new file mode 100644
+index 0000000..feed6b0
+--- /dev/null
++++ b/crates/leila-gpu/src/host/readback_copies.rs
+@@ -0,0 +1,109 @@
++//! Coalesce only consecutive, contiguous reads of the same immutable source.
++//! CPU merge pieces and their ordering are intentionally not changed.
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct Region {
++    pub(super) owner: usize,
++    pub(super) source: u64,
++    pub(super) destination: u64,
++    pub(super) bytes: u64,
++    /// Index of the original source reference retained by the caller.
++    pub(super) first: usize,
++}
++
++pub(super) fn joined(input: impl IntoIterator<Item = Region>) -> Option<Vec<Region>> {
++    let mut result: Vec<Region> = Vec::new();
++    for region in input {
++        if region.bytes == 0 {
++            return None;
++        }
++        region.source.checked_add(region.bytes)?;
++        region.destination.checked_add(region.bytes)?;
++        if let Some(last) = result.last_mut()
++            && last.owner == region.owner
++            && last.source.checked_add(last.bytes)? == region.source
++            && last.destination.checked_add(last.bytes)? == region.destination
++        {
++            last.bytes = last.bytes.checked_add(region.bytes)?;
++        } else {
++            result.push(region);
++        }
++    }
++    Some(result)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn run(owner: usize, source: u64, destination: u64, bytes: u64, first: usize) -> Region {
++        Region {
++            owner,
++            source,
++            destination,
++            bytes,
++            first,
++        }
++    }
++
++    #[test]
++    fn joins_only_adjacent_source_and_destination_ranges_of_one_owner() {
++        let source = [
++            run(1, 0, 0, 4, 0),
++            run(1, 4, 4, 4, 1),
++            run(2, 8, 8, 4, 2),
++            run(2, 16, 12, 4, 3),
++            run(2, 20, 20, 4, 4),
++            run(2, 24, 24, 4, 5),
++        ];
++        assert_eq!(
++            joined(source),
++            Some(vec![
++                run(1, 0, 0, 8, 0),
++                run(2, 8, 8, 4, 2),
++                run(2, 16, 12, 4, 3),
++                run(2, 20, 20, 8, 4),
++            ])
++        );
++    }
++
++    #[test]
++    fn copying_joined_runs_matches_piecewise_bytes_with_gaps_and_overlapping_destinations() {
++        let buffers: Vec<Vec<u8>> = (0..3)
++            .map(|owner| (0..128).map(|i| (i * 13 + owner * 71) as u8).collect())
++            .collect();
++        let mut seed = 0x994b_afed_u64;
++        for _ in 0..256 {
++            let mut input = Vec::new();
++            let mut destination = 0;
++            for i in 0..16 {
++                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
++                let owner = (seed >> 40) as usize % 3;
++                let source = ((seed >> 24) as usize % 30 * 4) as u64;
++                let region = run(owner, source, destination, 4, i);
++                input.push(region);
++                input.push(run(owner, source + 4, destination + 4, 4, i));
++                destination = (destination + 8) % 96;
++            }
++            let copy = |regions: &[Region]| {
++                let mut out = vec![0xd3; 128];
++                for r in regions {
++                    let (src, dst, bytes) =
++                        (r.source as usize, r.destination as usize, r.bytes as usize);
++                    out[dst..dst + bytes].copy_from_slice(&buffers[r.owner][src..src + bytes]);
++                }
++                out
++            };
++            assert_eq!(copy(&input), copy(&joined(input.clone()).unwrap()));
++        }
++    }
++
++    #[test]
++    fn rejects_overflow_and_never_crosses_an_intervening_copy() {
++        assert_eq!(joined([run(1, u64::MAX, 0, 1, 0)]), None);
++        assert_eq!(joined([run(1, 0, u64::MAX, 1, 0)]), None);
++        assert_eq!(joined([run(1, 0, 0, 0, 0)]), None);
++        let input = [run(1, 0, 0, 4, 0), run(2, 0, 16, 4, 1), run(1, 4, 4, 4, 2)];
++        assert_eq!(joined(input), Some(input.to_vec()));
++    }
++}
+diff --git a/crates/leila-gpu/src/rangelock.rs b/crates/leila-gpu/src/rangelock.rs
+index fe287fb..05f9dda 100644
+--- a/crates/leila-gpu/src/rangelock.rs
++++ b/crates/leila-gpu/src/rangelock.rs
+@@ -1,5 +1,9 @@
+ use std::sync::{Condvar, Mutex, MutexGuard};
+ 
++#[path = "watch/mapping_history.rs"]
++mod mapping_history;
++pub(crate) use mapping_history::MappingStamp;
++
+ pub(crate) type Range = (usize, usize);
+ 
+ pub(crate) const ALL: Range = (0, usize::MAX);
+@@ -14,6 +18,7 @@ struct State {
+     writing: Vec<Range>,
+     reading: Vec<(Range, u64)>,
+     next: u64,
++    history: mapping_history::History,
+ }
+ 
+ fn meets(a: Range, b: Range) -> bool {
+@@ -45,7 +50,7 @@ pub(crate) fn range(at: usize, len: usize) -> Range {
+ impl RangeLock {
+     pub(crate) const fn new() -> Self {
+         RangeLock {
+-            state: Mutex::new(State { writing: Vec::new(), reading: Vec::new(), next: 0 }),
++            state: Mutex::new(State { writing: Vec::new(), reading: Vec::new(), next: 0, history:mapping_history::History::new() }),
+             changed: Condvar::new(),
+             writer: Mutex::new(()),
+         }
+@@ -85,6 +90,7 @@ impl RangeLock {
+         let ranges = joined(ranges);
+         let mut s = self.state();
+         debug_assert!(s.writing.is_empty());
++        s.history.changed(&ranges);
+         s.writing = ranges;
+         while s.reading.iter().any(|&(r, _)| meets_any(&s.writing, r)) {
+             s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+@@ -93,6 +99,20 @@ impl RangeLock {
+         RangeWrite { lock: self, _writer: writer }
+     }
+ 
++    pub(crate) fn mapping_stamp(&self,range:Range)->Option<MappingStamp> {
++        let mut state=self.state();let State{history,writing,..}=&mut *state;
++        history.observe(writing,range)
++    }
++
++    pub(crate) fn mapping_unchanged(&self,since:MappingStamp,range:Range)->Option<MappingStamp> {
++        let mut state=self.state();let State{history,writing,..}=&mut *state;
++        history.unchanged(since,writing,range)
++    }
++
++    pub(crate) fn mapping_invalidated(&self,range:Range) {
++        self.state().history.changed(&[range]);
++    }
++
+     #[cfg(test)]
+     fn readers(&self) -> usize {
+         self.state().reading.len()
+@@ -145,6 +165,29 @@ mod tests {
+         assert!(meets((0, 10), (9, 11)) && !meets((0, 10), (10, 11)));
+     }
+ 
++    #[test]
++    fn mapping_observations_share_the_writer_registry_and_do_not_revive_reused_ranges() {
++        let lock=RangeLock::new();
++        let before=lock.mapping_stamp((100,200)).unwrap();
++        {
++            let _apart=lock.write(&[(300,400)]);
++            assert!(lock.mapping_unchanged(before,(100,200)).is_some());
++        }
++        let current=lock.mapping_unchanged(before,(100,200)).unwrap();
++        {
++            let _overlap=lock.write(&[(190,210)]);
++            assert!(lock.mapping_stamp((100,200)).is_none());
++            assert!(lock.mapping_unchanged(current,(100,200)).is_none());
++        }
++        assert!(lock.mapping_unchanged(current,(100,200)).is_none());
++        let reused=lock.mapping_stamp((100,200)).unwrap();
++        lock.mapping_invalidated((100,200));
++        assert!(lock.mapping_unchanged(reused,(100,200)).is_none());
++        let unknown=lock.mapping_stamp((100,200)).unwrap();
++        lock.mapping_invalidated(ALL);
++        assert!(lock.mapping_unchanged(unknown,(100,200)).is_none());
++    }
++
+     #[test]
+     fn joined_overlap_search_matches_the_linear_reference() {
+         let ranges = joined(&[(30, 40), (10, 20), (20, 25), (50, 60), (70, 70)]);
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index 4703532..9a3e48d 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -1,6 +1,8 @@
+ pub(crate) mod ahead;
+ pub(crate) mod claim;
+ pub(crate) mod hoist;
++mod incremental;
++mod upload_plan;
+ 
+ use std::collections::HashMap;
+ use std::sync::{Arc, Mutex};
+@@ -38,6 +40,7 @@ pub(crate) struct Staging {
+     bytes: u64,
+     memory: *const u8,
+     last: Mutex<Last>,
++    upload_ledger: Mutex<upload_plan::Ledger>,
+     dirty: std::sync::atomic::AtomicBool,
+     uploaded: std::sync::atomic::AtomicBool,
+     used: std::sync::atomic::AtomicU64,
+@@ -115,6 +118,7 @@ struct Last {
+     // A partial CPU detile may retain old mip/slice destinations only after a
+     // complete refresh at this mapping generation. Remaps invalidate the proof.
+     watched_generation: Option<u64>,
++    watched_mapping: Option<crate::watch::MappingStamp>,
+     partial: Option<u64>,
+     hot_until: u64,
+     plane: Option<Digest>,
+@@ -182,8 +186,32 @@ fn dirty_mips() -> bool {
+     *ON.get_or_init(|| std::env::var_os("LEILA_TEXTURE_DIRTY_MIPS").is_some_and(|v| v == "1"))
+ }
+ 
++fn dirty_parts() -> bool {
++    crate::asked_for!("LEILA_TEXTURE_DIRTY_PARTS")
++}
++
++fn source_spans() -> bool {
++    crate::asked_for!("LEILA_TEXTURE_SOURCE_SPANS")
++}
++
++fn local_mapping() -> bool { crate::asked_for!("LEILA_TEXTURE_LOCAL_MAPPING") }
++fn selective_uploads() -> bool { crate::asked_for!("LEILA_TEXTURE_SELECTIVE_UPLOADS") }
++static UPLOAD_SNAPSHOT_BUDGET:upload_plan::Budget=upload_plan::Budget::new(256<<20);
++
++// Frozen snapshots, copied linear bytes, hypothetical full upload bytes, selected
++// subresources, all subresources, allocation/eligibility fallback count.
++pub(crate) static SELECTIVE_UPLOADS: [std::sync::atomic::AtomicU64;6] =
++    [const {std::sync::atomic::AtomicU64::new(0)};6];
++
++pub(crate) static LOCAL_MAPPING_RETAINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++// Partial source snapshots, hypothetical whole bytes, actual requested bytes,
++// merged runs, dense fallback, fragmentation fallback, remap recopy, invalid plan.
++pub(crate) static SOURCE_SPANS: [std::sync::atomic::AtomicU64; 8] =
++    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
++
+ // Partial refreshes, refreshed subresources, retained subresources, retained
+-// linear destination bytes. Source reads and GPU uploads remain whole-resource.
++// linear destination bytes. GPU uploads remain whole unless separately selected.
+ pub(crate) static DIRTY_MIPS: [std::sync::atomic::AtomicU64; 4] =
+     [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+ 
+@@ -1453,7 +1481,11 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+         let on_demand = if staging.on_demand { crate::resource::host_tiled(resource) } else { None };
+         let hoisted = (hoist::on() && crate::descriptor::IN_TEXTURE_PASS.get())
+             .then(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+-        let upload = PreludeUpload { staging, copy, on_demand, resource: resource as usize, hoisted };
++        // Address-created views can acquire a different interpretation/owner.
++        // Keep their existing full path until that ownership is versioned too.
++        let selection_safe = selective_uploads() && !crate::resource::is_aliased(resource) && !crate::resource::at_title_address(resource)
++            && copy.aliased_rt.is_none() && copy.flags()&0x7==0;
++        let upload = PreludeUpload { staging, copy, on_demand, resource: resource as usize, hoisted, selection_safe, prepared:None };
+         if upload.hoisted.is_some() {
+             hoist::push(upload.clone());
+         }
+@@ -1529,6 +1561,14 @@ pub(crate) struct PreludeUpload {
+     on_demand: Option<crate::resource::OnDemand>,
+     resource: usize,
+     hoisted: Option<Arc<std::sync::atomic::AtomicBool>>,
++    selection_safe:bool,
++    prepared:Option<Arc<PreparedUpload>>,
++}
++
++struct PreparedUpload {
++    source:ID3D12Resource,
++    selection:upload_plan::Selection,
++    pieces:Vec<upload_plan::Piece>,
+ }
+ 
+ fn is_host_written(resource: usize) -> bool {
+@@ -1555,7 +1595,7 @@ impl PreludeUpload {
+         self.hoisted.as_ref().is_some_and(|h| h.load(std::sync::atomic::Ordering::Relaxed))
+     }
+ 
+-    pub(crate) fn finish_refresh(&self) -> Option<bool> {
++    pub(crate) fn finish_refresh(&mut self, list:&HostList, submission:u64) -> Option<bool> {
+         use std::sync::atomic::Ordering::Relaxed;
+         if prelude_recheck() && is_host_written(self.resource) {
+             static SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+@@ -1573,11 +1613,52 @@ impl PreludeUpload {
+             }
+             return None;
+         }
++        // CPU refreshes and freezing source bytes share this lock. In particular,
++        // a later deferred refresh cannot rewrite bytes in an earlier claim.
++        let mut ledger=selective_uploads().then(||self.staging.upload_ledger.lock().unwrap_or_else(|e|e.into_inner()));
+         let Some(first_upload) = claim_upload(&self.staging.uploaded, &self.staging.dirty) else {
+             #[cfg(feature = "diagnostics")]
+             crate::copystat::add(crate::copystat::C::TexSkipped, 1);
+             return None;
+         };
++        if let Some(ledger)=ledger.as_mut()
++            && self.selection_safe && self.copy.aliased_rt.is_none()
++            && self.copy.serial==self.staging.serial && self.staging.gpu.is_none()
++            && !self.staging.on_demand && !is_host_written(self.resource)
++            && (self.staging.layout.slices==1 || self.staging.first==self.staging.level0)
++        {
++            let selection=ledger.selection(self.staging.serial,submission,first_upload,self.staging.footprints.len());
++            let footprints:Option<Vec<_>>=self.staging.footprints.iter().zip(&self.staging.rows).map(|(f,&rows)|{
++                let bytes=u64::from(f.Footprint.RowPitch).checked_mul(u64::from(rows))?.checked_mul(u64::from(f.Footprint.Depth))?
++                    .min(self.staging.bytes.checked_sub(f.Offset)?);
++                Some((f.Offset,bytes))
++            }).collect();
++            let frozen=footprints.and_then(|footprints|upload_plan::pack(&footprints,&selection.indices,self.staging.bytes))
++                .and_then(|(pieces,bytes)|{
++                    // An empty, already initialized selection needs no copy.
++                    // Keep a resource reference for the uniform record path;
++                    // no GPU command reads it when pieces is empty.
++                    if bytes==0 {return Some((self.staging.copy_source().clone(),pieces,0));}
++                    let permit=UPLOAD_SNAPSHOT_BUDGET.acquire(bytes)?;
++                    let (source,to)=list.upload(host()?,bytes)?;
++                    for piece in &pieces {
++                        unsafe {std::ptr::copy_nonoverlapping(self.staging.data.add(piece.source as usize),to.add(piece.destination as usize),piece.bytes as usize)};
++                    }
++                    list.hold(Box::new(permit));
++                    Some((source,pieces,bytes))
++                });
++            if let Some((source,pieces,bytes))=frozen {
++                let n=SELECTIVE_UPLOADS[0].fetch_add(1,Relaxed)+1;
++                SELECTIVE_UPLOADS[1].fetch_add(bytes,Relaxed);
++                SELECTIVE_UPLOADS[2].fetch_add(self.staging.bytes,Relaxed);
++                SELECTIVE_UPLOADS[3].fetch_add(pieces.len() as u64,Relaxed);
++                SELECTIVE_UPLOADS[4].fetch_add(self.staging.footprints.len() as u64,Relaxed);
++                if n==1||n.is_multiple_of(2048) {tracing::info!(n,bytes=SELECTIVE_UPLOADS[1].load(Relaxed),whole_bytes=SELECTIVE_UPLOADS[2].load(Relaxed),subresources=SELECTIVE_UPLOADS[3].load(Relaxed),"immutable selective texture prelude uploads");}
++                ledger.claimed(&selection);
++                self.prepared=Some(Arc::new(PreparedUpload{source,selection,pieces}));
++            } else {SELECTIVE_UPLOADS[5].fetch_add(1,Relaxed);}
++        }
++        drop(ledger);
+         #[cfg(feature = "diagnostics")]
+         crate::copystat::add(crate::copystat::C::TexUploads, 1);
+         if self.staging.first == self.staging.level0 && self.copy.grown.swap(false, Relaxed) {
+@@ -1596,9 +1677,17 @@ impl PreludeUpload {
+         Some(first_upload)
+     }
+ 
+-    pub(crate) fn record(&self, list: &ID3D12GraphicsCommandList) {
++    pub(crate) fn record(&self, list: &ID3D12GraphicsCommandList,submission:u64) {
+         let texture = &self.copy.texture;
+         for (i, footprint) in self.staging.footprints.iter().enumerate() {
++            let packed=self.prepared.as_ref().and_then(|prepared|prepared.pieces.binary_search_by_key(&i,|piece|piece.index).ok().map(|at|&prepared.pieces[at]));
++            if self.prepared.is_some()&&packed.is_none() {continue;}
++            let source=self.prepared.as_ref().map_or(self.staging.copy_source(),|prepared|&prepared.source);
++            let offset=packed.map_or(self.staging.copy_base()+footprint.Offset,|piece|piece.destination);
++            if let Some(prepared)=&self.prepared {
++                debug_assert_eq!(prepared.selection.serial,self.copy.serial);
++                debug_assert_eq!(prepared.selection.submission,submission);
++            }
+             let to = D3D12_TEXTURE_COPY_LOCATION {
+                 pResource: unsafe { std::mem::transmute_copy(texture) },
+                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+@@ -1607,11 +1696,11 @@ impl PreludeUpload {
+                 },
+             };
+             let from = D3D12_TEXTURE_COPY_LOCATION {
+-                pResource: unsafe { std::mem::transmute_copy(self.staging.copy_source()) },
++                pResource: unsafe { std::mem::transmute_copy(source) },
+                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                     PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+-                        Offset: self.staging.copy_base() + footprint.Offset,
++                        Offset: offset,
+                         ..*footprint
+                     },
+                 },
+@@ -2169,7 +2258,15 @@ impl Staging {
+         }
+         let incremental_on = dirty_mips();
+         let generation = if incremental_on { crate::watch::changes() } else { 0 };
+-        let mapped_same = generation.is_multiple_of(2) && last.watched_generation == Some(generation);
++        let mapping = (incremental_on && local_mapping()).then(||crate::watch::mapping_stamp(start,size)).flatten();
++        let mapped_same = if mapping.is_some() {
++            last.watched_mapping.and_then(|before|crate::watch::mapping_unchanged(before,start,size)).is_some()
++        } else {
++            generation.is_multiple_of(2) && last.watched_generation == Some(generation)
++        };
++        if mapped_same && mapping.is_some() && last.watched_generation!=Some(generation) {
++            LOCAL_MAPPING_RETAINED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
++        }
+         let incremental = incremental_on
+             && !exact
+             && mapped_same
+@@ -2183,49 +2280,99 @@ impl Staging {
+         } else {
+             waited(1, || {
+                 if incremental {
+-                    crate::watch::writes_after(start, start + size, false, last.asked)
+-                        .map(|(now, pages)| (now, !pages.is_empty(), Some(pages)))
++                    if dirty_parts() {
++                        crate::watch::write_parts_after(start, start + size, false, last.asked)
++                            .map(|(now, pages)| (now, !pages.is_empty(), incremental::part_spans(start, size, &pages)))
++                    } else {
++                        crate::watch::writes_after(start, start + size, false, last.asked)
++                            .map(|(now, pages)| (now, !pages.is_empty(), watched_spans(start, size, &pages)))
++                    }
+                 } else {
+                     crate::watch::writes_since(start, start + size, false, last.asked)
+                         .map(|(now, changed)| (now, changed, None))
+                 }
+             })
+         };
+-        if let Some((now, changed, pages)) = watched {
++        if let Some((now, changed, spans)) = watched {
+             // A remap can replace the bytes behind the same resource address.
+             // Force a full detile even if its write journal has no new entry.
+-            let remapped = incremental_on && last.watched_generation.is_some() && !mapped_same;
++            let remapped = incremental_on && (last.watched_generation.is_some() || last.watched_mapping.is_some()) && !mapped_same;
+             if !exact && !remapped && last.asked != 0 && !changed {
+-                return 0;
++                // Mapping may change between the first proof and the write
++                // journal query. A renewed stamp must cover that interval too.
++                let renewed=mapping.and_then(|before|crate::watch::mapping_unchanged(before,start,size));
++                let stable_now=if mapping.is_some() {renewed.is_some()}
++                    else {!incremental_on || (crate::watch::changes()==generation && generation.is_multiple_of(2))};
++                // Renew a proven unchanged interval before bounded history ages
++                // out. This does not consume any observer's write notification.
++                if stable_now {
++                    if mapping.is_some() {last.watched_mapping=renewed;last.watched_generation=Some(generation);}
++                    return 0;
++                }
+             }
+-            let selected = pages.as_deref()
+-                .and_then(|pages| watched_spans(start, size, pages))
++            let selected = spans.as_deref()
+                 .and_then(|spans| self.layout.affected_subresources(
+-                    (0..self.footprints.len()).map(|i| self.part(i)), &spans,
++                    (0..self.footprints.len()).map(|i| self.part(i)), spans,
+                 ))
+                 .filter(|selected| selected.len() < self.footprints.len());
++            let runs = if source_spans() {
++                selected.as_deref().and_then(|selected| {
++                    let spans = self.layout.selected_source_spans((0..self.footprints.len()).map(|i| self.part(i)), selected)?;
++                    match incremental::source_runs(&spans, size) {
++                        Ok(runs) => Some(runs),
++                        Err(reason) => {
++                            let slot = match reason {incremental::FullCopy::Dense=>4,incremental::FullCopy::Fragmented=>5,incremental::FullCopy::Invalid=>7};
++                            SOURCE_SPANS[slot].fetch_add(1,std::sync::atomic::Ordering::Relaxed);
++                            None
++                        }
++                    }
++                })
++            } else { None };
+             last.asked = now;
+             // The watched path does not compute a content digest. Do not retain
+             // an older hash that could incorrectly suppress a later full read.
+             last.hash = None;
+-            with_read(size, |read| {
+-                crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
+-                let after = if incremental_on { crate::watch::changes() } else { generation };
+-                let stable = generation == after && after.is_multiple_of(2);
++            let copied = with_read(size, |read| {
++                let mut after_mapping=None;
++                let snapshot = incremental::snapshot(size, runs.as_deref(), |run| {
++                    crate::host::copy_mapped(unsafe {read.as_mut_ptr().add(run.start)}, self.memory.wrapping_add(run.start), run.end-run.start, false);
++                }, || {
++                    if let Some(before)=mapping {
++                        after_mapping=crate::watch::mapping_unchanged(before,start,size);
++                        return after_mapping.is_some();
++                    }
++                    let after = if incremental_on { crate::watch::changes() } else { generation };
++                    generation == after && after.is_multiple_of(2)
++                });
++                let stable = snapshot.stable;
+                 let selected = stable.then_some(selected.as_deref()).flatten();
+-                let complete = self.detile_selected(read, selected);
+-                last.watched_generation = (complete && stable && incremental_on).then_some(after);
++                let complete = self.detile_selected(read, selected,stable.then_some(generation));
++                last.watched_generation = (complete && stable && incremental_on).then_some(generation);
++                last.watched_mapping = (complete && stable).then_some(after_mapping).flatten();
+                 if !complete || !stable {
+                     last.asked = 0;
+                 }
++                if let Some(runs) = &runs {
++                    use std::sync::atomic::Ordering::Relaxed;
++                    let n=SOURCE_SPANS[0].fetch_add(1,Relaxed)+1;
++                    SOURCE_SPANS[1].fetch_add(size as u64,Relaxed);
++                    SOURCE_SPANS[2].fetch_add(snapshot.copied as u64,Relaxed);
++                    SOURCE_SPANS[3].fetch_add(runs.len() as u64,Relaxed);
++                    SOURCE_SPANS[6].fetch_add(u64::from(snapshot.recopied),Relaxed);
++                    if n==1 || n.is_multiple_of(2048) {
++                        tracing::info!(n, whole_bytes=SOURCE_SPANS[1].load(Relaxed),copied_bytes=SOURCE_SPANS[2].load(Relaxed),runs=SOURCE_SPANS[3].load(Relaxed),remap_recopies=SOURCE_SPANS[6].load(Relaxed),"selected texture source snapshots (LEILA_TEXTURE_SOURCE_SPANS)");
++                    }
++                }
++                snapshot.copied
+             });
+             #[cfg(feature = "diagnostics")]
+-            crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
+-            return size;
++            crate::copystat::add(crate::copystat::C::TexWatched, copied as u64);
++            return copied;
+         }
+         // Guarded, sparse, and hash-only paths retain their existing behavior.
+         // None establishes the watched baseline needed to retain untouched mips.
+         last.watched_generation = None;
++        last.watched_mapping = None;
+         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         let mut blind = false;
+         let mut seen = false;
+@@ -2472,14 +2619,15 @@ impl Staging {
+     }
+ 
+     fn detile(&self, tiled: &[u8]) {
+-        let _ = self.detile_selected(tiled, None);
++        let _ = self.detile_selected(tiled, None,None);
+     }
+ 
+-    fn detile_selected(&self, tiled: &[u8], selected: Option<&[usize]>) -> bool {
++    fn detile_selected(&self, tiled: &[u8], selected: Option<&[usize]>,mapping_generation:Option<u64>) -> bool {
+         debug_assert!(selected.is_none() || self.gpu.is_none() && !self.on_demand);
+         if selected.is_some_and(|selected| selected.is_empty()) {
+             return true;
+         }
++        let mut ledger=selective_uploads().then(||self.upload_ledger.lock().unwrap_or_else(|e|e.into_inner()));
+         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+         let held = if self.on_demand {
+             use std::sync::atomic::Ordering::Relaxed;
+@@ -2493,7 +2641,7 @@ impl Staging {
+             u32::MAX
+         };
+         #[cfg(feature = "diagnostics")]
+-        if tiled.iter().all(|&b| b == 0) {
++        if selected.is_none() && tiled.iter().all(|&b| b == 0) {
+             tracing::debug!(
+                 memory = ?self.memory,
+                 desc = ?self.layout.desc,
+@@ -2513,6 +2661,7 @@ impl Staging {
+             }
+             crate::gpudetile::STATS[2].fetch_add(size as u64, Relaxed);
+             crate::gpudetile::STATS[3].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
++            if let Some(ledger)=ledger.as_mut() {ledger.refreshed(None,true,mapping_generation);}
+             return true;
+         }
+         DETILED[1].fetch_add(size as u64, Relaxed);
+@@ -2541,6 +2690,7 @@ impl Staging {
+                     .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
+             {
+                 tracing::warn!(?e, mip, slice, "texture not detiled");
++                if let Some(ledger)=ledger.as_mut() {ledger.refreshed(None,false,None);}
+                 return false;
+             }
+         }
+@@ -2557,11 +2707,12 @@ impl Staging {
+                         refreshed = DIRTY_MIPS[1].load(Relaxed),
+                         retained = DIRTY_MIPS[2].load(Relaxed),
+                         retained_mb = DIRTY_MIPS[3].load(Relaxed) >> 20,
+-                        "CPU texture refresh retained unchanged mip/slice contents (source reads and GPU uploads remain whole-resource)"
++                        "CPU texture refresh retained unchanged mip/slice contents (source spans and GPU uploads have separate counters)"
+                     );
+                 }
+             }
+         }
++        if let Some(ledger)=ledger.as_mut() {ledger.refreshed(selected,true,mapping_generation);}
+         true
+     }
+ }
+@@ -3024,6 +3175,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
+         bytes: upload_bytes,
+         memory,
+         last: Mutex::default(),
++        upload_ledger:Mutex::default(),
+         dirty: std::sync::atomic::AtomicBool::new(true),
+         uploaded: std::sync::atomic::AtomicBool::new(false),
+         used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
+@@ -3905,6 +4057,104 @@ mod alias_copy_tests {
+             assert_eq!(texels, (37 * 19 + 18 * 9 + 9 * 4) * LAYERS as usize);
+         }
+     }
++
++    #[test]
++    #[ignore = "requires a Windows D3D12 device; run explicitly for selective upload acceptance"]
++    fn immutable_selected_uploads_match_full_gpu_readback_after_later_refreshes() {
++        use super::upload_plan::{Ledger,pack};
++        let host=crate::host::host().expect("selective upload acceptance requires D3D12");
++        let device=&host.device;
++        let candidate=texture(device,DXGI_FORMAT_R32_UINT,D3D12_RESOURCE_FLAG_NONE);
++        let reference=texture(device,DXGI_FORMAT_R32_UINT,D3D12_RESOURCE_FLAG_NONE);
++        let mut rows=[D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();PARTS];
++        let mut row_counts=[0u32;PARTS];
++        let mut total=0;
++        unsafe {device.GetCopyableFootprints(&candidate.GetDesc(),0,PARTS as u32,0,Some(rows.as_mut_ptr()),Some(row_counts.as_mut_ptr()),None,Some(&mut total));}
++        let spans:Vec<_>=rows.iter().zip(row_counts).map(|(row,n)|{
++            let bytes=(u64::from(row.Footprint.RowPitch)*u64::from(n)*u64::from(row.Footprint.Depth)).min(total-row.Offset);
++            (row.Offset,bytes)
++        }).collect();
++        let mut staging=vec![0xa5;total as usize];
++        let mut ledger=Ledger::default();
++        let mut plans=Vec::new();
++        for turn in 0..9usize {
++            let changed:Vec<usize>=match turn {
++                0|8=>(0..PARTS).collect(),
++                1|4=>vec![1,4],
++                2|5=>vec![2,5],
++                3=>Vec::new(),
++                _=>vec![0,3],
++            };
++            for &part in &changed {
++                let row=&rows[part];let f=row.Footprint;
++                for y in 0..f.Height as usize {for x in 0..f.Width as usize {
++                    let offset=row.Offset as usize+y*f.RowPitch as usize+x*4;
++                    staging[offset..offset+4].copy_from_slice(&word(part+turn*PARTS,y*f.Width as usize+x).to_ne_bytes());
++                }}
++            }
++            ledger.refreshed(if turn==0||turn==8 {None} else {Some(&changed)},true,Some((turn as u64+1)*2));
++            let selection=ledger.selection(if turn==8 {2} else {1},turn as u64+1,turn==0,PARTS);
++            let (pieces,bytes)=pack(&spans,&selection.indices,total).expect("valid packed D3D12 footprints");
++            let frozen=buffer(device,D3D12_HEAP_TYPE_UPLOAD,bytes.max(512),D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
++            let full=buffer(device,D3D12_HEAP_TYPE_UPLOAD,total,D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
++            unsafe {
++                let mut data=std::ptr::null_mut();
++                frozen.Map(0,None,Some(&mut data)).unwrap();
++                for piece in &pieces {
++                    std::ptr::copy_nonoverlapping(staging.as_ptr().add(piece.source as usize),data.cast::<u8>().add(piece.destination as usize),piece.bytes as usize);
++                }
++                frozen.Unmap(0,None);
++                full.Map(0,None,Some(&mut data)).unwrap();
++                std::ptr::copy_nonoverlapping(staging.as_ptr(),data.cast(),staging.len());
++                full.Unmap(0,None);
++            }
++            ledger.claimed(&selection);
++            let backs:[ID3D12Resource;2]=std::array::from_fn(|_|buffer(device,D3D12_HEAP_TYPE_READBACK,total,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_NONE));
++            plans.push((frozen,full,pieces,backs));
++        }
++        // Every upload has already been frozen; overwrite the mutable source
++        // before recording any GPU command to exercise the deferred-record case.
++        staging.fill(0xde);
++        let list=host.new_list().unwrap();let cmds=&list.list;
++        unsafe {
++            for (turn,(frozen,full,pieces,backs)) in plans.iter().enumerate() {
++                for piece in pieces {
++                    let row=D3D12_PLACED_SUBRESOURCE_FOOTPRINT{Offset:piece.destination,..rows[piece.index]};
++                    cmds.CopyTextureRegion(&subresource(&candidate,piece.index),0,0,0,&placed(frozen,&row),None);
++                }
++                for (part,row) in rows.iter().enumerate() {
++                    cmds.CopyTextureRegion(&subresource(&reference,part),0,0,0,&placed(full,row),None);
++                }
++                for (texture,back) in [&candidate,&reference].into_iter().zip(backs) {
++                    cmds.ResourceBarrier(&[crate::host::transition(texture,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++                    for (part,row) in rows.iter().enumerate() {
++                        cmds.CopyTextureRegion(&placed(back,row),0,0,0,&subresource(texture,part),None);
++                    }
++                    if turn+1<plans.len() {
++                        cmds.ResourceBarrier(&[crate::host::transition(texture,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COPY_DEST)]);
++                    }
++                }
++            }
++        }
++        list.close();host.execute(&[&list]);
++        unsafe {device.GetDeviceRemovedReason().unwrap();}
++        for (turn,(_,_,_,backs)) in plans.iter().enumerate() {
++            let mut data=[std::ptr::null_mut();2];
++            unsafe {
++                for (back,data) in backs.iter().zip(&mut data) {back.Map(0,Some(&D3D12_RANGE{Begin:0,End:total as usize}),Some(data)).unwrap();}
++                for (part,row) in rows.iter().enumerate() {
++                    for y in 0..row.Footprint.Height as usize {
++                        let offset=row.Offset as usize+y*row.Footprint.RowPitch as usize;
++                        let bytes=row.Footprint.Width as usize*4;
++                        let actual=std::slice::from_raw_parts(data[0].cast::<u8>().add(offset),bytes);
++                        let expected=std::slice::from_raw_parts(data[1].cast::<u8>().add(offset),bytes);
++                        assert_eq!(actual,expected,"turn {turn}, part {part}, row {y}");
++                    }
++                }
++                for back in backs {back.Unmap(0,None);}
++            }
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/leila-gpu/src/texture/incremental.rs b/crates/leila-gpu/src/texture/incremental.rs
+new file mode 100644
+index 0000000..727b573
+--- /dev/null
++++ b/crates/leila-gpu/src/texture/incremental.rs
+@@ -0,0 +1,189 @@
++//! Checked byte planning and snapshot fallback; no GPU or Windows dependency.
++use std::ops::Range;
++
++pub(super) fn part_spans(
++    start: usize,
++    size: usize,
++    pages: &[(usize, u16)],
++) -> Option<Vec<Range<u64>>> {
++    const PAGE: usize = 64 << 10;
++    const PART: usize = 4096;
++    let end = start.checked_add(size)?;
++    let mut spans: Vec<Range<u64>> = Vec::new();
++    let mut previous = None;
++    for &(page, mask) in pages {
++        if previous.is_some_and(|previous| page <= previous) {
++            return None;
++        }
++        previous = Some(page);
++        let base = page.checked_mul(PAGE)?;
++        base.checked_add(PAGE)?;
++        for part in 0..16 {
++            if mask & (1 << part) == 0 {
++                continue;
++            }
++            let from = base.checked_add(part * PART)?.max(start);
++            let to = base.checked_add((part + 1) * PART)?.min(end);
++            if from >= to {
++                continue;
++            }
++            let span = (from - start) as u64..(to - start) as u64;
++            if let Some(last) = spans.last_mut()
++                && span.start <= last.end
++            {
++                last.end = last.end.max(span.end);
++            } else {
++                spans.push(span);
++            }
++        }
++    }
++    Some(spans)
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum FullCopy {
++    Invalid,
++    Dense,
++    Fragmented,
++}
++
++pub(super) fn source_runs(
++    spans: &[Range<u64>],
++    size: usize,
++) -> Result<Vec<Range<usize>>, FullCopy> {
++    let mut output = Vec::with_capacity(spans.len());
++    let mut bytes = 0usize;
++    let mut previous = 0usize;
++    for span in spans {
++        let (Ok(from), Ok(to)) = (usize::try_from(span.start), usize::try_from(span.end)) else {
++            return Err(FullCopy::Invalid);
++        };
++        if from >= to || from < previous || to > size {
++            return Err(FullCopy::Invalid);
++        }
++        bytes = bytes.checked_add(to - from).ok_or(FullCopy::Invalid)?;
++        previous = to;
++        output.push(from..to);
++    }
++    if output.len() > 32 {
++        return Err(FullCopy::Fragmented);
++    }
++    // Partial copying adds per-run CPU-accessibility checks. Keep the whole-copy
++    // path when it saves less than one quarter of source bytes.
++    if bytes as u128 * 4 > size as u128 * 3 {
++        return Err(FullCopy::Dense);
++    }
++    Ok(output)
++}
++
++pub(super) struct Snapshot {
++    pub(super) copied: usize,
++    pub(super) stable: bool,
++    pub(super) recopied: bool,
++}
++
++/// A partial scratch snapshot is never passed to an unrestricted detiler.
++/// If the mapping check fails after any selected copies, recopy the entire
++/// allocation before the caller falls back to full detile. Never retain the
++/// prior generation proof after that race, even if the second copy succeeds.
++pub(super) fn snapshot(
++    size: usize,
++    runs: Option<&[Range<usize>]>,
++    mut copy: impl FnMut(Range<usize>),
++    stable: impl FnOnce() -> bool,
++) -> Snapshot {
++    let mut copied = 0usize;
++    if let Some(runs) = runs {
++        for run in runs {
++            copy(run.clone());
++            copied = copied.saturating_add(run.end - run.start);
++        }
++    } else {
++        copy(0..size);
++        copied = size;
++    }
++    let stable = stable();
++    let recopied = runs.is_some() && !stable;
++    if recopied {
++        copy(0..size);
++        copied = copied.saturating_add(size);
++    }
++    Snapshot {
++        copied,
++        stable,
++        recopied,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parts_clip_merge_and_reject_unprovable_addresses() {
++        assert_eq!(
++            part_spans(65536 - 7, 65536 + 19, &[(0, 1 << 15), (1, 3), (2, 1)]),
++            Some(vec![0..8199, 65543..65555])
++        );
++        assert_eq!(part_spans(123, 8000, &[(0, u16::MAX)]), Some(vec![0..8000]));
++        assert_eq!(part_spans(0, 65536, &[(0, 0)]), Some(vec![]));
++        assert_eq!(part_spans(0, 65536, &[(2, 1), (0, 1)]), None);
++        assert_eq!(part_spans(usize::MAX, 1, &[]), None);
++        assert_eq!(part_spans(0, 65536, &[(usize::MAX / 65536, 1)]), None);
++    }
++
++    #[test]
++    fn copying_policy_preserves_offsets_and_rejects_dense_fragmented_or_invalid_spans() {
++        assert_eq!(
++            source_runs(&[16..32, 64..80], 128),
++            Ok(vec![16..32, 64..80])
++        );
++        assert_eq!(source_runs(&[], 128), Ok(vec![]));
++        assert_eq!(source_runs(&[0..97], 128), Err(FullCopy::Dense));
++        assert_eq!(source_runs(&[0..20, 19..21], 128), Err(FullCopy::Invalid));
++        assert_eq!(source_runs(&[0..129], 128), Err(FullCopy::Invalid));
++        let fragmented: Vec<_> = (0..33).map(|i| i * 8..i * 8 + 1).collect();
++        assert_eq!(source_runs(&fragmented, 1024), Err(FullCopy::Fragmented));
++    }
++
++    #[test]
++    fn remap_after_partial_copy_recopies_every_byte_before_fallback() {
++        let source: Vec<u8> = (0..128).collect();
++        let mut scratch = vec![0xff; source.len()];
++        let mut copied = Vec::new();
++        let result = snapshot(
++            128,
++            Some(&[16..32, 80..96]),
++            |range| {
++                copied.push(range.clone());
++                scratch[range.clone()].copy_from_slice(&source[range]);
++            },
++            || false,
++        );
++        assert_eq!(copied, [16..32, 80..96, 0..128]);
++        assert_eq!(scratch, source);
++        assert_eq!(result.copied, 160);
++        assert!(result.recopied);
++        assert!(!result.stable);
++    }
++
++    #[test]
++    fn stable_partial_copy_does_not_read_or_validate_untouched_scratch() {
++        let mut scratch = [0xa5; 128];
++        let mut read = 0;
++        let result = snapshot(
++            128,
++            Some(&[16..32, 80..96]),
++            |range| {
++                read += range.end - range.start;
++                scratch[range].fill(0x3c);
++            },
++            || true,
++        );
++        assert_eq!(read, 32);
++        assert_eq!(result.copied, 32);
++        assert!(!result.recopied);
++        assert!(scratch[..16].iter().all(|&b| b == 0xa5));
++        assert!(scratch[32..80].iter().all(|&b| b == 0xa5));
++    }
++}
+diff --git a/crates/leila-gpu/src/texture/upload_plan.rs b/crates/leila-gpu/src/texture/upload_plan.rs
+new file mode 100644
+index 0000000..aceb91d
+--- /dev/null
++++ b/crates/leila-gpu/src/texture/upload_plan.rs
+@@ -0,0 +1,272 @@
++//! Immutable CPU refresh coverage, claimed in host submission order.
++//! Actual source bytes are copied into command-list-owned storage by the caller.
++use std::sync::atomic::{AtomicU64, Ordering};
++
++/// Charge the rounded allocation until the owning command list retires. Spares
++/// remain governed by the existing upload pool; this bounds extra live versions.
++pub(super) struct Budget {
++    live: AtomicU64,
++    cap: u64,
++}
++impl Budget {
++    pub(super) const fn new(cap: u64) -> Self {
++        Self {
++            live: AtomicU64::new(0),
++            cap,
++        }
++    }
++    pub(super) fn acquire(&self, bytes: u64) -> Option<Permit<'_>> {
++        let charge = if bytes == 0 {
++            0
++        } else {
++            bytes.max(64 << 10).checked_next_power_of_two()?
++        };
++        self.live
++            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
++                live.checked_add(charge).filter(|&next| next <= self.cap)
++            })
++            .ok()?;
++        Some(Permit {
++            budget: self,
++            charge,
++        })
++    }
++}
++pub(super) struct Permit<'a> {
++    budget: &'a Budget,
++    charge: u64,
++}
++impl Drop for Permit<'_> {
++    fn drop(&mut self) {
++        self.budget.live.fetch_sub(self.charge, Ordering::Relaxed);
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) struct Selection {
++    pub(super) serial: u64,
++    pub(super) submission: u64,
++    pub(super) revision: u64,
++    pub(super) mapping_generation: Option<u64>,
++    pub(super) indices: Vec<usize>,
++}
++
++#[derive(Default)]
++pub(super) struct Ledger {
++    revision: u64,
++    pending: Option<Vec<usize>>,
++    valid: bool,
++    initialized: Option<(u64, u64)>,
++    mapping_generation: Option<u64>,
++}
++
++impl Ledger {
++    pub(super) fn refreshed(
++        &mut self,
++        selected: Option<&[usize]>,
++        complete: bool,
++        mapping_generation: Option<u64>,
++    ) {
++        self.revision = self.revision.saturating_add(1);
++        self.mapping_generation = mapping_generation;
++        if !complete {
++            self.pending = None;
++            self.valid = false;
++            self.initialized = None;
++            return;
++        }
++        // A complete full refresh establishes all CPU destination bytes. Partial
++        // refreshes may retain that proof but cannot create it from failed data.
++        if selected.is_none() {
++            self.valid = true;
++        }
++        self.pending = match (&self.pending, selected) {
++            (Some(before), Some(after)) => {
++                let mut all = before.clone();
++                all.extend_from_slice(after);
++                all.sort_unstable();
++                all.dedup();
++                Some(all)
++            }
++            _ => None,
++        };
++    }
++
++    pub(super) fn selection(
++        &self,
++        serial: u64,
++        submission: u64,
++        first: bool,
++        count: usize,
++    ) -> Selection {
++        let partial = !first
++            && self.valid
++            && self.revision < u64::MAX
++            && self
++                .initialized
++                .is_some_and(|(owner, prior)| owner == serial && prior <= submission);
++        let indices = if partial {
++            self.pending.clone().unwrap_or_else(|| (0..count).collect())
++        } else {
++            (0..count).collect()
++        };
++        Selection {
++            serial,
++            submission,
++            revision: self.revision,
++            mapping_generation: self.mapping_generation,
++            indices,
++        }
++    }
++
++    pub(super) fn claimed(&mut self, selection: &Selection) {
++        debug_assert_eq!(self.revision, selection.revision);
++        self.initialized = self
++            .valid
++            .then_some((selection.serial, selection.submission));
++        self.pending = Some(Vec::new());
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) struct Piece {
++    pub(super) index: usize,
++    pub(super) source: u64,
++    pub(super) destination: u64,
++    pub(super) bytes: u64,
++}
++
++pub(super) fn pack(
++    footprints: &[(u64, u64)],
++    indices: &[usize],
++    source_bytes: u64,
++) -> Option<(Vec<Piece>, u64)> {
++    if indices.windows(2).any(|pair| pair[0] >= pair[1]) {
++        return None;
++    }
++    let mut pieces = Vec::with_capacity(indices.len());
++    let mut end = 0u64;
++    for &index in indices {
++        let &(source, bytes) = footprints.get(index)?;
++        if bytes == 0 || source.checked_add(bytes)? > source_bytes {
++            return None;
++        }
++        let destination = end.checked_add(511)? / 512 * 512;
++        end = destination.checked_add(bytes)?;
++        pieces.push(Piece {
++            index,
++            source,
++            destination,
++            bytes,
++        });
++    }
++    Some((pieces, end))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn full_initialization_precedes_partial_claims_and_changes_accumulate() {
++        let mut ledger = Ledger::default();
++        ledger.refreshed(None, true, Some(2));
++        let first = ledger.selection(7, 1, true, 6);
++        assert_eq!(first.indices, [0, 1, 2, 3, 4, 5]);
++        ledger.claimed(&first);
++        ledger.refreshed(Some(&[1, 3]), true, Some(2));
++        ledger.refreshed(Some(&[2, 3]), true, Some(2));
++        let next = ledger.selection(7, 2, false, 6);
++        assert_eq!(next.indices, [1, 2, 3]);
++        ledger.claimed(&next);
++        ledger.refreshed(Some(&[5]), true, Some(2));
++        assert_eq!(next.indices, [1, 2, 3]);
++        assert_eq!(ledger.selection(7, 3, false, 6).indices, [5]);
++    }
++    #[test]
++    fn a_new_owner_failed_refresh_or_out_of_order_submission_requires_full_initialization() {
++        let mut ledger = Ledger::default();
++        ledger.refreshed(None, true, Some(2));
++        let first = ledger.selection(7, 9, true, 4);
++        ledger.claimed(&first);
++        ledger.refreshed(Some(&[2]), true, Some(4));
++        assert_eq!(ledger.selection(8, 10, false, 4).indices, [0, 1, 2, 3]);
++        assert_eq!(ledger.selection(7, 8, false, 4).indices, [0, 1, 2, 3]);
++        ledger.refreshed(Some(&[2]), false, None);
++        assert_eq!(ledger.selection(7, 10, false, 4).indices, [0, 1, 2, 3]);
++        ledger.refreshed(Some(&[1]), true, Some(6));
++        let still = ledger.selection(7, 11, false, 4);
++        assert_eq!(still.indices, [0, 1, 2, 3]);
++    }
++    #[test]
++    fn a_discarded_unclaimed_selection_does_not_consume_pending_changes() {
++        let mut ledger = Ledger::default();
++        ledger.refreshed(None, true, None);
++        let first = ledger.selection(1, 1, true, 4);
++        ledger.claimed(&first);
++        ledger.refreshed(Some(&[2]), true, None);
++        let discarded = ledger.selection(1, 2, false, 4);
++        assert_eq!(discarded, ledger.selection(1, 2, false, 4));
++        assert_eq!(ledger.selection(1, 3, false, 4).indices, [2]);
++    }
++    #[test]
++    fn packed_snapshot_preserves_512_byte_alignment_and_rejects_invalid_geometry() {
++        assert_eq!(
++            pack(&[(0, 300), (512, 200), (1024, 600)], &[0, 2], 1624),
++            Some((
++                vec![
++                    Piece {
++                        index: 0,
++                        source: 0,
++                        destination: 0,
++                        bytes: 300
++                    },
++                    Piece {
++                        index: 2,
++                        source: 1024,
++                        destination: 512,
++                        bytes: 600
++                    }
++                ],
++                1112
++            ))
++        );
++        assert_eq!(pack(&[(0, 300)], &[1], 300), None);
++        assert_eq!(pack(&[(0, 300)], &[0, 0], 300), None);
++        assert_eq!(pack(&[(u64::MAX, 1)], &[0], u64::MAX), None);
++        assert_eq!(pack(&[(0, 301)], &[0], 300), None);
++    }
++
++    #[test]
++    fn live_snapshot_budget_rounds_allocations_releases_and_fails_without_overcommit() {
++        let budget = Budget::new(192 << 10);
++        let one = budget.acquire(1).unwrap();
++        let two = budget.acquire((64 << 10) + 1).unwrap();
++        assert_eq!(budget.live.load(Ordering::Relaxed), 192 << 10);
++        assert!(budget.acquire(1).is_none());
++        assert!(budget.acquire(u64::MAX).is_none());
++        drop(one);
++        let again = budget.acquire(60 << 10).unwrap();
++        drop(two);
++        drop(again);
++        assert_eq!(budget.live.load(Ordering::Relaxed), 0);
++    }
++
++    #[test]
++    fn concurrent_snapshot_claims_never_exceed_the_live_byte_cap() {
++        let budget = Budget::new(4 * 64 << 10);
++        std::thread::scope(|scope| {
++            for _ in 0..8 {
++                let budget = &budget;
++                scope.spawn(move || {
++                    for _ in 0..1000 {
++                        if let Some(_held) = budget.acquire(1) {
++                            assert!(budget.live.load(Ordering::Relaxed) <= budget.cap);
++                            std::hint::spin_loop();
++                        }
++                    }
++                });
++            }
++        });
++        assert_eq!(budget.live.load(Ordering::Relaxed), 0);
++    }
++}
+diff --git a/crates/leila-gpu/src/watch.rs b/crates/leila-gpu/src/watch.rs
+index 75ae1d6..bf4a877 100644
+--- a/crates/leila-gpu/src/watch.rs
++++ b/crates/leila-gpu/src/watch.rs
+@@ -3,7 +3,10 @@ use std::ops::{Bound, RangeBounds};
+ use std::sync::{Condvar, Mutex, RwLock};
+ 
+ pub(crate) const PAGE: usize = 64 << 10;
+-const KERNEL_PAGE: usize = 4096;
++pub(crate) const KERNEL_PAGE: usize = 4096;
++
++#[path = "watch/parts_projection.rs"]
++mod parts_projection;
+ 
+ const PARTS: usize = PAGE / KERNEL_PAGE;
+ const WHOLE: u16 = u16::MAX;
+@@ -33,10 +36,7 @@ impl Journal {
+     }
+ 
+     fn parts_since(&self, page: usize, taken: u64) -> u16 {
+-        match self.parts.get(&page) {
+-            Some(all) => all.iter().enumerate().filter(|(_, at)| **at > taken).fold(0, |m, (k, _)| m | 1 << k),
+-            None => WHOLE,
+-        }
++        parts_projection::since(self.parts.get(&page), taken)
+     }
+ }
+ 
+@@ -952,6 +952,11 @@ static RES_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
+ static RES_CACHE: Mutex<BTreeMap<usize, ResSpan>> = Mutex::new(BTreeMap::new());
+ 
+ fn res_invalidate(at: usize, len: usize) {
++    // Keep local texture validity in the existing range-lock registry. Unknown
++    // extents or callbacks outside a declared remapping invalidate every observer.
++    if crate::asked_for!("LEILA_TEXTURE_LOCAL_MAPPING") {
++        RANGES.mapping_invalidated(if len==0 || !CHANGING.get().0 {rangelock::ALL} else {rangelock::range(at,len)});
++    }
+     RES_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+     if RES_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+         return;
+@@ -1993,6 +1998,16 @@ pub(crate) fn writes_after(start: usize, end: usize, guarded: bool, after: u64)
+     })
+ }
+ 
++/// Project page epochs and their 4 KiB parts under the same journal read guard
++/// that produces the observer's new epoch. Never issue another OS write-watch
++/// reset or ask for parts after releasing the guard: another observer may write
++/// or replace a page's coarse/fine history between those operations.
++pub(crate) fn write_parts_after(start: usize, end: usize, guarded: bool, after: u64) -> Option<(u64, Vec<(usize, u16)>)> {
++    writes_with(start, end, guarded, |j, first, last| {
++        parts_projection::project(&j.written, &j.parts, first, last, after)
++    })
++}
++
+ pub(crate) fn can_track(start: usize, end: usize, guarded: bool) -> bool {
+     writes_with(start, end, guarded, |_, _, _| ()).is_some()
+ }
+@@ -4195,6 +4210,9 @@ pub fn title_memory_splitting(at: usize, len: usize) {
+     }
+     let mut g = guards();
+     for &other in &others {
++        if crate::asked_for!("LEILA_TEXTURE_LOCAL_MAPPING") {
++            RANGES.mapping_invalidated(rangelock::range(other,BLOCK));
++        }
+         g.clean.remove(other / BLOCK);
+         PUBLISHED.clear(other / BLOCK);
+     }
+@@ -4215,6 +4233,16 @@ pub(crate) mod rangelock;
+ 
+ static RANGES: rangelock::RangeLock = rangelock::RangeLock::new();
+ 
++pub(crate) use rangelock::MappingStamp;
++
++pub(crate) fn mapping_stamp(at:usize,len:usize)->Option<MappingStamp> {
++    RANGES.mapping_stamp((at,at.checked_add(len)?))
++}
++
++pub(crate) fn mapping_unchanged(since:MappingStamp,at:usize,len:usize)->Option<MappingStamp> {
++    RANGES.mapping_unchanged(since,(at,at.checked_add(len)?))
++}
++
+ pub(crate) fn range_lock() -> bool {
+     use std::sync::atomic::Ordering::Relaxed;
+     match RANGE_LOCK.load(Relaxed) {
+@@ -6320,6 +6348,25 @@ mod tests {
+         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+     }
+ 
++    #[test]
++    fn atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset() {
++        let _one=crate::watch::one_view_test();
++        let p=unsafe {VirtualAlloc(std::ptr::null(),2*PAGE,MEM_RESERVE|MEM_COMMIT|MEM_WRITE_WATCH,PAGE_READWRITE)} as usize;
++        assert_ne!(p,0);
++        let (baseline,_)=write_parts_after(p,p+2*PAGE,false,0).expect("Windows write-watch allocation");
++        unsafe {
++            ((p+KERNEL_PAGE+1) as *mut u8).write_volatile(1);
++            ((p+PAGE+2*KERNEL_PAGE+1) as *mut u8).write_volatile(2);
++        }
++        let (first,parts)=write_parts_after(p,p+2*PAGE,false,baseline).unwrap();
++        assert_eq!(parts,[(p/PAGE,1<<1),(p/PAGE+1,1<<2)]);
++        assert_eq!(write_parts_after(p,p+2*PAGE,false,baseline).unwrap().1,parts,"one observer's OS reset must not consume another's history");
++        unsafe {((p+3*KERNEL_PAGE+1) as *mut u8).write_volatile(3);}
++        assert_eq!(write_parts_after(p,p+2*PAGE,false,first).unwrap().1,[(p/PAGE,1<<3)]);
++        assert_eq!(write_parts_after(p,p+2*PAGE,false,baseline).unwrap().1,[(p/PAGE,(1<<1)|(1<<3)),(p/PAGE+1,1<<2)]);
++        unsafe {VirtualFree(p as *mut _,0,MEM_RELEASE)};
++    }
++
+     #[test]
+     fn landed_pages_are_known_by_their_frame() {
+         static LANDED: Landed = Landed([const { std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }; Landed::PIECES]);
+diff --git a/crates/leila-gpu/src/watch/mapping_history.rs b/crates/leila-gpu/src/watch/mapping_history.rs
+new file mode 100644
+index 0000000..0a59d33
+--- /dev/null
++++ b/crates/leila-gpu/src/watch/mapping_history.rs
+@@ -0,0 +1,137 @@
++//! Bounded invalidation observations attached to the existing range-lock registry.
++//! This is not a second backing/ownership map. Unknown operations invalidate ALL.
++use std::collections::VecDeque;
++type Range = (usize, usize);
++const MOST: usize = 256;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct MappingStamp(u64);
++
++pub(super) struct History {
++    observing: bool,
++    epoch: u64,
++    lost_through: u64,
++    saturated: bool,
++    changes: VecDeque<(u64, Range)>,
++}
++
++fn meets(a: Range, b: Range) -> bool {
++    a.0 < b.1 && b.0 < a.1
++}
++
++impl History {
++    pub(super) const fn new() -> Self {
++        Self {
++            observing: false,
++            epoch: 0,
++            lost_through: 0,
++            saturated: false,
++            changes: VecDeque::new(),
++        }
++    }
++
++    pub(super) fn changed(&mut self, ranges: &[Range]) {
++        if !self.observing || ranges.is_empty() {
++            return;
++        }
++        let Some(epoch) = self.epoch.checked_add(1) else {
++            self.saturated = true;
++            return;
++        };
++        self.epoch = epoch;
++        for &range in ranges {
++            if range.0 >= range.1 {
++                continue;
++            }
++            if self.changes.len() == MOST {
++                if let Some((lost, _)) = self.changes.pop_front() {
++                    self.lost_through = lost;
++                }
++            }
++            self.changes.push_back((epoch, range));
++        }
++    }
++
++    pub(super) fn observe(&mut self, writing: &[Range], range: Range) -> Option<MappingStamp> {
++        self.observing = true;
++        if self.saturated
++            || range.0 >= range.1
++            || writing.iter().any(|&active| meets(active, range))
++        {
++            return None;
++        }
++        Some(MappingStamp(self.epoch))
++    }
++
++    pub(super) fn unchanged(
++        &mut self,
++        since: MappingStamp,
++        writing: &[Range],
++        range: Range,
++    ) -> Option<MappingStamp> {
++        let now = self.observe(writing, range)?;
++        if since.0 < self.lost_through
++            || since.0 > self.epoch
++            || self
++                .changes
++                .iter()
++                .any(|&(epoch, changed)| epoch > since.0 && meets(changed, range))
++        {
++            return None;
++        }
++        Some(now)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn unrelated_mappings_retain_validity_but_alias_reassignment_and_reuse_do_not() {
++        let mut h = History::new();
++        let range = (100, 200);
++        let baseline = h.observe(&[], range).unwrap();
++        h.changed(&[(0, 100), (200, 300)]);
++        let next = h.unchanged(baseline, &[], range).unwrap();
++        h.changed(&[(190, 210)]);
++        assert!(h.unchanged(next, &[], range).is_none());
++        // Removing then recreating exactly the same virtual interval cannot ABA.
++        let next = h.observe(&[], range).unwrap();
++        h.changed(&[range]);
++        h.changed(&[range]);
++        assert!(h.unchanged(next, &[], range).is_none());
++    }
++    #[test]
++    fn active_overlap_unknown_operation_and_lost_history_fail_closed() {
++        let mut h = History::new();
++        let baseline = h.observe(&[], (100, 200)).unwrap();
++        assert!(h.unchanged(baseline, &[(150, 151)], (100, 200)).is_none());
++        assert!(h.unchanged(baseline, &[(300, 400)], (100, 200)).is_some());
++        h.changed(&[(0, usize::MAX)]);
++        assert!(h.unchanged(baseline, &[], (100, 200)).is_none());
++        let baseline = h.observe(&[], (100, 200)).unwrap();
++        for i in 0..MOST + 1 {
++            h.changed(&[(1000 + i * 2, 1001 + i * 2)]);
++        }
++        assert!(h.unchanged(baseline, &[], (100, 200)).is_none());
++        assert!(h.changes.len() <= MOST);
++    }
++    #[test]
++    fn a_write_between_two_observations_invalidates_the_snapshot() {
++        let mut h = History::new();
++        let before = h.observe(&[], (0, 4096)).unwrap();
++        h.changed(&[(0, 4096)]);
++        assert!(h.unchanged(before, &[], (0, 4096)).is_none());
++        let current = h.observe(&[], (0, 4096)).unwrap();
++        assert!(h.unchanged(current, &[], (0, 4096)).is_some());
++    }
++    #[test]
++    fn epoch_saturation_cannot_revive_an_old_validity_proof() {
++        let mut h = History::new();
++        let old = h.observe(&[], (1, 2)).unwrap();
++        h.epoch = u64::MAX;
++        h.changed(&[(3, 4)]);
++        assert!(h.observe(&[], (1, 2)).is_none());
++        assert!(h.unchanged(old, &[], (1, 2)).is_none());
++    }
++}
+diff --git a/crates/leila-gpu/src/watch/parts_projection.rs b/crates/leila-gpu/src/watch/parts_projection.rs
+new file mode 100644
+index 0000000..0f9f22d
+--- /dev/null
++++ b/crates/leila-gpu/src/watch/parts_projection.rs
+@@ -0,0 +1,85 @@
++//! Pure projection of the existing journal. The caller holds its read guard.
++use std::collections::{BTreeMap, HashMap};
++use std::hash::BuildHasher;
++
++pub(super) fn since(parts: Option<&[u64; 16]>, taken: u64) -> u16 {
++    match parts {
++        Some(parts) => parts
++            .iter()
++            .enumerate()
++            .filter(|(_, epoch)| **epoch > taken)
++            .fold(0, |mask, (part, _)| mask | 1 << part),
++        None => u16::MAX,
++    }
++}
++
++pub(super) fn project<S: BuildHasher>(
++    written: &BTreeMap<usize, u64>,
++    parts: &HashMap<usize, [u64; 16], S>,
++    first: usize,
++    last: usize,
++    after: u64,
++) -> Vec<(usize, u16)> {
++    written
++        .range(first..last)
++        .filter_map(|(&page, &epoch)| {
++            if epoch <= after {
++                return None;
++            }
++            let mask = since(parts.get(&page), after);
++            // Inconsistent precision must never hide a page known to have changed.
++            Some((page, if mask == 0 { u16::MAX } else { mask }))
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn independent_observers_keep_their_own_part_history() {
++        let mut written = BTreeMap::from([(7, 6), (8, 3)]);
++        let mut parts = HashMap::from([(7, [0; 16])]);
++        parts.get_mut(&7).unwrap()[2] = 4;
++        parts.get_mut(&7).unwrap()[11] = 6;
++        assert_eq!(
++            project(&written, &parts, 7, 9, 3),
++            [(7, (1 << 2) | (1 << 11))]
++        );
++        assert_eq!(project(&written, &parts, 7, 9, 5), [(7, 1 << 11)]);
++        // A later observer must not consume notification bits for the earlier one.
++        assert_eq!(project(&written, &parts, 7, 9, 6), []);
++        written.insert(7, 9);
++        parts.get_mut(&7).unwrap()[5] = 9;
++        assert_eq!(project(&written, &parts, 7, 9, 6), [(7, 1 << 5)]);
++        assert_eq!(
++            project(&written, &parts, 7, 9, 3),
++            [(7, (1 << 2) | (1 << 5) | (1 << 11))]
++        );
++    }
++
++    #[test]
++    fn coarse_or_missing_precision_never_loses_a_write() {
++        let written = BTreeMap::from([(3, 8), (4, 9), (5, 10)]);
++        let parts = HashMap::from([(4, [1; 16]), (5, [8; 16])]);
++        assert_eq!(
++            project(&written, &parts, 3, 6, 7),
++            [(3, u16::MAX), (4, u16::MAX), (5, u16::MAX)]
++        );
++        assert_eq!(project(&written, &parts, 4, 5, 8), [(4, u16::MAX)]);
++        assert!(project(&written, &parts, 3, 6, 10).is_empty());
++    }
++
++    #[test]
++    fn an_immutable_projection_does_not_change_when_later_writes_arrive() {
++        let mut written = BTreeMap::from([(1, 2)]);
++        let mut parts = HashMap::from([(1, [0; 16])]);
++        parts.get_mut(&1).unwrap()[1] = 2;
++        let snapshot = project(&written, &parts, 0, 2, 0);
++        written.insert(1, 3);
++        parts.remove(&1); // unknown whole-page write after cutoff
++        assert_eq!(snapshot, [(1, 2)]);
++        assert_eq!(project(&written, &parts, 0, 2, 2), [(1, u16::MAX)]);
++    }
++}
+diff --git a/tests/fixtures/texture-incremental.rs b/tests/fixtures/texture-incremental.rs
+new file mode 100644
+index 0000000..05a7a41
+--- /dev/null
++++ b/tests/fixtures/texture-incremental.rs
+@@ -0,0 +1,11 @@
++//! Compile the exact production byte-planning and journal projection modules.
++#[path = "../../crates/leila-gpu/src/watch/parts_projection.rs"]
++mod parts_projection;
++#[path = "../../crates/leila-gpu/src/texture/incremental.rs"]
++mod incremental;
++#[path = "../../crates/leila-gpu/src/watch/mapping_history.rs"]
++mod mapping_history;
++#[path = "../../crates/leila-gpu/src/texture/upload_plan.rs"]
++mod upload_plan;
++#[path = "../../crates/leila-gpu/src/host/readback_copies.rs"]
++mod readback_copies;

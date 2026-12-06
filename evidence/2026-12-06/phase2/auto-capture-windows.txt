@@ -1,0 +1,111 @@
+    Blocking waiting for file lock on package cache
+   Compiling proc-macro2 v1.0.107
+    Checking once_cell v1.21.4
+   Compiling getrandom v0.4.3
+    Checking windows-link v0.2.1
+    Checking cfg-if v1.0.5
+    Checking windows-sys v0.61.2
+   Compiling quote v1.0.47
+   Compiling syn v2.0.119
+    Checking tracing-core v0.1.36
+    Checking pin-project-lite v0.2.18
+    Checking fastrand v2.5.0
+    Checking tempfile v3.27.0
+   Compiling tracing-attributes v0.1.31
+    Checking tracing v0.1.44
+    Checking leila-automatic-frame-capture-tests v0.1.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/tests/fixtures/automatic-frame-capture)
+warning: constant `PROCESS_EVERY` is never used
+  --> src/../../../../crates/leila-gpu/src/bench.rs:19:18
+   |
+19 | pub(crate) const PROCESS_EVERY: u64 = 16;
+   |                  ^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `SYSTEM_EVERY` is never used
+  --> src/../../../../crates/leila-gpu/src/bench.rs:20:18
+   |
+20 | pub(crate) const SYSTEM_EVERY: u64 = 32;
+   |                  ^^^^^^^^^^^^
+
+warning: constant `PHASE_TWO` is never used
+   --> src/../../../../crates/leila-gpu/src/bench.rs:170:18
+    |
+170 | pub(crate) const PHASE_TWO: [C; 11] = [
+    |                  ^^^^^^^^^
+
+warning: method `set_opt` is never used
+   --> src/../../../../crates/leila-gpu/src/bench.rs:210:19
+    |
+200 | impl Row {
+    | -------- method in this implementation
+...
+210 |     pub(crate) fn set_opt(&mut self, c: C, value: Option<u64>) {
+    |                   ^^^^^^^
+
+warning: field `built` is never read
+   --> src/../../../../crates/leila-gpu/src/bench.rs:308:5
+    |
+304 | pub(crate) struct Bench {
+    |                   ----- field in this struct
+...
+308 |     built: AtomicU64,
+    |     ^^^^^
+
+warning: methods `epoch` and `next_row` are never used
+   --> src/../../../../crates/leila-gpu/src/bench.rs:358:19
+    |
+314 | impl Bench {
+    | ---------- methods in this implementation
+...
+358 |     pub(crate) fn epoch(&self) -> Instant {
+    |                   ^^^^^
+...
+362 |     pub(crate) fn next_row(&self) -> u64 {
+    |                   ^^^^^^^^
+
+warning: static `PIPELINE_WAITS` is never used
+   --> src/../../../../crates/leila-gpu/src/bench.rs:566:19
+    |
+566 | pub(crate) static PIPELINE_WAITS: PipelineWaits = PipelineWaits::new();
+    |                   ^^^^^^^^^^^^^^
+
+warning: multiple variants are never constructed
+  --> src/../../../../crates/leila-gpu/src/bench/phases.rs:36:5
+   |
+35 | pub(crate) enum Phase {
+   |                 ----- variants in this enum
+36 |     Residency = 1,
+   |     ^^^^^^^^^
+37 |     QueueResidency,
+   |     ^^^^^^^^^^^^^^
+...
+42 |     FsrApiWait,
+   |     ^^^^^^^^^^
+43 |     FsrRetire,
+   |     ^^^^^^^^^
+44 |     FsrConfigure,
+   |     ^^^^^^^^^^^^
+45 |     FsrPrepare,
+   |     ^^^^^^^^^^
+46 |     Present,
+   |     ^^^^^^^
+47 |     FsrCreate,
+   |     ^^^^^^^^^
+48 |     FsrCallback,
+   |     ^^^^^^^^^^^
+49 |     FsrDrain,
+   |     ^^^^^^^^
+50 |     FsrDestroy,
+   |     ^^^^^^^^^^
+   |
+   = note: `Phase` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `scope` is never used
+   --> src/../../../../crates/leila-gpu/src/bench/phases.rs:158:15
+    |
+158 | pub(crate) fn scope(phase: Phase, frame: u64, detail: u64) -> Scope {
+    |               ^^^^^
+
+warning: `leila-automatic-frame-capture-tests` (bin "leila-automatic-frame-capture-tests" test) generated 9 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.43s

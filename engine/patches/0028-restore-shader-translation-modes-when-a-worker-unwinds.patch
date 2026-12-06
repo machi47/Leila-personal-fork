@@ -1,0 +1,235 @@
+From c64865a420867d7788201183e6aa693ad54f3229 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:18:00 -0700
+Subject: [PATCH] Restore shader translation modes when a worker unwinds
+
+---
+ crates/leila-shader/src/emit/lds.rs   |  21 +++++-
+ crates/leila-shader/src/emit/lower.rs | 105 ++++++++++++++++++--------
+ crates/leila-shader/src/emit/mod.rs   |  21 +++++-
+ 3 files changed, 107 insertions(+), 40 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/lds.rs b/crates/leila-shader/src/emit/lds.rs
+index 821dba7..0750118 100644
+--- a/crates/leila-shader/src/emit/lds.rs
++++ b/crates/leila-shader/src/emit/lds.rs
+@@ -142,10 +142,7 @@ thread_local! {
+ }
+ 
+ pub(super) fn with_last_resort<T>(f: impl FnOnce() -> T) -> T {
+-    let before = LAST_RESORT.replace(true);
+-    let out = f();
+-    LAST_RESORT.set(before);
+-    out
++    super::lower::with_mode(&LAST_RESORT, f)
+ }
+ 
+ fn lds_write_only_ok() -> bool {
+@@ -3869,3 +3866,19 @@ mod tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn with_last_resort_restores_after_unwind() {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++    assert!(!LAST_RESORT.get());
++    with_last_resort(|| {
++        let caught = catch_unwind(AssertUnwindSafe(|| with_last_resort(|| panic!("synthetic failed translation"))));
++        assert!(caught.is_err());
++        assert!(LAST_RESORT.get(), "nested unwind restores the outer setting");
++    });
++    assert!(!LAST_RESORT.get());
++    let caught = catch_unwind(AssertUnwindSafe(|| with_last_resort(|| panic!("synthetic failed translation"))));
++    assert!(caught.is_err());
++    assert!(!LAST_RESORT.get(), "subsequent shaders inherit no failed fallback mode");
++}
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 47f95e8..248b9c3 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -520,11 +520,22 @@ thread_local! {
+     static HALF_MEETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
++// Translation workers recover from individual shader panics. Scoped emitter
++// modes must therefore restore even while unwinding, or the next shader on the
++// same worker inherits an unrelated wave/pixel contract.
++pub(super) fn with_mode<R>(slot: &'static std::thread::LocalKey<std::cell::Cell<bool>>, f: impl FnOnce() -> R) -> R {
++    struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
++    impl Drop for Restore<'_> {
++        fn drop(&mut self) { self.0.set(self.1); }
++    }
++    slot.with(|cell| {
++        let _restore = Restore(cell, cell.replace(true));
++        f()
++    })
++}
++
+ pub(super) fn with_half_meets<R>(f: impl FnOnce() -> R) -> R {
+-    let was = HALF_MEETS.replace(true);
+-    let r = f();
+-    HALF_MEETS.set(was);
+-    r
++    with_mode(&HALF_MEETS, f)
+ }
+ 
+ pub(super) fn half_meets() -> bool {
+@@ -549,40 +560,25 @@ pub(super) fn meet_lds_sites() -> (u32, u32) {
+ }
+ 
+ pub(super) fn with_pair_meetings<R>(f: impl FnOnce() -> R) -> R {
+-    let was = PAIR_MEETINGS.replace(true);
+-    let r = f();
+-    PAIR_MEETINGS.set(was);
+-    r
++    with_mode(&PAIR_MEETINGS, f)
+ }
+ 
+ const MEETING_POLLS: u32 = 1 << 12;
+ 
+ pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
+-    let was = LOCAL_ANY.replace(true);
+-    let r = with_local_waves(f);
+-    LOCAL_ANY.set(was);
+-    r
++    with_mode(&LOCAL_ANY, || with_local_waves(f))
+ }
+ 
+ pub(super) fn with_folded<R>(f: impl FnOnce() -> R) -> R {
+-    let was = FOLDED.replace(true);
+-    let r = f();
+-    FOLDED.set(was);
+-    r
++    with_mode(&FOLDED, f)
+ }
+ 
+ pub(super) fn with_exact_lds<R>(f: impl FnOnce() -> R) -> R {
+-    let was = EXACT_LDS.replace(true);
+-    let r = f();
+-    EXACT_LDS.set(was);
+-    r
++    with_mode(&EXACT_LDS, f)
+ }
+ 
+ pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
+-    let was = LOCAL_WAVES.replace(true);
+-    let r = f();
+-    LOCAL_WAVES.set(was);
+-    r
++    with_mode(&LOCAL_WAVES, f)
+ }
+ 
+ fn f16_nearest_on() -> bool {
+@@ -646,10 +642,7 @@ thread_local! {
+ }
+ 
+ pub fn with_pixel_mask<T>(f: impl FnOnce() -> T) -> T {
+-    let before = PIXEL_MASK.replace(true);
+-    let out = f();
+-    PIXEL_MASK.set(before);
+-    out
++    with_mode(&PIXEL_MASK, f)
+ }
+ 
+ #[cfg(test)]
+@@ -696,10 +689,58 @@ thread_local! {
+ }
+ 
+ pub(super) fn with_first_half_pairs<R>(translate: impl FnOnce() -> R) -> R {
+-    let before = FIRST_HALF_PAIRS.replace(true);
+-    let result = translate();
+-    FIRST_HALF_PAIRS.set(before);
+-    result
++    with_mode(&FIRST_HALF_PAIRS, translate)
++}
++
++#[cfg(test)]
++mod scoped_mode_tests {
++    use super::*;
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++
++    #[test]
++    fn translation_modes_restore_across_nested_calls_and_panics() {
++        type Scope = fn(Box<dyn FnOnce()>);
++        let modes: [(Scope, fn() -> bool); 8] = [
++            (|f| with_half_meets(f), || HALF_MEETS.get()),
++            (|f| with_pair_meetings(f), || PAIR_MEETINGS.get()),
++            (|f| with_local_waves_any(f), || LOCAL_ANY.get()),
++            (|f| with_folded(f), || FOLDED.get()),
++            (|f| with_exact_lds(f), || EXACT_LDS.get()),
++            (|f| with_local_waves(f), || LOCAL_WAVES.get()),
++            (|f| with_pixel_mask(f), || PIXEL_MASK.get()),
++            (|f| with_first_half_pairs(f), || FIRST_HALF_PAIRS.get()),
++        ];
++        for (scope, active) in modes {
++            assert!(!active());
++            scope(Box::new(move || {
++                assert!(active());
++                let caught = catch_unwind(AssertUnwindSafe(|| {
++                    scope(Box::new(move || {
++                        assert!(active());
++                        panic!("synthetic nested shader failure");
++                    }));
++                }));
++                assert!(caught.is_err());
++                assert!(active(), "inner unwind restores the outer mode");
++            }));
++            assert!(!active());
++            let caught = catch_unwind(AssertUnwindSafe(|| {
++                scope(Box::new(|| panic!("synthetic shader failure")));
++            }));
++            assert!(caught.is_err());
++            assert!(!active(), "the next shader sees the original contract");
++        }
++    }
++
++    #[test]
++    fn local_any_unwind_restores_both_nested_wave_modes() {
++        assert!(!LOCAL_ANY.get() && !LOCAL_WAVES.get());
++        let _ = catch_unwind(AssertUnwindSafe(|| with_local_waves_any(|| {
++            assert!(LOCAL_ANY.get() && LOCAL_WAVES.get());
++            panic!("synthetic shader failure");
++        })));
++        assert!(!LOCAL_ANY.get() && !LOCAL_WAVES.get());
++    }
+ }
+ 
+ fn ticket_on() -> bool {
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index 18cc543..1178b4c 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -529,10 +529,7 @@ thread_local! {
+ }
+ 
+ fn with_wide_fallback<T>(f: impl FnOnce() -> T) -> T {
+-    let before = WIDE_FALLBACK.replace(true);
+-    let out = f();
+-    WIDE_FALLBACK.set(before);
+-    out
++    lower::with_mode(&WIDE_FALLBACK, f)
+ }
+ 
+ fn wide_fallback_on() -> bool {
+@@ -4756,3 +4753,19 @@ mod barycentric_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn with_wide_fallback_restores_after_unwind() {
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++    assert!(!WIDE_FALLBACK.get());
++    with_wide_fallback(|| {
++        let caught = catch_unwind(AssertUnwindSafe(|| with_wide_fallback(|| panic!("synthetic failed translation"))));
++        assert!(caught.is_err());
++        assert!(WIDE_FALLBACK.get(), "nested unwind restores the outer setting");
++    });
++    assert!(!WIDE_FALLBACK.get());
++    let caught = catch_unwind(AssertUnwindSafe(|| with_wide_fallback(|| panic!("synthetic failed translation"))));
++    assert!(caught.is_err());
++    assert!(!WIDE_FALLBACK.get(), "subsequent shaders inherit no failed fallback mode");
++}

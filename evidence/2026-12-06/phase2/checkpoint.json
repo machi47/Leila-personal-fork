@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "date": "2026-12-06",
+  "engineCommit": "c1a3a69d0267216f33f4d95e83fc39d2cd483360",
+  "engineTree": "0fae561ac392048cb8228821be0041f81665d77d",
+  "scope": "Linux CPU execution, Windows cross-typechecking, frontend build and byte-exact patch replay; Windows CI pending",
+  "gameValidated": false,
+  "hardwareGpuValidated": false,
+  "fpsMeasured": false,
+  "warnings": [
+    "Pre-existing unused Bench::start and launcher helpers",
+    "Existing Linux shader-test-only unused variables/helpers"
+  ],
+  "source": [
+    "engineering/IMPLEMENTATION-ROUND-2.md",
+    "engineering/NEXT-OPTIMIZATIONS.md"
+  ]
+}

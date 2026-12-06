@@ -1,3 +1,28 @@
+# Phase-two integration checkpoint — 6 December 2026
+
+The candidate now contains **42 ordered patch files** (20 baseline and 22
+candidate files). The prepared engine tree is `0fae561ac392048cb8228821be0041f81665d77d`.
+See [implementation status](engineering/IMPLEMENTATION-ROUND-2.md) and
+[32 additional opportunities](engineering/NEXT-OPTIMIZATIONS.md). This checkpoint
+includes complete-key shader/PSO sharing, exact-build modification contracts,
+phase snapshots, incremental CPU texture source/upload paths, local mapping
+validity, readback-copy joining, exact BVH address lowering, producer-fence query
+retirement, bounded sampled pipelines, and FSR ownership/transition fixes.
+
+The integrated Linux CPU library run passed 39 core, 105 format, 22 loader,
+21 pipeline and 357 shader tests. Seven existing format and six existing shader
+tests remain ignored; the unchanged exhaustive legacy float oracle is filtered.
+The complete Windows engine plus test code, the Tauri launcher and the frontend
+production build passed compilation checks. Automatic capture tests now run all
+22 cases including the repaired schema contract; the archive/recovery suite has
+19 passing cases. The updated capture kit passed 791 synthetic checks.
+
+Windows Actions is building a release launcher and running native CPU gates.
+A type-check is not a successful release link. No actual title/Radeon execution,
+cutscene-crash reproduction, target capture overhead, equivalent-image benchmark,
+60-rendered FPS result or 120-displayed FPS result is established here. Older
+results below remain historical evidence for their exact source versions.
+
 # Validation and execution boundaries
 
 Updated December 6, 2026. This report describes the integrated candidate in

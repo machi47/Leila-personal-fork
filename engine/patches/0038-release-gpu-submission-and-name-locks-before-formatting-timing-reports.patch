@@ -1,0 +1,147 @@
+From 7f743d05f590222d7b3b3c1d45b7220187c02f19 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:28:33 -0700
+Subject: [PATCH] Release GPU submission and name locks before formatting
+ timing reports
+
+---
+ crates/leila-gpu/src/cardmeter.rs | 85 ++++++++++++++++++-------------
+ 1 file changed, 51 insertions(+), 34 deletions(-)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index 054e632..fd49aa0 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -555,23 +555,30 @@ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, fr
+ 
+ fn sampled_report(table: std::collections::HashMap<String, (u64, u64, u64)>, elapsed_ms: u64, coalesced: u64) {
+     if table.is_empty() { return; }
+-    let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
+-    let empty = std::collections::HashMap::new();
+-    let programs = programs.as_ref().unwrap_or(&empty);
+     let mut rows: Vec<_> = table.into_iter().collect();
+     rows.sort_by_key(|(_, (_, us, _))| std::cmp::Reverse(*us));
++    let samples = rows.iter().map(|(_, (n, _, _))| n).sum::<u64>();
++    let observed_gpu_us = rows.iter().map(|(_, (_, us, _))| us).sum::<u64>();
++    // Resolve only the bounded reported names while holding PROGRAMS. Neither
++    // registry writers nor queue submission wait for formatting/log sinks.
++    let rows: Vec<_> = {
++        let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
++        let empty = std::collections::HashMap::new();
++        let programs = programs.as_ref().unwrap_or(&empty);
++        rows.into_iter().take(16).map(|(pipeline, counts)| {
++            let (_, program) = named_pipeline(&pipeline, programs);
++            (pipeline, program, counts)
++        }).collect()
++    };
+     tracing::info!(
+         interval_ms = elapsed_ms, candidate_stride = sampling::STRIDE,
+-        max_samples_per_present = sampling::PER_PRESENT,
+-        samples = rows.iter().map(|(_, (n, _, _))| n).sum::<u64>(),
+-        observed_gpu_us = rows.iter().map(|(_, (_, us, _))| us).sum::<u64>(),
++        max_samples_per_present = sampling::PER_PRESENT, samples, observed_gpu_us,
+         capped_candidates = SAMPLER.get().map_or(0, sampling::Sampler::capped),
+         untimed_pairs = DROPPED.load(Relaxed), unread_pairs = UNREAD.load(Relaxed),
+         repeated_samples_coalesced = coalesced,
+         "sampled card pipelines: completed producer fences; observed spans only, not total or exclusive frame GPU time"
+     );
+-    for (pipeline, (n, us, commands)) in rows.into_iter().take(16) {
+-        let (_, program) = named_pipeline(&pipeline, programs);
++    for (pipeline, program, (n, us, commands)) in rows {
+         tracing::info!(%pipeline, %program, samples = n, observed_us = us, commands_in_samples = commands,
+             "sampled hot pipeline (binding-order/long-running-list bias; no extrapolation)");
+     }
+@@ -695,6 +702,9 @@ pub(crate) fn collect() {
+     let timing = times();
+     let mut spans: Vec<(u64, u64)> = Vec::new();
+     let mut hot = None;
++    let mut list_report = None;
++    let mut full_report = None;
++    let mut sample_report = None;
+     let mut completed = std::collections::HashMap::new();
+     let ready = m.tracker.collect(|fence| {
+         *completed.entry(fence.as_raw() as usize).or_insert_with(|| unsafe { fence.GetCompletedValue() })
+@@ -784,50 +794,57 @@ pub(crate) fn collect() {
+         m.times.frames += 1;
+         if m.times.frames >= 600 {
+             let t = std::mem::take(&mut m.times);
+-            report(&t);
+-            hot = Some(t.frames as f64);
++            hot = Some(t);
+         }
+     }
+     m.frames += 1;
+     if m.frames >= 256 {
+-        let frames = m.frames as f64;
+-        let mut table: Vec<(String, (u64, u64))> = m.by_name.drain().collect();
+-        table.sort_by_key(|&(_, (_, us))| std::cmp::Reverse(us));
+-        let all: u64 = table.iter().map(|&(_, (_, us))| us).sum();
+-        tracing::info!(
+-            untimed_pairs = DROPPED.load(Relaxed),
+-            unread_pairs = UNREAD.load(Relaxed),
+-            repeated_samples_coalesced = m.tracker.coalesced(),
+-            "card time of the title's lists by what they bind, per frame over {} frames: {:.1} ms in {:.0} lists of {} kinds; the largest follow",
+-            m.frames,
+-            all as f64 / 1e3 / frames,
+-            table.iter().map(|&(_, (n, _))| n).sum::<u64>() as f64 / frames,
+-            table.len()
+-        );
+-        for (name, (n, us)) in table.into_iter().take(24) {
+-            tracing::info!("  card {:6.2} ms a frame in {:5.1} lists: {name}", us as f64 / 1e3 / frames, n as f64 / frames);
+-        }
++        list_report = Some((std::mem::take(&mut m.by_name), m.frames as f64, m.tracker.coalesced()));
+         m.frames = 0;
+     }
+     if pipelines() {
+         m.pipe_frames += 1;
+         if m.pipe_frames >= 600 {
+             let frames = m.pipe_frames as f64;
+-            pipeline_report(std::mem::take(&mut m.by_pipeline), frames);
+-            if pixels() {
+-                pixel_report(std::mem::take(&mut m.pixels_by_pipeline), frames);
+-            }
++            full_report = Some((std::mem::take(&mut m.by_pipeline), frames,
++                pixels().then(|| std::mem::take(&mut m.pixels_by_pipeline))));
+             m.pipe_frames = 0;
+         }
+     }
+     if sampled() && !pipelines() && m.pipe_reported.elapsed() >= std::time::Duration::from_secs(2) {
+         let elapsed_ms = m.pipe_reported.elapsed().as_millis() as u64;
+         m.pipe_reported = std::time::Instant::now();
+-        sampled_report(std::mem::take(&mut m.by_pipeline), elapsed_ms, m.tracker.coalesced());
++        sample_report = Some((std::mem::take(&mut m.by_pipeline), elapsed_ms, m.tracker.coalesced()));
+     }
++    // Queue Execute/Signal also use METER to associate actual producer fences.
++    // Detach completed payloads above; all sorting, registry lookup and logging
++    // happen after releasing that submission lock.
+     drop(meter);
+-    if let Some(frames) = hot {
+-        crate::shadow::hot_windows_report(frames);
++    if let Some(t) = hot {
++        report(&t);
++        crate::shadow::hot_windows_report(t.frames as f64);
++    }
++    if let Some((table, frames, coalesced)) = list_report {
++        let mut table: Vec<_> = table.into_iter().collect();
++        table.sort_by_key(|&(_, (_, us))| std::cmp::Reverse(us));
++        let all: u64 = table.iter().map(|&(_, (_, us))| us).sum();
++        tracing::info!(
++            untimed_pairs = DROPPED.load(Relaxed), unread_pairs = UNREAD.load(Relaxed),
++            repeated_samples_coalesced = coalesced,
++            "card time of the title's lists by what they bind, per frame over {} frames: {:.1} ms in {:.0} lists of {} kinds; the largest follow",
++            frames, all as f64 / 1e3 / frames,
++            table.iter().map(|&(_, (n, _))| n).sum::<u64>() as f64 / frames, table.len()
++        );
++        for (name, (n, us)) in table.into_iter().take(24) {
++            tracing::info!("  card {:6.2} ms a frame in {:5.1} lists: {name}", us as f64 / 1e3 / frames, n as f64 / frames);
++        }
++    }
++    if let Some((table, frames, pixel_table)) = full_report {
++        pipeline_report(table, frames);
++        if let Some(table) = pixel_table { pixel_report(table, frames); }
++    }
++    if let Some((table, elapsed, coalesced)) = sample_report {
++        sampled_report(table, elapsed, coalesced);
+     }
+ }
+ 

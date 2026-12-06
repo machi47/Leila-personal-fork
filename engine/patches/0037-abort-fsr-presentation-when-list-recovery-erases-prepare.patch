@@ -1,0 +1,209 @@
+From ed7d2185d52c67c30cf9d1aed035288be1f2147d Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:26:54 -0700
+Subject: [PATCH] Abort FSR presentation when list recovery erases Prepare
+
+---
+ crates/leila-gpu/src/host.rs                  | 20 ++++++++++---
+ crates/leila-gpu/src/streamline/fsr.rs        | 19 ++++++++++++
+ .../leila-gpu/src/streamline/fsr/ownership.rs | 29 +++++++++++++++++++
+ .../src/streamline/probe/fidelityfx.rs        |  4 +--
+ docs/phase2-fg.md                             | 17 +++++++++--
+ 5 files changed, 80 insertions(+), 9 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index bd66692..b768e06 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -9983,6 +9983,13 @@ impl HostList {
+     }
+ 
+     pub(crate) fn close(&self) {
++        let _ = self.close_with_status();
++    }
++
++    /// True means the recorded commands survived Close. False means recovery
++    /// replaced a failed recording with an empty list. Ordinary helper callers
++    /// keep the existing close() behavior; provider handoffs must check this.
++    pub(crate) fn close_with_status(&self) -> bool {
+         let _closing = crate::timeline::span("closing a host list");
+         self.left_open[0].store(0, Ordering::Release);
+         self.flush_indirect();
+@@ -10031,9 +10038,8 @@ impl HostList {
+             Ok(()) if test_close_fail() => Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG)),
+             other => other,
+         };
+-        if let Err(e) = closed
+-            && !self.close_empty_after_failure(&e)
+-        {
++        if let Err(e) = closed {
++            if self.close_empty_after_failure(&e) { return false; }
+             if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                 fail(format_args!(
+                     "a host command list did not close ({e}): the PC ran out of memory (lower TEXTURE QUALITY in F1, close other programs, or make the page file larger)"
+@@ -10043,6 +10049,7 @@ impl HostList {
+                 "a host command list did not close ({e}): a command recorded into it was invalid"
+             ));
+         }
++        true
+     }
+ 
+     fn close_empty_after_failure(&self, e: &windows::core::Error) -> bool {
+@@ -15745,7 +15752,12 @@ impl Host {
+                 copy.close();
+                 return None;
+             }
+-            copy.close();
++            let recording_kept = copy.close_with_status();
++            if !crate::streamline::fsr::recording_ready(&p.swap_chain, frame, recording_kept) {
++                // Configure/Prepare described this recording. Recovery may
++                // have erased it, so neither submit nor call proxy Present.
++                return None;
++            }
+             let flown = match slot {
+                 Some(i) => {
+                     let flown = self.execute_own(copy);
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index 136ae05..b0f8479 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -966,6 +966,25 @@ pub(crate) fn counters() -> Counters {
+         fallbacks: FALLBACKS.load(Relaxed), api_wait_us: API_WAIT_US.load(Relaxed) }
+ }
+ 
++/// The host calls this after Close and before Execute/Present. A successful
++/// recovery to an empty command list is not a successful recording of Prepare.
++pub(crate) fn recording_ready(swap_chain: &IDXGISwapChain3, host_frame: u64, recording_kept: bool) -> bool {
++    if !live_swap_chain() { return true; }
++    let _api = api();
++    let mut guard = live();
++    let Some(live) = guard.as_mut().filter(|live| live.swap_chain == swap_chain.as_raw()) else { return recording_kept; };
++    // With no generator there are no admitted provider inputs to quarantine.
++    // Still omit this ordinary proxy Present: its backbuffer copy was erased.
++    let ready = if live.framegen.is_some() { live.frames.authorize_present(recording_kept) } else { recording_kept };
++    if !ready {
++        live.history.invalidate(); live.bars.invalidate(); ON.store(false, Relaxed);
++        FAILED.fetch_add(1, Relaxed);
++        tracing::warn!(host_frame, provider_frame=live.frame_id, recording_kept,
++            "FidelityFX presentation recording is invalid; omit Execute/Present and retain provider owners until retirement");
++    }
++    ready
++}
++
+ /// Called with the API guard held, after the actual Present (including retries).
+ /// A successful Present only proves completion of the PREVIOUS provider frame.
+ /// Dispatches and accepted API calls are deliberately not called displayed frames.
+diff --git a/crates/leila-gpu/src/streamline/fsr/ownership.rs b/crates/leila-gpu/src/streamline/fsr/ownership.rs
+index 8340650..e75dbfc 100644
+--- a/crates/leila-gpu/src/streamline/fsr/ownership.rs
++++ b/crates/leila-gpu/src/streamline/fsr/ownership.rs
+@@ -43,6 +43,11 @@ impl<T> Frames<T> {
+ 
+     pub fn failed(&mut self) { self.quarantined = true; }
+ 
++    pub fn authorize_present(&mut self, recording_kept: bool) -> bool {
++        if !recording_kept { self.failed(); }
++        !self.quarantined
++    }
++
+     pub fn presented(&mut self, provider: u64, success: bool) -> usize {
+         if !success { self.failed(); return 0; }
+         if self.quarantined { return 0; }
+@@ -115,4 +120,28 @@ mod tests {
+         assert_eq!(frames.presented(2,true),1); assert_eq!(frames.len(),0);
+         assert!(frames.admit(3,2,"next").is_ok());
+     }
++
++    #[test]
++    fn erased_prepare_blocks_present_and_keeps_owners_until_verified_retirement() {
++        let dropped=Rc::new(Cell::new(0)); let mut frames=Frames::default();
++        frames.admit(1,10,owner(&dropped)).unwrap();
++        assert!(!frames.authorize_present(false), "recovered-empty Close lost Prepare");
++        assert!(!frames.authorize_present(true), "a later valid Close cannot repair the lost frame");
++        assert_eq!(frames.presented(2,true),0);
++        assert_eq!(frames.drained(false),0);
++        assert_eq!(dropped.get(),0);
++        assert_eq!(frames.drained(true),1);
++        assert_eq!(dropped.get(),1);
++        assert!(frames.admit(3,11,owner(&dropped)).is_ok());
++        assert!(frames.authorize_present(true));
++        frames.drained(true);
++    }
++
++    #[test]
++    fn a_successfully_closed_empty_recording_is_not_a_recovered_failed_recording() {
++        let mut frames=Frames::<()>::default();
++        assert!(frames.authorize_present(true));
++        assert!(!frames.quarantined());
++        assert_eq!(frames.len(),0);
++    }
+ }
+diff --git a/crates/leila-gpu/src/streamline/probe/fidelityfx.rs b/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
+index c198006..02ccb12 100644
+--- a/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
++++ b/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
+@@ -245,7 +245,7 @@ impl Fixture {
+         transition(&setup.list, &depth, SHADER_READ, COPY_DEST);
+         transition(&setup.list, &motion, SHADER_READ, COPY_DEST);
+         transition(&setup.list, &base, COPY_DEST, SHADER_READ);
+-        setup.close();
++        if !setup.close_with_status() { return Err("fixture upload recording was recovered empty; initialization not submitted".into()); }
+         let inputs = Arc::new(FgSnapshot { descriptions: unsafe { [depth.GetDesc(),motion.GetDesc()] },
+             textures: [depth,motion], retire_after: AtomicU64::new(0) });
+         let fence = unsafe { device.CreateFence::<ID3D12Fence>(0,D3D12_FENCE_FLAG_NONE) }.map_err(err)?;
+@@ -289,7 +289,7 @@ impl Fixture {
+             list.list.CopyTextureRegion(&location(&self.base),8,8,0,&location(&self.marker),None);
+         }
+         transition(&list.list,&self.base,COPY_DEST,SHADER_READ);
+-        list.close();
++        if !list.close_with_status() { return Err("fixture drawing recording was recovered empty; frame not submitted".into()); }
+         self.value += 1;
+         host.execute_unwaited(list,&self.fence,self.value).map_err(err)?;
+         self.lists[slot].1 = self.value;
+diff --git a/docs/phase2-fg.md b/docs/phase2-fg.md
+index f490fca..61af936 100644
+--- a/docs/phase2-fg.md
++++ b/docs/phase2-fg.md
+@@ -3,7 +3,7 @@
+ Base: engine commit `373953a700754f7cf0f0be375c05e8dfcb711e97`.
+ Implementation date: 2026-12-06.
+ 
+-This is an implemented source candidate. The portable lifetime suite passes 16
++This is an implemented source candidate. The portable lifetime suite passes 18
+ tests and the Windows engine typecheck passes. The FidelityFX DLLs, RX 7900 XT,
+ display pacing and title cutscene skip have not been executed in this workspace.
+ No measured FPS improvement or crash cure is claimed.
+@@ -73,6 +73,15 @@ Successful retirement invalidates bar-detector readback layouts without dropping
+ their allocations: a failed, unsubmitted presentation list must not later be
+ decoded as a completed bar sample.
+ 
++Presentation also checks whether `HostList::close_with_status` preserved its
++recording. The existing soft recovery may reset a failed command list and close
++an empty one; that is not proof that FSR's recorded Prepare commands will execute.
++When this happens, the host omits Execute and proxy Present, invalidates history,
++and retains/quarantines admitted provider owners until verified retirement.
++Ordinary callers keep `HostList::close()` and their existing recovery behavior;
++a successfully closed empty helper list is not treated as a failed recording.
++The native fixture checks its producer recordings for the same distinction.
++
+ The API cannot cancel a provider call that never returns. Returned failures are
+ handled conservatively; this patch does not turn a driver/provider hang into a
+ bounded native call. Automatic launcher process samples and runtime logs remain
+@@ -130,13 +139,15 @@ cargo test --locked --manifest-path tests/fsr-lifetimes/Cargo.toml -- --test-thr
+ ```
+ 
+ The fixture includes the production `fsr/lifecycle.rs` and `fsr/ownership.rs`
+-modules, with no Windows or third-party dependencies. All 16 tests pass:
++modules, with no Windows or third-party dependencies. All 18 tests pass:
+ successful Present retains current pixels; failed/ambiguous work stays retained;
+ slot exhaustion returns the unused owner intact; duplicate/reordered identities
+ are refused; disabled/failed preparation resets history; retirement failures at
+ disable, drain or destroy retain both callback and input owners; and successful
+ drain does not make an old input ID fresh again. Drop counters check actual owner
+-lifetimes instead of only checking requested settings.
++lifetimes instead of only checking requested settings. Two additional tests
++distinguish a lost Prepare recording from a successfully closed empty helper,
++and verify that a later valid Close cannot free the quarantined owner.
+ 
+ Windows typecheck used:
+ 

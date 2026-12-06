@@ -1,0 +1,158 @@
+From c1a3a69d0267216f33f4d95e83fc39d2cd483360 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:35:24 -0700
+Subject: [PATCH] Expire consumed HUD captures without releasing GPU owners
+
+---
+ crates/leila-gpu/src/streamline.rs            | 10 +++--
+ crates/leila-gpu/src/streamline/fsr.rs        |  5 +++
+ .../leila-gpu/src/streamline/fsr/ownership.rs | 43 +++++++++++++++++++
+ docs/phase2-fg.md                             | 11 ++++-
+ 4 files changed, 63 insertions(+), 6 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index d5d4638..b834a15 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2154,10 +2154,12 @@ fn fsr_hudless_for(shown: &ID3D12Resource, input_id: u64) -> Option<Copied> {
+     let mut submitted = lock(&HUD_SUBMITTED);
+     // Latest matching capture, not the first capture for a repeatedly reused
+     // target. A different upscale identity must never tag stale HUD-less pixels.
+-    let index = submitted.iter().rposition(|copy| copy.target == shown && copy.input_id == input_id);
+-    let result = index.map(|index| submitted.remove(index));
+-    submitted.retain(|copy| copy.target != shown);
+-    result
++    fsr::take_hudless(&mut submitted, Some(shown), input_id)
++}
++
++fn expire_consumed_hudless() {
++    let mut submitted = lock(&HUD_SUBMITTED);
++    drop(fsr::take_hudless(&mut submitted, None, PRESENTED_ID.load(Relaxed)));
+ }
+ 
+ fn hudless_for(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index d457328..b122bf9 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -768,6 +768,10 @@ fn fallback(live: &mut Live, reason: Option<&'static str>, frame: u64, input: Op
+     live.fallback_reason = reason;
+ }
+ 
++pub(super) fn take_hudless(captures: &mut Vec<super::Copied>, shown: Option<usize>, consumed: u64) -> Option<super::Copied> {
++    ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id))
++}
++
+ #[allow(clippy::too_many_arguments)]
+ pub(crate) fn before_present(
+     device: &ID3D12Device,
+@@ -785,6 +789,7 @@ pub(crate) fn before_present(
+     let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
+     let wanted = super::framegen_wanted() != 0 && line && !video && !crate::frame::pause_idle_active();
+     let mut fresh = wanted.then(super::fresh_inputs).flatten();
++    if fresh.is_none() { super::expire_consumed_hudless(); }
+     let input_id = fresh.as_ref().map(|input| input.id);
+     let mut reason = if video { Some("movie") } else if !line { Some("submission_line_unavailable") }
+         else if crate::frame::pause_idle_active() { Some("paused") }
+diff --git a/crates/leila-gpu/src/streamline/fsr/ownership.rs b/crates/leila-gpu/src/streamline/fsr/ownership.rs
+index e75dbfc..f4e0338 100644
+--- a/crates/leila-gpu/src/streamline/fsr/ownership.rs
++++ b/crates/leila-gpu/src/streamline/fsr/ownership.rs
+@@ -65,6 +65,18 @@ impl<T> Frames<T> {
+     }
+ }
+ 
++/// Each input ID can be consumed at most once. Older captures, including other
++/// targets, can no longer be matched; keeping them would strand bounded slots.
++/// Independent producer/provider owners still protect GPU-in-use allocations.
++pub(super) fn take_capture<T>(captures: &mut Vec<T>, shown: Option<usize>, consumed: u64,
++    identity: impl Fn(&T) -> (usize, u64)) -> Option<T> {
++    let selected = shown.filter(|_| consumed != 0).and_then(|shown| {
++        captures.iter().rposition(|capture| identity(capture) == (shown, consumed))
++    }).map(|index| captures.remove(index));
++    captures.retain(|capture| identity(capture).1 > consumed);
++    selected
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -144,4 +156,35 @@ mod tests {
+         assert!(!frames.quarantined());
+         assert_eq!(frames.len(),0);
+     }
++
++    #[test]
++    fn stale_other_targets_cannot_strand_all_hud_slots_after_a_transition() {
++        let dropped=Rc::new(Cell::new(0));
++        let mut captures=vec![(1,7,owner(&dropped)),(2,8,owner(&dropped)),(3,9,owner(&dropped)),(99,11,owner(&dropped))];
++        assert!(take_capture(&mut captures,Some(99),10,|capture|(capture.0,capture.1)).is_none());
++        assert_eq!(dropped.get(),3); assert_eq!(captures.len(),1);
++        let selected=take_capture(&mut captures,Some(99),11,|capture|(capture.0,capture.1)).unwrap();
++        assert_eq!(dropped.get(),3); drop(selected); assert_eq!(dropped.get(),4);
++    }
++
++    #[test]
++    fn latest_matching_capture_wins_and_newer_same_target_capture_survives() {
++        let dropped=Rc::new(Cell::new(0));
++        let mut captures=vec![(1,10,"earlier",owner(&dropped)),(1,10,"latest",owner(&dropped)),(1,11,"future",owner(&dropped))];
++        let selected=take_capture(&mut captures,Some(1),10,|capture|(capture.0,capture.1)).unwrap();
++        assert_eq!(selected.2,"latest"); assert_eq!(dropped.get(),1);
++        assert_eq!(captures[0].2,"future");
++        assert!(take_capture(&mut captures,None,10,|capture|(capture.0,capture.1)).is_none());
++        assert_eq!(captures.len(),1); drop(selected); assert_eq!(dropped.get(),2);
++    }
++
++    #[test]
++    fn capture_expiry_does_not_release_an_independent_gpu_owner() {
++        let dropped=Rc::new(Cell::new(0));
++        let gpu_owner=Rc::new(owner(&dropped));
++        let mut captures=vec![(1,5,gpu_owner.clone())];
++        assert!(take_capture(&mut captures,None,5,|capture|(capture.0,capture.1)).is_none());
++        assert!(captures.is_empty()); assert_eq!(dropped.get(),0);
++        drop(gpu_owner); assert_eq!(dropped.get(),1);
++    }
+ }
+diff --git a/docs/phase2-fg.md b/docs/phase2-fg.md
+index ca23c38..6dc0ef2 100644
+--- a/docs/phase2-fg.md
++++ b/docs/phase2-fg.md
+@@ -3,7 +3,7 @@
+ Base: engine commit `373953a700754f7cf0f0be375c05e8dfcb711e97`.
+ Implementation date: 2026-12-06.
+ 
+-This is an implemented source candidate. The portable lifetime suite passes 18
++This is an implemented source candidate. The portable lifetime suite passes 21
+ tests and the Windows engine typecheck passes. The FidelityFX DLLs, RX 7900 XT,
+ display pacing and title cutscene skip have not been executed in this workspace.
+ No measured FPS improvement or crash cure is claimed.
+@@ -88,6 +88,11 @@ remove pending HUD captures as well; otherwise discarded recordings could
+ strand all four ownership-pool slots. This only removes unpublished annotations.
+ Submitted captures and provider-held owners retain their existing completion
+ requirements, including failed-recovery quarantine.
++Submitted HUD captures whose input IDs are already consumed are expired across
++all targets, including when a frame has no fresh input. Newer IDs survive even
++for the same target. This prevents missing-input/target-change sequences from
++stranding the bounded pool; producer-list and provider owners independently
++retain allocations still in GPU use.
+ 
+ The API cannot cancel a provider call that never returns. Returned failures are
+ handled conservatively; this patch does not turn a driver/provider hang into a
+@@ -146,7 +151,7 @@ cargo test --locked --manifest-path tests/fsr-lifetimes/Cargo.toml -- --test-thr
+ ```
+ 
+ The fixture includes the production `fsr/lifecycle.rs` and `fsr/ownership.rs`
+-modules, with no Windows or third-party dependencies. All 18 tests pass:
++modules, with no Windows or third-party dependencies. All 21 tests pass:
+ successful Present retains current pixels; failed/ambiguous work stays retained;
+ slot exhaustion returns the unused owner intact; duplicate/reordered identities
+ are refused; disabled/failed preparation resets history; retirement failures at
+@@ -155,6 +160,8 @@ drain does not make an old input ID fresh again. Drop counters check actual owne
+ lifetimes instead of only checking requested settings. Two additional tests
+ distinguish a lost Prepare recording from a successfully closed empty helper,
+ and verify that a later valid Close cannot free the quarantined owner.
++Three capture-selection tests cover obsolete other targets, newest exact match
++with future captures preserved, and independent GPU-owner lifetime after expiry.
+ 
+ Windows typecheck used:
+ 

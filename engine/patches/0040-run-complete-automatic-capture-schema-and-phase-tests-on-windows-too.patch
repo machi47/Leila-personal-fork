@@ -1,0 +1,67 @@
+From a1e3f2ae4b04415bbbd1fc927ff8fdc22203f388 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:30:15 -0700
+Subject: [PATCH] Run complete automatic-capture schema and phase tests on
+ Windows too
+
+---
+ tests/fixtures/automatic-frame-capture/Cargo.lock |  1 +
+ tests/fixtures/automatic-frame-capture/Cargo.toml |  3 +++
+ tests/fixtures/automatic-frame-capture/README.md  | 12 ++++++------
+ 3 files changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/tests/fixtures/automatic-frame-capture/Cargo.lock b/tests/fixtures/automatic-frame-capture/Cargo.lock
+index bd3303f..4d7edca 100644
+--- a/tests/fixtures/automatic-frame-capture/Cargo.lock
++++ b/tests/fixtures/automatic-frame-capture/Cargo.lock
+@@ -47,6 +47,7 @@ version = "0.1.0"
+ dependencies = [
+  "tempfile",
+  "tracing",
++ "windows-sys",
+ ]
+ 
+ [[package]]
+diff --git a/tests/fixtures/automatic-frame-capture/Cargo.toml b/tests/fixtures/automatic-frame-capture/Cargo.toml
+index 7637986..e5768e5 100644
+--- a/tests/fixtures/automatic-frame-capture/Cargo.toml
++++ b/tests/fixtures/automatic-frame-capture/Cargo.toml
+@@ -9,3 +9,6 @@ publish = false
+ [dependencies]
+ tracing = "=0.1.44"
+ tempfile = "=3.27.0"
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "=0.61.2", features = ["Win32_System_Threading"] }
+diff --git a/tests/fixtures/automatic-frame-capture/README.md b/tests/fixtures/automatic-frame-capture/README.md
+index 479d518..78c14e5 100644
+--- a/tests/fixtures/automatic-frame-capture/README.md
++++ b/tests/fixtures/automatic-frame-capture/README.md
+@@ -8,14 +8,13 @@ The lockfile uses the same pinned `tracing` and `tempfile` packages as the engin
+ From the resolved engine directory, run:
+ 
+ ```sh
+-cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml -- --skip the_header_is_the_documented_column_list
++cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml
+ ```
+ 
+-The excluded test is an existing assertion in `bench.rs` that its own source
+-contains a `//!` documentation table for every column. That table is absent from
+-the published engine source. Its other assertion compares the CSV header with a
+-literal schema; this change does not alter that schema. The exclusion is not a
+-new recorder test and is not a platform execution success claim.
++The CSV column contract is now documented in `docs/frame-csv-schema.md`; its
++header/schema test runs with the rest of this fixture. The fixture also compiles
++the production bounded phase recorder. Its Windows thread-ID adapter uses the
++same pinned `windows-sys` dependency as the engine.
+ 
+ The suite covers the existing queue, delta and CSV-unit behavior plus automatic
+ rotation, bounded first/worst samples, missing values, percentile boundaries,
+@@ -46,6 +45,7 @@ inside the requested CSV's parent directory:
+ | `frames-000.csv` through `frames-003.csv` | Four files, each at most 1 MiB | Recent complete CSV rows, with a header in each segment |
+ | `frames-first.csv` | First 64 rows, at most 256 KiB | Initial loading and transition context |
+ | `frames-worst.csv` | Worst 64 known intervals, at most 256 KiB | Full rows sorted by descending interval and host-row ID |
++| `phase-state.json` | At most 64 KiB | Active instrumented thread/phase/frame identities and inclusive wall-time aggregates, checkpointed even while frames stop |
+ | `frame-summary.json` | At most 256 KiB | All delivered-row aggregates through the latest checkpoint, bounds for p50/p95/p99, stalls, row loss, segment identities and completeness |
+ 
+ The output ring, first/worst samples, aggregate arrays, histogram and input

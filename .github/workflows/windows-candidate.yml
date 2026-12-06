@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: windows-candidate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -52,16 +52,31 @@ jobs:
           try {
             cargo test --locked -p leila-core -p leila-pipeline -p leila-formats -p leila-loader --lib
             if ($LASTEXITCODE -ne 0) { throw 'Native CPU tests failed' }
-            cargo check --locked -p leila --features bench-remote
-            if ($LASTEXITCODE -ne 0) { throw 'Diagnostics engine check failed' }
-            rustc --edition=2024 --test tests/fixtures/fsr-lifecycle.rs -o fsr-lifecycle-tests.exe
-            if ($LASTEXITCODE -ne 0) { throw 'FSR lifecycle fixture did not compile' }
-            ./fsr-lifecycle-tests.exe
-            if ($LASTEXITCODE -ne 0) { throw 'FSR lifecycle fixture failed' }
-            rustc --edition=2024 --test tests/fixtures/fence-wait.rs -o fence-wait-tests.exe
-            if ($LASTEXITCODE -ne 0) { throw 'Fence fixture did not compile' }
-            ./fence-wait-tests.exe
-            if ($LASTEXITCODE -ne 0) { throw 'Fence fixture failed' }
+            cargo check --locked -p leila -p leila-gpu --tests --features bench-remote
+            if ($LASTEXITCODE -ne 0) { throw 'Diagnostics engine/test check failed' }
+            cargo test --locked -p leila-gpu --lib phase_two_
+            if ($LASTEXITCODE -ne 0) { throw 'Requested pipeline scheduling tests failed' }
+            cargo test --locked -p leila-gpu --lib bench::phases::tests
+            if ($LASTEXITCODE -ne 0) { throw 'Native phase recorder tests failed' }
+            cargo test --locked -p leila-gpu --lib every_switch_of_the_translator_is_in_the_key
+            if ($LASTEXITCODE -ne 0) { throw 'Shader cache variant coverage failed' }
+            cargo test --locked -p leila-gpu --features diagnostics atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw 'Native write-watch observer regression failed' }
+            cargo test --locked --manifest-path tests/fsr-lifetimes/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw 'FSR lifetime/fault tests failed' }
+            cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw 'Automatic capture/phase tests failed' }
+            foreach ($fixture in @('fsr-lifecycle', 'fence-wait', 'texture-incremental', 'prelude-policy', 'cardmeter-retirement')) {
+              $output = "$fixture-tests.exe"
+              rustc --edition=2024 --test "tests/fixtures/$fixture.rs" -o $output
+              if ($LASTEXITCODE -ne 0) { throw "$fixture did not compile" }
+              & (Join-Path (Get-Location) $output)
+              if ($LASTEXITCODE -ne 0) { throw "$fixture failed" }
+            }
+            rustc --edition=2024 --test crates/leila-hle/src/registry_index.rs -o registry-index-tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'HLE registry fixture did not compile' }
+            ./registry-index-tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'HLE registry fixture failed' }
           } finally { Pop-Location }
       - name: Build full launcher and embedded release engine
         run: |
@@ -72,7 +87,7 @@ jobs:
           Copy-Item launcher/src-tauri/resources/engine/performance-build.json $destination
           Copy-Item VALIDATION.md $destination
           $sha = (Get-FileHash (Join-Path $destination 'leila.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-          [ordered]@{ sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha; gameValidated = $false; hardwareGpuValidated = $false } |
+          [ordered]@{ sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha; nativeWindowsCpuValidated = $true; gameValidated = $false; hardwareGpuValidated = $false } |
             ConvertTo-Json | Set-Content (Join-Path $destination 'candidate.json') -Encoding utf8
       - name: Upload candidate
         uses: actions/upload-artifact@v7

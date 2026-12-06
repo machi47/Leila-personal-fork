@@ -7,6 +7,10 @@
       "bytes": 136,
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
+    ".github/workflows/windows-candidate.yml": {
+      "bytes": 4823,
+      "sha256": "5e24da5d93ec28731067a1af6628571851831b5f730c59af80ed0ea072be2f24"
+    },
     ".gitignore": {
       "bytes": 164,
       "sha256": "e44749e975c9c0da08871eff10c0b3b7f931b29d02a9efc8f8deebcdddf43387"
@@ -36,8 +40,8 @@
       "sha256": "a2d3e0f454d8cb57a85e9b51f314425c996dae95507b6a08fc904f94f0fe4776"
     },
     "VALIDATION.md": {
-      "bytes": 9374,
-      "sha256": "b052db4341783f432aa94080b59586e95ac624b43524ed84832cb616bf231970"
+      "bytes": 11000,
+      "sha256": "0df6f25da7d4547db900e2d712db9c967bc818e2d4e56477c26ea75615ec8fab"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 40681,
@@ -1979,6 +1983,70 @@
       "bytes": 63646,
       "sha256": "0c2978b517400ef12f47d4e37147136c74a7ff050fd2b15a0582a65e071a03d7"
     },
+    "engine/patches/0027-share-compilation-work-and-add-exact-build-modification-contracts-and-phase-capture.patch": {
+      "bytes": 109668,
+      "sha256": "8bcf452c4f80a75e9b9d2d822ea98f4f2788109bb9105afb0d643c1783aac6d5"
+    },
+    "engine/patches/0028-restore-shader-translation-modes-when-a-worker-unwinds.patch": {
+      "bytes": 7968,
+      "sha256": "c4b4cfba44fd22dc29576f7d753a20398e7ecec7d16bc2b1f35caac8b3963f8f"
+    },
+    "engine/patches/0029-lower-software-bvh-node-addresses-with-exact-u32-limbs.patch": {
+      "bytes": 12892,
+      "sha256": "8eb1382617c2d43dc17806da5dbae99c757186b3a601dc3a20652d088c3f731b"
+    },
+    "engine/patches/0030-retire-gpu-queries-by-producer-fences-and-sample-hot-pipelines-automatically.patch": {
+      "bytes": 107844,
+      "sha256": "3d90272168e4558cc81cb8c00e5098ad793c085ea5596b9fd296a22435f816c6"
+    },
+    "engine/patches/0031-document-automatic-frame-schema-and-verify-every-column.patch": {
+      "bytes": 10816,
+      "sha256": "ee833d8a4841058d31812d3aea918e9887c4646aced5d6921ca3f0b43371b166"
+    },
+    "engine/patches/0032-reduce-repeated-texture-copies-with-atomic-dirty-spans-and-immutable-prelude-uploads.patch": {
+      "bytes": 84502,
+      "sha256": "b3a8d8208d658d3809fb60d612fde48d6eeb4d2552bd7894fc18b485a7297127"
+    },
+    "engine/patches/0033-document-texture-phase-two-acceptance-evidence-and-remaining-memory-opportunities.patch": {
+      "bytes": 33167,
+      "sha256": "626d182b97cce4f3e09f2023ad1e9289f5547bab37daeeb96a11af1076b2327b"
+    },
+    "engine/patches/0034-protect-fsr-frame-inputs-and-serialize-provider-presentation.patch": {
+      "bytes": 103203,
+      "sha256": "703c9a63fab322f9873e263bc1c36d4a2bb65811c941fc06a3b01a7520d2b520"
+    },
+    "engine/patches/0035-trace-provider-and-present-stalls-and-count-requested-work-age-correctly.patch": {
+      "bytes": 13739,
+      "sha256": "362aff011db4a4671618e3bc1420155c6f7aee7a091a7686600ff270a147c7d4"
+    },
+    "engine/patches/0036-keep-cpu-only-prelude-recording-parallel-without-constructing-a-gpu-detiler.patch": {
+      "bytes": 9288,
+      "sha256": "9337b0effa9a6c7d5efe982e2ce7729a05056bc1403411d4719c00508ac58519"
+    },
+    "engine/patches/0037-abort-fsr-presentation-when-list-recovery-erases-prepare.patch": {
+      "bytes": 10883,
+      "sha256": "78c5c06a7562bc4c29040c6d47a2a621bfebdac4c0ab2075893fe49b4b60ea83"
+    },
+    "engine/patches/0038-release-gpu-submission-and-name-locks-before-formatting-timing-reports.patch": {
+      "bytes": 7539,
+      "sha256": "3b4f2d167ac13b34589101469e72c56c112058d5c36784b0ee39549a20fc0a06"
+    },
+    "engine/patches/0039-distinguish-provider-disable-drain-and-destruction-in-stall-reports.patch": {
+      "bytes": 2793,
+      "sha256": "cc5b89c4ada0db99e0eb98cb1c310012d40765fda7e74cf859f0018ac79526c6"
+    },
+    "engine/patches/0040-run-complete-automatic-capture-schema-and-phase-tests-on-windows-too.patch": {
+      "bytes": 3675,
+      "sha256": "41a59fe5f0fcdc33e970db24e1e4899b9fe0e4620ddfcd8a451c4071ef30aa91"
+    },
+    "engine/patches/0041-discard-frame-inputs-when-their-producer-recording-is-erased.patch": {
+      "bytes": 4873,
+      "sha256": "91abcd5c02972948a762f2c48d92559860df6f49a2c66d8eafdf9afe1c1184e1"
+    },
+    "engine/patches/0042-expire-consumed-hud-captures-without-releasing-gpu-owners.patch": {
+      "bytes": 8310,
+      "sha256": "cf48317e75e3396f51fded772e62a334d09b36d356a8fd5e154a2dda8d42ea43"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -1987,9 +2055,21 @@
       "bytes": 10477,
       "sha256": "3d4621c859636ce2010b357b1867d75e58e8d0638f55bc0260b4eeee3adc7a44"
     },
+    "engineering/IMPLEMENTATION-ROUND-2.md": {
+      "bytes": 27566,
+      "sha256": "e76e4c46a76b808a10eaafe6c5ec19b9959e8694c89df40d32ac4e6062dd401a"
+    },
+    "engineering/NEXT-OPTIMIZATIONS.md": {
+      "bytes": 30217,
+      "sha256": "8c9c42cb17f62687b0e63af6f68db8332f3421053dc55a479e21957179e2120d"
+    },
     "engineering/SCREENSHOT-PRIORITIES.md": {
       "bytes": 6641,
       "sha256": "69ce10ee7eedb3ad5d93995e108fc4c14fa9d8ed9719313d2e6fb45604752305"
+    },
+    "engineering/frame-csv-schema.md": {
+      "bytes": 8659,
+      "sha256": "91be0913ad54dae9c321ce2680c2613d91e698ab2fc665d66f77aff42d002a53"
     },
     "engineering/fsr-transition-fixes.md": {
       "bytes": 7166,
@@ -1998,6 +2078,18 @@
     "engineering/gpu-fence-wait-fixes.md": {
       "bytes": 4544,
       "sha256": "4d7535a4fc4929ae5b319f1db1b0a30a74d03f8b59f4c1b2c571f43c8270d12d"
+    },
+    "engineering/phase2-fg.md": {
+      "bytes": 19174,
+      "sha256": "abbe0b541b2e9116a50543aebd3828d44f27ae01236074822f463c9e28c6d468"
+    },
+    "engineering/phase2-shader.md": {
+      "bytes": 15676,
+      "sha256": "705a6769d7aed2fc67b6826d8ba3fc049cee62c1eb61480cd94c5ee978264977"
+    },
+    "engineering/phase2-texture.md": {
+      "bytes": 17574,
+      "sha256": "c341fb7a7881b290577f0311591aba08c44a2bc049c54a2157e0e8447927ec3f"
     },
     "engineering/shader-performance-next.md": {
       "bytes": 16598,
@@ -2130,6 +2222,58 @@
     "evidence/2026-12-06/patch-reproduction.json": {
       "bytes": 285,
       "sha256": "993bc0dff2ffc778606a10ab577cd91b32fbf7429562f117281e1378d3995b8d"
+    },
+    "evidence/2026-12-06/phase2/archive-tests.txt": {
+      "bytes": 2292,
+      "sha256": "6285c058d4e5dff5396849f9d303e6e7e6a57e8e8e80ac2a99e7fa1b02629083"
+    },
+    "evidence/2026-12-06/phase2/auto-capture-tests.txt": {
+      "bytes": 2376,
+      "sha256": "a069a5aa66de32362c106c3971dec245ca8d47f36ad54489e8f7f1a09de90606"
+    },
+    "evidence/2026-12-06/phase2/auto-capture-windows.txt": {
+      "bytes": 3581,
+      "sha256": "77ccf4c42ffb1dd2157a70dc09446ae8cdbcf2c61c75bfbecdc7f6022a5c0981"
+    },
+    "evidence/2026-12-06/phase2/capture-kit.txt": {
+      "bytes": 461,
+      "sha256": "5b407c3c9c0c9bd13897cb7413a33f3161d24191edcc69f0c510f086640417d6"
+    },
+    "evidence/2026-12-06/phase2/checkpoint.json": {
+      "bytes": 622,
+      "sha256": "06610c70e3f7b1c8bf43dc31b8c2b096937b845586eed36c88db665f5ed46344"
+    },
+    "evidence/2026-12-06/phase2/combined-portable.txt": {
+      "bytes": 47491,
+      "sha256": "859781c9c0d883ec006631dc3a6daa4b1459ee9fba34fd0068bb30275d7f2600"
+    },
+    "evidence/2026-12-06/phase2/combined-windows.txt": {
+      "bytes": 779,
+      "sha256": "ef95dabb69f9e61b56dfb4d07cef399f8e40045447340f964e2a6bb31cb259f3"
+    },
+    "evidence/2026-12-06/phase2/fsr-lifetimes.txt": {
+      "bytes": 2632,
+      "sha256": "f566b7cea258b254bf960d8c332f384f873f8d08cadf38b5c0bc46f2cf3aa838"
+    },
+    "evidence/2026-12-06/phase2/launcher-windows.txt": {
+      "bytes": 1516,
+      "sha256": "6a457253f25bad6390a2a7f9510e4c3e0cada50aa6f01da0dec59c8f66c75190"
+    },
+    "evidence/2026-12-06/phase2/patch-replay.txt": {
+      "bytes": 1034,
+      "sha256": "6e2a7976ce15252dad7e4a951672df09f1fcde2ce7e1130c9768842923a8e14f"
+    },
+    "evidence/2026-12-06/phase2/registry-tests.txt": {
+      "bytes": 325,
+      "sha256": "87400933e81d49f2ebc4a85a3e50420f413163db7c40930aa7f08c1eaadb4720"
+    },
+    "evidence/2026-12-06/phase2/ui-build.txt": {
+      "bytes": 586,
+      "sha256": "fb673cc9abd5f964985f64bb9d9923676c2d0feec934a7b8cb55f43e198ead54"
+    },
+    "evidence/2026-12-06/phase2/workflow-parser.txt": {
+      "bytes": 42,
+      "sha256": "532f93c58c17f86be04c722ecc8626981b65ff9b3efda69e2dd2018b5590a666"
     },
     "evidence/2026-12-06/windows-check/engine-check.log": {
       "bytes": 2048,
@@ -2280,12 +2424,12 @@
       "sha256": "c3ff456280e6bd88b876774b335de98d90ebbd6832ff241b95e23318494ad8c8"
     },
     "launcher/src-tauri/src/config.rs": {
-      "bytes": 6140,
-      "sha256": "0ae8bd053a80425c8898f430bab32e0e2e985b5f659ca96d068a340bec73a739"
+      "bytes": 6402,
+      "sha256": "d8ca973e3c45060848fc4954d0187835f5cece03b56fd0e44d915c708295d78f"
     },
     "launcher/src-tauri/src/diagnostics.rs": {
-      "bytes": 58022,
-      "sha256": "3da2f6b70509b12e4d83c01ccc6b923bc65e0472e35bfd2b45d41261104bfbcc"
+      "bytes": 58118,
+      "sha256": "2eaa8920409a48dc1f7f08b5e8213844c9ce8fd651146e4a3bdafbe63abce7a3"
     },
     "launcher/src-tauri/src/diagnostics/README.md": {
       "bytes": 6216,
@@ -2332,8 +2476,8 @@
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 58874,
-      "sha256": "c9ebce164574a2810d6869989b56fd2aa0351d591cf10cd2540610b2ac28f301"
+      "bytes": 60486,
+      "sha256": "1bb47a3718c99b30203ca0d1ac16788ca80a6c9a86b75e83224d33d575598f57"
     },
     "launcher/src-tauri/src/launch_log.rs": {
       "bytes": 13821,
@@ -2432,8 +2576,8 @@
       "sha256": "c786218eabea81cc6f678e47eed6acac7aa818fbe40b9ee5f955660d645006ee"
     },
     "launcher/src/lib/api.ts": {
-      "bytes": 3746,
-      "sha256": "96f08ff04b9b4c9f7db52a5fb8cc604531d0f5435cc895b034558ec3b81c5834"
+      "bytes": 3851,
+      "sha256": "90c8fa35cdb5a2b1a96e847ba34093f42e2525abbca24b1bd2332cccce95fc0a"
     },
     "launcher/src/lib/links.ts": {
       "bytes": 163,
@@ -2452,8 +2596,8 @@
       "sha256": "e915d368bb03114a17197f0f3d6042560ce964023f06f254501e74a944a3a1cd"
     },
     "launcher/src/screens/Settings.tsx": {
-      "bytes": 23620,
-      "sha256": "61ad75f9f0b34461907989a77cb5858e35dcd6bab5597c889cd0ae5b22530243"
+      "bytes": 25828,
+      "sha256": "819c7f5df056083e68b6f2ee9851054c94e3abd87632dfdaf09e8b6986cf2a37"
     },
     "launcher/src/styles.css": {
       "bytes": 42293,
@@ -2468,8 +2612,8 @@
       "sha256": "611f632ef2b4b222369e31d11f195f783e69479b695d871a2d2ebff03de91648"
     },
     "performance-kit/Analyze-LeilaRun.ps1": {
-      "bytes": 3817,
-      "sha256": "b0fdcd1f89ce104256f299be9b2b469f7a1e4c47ad0771687034f74b4682789c"
+      "bytes": 4207,
+      "sha256": "450447b9b6a5327a2c87b6ff15e8a6bbaa4bda5a64658875b6790048c7a27aa7"
     },
     "performance-kit/Collect-Leila-Stall.cmd": {
       "bytes": 138,
@@ -2480,8 +2624,8 @@
       "sha256": "f7b3b77ef8f230ea10a0a9361301b6707405ab1a91f85e9cfdb5b0e8528ccf52"
     },
     "performance-kit/Leila.Performance.psm1": {
-      "bytes": 22932,
-      "sha256": "b5f2d64d7b08ce70ad3ea8f24674507008674fec17f518b2388bd4df36761275"
+      "bytes": 27082,
+      "sha256": "39ccbc2926665ee0d0ca5326b7cd3e2ad3caed075e7c6be7ca90a893a1d04c39"
     },
     "performance-kit/ProcessHost.cs": {
       "bytes": 5598,
@@ -2496,24 +2640,24 @@
       "sha256": "900f9f5f4350615dbb97943b242fe1865b835380fb5f24ab6f4b0e2b28fa54cb"
     },
     "performance-kit/README.md": {
-      "bytes": 19025,
-      "sha256": "3f51d6486c81a5e556fa6de11d82a078e5d0adfa20c9d79867c03d1b705f9ca5"
+      "bytes": 21772,
+      "sha256": "531b9f29c4c0f504a8a202801e579a841c02f71f48404d9b7e419fc8e44c4241"
     },
     "performance-kit/Run-Leila-Performance.cmd": {
       "bytes": 157,
       "sha256": "bd3ceecbe36041cb93805ea38b254f0c1a103ad83df049dfa7d7d6861c304655"
     },
     "performance-kit/Start-Leila-Performance.ps1": {
-      "bytes": 39267,
-      "sha256": "2a135917120558b20dd3f28d34b1046b2c8ea59431c6bf563586d1b7f35839fd"
+      "bytes": 40663,
+      "sha256": "b622cc6a6388ca30a615fc852c12941ff68d6c71612cb38d44acd5710fa10987"
     },
     "performance-kit/Test-Analysis.ps1": {
-      "bytes": 16811,
-      "sha256": "fd90009ba3b7fe22b524f5688dee4c2185116d9f9dcf39344cdef455cc19bf23"
+      "bytes": 25559,
+      "sha256": "062a53e9ea28ec2750bd238ec3c1243381469786697453a587c54d9765839b6a"
     },
     "performance-provenance.json": {
-      "bytes": 5398,
-      "sha256": "a7c93ea42e81da049a307b98cfd04c20a2f2f3b7b4c8a61b7a9ac031df4ca8b7"
+      "bytes": 9570,
+      "sha256": "dba1a98d9af3acb5eb9f6cbf9e84b5bc0947ea559e17185e81570f41efdfc5d3"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,
@@ -2526,6 +2670,10 @@
     "scripts/build.ps1": {
       "bytes": 6230,
       "sha256": "8f69a3fbd793a2afebb90489cae6c4a04fa96f10198aaea76499909cee764f99"
+    },
+    "scripts/prepare-candidate.ps1": {
+      "bytes": 2265,
+      "sha256": "5f00ff32838f9564717ed069b495b8bd335079f6d9859b1e5ef0744e49f62c6c"
     },
     "shader-performance-audit.md": {
       "bytes": 10347,

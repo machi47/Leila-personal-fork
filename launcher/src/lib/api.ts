@@ -42,6 +42,10 @@ export type Options = {
   mouseKeyboard: boolean;
   englishKeyboard: boolean;
   starterPipelines: boolean | null;
+  textureDirtyMips: boolean;
+  readbackJoin: boolean;
+  fsrAsync: boolean;
+  modManifest: string | null;
   graphics: Graphics;
 };
 

@@ -1,0 +1,8 @@
+
+running 3 tests
+test tests::indexing_matches_ordered_reference_for_every_candidate ... ok
+test tests::preserves_module_precedence_across_overlapping_patterns ... ok
+test tests::concurrent_readers_need_no_mutation_or_lock ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

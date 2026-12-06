@@ -1,0 +1,2091 @@
+From ed0d967814b4a15d782a79520aa44944e1a50aa5 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:18:06 -0700
+Subject: [PATCH] Retire GPU queries by producer fences and sample hot
+ pipelines automatically
+
+---
+ crates/leila-gpu/src/cardmeter.rs             | 215 +++++++--
+ crates/leila-gpu/src/cardmeter/retirement.rs  | 367 ++++++++++++++
+ crates/leila-gpu/src/cardmeter/sampling.rs    | 112 +++++
+ crates/leila-gpu/src/host.rs                  |  86 ++--
+ docs/phase2-shader.md                         | 237 +++++++++
+ .../phase2-shader-address-tests.txt           |  92 ++++
+ .../phase2-shader-cardmeter-tests.txt         |  15 +
+ docs/validation/phase2-shader-cpu-tests.txt   | 452 ++++++++++++++++++
+ .../phase2-shader-windows-check.txt           |  20 +
+ tests/fixtures/cardmeter-retirement.rs        |   6 +
+ 10 files changed, 1515 insertions(+), 87 deletions(-)
+ create mode 100644 crates/leila-gpu/src/cardmeter/retirement.rs
+ create mode 100644 crates/leila-gpu/src/cardmeter/sampling.rs
+ create mode 100644 docs/phase2-shader.md
+ create mode 100644 docs/validation/phase2-shader-address-tests.txt
+ create mode 100644 docs/validation/phase2-shader-cardmeter-tests.txt
+ create mode 100644 docs/validation/phase2-shader-cpu-tests.txt
+ create mode 100644 docs/validation/phase2-shader-windows-check.txt
+ create mode 100644 tests/fixtures/cardmeter-retirement.rs
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index b4392f0..054e632 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -2,6 +2,11 @@ use std::sync::Mutex;
+ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+ 
+ use windows::Win32::Graphics::Direct3D12::*;
++use windows::core::{Interface, IUnknown};
++
++mod retirement;
++mod sampling;
++use retirement::{Disposition, Tracker};
+ use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+ 
+ #[derive(Clone, Copy)]
+@@ -107,7 +112,6 @@ pub(crate) fn totals() -> ([u64; 6], u64) {
+ fn pairs() -> u32 {
+     if pipelines() { 262_144 } else { 32_768 }
+ }
+-const AFTER: std::time::Duration = std::time::Duration::from_millis(1000);
+ 
+ #[derive(Clone, Copy)]
+ pub(crate) struct Span(u32);
+@@ -127,17 +131,19 @@ struct Meter {
+     back: ID3D12Resource,
+     mapped: usize,
+     frequency: u64,
+-    next: u32,
+-    pending: std::collections::VecDeque<(u32, Kind, std::time::Instant, u64)>,
++    tracker: Tracker<ID3D12Fence>,
++    kinds: Vec<Option<Kind>>,
++    // Keep COM identities alive until Reset/drop detaches the recording.
++    recorded_lists: std::collections::HashMap<usize, IUnknown>,
+     names: std::collections::HashMap<u32, String>,
+     by_name: std::collections::HashMap<String, (u64, u64)>,
+     by_pipeline: std::collections::HashMap<String, (u64, u64, u64)>,
+     cmds: std::collections::HashMap<u32, u32>,
+     pipe_frames: u64,
++    pipe_reported: std::time::Instant,
+     frames: u64,
+     classes: std::collections::HashMap<u32, u8>,
+     times: Times,
+-    seen: Vec<(u64, u64)>,
+     stats: Option<(ID3D12QueryHeap, ID3D12Resource, usize)>,
+     stats_open: std::collections::HashSet<u32>,
+     stats_wanted: std::collections::HashSet<u32>,
+@@ -208,17 +214,18 @@ fn make() -> Option<Meter> {
+             back,
+             mapped: mapped as usize,
+             frequency,
+-            next: 0,
+-            pending: Default::default(),
++            tracker: Tracker::new(pairs()),
++            kinds: vec![None; pairs() as usize],
++            recorded_lists: Default::default(),
+             names: Default::default(),
+             by_name: Default::default(),
+             by_pipeline: Default::default(),
+             frames: 0,
+             classes: Default::default(),
+             times: Times::default(),
+-            seen: vec![(0, 0); pairs() as usize],
+             cmds: Default::default(),
+             pipe_frames: 0,
++            pipe_reported: std::time::Instant::now(),
+         })
+     }
+ }
+@@ -262,7 +269,7 @@ pub(crate) fn line(frames: f64) {
+         [0, 1, 2, 3, 4, 5].map(|i| crate::host::take(&TOTALS[i], &TAKEN[i]));
+     let ms = |us: u64| us as f64 / 1e3 / frames;
+     tracing::info!(
+-        "the card's time per frame by kind of list (card meter, read a second after the frames): {:.1} ms in the title's \
++        "the card's time per frame by kind of list (card meter, read after producer fences complete): {:.1} ms in the title's \
+          {:.0} lists and our present copies, {:.1} ms in {:.0} of our lists that bring the card's copies up to date, \
+          {:.1} ms in {:.0} of our compare lists",
+         ms(lists_us),
+@@ -274,6 +281,64 @@ pub(crate) fn line(frames: f64) {
+     );
+ }
+ 
++fn identity<T: Interface>(object: &T) -> Option<(usize, IUnknown)> {
++    let object = object.cast::<IUnknown>().ok()?;
++    Some((object.as_raw() as usize, object))
++}
++
++impl Meter {
++    fn forget(&mut self, pair: u32) {
++        self.kinds[pair as usize] = None;
++        self.names.remove(&pair);
++        self.cmds.remove(&pair);
++        self.classes.remove(&pair);
++        self.stats_open.remove(&pair);
++        self.stats_wanted.remove(&pair);
++    }
++
++    fn discard(&mut self, list: &ID3D12GraphicsCommandList) {
++        let Some((key, _)) = identity(list) else { return };
++        self.recorded_lists.remove(&key);
++        for pair in self.tracker.discard(key) { self.forget(pair); }
++    }
++}
++
++/// Serialize bookkeeping with the actual submission and Signal, not merely
++/// with each other. This adds no fence, GPU wait, or readback synchronization.
++pub(crate) fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
++    if !on() { unsafe { queue.ExecuteCommandLists(lists) }; return; }
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    unsafe { queue.ExecuteCommandLists(lists) };
++    if let Some(Some(m)) = meter.as_mut() {
++        m.tracker.executed(queue.as_raw() as usize,
++            lists.iter().flatten().filter_map(|list| identity(list).map(|p| p.0)), crate::queue::presented());
++    }
++}
++
++pub(crate) fn signal(queue: &ID3D12CommandQueue, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
++    if !on() { return unsafe { queue.Signal(fence, value) }; }
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    unsafe { queue.Signal(fence, value)?; }
++    if let Some(Some(m)) = meter.as_mut() {
++        m.tracker.signaled(queue.as_raw() as usize, fence.clone(), value);
++    }
++    Ok(())
++}
++
++pub(crate) fn reset(list: &ID3D12GraphicsCommandList, allocator: &ID3D12CommandAllocator) -> windows::core::Result<()> {
++    if !on() { return unsafe { list.Reset(allocator, None) }; }
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    unsafe { list.Reset(allocator, None)?; }
++    if let Some(Some(m)) = meter.as_mut() { m.discard(list); }
++    Ok(())
++}
++
++pub(crate) fn discard(list: &ID3D12GraphicsCommandList) {
++    if !on() { return; }
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some(Some(m)) = meter.as_mut() { m.discard(list); }
++}
++
+ pub(crate) fn begin(list: &ID3D12GraphicsCommandList, kind: Kind) -> Span {
+     if !on() || matches!(kind, Kind::Own(_)) && !times() {
+         return Span::NONE;
+@@ -282,15 +347,19 @@ pub(crate) fn begin(list: &ID3D12GraphicsCommandList, kind: Kind) -> Span {
+     let Some(m) = meter.get_or_insert_with(make) else {
+         return Span::NONE;
+     };
+-    if m.pending.len() as u32 >= pairs() - 64 {
+-        if matches!(kind, Kind::Pipeline) {
+-            DROPPED.fetch_add(1, Relaxed);
+-        }
++    let Some((identity, object)) = identity(list) else { return Span::NONE };
++    // Reserve room for the coarse list/sync/check measurements even if the
++    // diagnostic sampler encounters many outstanding command recordings.
++    if matches!(kind, Kind::Pipeline) && !pipelines() && m.tracker.available() <= 128 {
++        DROPPED.fetch_add(1, Relaxed);
+         return Span::NONE;
+     }
+-    let pair = m.next;
+-    m.next = (m.next + 1) % pairs();
+-    m.pending.push_back((pair, kind, std::time::Instant::now(), crate::queue::presented()));
++    let Some(pair) = m.tracker.allocate(identity, crate::queue::presented()) else {
++        DROPPED.fetch_add(1, Relaxed);
++        return Span::NONE;
++    };
++    m.recorded_lists.entry(identity).or_insert(object);
++    m.kinds[pair as usize] = Some(kind);
+     unsafe { list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, pair * 2) };
+     Span(pair)
+ }
+@@ -299,14 +368,15 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
+     if span.0 == u32::MAX {
+         return;
+     }
+-    let meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+-    let Some(Some(m)) = meter.as_ref() else {
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    let Some(Some(m)) = meter.as_mut() else {
+         return;
+     };
+     unsafe {
+         list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2 + 1);
+         list.ResolveQueryData(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2, 2, &m.back, u64::from(span.0) * 16);
+     }
++    m.tracker.resolve(span.0);
+ }
+ 
+ pub(crate) fn pipelines() -> bool {
+@@ -314,12 +384,29 @@ pub(crate) fn pipelines() -> bool {
+     *ON.get_or_init(|| on() && std::env::var_os("LEILA_CARD_METER_PIPELINES").is_some_and(|v| v == "1"))
+ }
+ 
++const SAMPLE_KEYS: usize = 1024;
++const PROGRAM_NAMES: usize = 8192;
++const OTHER_SAMPLED: &str = "other sampled pipelines (name-table cap)";
++static SAMPLER: std::sync::OnceLock<sampling::Sampler> = std::sync::OnceLock::new();
++
++fn sampled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| on()
++        && std::env::var_os("LEILA_DIAGNOSTICS").is_some_and(|v| v == "1")
++        && std::env::var_os("LEILA_CARD_METER_SAMPLED").is_none_or(|v| v != "0"))
++}
++
++pub(crate) fn pipeline_spans() -> bool { pipelines() || sampled() }
++
+ pub(crate) fn begin_named(list: &ID3D12GraphicsCommandList, name: &str) -> Span {
++    if !pipelines() && (!sampled() || !SAMPLER.get_or_init(Default::default).take(crate::queue::presented())) {
++        return Span::NONE;
++    }
+     let span = begin(list, Kind::Pipeline);
+     if span.0 != u32::MAX {
+         let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+         if let Some(Some(m)) = meter.as_mut() {
+-            m.names.insert(span.0, name.to_owned());
++            m.names.insert(span.0, name.chars().take(320).collect());
+             if name.contains("pixel")
+                 && let Some(stats) = m.stats.as_ref()
+                 && unsafe { list.GetType() } == D3D12_COMMAND_LIST_TYPE_DIRECT
+@@ -371,6 +458,7 @@ fn pixel_counts(s: &D3D12_QUERY_DATA_PIPELINE_STATISTICS) -> (u64, u64) {
+ }
+ 
+ static DROPPED: AtomicU64 = AtomicU64::new(0);
++static UNREAD: AtomicU64 = AtomicU64::new(0);
+ 
+ static PROGRAMS: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+ 
+@@ -389,19 +477,17 @@ fn program_name(bytes: &[u8]) -> Option<String> {
+     {
+         name = head;
+     }
+-    (!name.is_empty()).then(|| name.to_owned())
++    (!name.is_empty()).then(|| name.chars().take(128).collect())
+ }
+ 
+ pub(crate) fn name_shader(hash: &str, bytes: &[u8]) {
+-    if !pipelines() {
+-        return;
+-    }
++    if !pipeline_spans() { return; }
+     if let Some(name) = program_name(bytes) {
+-        PROGRAMS
+-            .lock()
+-            .unwrap_or_else(|e| e.into_inner())
+-            .get_or_insert_with(Default::default)
+-            .insert(hash.to_owned(), name);
++        let mut programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
++        let programs = programs.get_or_insert_with(Default::default);
++        if programs.len() < PROGRAM_NAMES || programs.contains_key(hash) {
++            programs.insert(hash.to_owned(), name.chars().take(128).collect());
++        }
+     }
+ }
+ 
+@@ -467,6 +553,30 @@ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, fr
+     }
+ }
+ 
++fn sampled_report(table: std::collections::HashMap<String, (u64, u64, u64)>, elapsed_ms: u64, coalesced: u64) {
++    if table.is_empty() { return; }
++    let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
++    let empty = std::collections::HashMap::new();
++    let programs = programs.as_ref().unwrap_or(&empty);
++    let mut rows: Vec<_> = table.into_iter().collect();
++    rows.sort_by_key(|(_, (_, us, _))| std::cmp::Reverse(*us));
++    tracing::info!(
++        interval_ms = elapsed_ms, candidate_stride = sampling::STRIDE,
++        max_samples_per_present = sampling::PER_PRESENT,
++        samples = rows.iter().map(|(_, (n, _, _))| n).sum::<u64>(),
++        observed_gpu_us = rows.iter().map(|(_, (_, us, _))| us).sum::<u64>(),
++        capped_candidates = SAMPLER.get().map_or(0, sampling::Sampler::capped),
++        untimed_pairs = DROPPED.load(Relaxed), unread_pairs = UNREAD.load(Relaxed),
++        repeated_samples_coalesced = coalesced,
++        "sampled card pipelines: completed producer fences; observed spans only, not total or exclusive frame GPU time"
++    );
++    for (pipeline, (n, us, commands)) in rows.into_iter().take(16) {
++        let (_, program) = named_pipeline(&pipeline, programs);
++        tracing::info!(%pipeline, %program, samples = n, observed_us = us, commands_in_samples = commands,
++            "sampled hot pipeline (binding-order/long-running-list bias; no extrapolation)");
++    }
++}
++
+ fn pixels_by_program(
+     table: std::collections::HashMap<String, (u64, u64)>,
+     programs: &std::collections::HashMap<String, String>,
+@@ -535,7 +645,7 @@ fn report(t: &Times) {
+     let [sync_us, _, check_us, _, _, _] = totals_since();
+     let titled: u64 = t.pass.iter().map(|p| p.0).sum();
+     tracing::info!(
+-        "card times by class, ms per frame over {:.0} frames (LEILA_CARD_TIMES; the card's clock, read a second late): \
++        "card times by class, ms per frame over {:.0} frames (LEILA_CARD_TIMES; the card's clock, producer-fence complete): \
+          busy {:.1} (the union of every timed list; {:.1} from the first timed list to the last of each read, the rest idle \
+          or untimed), title's lists {:.1}, preludes {:.1}, sends and rehash {:.1}, compares {:.1}; inside the title's lists \
+          DLSS {:.1}",
+@@ -582,27 +692,26 @@ pub(crate) fn collect() {
+     let Some(Some(m)) = meter.as_mut() else {
+         return;
+     };
+-    let now = std::time::Instant::now();
+     let timing = times();
+     let mut spans: Vec<(u64, u64)> = Vec::new();
+     let mut hot = None;
+-    while let Some(&(pair, kind, at, _)) = m.pending.front() {
+-        if now.duration_since(at) < AFTER {
+-            break;
++    let mut completed = std::collections::HashMap::new();
++    let ready = m.tracker.collect(|fence| {
++        *completed.entry(fence.as_raw() as usize).or_insert_with(|| unsafe { fence.GetCompletedValue() })
++    });
++    for (pair, disposition, released) in ready {
++        let Some(kind) = m.kinds[pair as usize] else { continue };
++        if disposition != Disposition::Read {
++            UNREAD.fetch_add(1, Relaxed);
++            if released { m.forget(pair); }
++            continue;
+         }
+-        m.pending.pop_front();
++        // Map/readback visibility is guaranteed by the successful producer
++        // fence above. Equal timestamps are valid zero-length samples.
+         let (begin, end) = unsafe {
+             let p = (m.mapped as *const u64).add(pair as usize * 2);
+             (p.read_volatile(), p.add(1).read_volatile())
+         };
+-        if std::mem::replace(&mut m.seen[pair as usize], (begin, end)) == (begin, end) {
+-            if matches!(kind, Kind::Pipeline) {
+-                m.cmds.remove(&pair);
+-                m.names.remove(&pair);
+-                m.stats_wanted.remove(&pair);
+-            }
+-            continue;
+-        }
+         let us = micros(begin, end, m.frequency);
+         if timing && !matches!(kind, Kind::Pipeline) && us > 0 {
+             spans.push((begin, end));
+@@ -624,20 +733,20 @@ pub(crate) fn collect() {
+             Kind::Lists => {
+                 TOTALS[4].fetch_add(us, Relaxed);
+                 TOTALS[5].fetch_add(1, Relaxed);
+-                if let Some(class) = m.classes.remove(&pair) {
++                if let Some(&class) = m.classes.get(&pair) {
+                     let e = &mut m.times.pass[usize::from(class).min(4)];
+                     e.0 += us;
+                     e.1 += 1;
+                 }
+-                if let Some(name) = m.names.remove(&pair) {
++                if let Some(name) = m.names.get(&pair).cloned() {
+                     let e = m.by_name.entry(name).or_insert((0, 0));
+                     e.0 += 1;
+                     e.1 += us;
+                 }
+             }
+             Kind::Pipeline => {
+-                let cmds = m.cmds.remove(&pair).unwrap_or(0);
+-                let counts = match (m.stats_wanted.remove(&pair), m.stats.as_ref()) {
++                let cmds = m.cmds.get(&pair).copied().unwrap_or(0);
++                let counts = match (m.stats_wanted.contains(&pair), m.stats.as_ref()) {
+                     (true, Some(stats)) => {
+                         let read = unsafe {
+                             ((stats.2 as *const u8).add(pair as usize * STATS_BYTES as usize)
+@@ -648,12 +757,15 @@ pub(crate) fn collect() {
+                     }
+                     _ => None,
+                 };
+-                if let Some(name) = m.names.remove(&pair) {
++                if let Some(name) = m.names.get(&pair).cloned() {
+                     if let Some((ps, prims)) = counts {
+                         let e = m.pixels_by_pipeline.entry(name.clone()).or_insert((0, 0));
+                         e.0 += ps;
+                         e.1 += prims;
+                     }
++                    let name = if !pipelines() && m.by_pipeline.len() >= SAMPLE_KEYS && !m.by_pipeline.contains_key(&name) {
++                        OTHER_SAMPLED.to_owned()
++                    } else { name };
+                     let e = m.by_pipeline.entry(name).or_insert((0, 0, 0));
+                     e.0 += 1;
+                     e.1 += us;
+@@ -661,8 +773,9 @@ pub(crate) fn collect() {
+                 }
+             }
+         }
++        if released { m.forget(pair); }
+     }
+-    let upto = m.pending.front().map_or_else(crate::queue::presented, |&(.., present)| present);
++    let upto = m.tracker.oldest_present(crate::queue::presented());
+     READ_UPTO.store(upto, Relaxed);
+     if timing {
+         let (busy, spanned) = union_ticks(&mut spans);
+@@ -682,6 +795,9 @@ pub(crate) fn collect() {
+         table.sort_by_key(|&(_, (_, us))| std::cmp::Reverse(us));
+         let all: u64 = table.iter().map(|&(_, (_, us))| us).sum();
+         tracing::info!(
++            untimed_pairs = DROPPED.load(Relaxed),
++            unread_pairs = UNREAD.load(Relaxed),
++            repeated_samples_coalesced = m.tracker.coalesced(),
+             "card time of the title's lists by what they bind, per frame over {} frames: {:.1} ms in {:.0} lists of {} kinds; the largest follow",
+             m.frames,
+             all as f64 / 1e3 / frames,
+@@ -704,6 +820,11 @@ pub(crate) fn collect() {
+             m.pipe_frames = 0;
+         }
+     }
++    if sampled() && !pipelines() && m.pipe_reported.elapsed() >= std::time::Duration::from_secs(2) {
++        let elapsed_ms = m.pipe_reported.elapsed().as_millis() as u64;
++        m.pipe_reported = std::time::Instant::now();
++        sampled_report(std::mem::take(&mut m.by_pipeline), elapsed_ms, m.tracker.coalesced());
++    }
+     drop(meter);
+     if let Some(frames) = hot {
+         crate::shadow::hot_windows_report(frames);
+diff --git a/crates/leila-gpu/src/cardmeter/retirement.rs b/crates/leila-gpu/src/cardmeter/retirement.rs
+new file mode 100644
+index 0000000..cdf91d9
+--- /dev/null
++++ b/crates/leila-gpu/src/cardmeter/retirement.rs
+@@ -0,0 +1,367 @@
++//! Query ownership independent of D3D, including repeated command-list execution.
++//! Recording age and changed timestamp bytes are never completion evidence.
++
++use std::collections::{HashMap, HashSet};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Disposition {
++    Read,
++    Unresolved,
++    ConcurrentQueues,
++    DeviceLost,
++}
++
++struct Recording<F> {
++    pairs: Vec<u32>,
++    attached: bool,
++    present: u64,
++    collected: bool,
++    executions: u64,
++    // None means Execute has happened but a following Signal has not succeeded.
++    // Repeated execution on the same ordered queue replaces its previous fence.
++    queues: HashMap<usize, Option<(F, u64)>>,
++}
++
++pub(super) struct Tracker<F> {
++    free: Vec<u32>,
++    resolved: Vec<bool>,
++    active: HashMap<usize, u32>,
++    recordings: HashMap<u32, Recording<F>>,
++    executed: HashMap<usize, HashSet<u32>>,
++    coalesced: u64,
++}
++
++impl<F: Clone> Tracker<F> {
++    pub(super) fn new(capacity: u32) -> Self {
++        Self {
++            free: (0..capacity).rev().collect(),
++            resolved: vec![false; capacity as usize],
++            active: HashMap::new(),
++            recordings: HashMap::new(),
++            executed: HashMap::new(),
++            coalesced: 0,
++        }
++    }
++
++    pub(super) fn allocate(&mut self, list: usize, present: u64) -> Option<u32> {
++        let pair = self.free.pop()?;
++        self.resolved[pair as usize] = false;
++        // The first pair stays owned by this recording, so it is a unique key.
++        let id = *self.active.entry(list).or_insert(pair);
++        self.recordings
++            .entry(id)
++            .or_insert_with(|| Recording {
++                pairs: Vec::new(),
++                attached: true,
++                present,
++                collected: false,
++                executions: 0,
++                queues: HashMap::new(),
++            })
++            .pairs
++            .push(pair);
++        Some(pair)
++    }
++
++    pub(super) fn resolve(&mut self, pair: u32) {
++        if let Some(resolved) = self.resolved.get_mut(pair as usize) {
++            *resolved = true;
++        }
++    }
++
++    pub(super) fn executed(
++        &mut self,
++        queue: usize,
++        lists: impl IntoIterator<Item = usize>,
++        present: u64,
++    ) {
++        for list in lists {
++            let Some(&id) = self.active.get(&list) else {
++                continue;
++            };
++            let recording = self
++                .recordings
++                .get_mut(&id)
++                .expect("an active recording owns its pairs");
++            if recording.executions == 0 {
++                recording.present = present;
++            }
++            recording.executions = recording.executions.saturating_add(1);
++            recording.collected = false;
++            recording.queues.insert(queue, None);
++            self.executed.entry(queue).or_default().insert(id);
++        }
++    }
++
++    /// Called under the same lock as the successful queue Signal; a later
++    /// execution must never become associated with an earlier fence.
++    pub(super) fn signaled(&mut self, queue: usize, fence: F, value: u64) {
++        for id in self.executed.remove(&queue).unwrap_or_default() {
++            if let Some(recording) = self.recordings.get_mut(&id) {
++                recording.queues.insert(queue, Some((fence.clone(), value)));
++            }
++        }
++    }
++
++    /// Reset/drop detaches a recording. In-flight pairs still need their fences;
++    /// completed or never-submitted pairs can be released immediately.
++    pub(super) fn discard(&mut self, list: usize) -> Vec<u32> {
++        let Some(id) = self.active.remove(&list) else {
++            return Vec::new();
++        };
++        let recording = self
++            .recordings
++            .get_mut(&id)
++            .expect("an active recording owns its pairs");
++        recording.attached = false;
++        if !recording.queues.is_empty() {
++            return Vec::new();
++        }
++        let recording = self
++            .recordings
++            .remove(&id)
++            .expect("the detached recording exists");
++        self.free.extend_from_slice(&recording.pairs);
++        recording.pairs
++    }
++
++    /// The bool says that the pair has also been released. A completed live
++    /// recording retains its slots, because its closed list can execute again.
++    pub(super) fn collect(
++        &mut self,
++        mut completed: impl FnMut(&F) -> u64,
++    ) -> Vec<(u32, Disposition, bool)> {
++        let mut ready = Vec::new();
++        let mut retired = Vec::new();
++        for (&id, recording) in &mut self.recordings {
++            if recording.queues.is_empty() {
++                continue;
++            }
++            let mut device_lost = false;
++            let mut all_done = true;
++            for produced in recording.queues.values() {
++                let Some((fence, value)) = produced else {
++                    all_done = false;
++                    continue;
++                };
++                let done = completed(fence);
++                if done == u64::MAX {
++                    device_lost = true;
++                } else if done < *value {
++                    all_done = false;
++                }
++            }
++            if !device_lost && !all_done {
++                continue;
++            }
++            let freed = !recording.attached;
++            let concurrent_queues = recording.queues.len() > 1;
++            for &pair in &recording.pairs {
++                let why = if device_lost {
++                    Disposition::DeviceLost
++                } else if concurrent_queues {
++                    Disposition::ConcurrentQueues
++                } else if self.resolved[pair as usize] {
++                    Disposition::Read
++                } else {
++                    Disposition::Unresolved
++                };
++                ready.push((pair, why, freed));
++            }
++            // A repeated recording writes the same queries again. Report one
++            // final completed sample, not an invented duration for each run.
++            self.coalesced = self.coalesced.saturating_add(
++                recording
++                    .executions
++                    .saturating_sub(1)
++                    .saturating_mul(recording.pairs.len() as u64),
++            );
++            recording.executions = 0;
++            recording.queues.clear();
++            recording.collected = true;
++            // Device removal may finish ownership despite an unsignaled
++            // queue. Do not leave a stale id that a future Signal can attach
++            // to a recycled recording key.
++            for ids in self.executed.values_mut() {
++                ids.remove(&id);
++            }
++            if freed {
++                retired.push(id);
++            }
++        }
++        for id in retired {
++            if let Some(recording) = self.recordings.remove(&id) {
++                self.free.extend(recording.pairs);
++            }
++        }
++        ready
++    }
++
++    pub(super) fn oldest_present(&self, otherwise: u64) -> u64 {
++        self.recordings
++            .values()
++            .filter(|r| !r.collected)
++            .map(|r| r.present)
++            .min()
++            .unwrap_or(otherwise)
++    }
++
++    pub(super) fn coalesced(&self) -> u64 {
++        self.coalesced
++    }
++    pub(super) fn available(&self) -> usize {
++        self.free.len()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn age_and_changed_bytes_never_retire_a_query() {
++        let mut t = Tracker::new(1);
++        let p = t.allocate(10, 7).unwrap();
++        t.resolve(p);
++        assert!(t.collect(|_: &u32| u64::MAX).is_empty());
++        t.executed(1, [10], 7);
++        assert!(t.collect(|_| u64::MAX).is_empty());
++        t.signaled(1, 99, 4);
++        assert!(t.collect(|_| 3).is_empty());
++        assert_eq!(t.allocate(20, 8), None);
++        assert_eq!(t.collect(|_| 4), vec![(p, Disposition::Read, false)]);
++        assert_eq!(
++            t.allocate(20, 8),
++            None,
++            "a live recording can execute again"
++        );
++        assert_eq!(t.discard(10), vec![p]);
++        assert_eq!(t.allocate(20, 8), Some(p));
++    }
++
++    #[test]
++    fn out_of_order_queues_do_not_block_each_other() {
++        let mut t = Tracker::new(3);
++        let a = t.allocate(10, 1).unwrap();
++        let b = t.allocate(20, 2).unwrap();
++        let c = t.allocate(30, 0).unwrap();
++        t.resolve(a);
++        t.resolve(b);
++        t.executed(1, [10], 1);
++        t.executed(2, [20], 2);
++        t.signaled(1, 1, 10);
++        t.signaled(2, 2, 20);
++        assert_eq!(
++            t.collect(|f| if *f == 2 { 20 } else { 9 }),
++            vec![(b, Disposition::Read, false)]
++        );
++        assert_eq!(t.oldest_present(99), 0);
++        assert_eq!(t.discard(30), vec![c]);
++        assert_eq!(t.oldest_present(99), 1);
++        assert_eq!(t.collect(|_| 10), vec![(a, Disposition::Read, false)]);
++        assert_eq!(t.oldest_present(99), 99);
++    }
++
++    #[test]
++    fn reset_keeps_old_generation_until_its_producer_completes() {
++        let mut t = Tracker::new(2);
++        let old = t.allocate(10, 1).unwrap();
++        t.resolve(old);
++        t.executed(1, [10], 1);
++        assert!(t.discard(10).is_empty());
++        let new = t.allocate(10, 2).unwrap();
++        t.resolve(new);
++        t.signaled(1, 5, 1);
++        assert_eq!(t.collect(|_| 1), vec![(old, Disposition::Read, true)]);
++        t.executed(1, [10], 2);
++        assert!(t.collect(|_| 100).is_empty());
++        t.signaled(1, 5, 2);
++        assert!(t.collect(|_| 1).is_empty());
++        assert_eq!(t.collect(|_| 2), vec![(new, Disposition::Read, false)]);
++    }
++
++    #[test]
++    fn failed_signal_and_reexecution_cannot_use_the_previous_fence() {
++        let mut t = Tracker::new(1);
++        let p = t.allocate(10, 1).unwrap();
++        t.resolve(p);
++        t.executed(1, [10], 1);
++        t.signaled(1, 1, 1);
++        t.executed(1, [10], 2); // Signal fails: no signaled call.
++        assert!(t.collect(|_| 100).is_empty());
++        t.signaled(1, 1, 2);
++        assert!(t.collect(|_| 1).is_empty());
++        assert_eq!(t.collect(|_| 2), vec![(p, Disposition::Read, false)]);
++        assert_eq!(t.coalesced(), 1);
++        t.executed(1, [10], 3);
++        t.signaled(1, 1, 3);
++        assert_eq!(t.collect(|_| 3), vec![(p, Disposition::Read, false)]);
++    }
++
++    #[test]
++    fn two_producer_queues_must_both_complete() {
++        let mut t = Tracker::new(1);
++        let p = t.allocate(10, 1).unwrap();
++        t.resolve(p);
++        t.executed(1, [10], 1);
++        t.executed(2, [10], 1);
++        t.signaled(1, 1, 8);
++        t.signaled(2, 2, 9);
++        assert!(t.collect(|f| if *f == 1 { 8 } else { 7 }).is_empty());
++        assert_eq!(
++            t.collect(|_| 9),
++            vec![(p, Disposition::ConcurrentQueues, false)],
++            "the same query locations may have overlapping writers, so do not read them"
++        );
++    }
++
++    #[test]
++    fn missing_end_and_device_loss_do_not_read_gpu_memory() {
++        let mut t = Tracker::new(2);
++        let a = t.allocate(10, 1).unwrap();
++        let b = t.allocate(20, 1).unwrap();
++        t.resolve(b);
++        t.executed(1, [10], 1);
++        t.executed(2, [20], 1);
++        t.signaled(1, 1, 1);
++        t.signaled(2, 2, 1);
++        let mut got = t.collect(|f| if *f == 2 { u64::MAX } else { 1 });
++        got.sort_by_key(|x| x.0);
++        assert_eq!(
++            got,
++            vec![
++                (a, Disposition::Unresolved, false),
++                (b, Disposition::DeviceLost, false)
++            ]
++        );
++        assert!(t.collect(|_| u64::MAX).is_empty());
++    }
++
++    #[test]
++    fn repeated_submission_stays_bounded_and_does_not_recycle_in_flight_slots() {
++        let mut t = Tracker::new(8);
++        let pairs: Vec<_> = (0..8)
++            .map(|l| {
++                let p = t.allocate(l, 1).unwrap();
++                t.resolve(p);
++                p
++            })
++            .collect();
++        for generation in 1..=10_000 {
++            t.executed(1, 0..8, generation);
++            t.signaled(1, 1, generation);
++            assert!(t.collect(|_| generation - 1).is_empty());
++            assert_eq!(t.allocate(10, generation), None);
++            assert_eq!(t.recordings.len(), 8);
++            assert!(t.executed.is_empty());
++            assert!(t.recordings.values().all(|r| r.queues.len() == 1));
++        }
++        assert_eq!(t.collect(|_| 10_000).len(), 8);
++        assert_eq!(t.coalesced(), 8 * 9999);
++        let mut freed: Vec<_> = (0..8).flat_map(|l| t.discard(l)).collect();
++        freed.sort_unstable();
++        assert_eq!(freed, pairs);
++        assert_eq!(t.available(), 8);
++        assert!(t.recordings.is_empty());
++    }
++}
+diff --git a/crates/leila-gpu/src/cardmeter/sampling.rs b/crates/leila-gpu/src/cardmeter/sampling.rs
+new file mode 100644
+index 0000000..16fb6d9
+--- /dev/null
++++ b/crates/leila-gpu/src/cardmeter/sampling.rs
+@@ -0,0 +1,112 @@
++//! Bounded pipeline sampling; the selection sequence is deliberately mixed so
++//! a repeating pipeline order does not always choose the same binding index.
++//! This is diagnostic sampling, not an unbiased estimate of whole-frame cost.
++use std::sync::{
++    Mutex,
++    atomic::{AtomicU64, Ordering::Relaxed},
++};
++
++pub(super) const STRIDE: u64 = 256;
++pub(super) const PER_PRESENT: u32 = 32;
++
++#[derive(Default)]
++struct Budget {
++    present: u64,
++    used: u32,
++}
++
++#[derive(Default)]
++pub(super) struct Sampler {
++    sequence: AtomicU64,
++    budget: Mutex<Budget>,
++    capped: AtomicU64,
++}
++
++fn mix(mut x: u64) -> u64 {
++    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++    x ^ (x >> 31)
++}
++
++impl Sampler {
++    pub(super) fn take(&self, present: u64) -> bool {
++        let sequence = self.sequence.fetch_add(1, Relaxed);
++        if mix(sequence ^ present.rotate_left(17)) & (STRIDE - 1) != 0 {
++            return false;
++        }
++        // Only approximately 1/256 bindings reaches this lock. A stale caller
++        // cannot reset the budget after another thread advances the present.
++        let mut budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
++        if present < budget.present {
++            return false;
++        }
++        if present > budget.present {
++            *budget = Budget { present, used: 0 };
++        }
++        if budget.used >= PER_PRESENT {
++            self.capped.fetch_add(1, Relaxed);
++            return false;
++        }
++        budget.used += 1;
++        true
++    }
++
++    pub(super) fn capped(&self) -> u64 {
++        self.capped.load(Relaxed)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn one_stalled_present_cannot_flood_queries() {
++        let s = Sampler::default();
++        assert_eq!(
++            (0..100_000).filter(|_| s.take(3)).count(),
++            PER_PRESENT as usize
++        );
++        assert!(s.capped() > 0);
++        assert_eq!(
++            (0..100_000).filter(|_| s.take(4)).count(),
++            PER_PRESENT as usize
++        );
++        assert_eq!((0..100_000).filter(|_| s.take(3)).count(), 0);
++    }
++    #[test]
++    fn concurrent_recorders_share_one_budget() {
++        let s = std::sync::Arc::new(Sampler::default());
++        let threads: Vec<_> = (0..8)
++            .map(|_| {
++                let s = s.clone();
++                std::thread::spawn(move || (0..20_000).filter(|_| s.take(1)).count())
++            })
++            .collect();
++        assert_eq!(
++            threads
++                .into_iter()
++                .map(|t| t.join().unwrap())
++                .sum::<usize>(),
++            PER_PRESENT as usize
++        );
++    }
++    #[test]
++    fn repeating_pipeline_positions_are_not_fixed_stride_aliases() {
++        let s = Sampler::default();
++        let mut seen = std::collections::HashSet::new();
++        let mut samples = 0;
++        for frame in 0..128 {
++            for position in 0..256 {
++                if s.take(frame) {
++                    seen.insert(position);
++                    samples += 1;
++                }
++            }
++        }
++        assert!(samples > 64 && samples < 256, "sample count {samples}");
++        assert!(
++            seen.len() > 50,
++            "a repeating 256-binding frame samples varied positions"
++        );
++    }
++}
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 97d6f5e..ee6588d 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -298,9 +298,9 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
+                 });
+             }
+             let Some(a) = aside.as_mut() else { return Ok(()) };
+-            a.queue.ExecuteCommandLists(&[Some(a.list.clone())]);
++            crate::cardmeter::execute(&a.queue, &[Some(a.list.clone())]);
+             a.value += 1;
+-            a.queue.Signal(&a.fence, a.value)?;
++            crate::cardmeter::signal(&a.queue, &a.fence, a.value)?;
+             if a.fence.GetCompletedValue() < a.value {
+                 a.fence.SetEventOnCompletion(a.value, a.event)?;
+                 WaitForSingleObject(a.event, INFINITE);
+@@ -384,7 +384,7 @@ pub(crate) fn with_copy_queue_sync(
+         let Some(a) = aside.as_mut() else { return Ok(()) };
+         f(&a.queue);
+         a.value += 1;
+-        a.queue.Signal(&a.fence, a.value)?;
++        crate::cardmeter::signal(&a.queue, &a.fence, a.value)?;
+         if a.fence.GetCompletedValue() < a.value {
+             a.fence.SetEventOnCompletion(a.value, a.event)?;
+             WaitForSingleObject(a.event, INFINITE);
+@@ -2161,6 +2161,10 @@ static PRELUDES: Mutex<Vec<(Prelude, u64)>> = Mutex::new(Vec::new());
+ 
+ impl Drop for HostList {
+     fn drop(&mut self) {
++        crate::cardmeter::discard(&self.list);
++        if let Some(((.., list), _)) = self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).as_ref() {
++            crate::cardmeter::discard(list);
++        }
+         crate::streamline::discard_pending(*self.upscale.get_mut());
+         if self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
+             PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
+@@ -2197,6 +2201,7 @@ pub(crate) fn trim_preludes(keep: usize) -> usize {
+     };
+     let n = gone.len();
+     PRELUDES_ALIVE.fetch_sub(n as u64, Ordering::Relaxed);
++    for ((_, list), _) in &gone { crate::cardmeter::discard(list); }
+     drop(gone);
+     n
+ }
+@@ -6834,7 +6839,7 @@ impl Host {
+         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
+         state.0 += 1;
+         let target = state.0;
+-        let _ = unsafe { self.queue.Signal(&clock.fence, target) };
++        let _ = crate::cardmeter::signal(&self.queue, &clock.fence, target);
+         if let Some((since, worked_then)) = state.1.take() {
+             if crate::bench::on() {
+                 IDLE_SINCE_US.store(0, Ordering::Relaxed);
+@@ -7119,7 +7124,7 @@ impl Host {
+             let recorded = unsafe {
+                 (|| -> windows::core::Result<()> {
+                     allocator.Reset()?;
+-                    list.Reset(allocator, None)?;
++                    crate::cardmeter::reset(&list, allocator)?;
+                     let timed = crate::cardmeter::begin(list, crate::cardmeter::Kind::Sync);
+                     if upcheck::on() {
+                         looks = upcheck::record(self, list, &dirty);
+@@ -7272,7 +7277,7 @@ impl Host {
+                     for (shadow, plan) in &pages {
+                         shadow.pages_map(&self.queue, &self.device, plan);
+                     }
+-                    self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
++                    crate::cardmeter::execute(&self.queue, &[Some(list.cast()?)]);
+                     Ok(())
+                 })()
+             };
+@@ -7398,7 +7403,7 @@ impl Host {
+             let recorded = unsafe {
+                 (|| -> windows::core::Result<ID3D12CommandList> {
+                     allocator.Reset()?;
+-                    list.Reset(allocator, None)?;
++                    crate::cardmeter::reset(&list, allocator)?;
+                     let timed = crate::cardmeter::begin(list, crate::cardmeter::Kind::Check);
+                     let mut uav_targets: Vec<&ID3D12Resource> = Vec::new();
+                     for r in &plan.ranges {
+@@ -7941,7 +7946,7 @@ impl Host {
+         let ran = unsafe {
+             (|| -> windows::core::Result<u64> {
+                 allocator.Reset()?;
+-                list.Reset(&allocator, None)?;
++                crate::cardmeter::reset(&list, &allocator)?;
+                 for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
+                     { let _m = crate::marks::copy(&*list, "ours: relay card back"); list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64); }
+                 }
+@@ -7950,8 +7955,8 @@ impl Host {
+                 let _fetching = crate::timeline::span("landing: fetching pieces");
+                 if let Some(queue) = &copy_queue {
+                     before_send(queue);
+-                    queue.ExecuteCommandLists(&lists);
+-                    queue.Signal(&fence, sent)?;
++                    crate::cardmeter::execute(&queue, &lists);
++                    crate::cardmeter::signal(&queue, &fence, sent)?;
+                     meanwhile();
+                     #[cfg(feature = "diagnostics")]
+                     let _card = crate::timeline::card_wait(None);
+@@ -7960,11 +7965,11 @@ impl Host {
+                 }
+                 let order = QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner());
+                 before_send(&self.queue);
+-                self.queue.ExecuteCommandLists(&lists);
++                crate::cardmeter::execute(&self.queue, &lists);
+                 let after = *order;
+                 drop(order);
+                 self.card_sent();
+-                self.queue.Signal(&fence, sent)?;
++                crate::cardmeter::signal(&self.queue, &fence, sent)?;
+                 meanwhile();
+                 #[cfg(feature = "diagnostics")]
+                 let _card = crate::timeline::card_wait(None);
+@@ -8296,16 +8301,16 @@ impl Host {
+             let ran = unsafe {
+                 (|| -> windows::core::Result<()> {
+                     allocator.Reset()?;
+-                    list.Reset(allocator, None)?;
++                    crate::cardmeter::reset(&list, allocator)?;
+                     for &(i, lo, hi, at) in &pieces {
+                         { let _m = crate::marks::copy(&*list, "ours: card back"); list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64); }
+                     }
+                     list.Close()?;
+                     before_send(&self.queue);
+-                    self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
++                    crate::cardmeter::execute(&self.queue, &[Some(list.cast()?)]);
+                     self.card_sent();
+                     *submitted += 1;
+-                    self.queue.Signal(&self.fence, *submitted)?;
++                    crate::cardmeter::signal(&self.queue, &self.fence, *submitted)?;
+                     let was_working = working(false);
+                     wait_host_fence(&self.fence, *submitted, self.event, "GPU readback");
+                     stood(waiting);
+@@ -8379,13 +8384,11 @@ impl Host {
+ 
+     pub(crate) fn execute_unwaited(&self, list: &HostList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+         let _order = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+-        unsafe {
+-            self.queue.ExecuteCommandLists(&[Some(list.list.cast()?)]);
+-            if let Err(e) = self.queue.Signal(fence, value) {
+-                fail(format_args!("combined SR: queue Signal({value}) failed after submission: {e}"));
+-            }
+-            Ok(())
++        crate::cardmeter::execute(&self.queue, &[Some(list.list.cast()?)]);
++        if let Err(e) = crate::cardmeter::signal(&self.queue, fence, value) {
++            fail(format_args!("combined SR: queue Signal({value}) failed after submission: {e}"));
+         }
++        Ok(())
+     }
+ 
+     pub(crate) fn execute_late(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>) {
+@@ -8610,14 +8613,14 @@ impl Host {
+             }
+         }
+         let _gpu_owned = crate::gpu_owned::arm(&h.gpu_owned, h.fence);
+-        let signalled = unsafe {
++        let signalled = {
+             let mut from = 0;
+             for to in cuts.into_iter().chain([h.lists.len()]) {
+                 before_send(&self.queue);
+-                self.queue.ExecuteCommandLists(&h.lists[from..to]);
++                crate::cardmeter::execute(&self.queue, &h.lists[from..to]);
+                 from = to;
+             }
+-            self.queue.Signal(&self.fence, h.fence)
++            crate::cardmeter::signal(&self.queue, &self.fence, h.fence)
+         };
+         awake::sent(&self.device);
+         #[cfg(feature = "diagnostics")]
+@@ -9331,15 +9334,15 @@ impl Host {
+             if !put_beside.is_empty() {
+                 beside::send(&self.device, &self.queue, runs, &put_beside);
+             }
+-            let signalled = unsafe {
++            let signalled = {
+                 let _gpu_owned = crate::gpu_owned::arm(&batch.gpu_owned, *submitted);
+                 let mut from = 0;
+                 for to in cuts.into_iter().chain([lists.len()]) {
+                     before_send(&self.queue);
+-                    self.queue.ExecuteCommandLists(&lists[from..to]);
++                    crate::cardmeter::execute(&self.queue, &lists[from..to]);
+                     from = to;
+                 }
+-                self.queue.Signal(&self.fence, *submitted)
++                crate::cardmeter::signal(&self.queue, &self.fence, *submitted)
+             };
+             awake::sent(&self.device);
+             #[cfg(feature = "diagnostics")]
+@@ -9392,9 +9395,9 @@ impl Host {
+             let started = std::time::Instant::now();
+             unsafe {
+                 before_send(&self.queue);
+-                self.queue.ExecuteCommandLists(group);
++                crate::cardmeter::execute(&self.queue, group);
+                 self.card_sent();
+-                if let Err(e) = self.queue.Signal(&self.fence, *submitted) {
++                if let Err(e) = crate::cardmeter::signal(&self.queue, &self.fence, *submitted) {
+                     fail(format_args!("host submission could not be followed by a fence signal ({e})"));
+                 }
+                 #[cfg(feature = "diagnostics")]
+@@ -10030,7 +10033,7 @@ impl HostList {
+             return false;
+         }
+         let allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+-        let empty = unsafe { self.list.Reset(&allocator.0, None).and_then(|()| self.list.Close()) };
++        let empty = unsafe { crate::cardmeter::reset(&self.list, &allocator.0).and_then(|()| self.list.Close()) };
+         drop(allocator);
+         if let Err(again) = empty {
+             tracing::error!(error = %again, "a host command list that did not close could not be closed empty either");
+@@ -10118,6 +10121,7 @@ impl HostList {
+             kept.push(prelude);
+         } else {
+             drop(kept);
++            crate::cardmeter::discard(&prelude.0.1);
+             drop(prelude);
+             PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
+         }
+@@ -10216,9 +10220,11 @@ impl HostList {
+             if !fresh && let Err(e) = unsafe { allocator.Reset() } {
+                 fail(format_args!("{}", reset_error("allocator", &e)));
+             }
+-            if let Err(e) = unsafe { self.list.Reset(&*allocator, None) } {
++            if let Err(e) = crate::cardmeter::reset(&self.list, &*allocator) {
+                 fail(format_args!("{}", reset_error("list", &e)));
+             }
++            self.pipeline_meter.store(u32::MAX, Ordering::Relaxed);
++            self.pipeline_cmds.store(0, Ordering::Relaxed);
+         }
+         if !left_open || self.meter.load(Ordering::Relaxed) == u32::MAX {
+             self.meter
+@@ -10842,7 +10848,7 @@ impl HostList {
+         let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[1]);
+         let record = |allocator: &ID3D12CommandAllocator, list: &ID3D12GraphicsCommandList, fresh: bool| unsafe {
+             (if fresh { Ok(()) } else { allocator.Reset() }).and_then(|()| {
+-                list.Reset(allocator, None)?;
++                crate::cardmeter::reset(&list, allocator)?;
+                 let timed = crate::cardmeter::begin(list, crate::cardmeter::Kind::Own(crate::cardmeter::Own::Prelude));
+                 if let Some((ring, copies)) = &plan.card {
+                     card_copy::record(list, ring, copies, plan.card_wait);
+@@ -10989,7 +10995,7 @@ impl HostList {
+     }
+ 
+     fn meter_pipeline(&self, name: &str) {
+-        if crate::cardmeter::pipelines() {
++        if crate::cardmeter::pipeline_spans() {
+             crate::cardmeter::end_pipeline(
+                 &self.list,
+                 crate::cardmeter::Span::from_raw(self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed)),
+@@ -11000,7 +11006,7 @@ impl HostList {
+     }
+ 
+     pub(crate) fn metered_command(&self) {
+-        if crate::cardmeter::pipelines() {
++        if self.pipeline_meter.load(Ordering::Relaxed) != u32::MAX {
+             self.pipeline_cmds.fetch_add(1, Ordering::Relaxed);
+         }
+     }
+@@ -14100,7 +14106,7 @@ mod present_aside {
+                 c.ran.SetEventOnCompletion(c.at - 1, HANDLE::default())?;
+             }
+             c.allocator.Reset()?;
+-            c.list.Reset(&c.allocator, None)?;
++            crate::cardmeter::reset(&c.list, &c.allocator)?;
+             let back: ID3D12Resource = chain.GetBuffer(chain.GetCurrentBackBufferIndex())?;
+             c.list.ResourceBarrier(&[
+                 super::transition(&c.from, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE),
+@@ -14112,7 +14118,7 @@ mod present_aside {
+                 super::transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
+             ]);
+             c.list.Close()?;
+-            c.queue.ExecuteCommandLists(&[Some(c.list.cast::<ID3D12CommandList>()?)]);
++            crate::cardmeter::execute(&c.queue, &[Some(c.list.cast::<ID3D12CommandList>()?)]);
+         }
+         Ok(())
+     }
+@@ -14158,7 +14164,7 @@ mod present_aside {
+             SAID.call_once(|| tracing::warn!(code = %shown, frame = job.frame, "a present was refused (logged once)"));
+         }
+         if let Some(c) = &job.copy {
+-            let _ = unsafe { c.queue.Signal(&c.ran, c.at) };
++            let _ = crate::cardmeter::signal(&c.queue, &c.ran, c.at);
+         }
+         refused
+     }
+@@ -14273,7 +14279,7 @@ mod present_aside {
+ 
+         pub(super) fn hand(&mut self, main: &ID3D12CommandQueue, chain: &IDXGISwapChain3, from: &ID3D12Resource, tearing: bool, frame: u64) {
+             self.at += 1;
+-            let _ = unsafe { main.Signal(&self.drawn, self.at) };
++            let _ = crate::cardmeter::signal(&main, &self.drawn, self.at);
+             hand_job(Job {
+                 chain: chain.clone(),
+                 tearing,
+@@ -16934,9 +16940,9 @@ impl Host {
+             )]);
+             { let _m = crate::marks::copy(&*list, "ours: defrag counter"); list.CopyBufferRegion(&counter.readback, 0, &counter.gpu, 0, 16); }
+             list.Close().ok()?;
+-            self.queue.ExecuteCommandLists(&[Some(list.cast().ok()?)]);
++            crate::cardmeter::execute(&self.queue, &[Some(list.cast().ok()?)]);
+             let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+-            self.queue.Signal(&fence, 1).ok()?;
++            crate::cardmeter::signal(&self.queue, &fence, 1).ok()?;
+             if fence.GetCompletedValue() < 1 {
+                 let event = CreateEventW(None, false, false, None).ok()?;
+                 fence.SetEventOnCompletion(1, event).ok()?;
+diff --git a/docs/phase2-shader.md b/docs/phase2-shader.md
+new file mode 100644
+index 0000000..78fb505
+--- /dev/null
++++ b/docs/phase2-shader.md
+@@ -0,0 +1,237 @@
++# Phase 2: shader lowering, software RT, and automatic GPU evidence
++
++This change is based on resolved engine commit `373953a700754f7cf0f0be375c05e8dfcb711e97`.
++It targets the supplied Ryzen 7 7800X3D / RX 7900 XT setup while retaining the
++Series X workload, software traversal, and the selected output resolution.
++No title assets, executable, lighting model, ray count, or render settings are
++changed. GPU performance on the user's machine remains unmeasured.
++
++## Implemented work and ticket states
++
++| Area | Implementation | Current state |
++| --- | --- | --- |
++| SHADER-01 | Restore all ten production translation-mode scopes during unwinding; add an exact u32 BVH address lowering; automatically report sampled hot pipeline hashes | Implemented, CPU semantics and Windows source compilation checked |
++| SHADER-02 | Inspect native-half capability and all conversion/rounding entrypoints; define concrete eligibility barriers below | Native-half emission is not enabled |
++| SHADER-03 | Preserve the existing wave-width eligibility and fallback decisions | No new wave32 promotion |
++| RT-01 | Simplify software node addressing without changing intersection arithmetic, traversal coverage, or builder selection | Address change implemented; complete hardware traversal remains unfinished |
++| GPU evidence | Replace one-second query-age guessing with actual producer-fence ownership; bound automatic pipeline sampling | Implemented; real Windows GPU timing/driver validation still required |
++
++### Panic-safe translation modes
++
++`emit/lower.rs::with_mode` uses a scope guard to restore the previous thread-local
++value, including nested scopes and unwinding. The eight lowerer modes are half
++meets, pair meetings, local-any, folded, exact LDS, local waves, pixel masks, and
++first-half pairs. `emit/mod.rs::with_wide_fallback` and
++`emit/lds.rs::with_last_resort` now use the same guard. Previously a caught
++translation panic could leave a mode enabled for a later shader translated on
++the same worker. Tests exercise both nested and outer failures. This prevents
++cross-shader state contamination; it does not make arbitrary panicking shaders
++translate successfully.
++
++### Exact u32 software-BVH addresses
++
++`emit/intersect.rs::bvh_address` formerly joined the descriptor and node pointer
++into i64 values, shifted them, added them, and split the result. The new
++`bvh_address32` computes the same modulo-2^64 address with two u32 limbs and an
++explicit carry. It preserves the descriptor's low eight high-address bits,
++clears the pointer's three tag bits, handles carry into the high word, and
++preserves wrapping of the 64-bit result. Box and triangle tests are unchanged.
++`LEILA_BVH_U32_ADDRESS=0` restores the old implementation.
++
++The emitted IR, before and after the existing optimizer, agrees with an
++independent u128/division reference on 482,944 boundary and seeded-random cases
++covering both pointer widths. A second test decodes actual console BVH32/BVH64
++instruction words, translates full kernels, checks the fallback, and checks that
++the new address site no longer requires the Int64Ops feature. On Windows that
++test additionally requires DXIL validation.
++
++| Synthetic complete kernel | Old / new IR instructions | Old / new DXIL bytes |
++| --- | ---: | ---: |
++| BVH32 node test | 719 / 715 | 7,628 / 7,600 |
++| BVH64 node test | 724 / 719 | 7,652 / 7,620 |
++
++These are compiler measurements, not Radeon ISA or title frame times. A driver
++may already recognize parts of the old expansion. The integrated shader-cache
++key must include `LEILA_BVH_U32_ADDRESS`, just as it must include the existing
++native-bitfield and packed-integer switches; build-time switch discovery alone
++does not update the older manual GPU `KEYED` list. The integration work adds
++those keys. Warm variants separately when comparing them.
++
++### Query retirement uses completed work
++
++The old `cardmeter::collect` read mapped query results one second after the CPU
++recorded them, treated unchanged timestamp bytes as missing results, and reused
++slots on that schedule. Recording time is not GPU completion. This was especially
++unsafe for the supplied slideshow/long-queue workload. Microsoft's
++[readback documentation](https://learn.microsoft.com/en-us/windows/win32/direct3d12/readback-data-using-heaps)
++requires completion synchronization: `Map` does not wait for the GPU.
++
++The new `cardmeter/retirement.rs` owns slots by command-list recording. Host
++submission and signal wrappers hold the same meter lock across the actual
++`ExecuteCommandLists` / successful queue `Signal` and their bookkeeping, so later
++work cannot be attributed to an earlier fence. Existing fences are reused;
++there is no added GPU signal, GPU wait, or CPU fence wait. `collect` reads only
++completed, resolved samples. A failed signal retains pending ownership. The
++[device-removed return value](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12fence-getcompletedvalue)
++is discarded instead of being treated as successful completion.
++
++A live closed command list retains its slots because it can execute again.
++Reset/drop detaches its old recording, but in-flight generations retain their
++slots until completed. Repeated executions before collection produce one latest
++sample and an explicit coalesced-sample count. Repetition updates a bounded
++per-recording queue state instead of creating an ever-growing batch list. If the
++same recording has multiple queue producers, its result is marked unreadable
++because the shared query locations can have overlapping writers. All tracked
++producer fences still have to complete before ordinary retirement.
++
++The coarse timestamp counters remain asynchronous. Their read-up-to-present
++marker is conservative; they are different from the overlay's queue-nonempty
++GPU BUSY estimate. A completed list duration includes work inside that list,
++and overlapping nested spans are not exclusive costs. The older microsecond
++conversion still caps an individual span at ten seconds; the frame recorder
++retains longer host stalls independently. Per-queue clock calibration is listed
++below as follow-on work.
++
++### Automatic sampled hot pipelines
++
++Normal diagnostic launches (`LEILA_DIAGNOSTICS=1`) now use a mixed selection
++sequence with approximately one candidate per 256 pipeline bindings and a shared
++hard limit of 32 selected spans per host-present index. Multiple recording
++threads share that limit. A stalled present cannot fill an unlimited number of
++pipeline queries. At least 128 free slots are reserved for coarse list/sync/check
++measurement. The ordinary 32,768-pair heap is used; automatic capture does not
++enable the 262,144-pair full profile or pipeline-statistics/pixel-query mode.
++
++The program-name map is bounded at 8,192 entries with 128-character names. Sample
++pipeline names are limited to 320 characters. Each reporting interval keeps at
++most 1,024 named pipeline buckets plus one overflow bucket. About every two
++seconds of active `collect` callbacks, the existing log stream records observed
++sample count, sampled microseconds, skipped/capped/unread/coalesced counts, and
++the top 16 pipeline hashes and program names. The launcher's existing rotating
++log capture and result bundle carry these reports automatically. No new upload,
++credentials, game-binary dump, or bundle filename is needed.
++
++The reports deliberately do not multiply samples into an estimated whole-frame
++cost. Binding selection, duration, list completion, repeated execution, and the
++per-present cap introduce bias. Hashes identify candidates for controlled follow-up;
++small or missing samples do not prove that a pass is cheap. `LEILA_CARD_METER_SAMPLED=0`
++opts out of automatic pipeline spans. Existing explicit full pipeline/pixel modes
++remain separate. The native overhead of sampling has not yet been measured on
++RDNA3 and must be held equal in compared builds.
++
++## Native half: the precise remaining work
++
++The host already probes `D3D12_OPTIONS4.Native16BitShaderOpsSupported` in
++`pipeline/refused.rs::read_caps` and logs it. The missing piece is not merely
++recognizing that RDNA3 supports FP16. `emit/bitcode.rs::TypeDef` currently has
++Float and Double but no Half type, and the shader type/feature emission does not
++represent native half operations. `Lower::packed16` converts each selected half
++to f32, executes the operation, then uses the legacy f32-to-half conversion;
++it does not route through `round_half`. `round_half` separately handles explicit
++nearest/toward-zero modes, and `round16::block_entries` detects unknown joins.
++
++Microsoft's [native 16-bit type specification](https://github.com/microsoft/DirectXShaderCompiler/wiki/16-Bit-Scalar-Types)
++places true half types in SM 6.2 and requires FP16 denormal preservation. The
++[denormal-mode contract](https://github.com/microsoft/DirectXShaderCompiler/wiki/Denorm-Mode)
++does not permit the FP32 FTZ mode to silently change that FP16 requirement.
++Eligible chains must therefore have a proven rounding state, preserved required
++intermediate rounding, defined NaN/signed-zero behavior, correct selection and
++modifiers, and host support. Unknown state joins, contractions with different
++rounding, or observable packed bits keep the original path. No current change
++promotes arbitrary f32 ray/intersection arithmetic to half precision.
++
++## New source-grounded follow-on opportunities
++
++These are implementation tickets derived from this audit, not measured wins.
++They are more specific than the existing broad native-half/hardware-RT tickets.
++
++1. **Shorten the live range of decoded box bounds.** `bvh_boxes` constructs all
++   24 float coordinates and 24 merge phis before testing four children. Emit
++   child-sized groups or split the intersection computation into the wide/half
++   branches so only six coordinates are live at a time. Dependency: preserve
++   page-mapping guards and exactly the existing arithmetic order. Test half/wide
++   nodes, all child masks, NaNs, signed zero, equal-distance sorting and boundary
++   pages; compare VGPR/spill counts before accepting a scheduling change.
++2. **Hoist ray invariants across repeated node tests.** `bvh_triangle` rebuilds
++   dominant-axis selection, sign-dependent permutation and shear factors;
++   `bvh_boxes` reclamps inverse directions. Key reusable values by SSA ray
++   identity and a dominating block, not the register number. Dependency:
++   instance transforms and mutated rays invalidate the key. Test loops that
++   replace the ray, divergent branches and nested instances; require unchanged
++   hit fields and a lower driver instruction count on a sampled hot shader.
++3. **Reuse proven node-page mappings across the second half of a wide node.**
++   `bvh_second_words` contains the within-page and crossing-page paths;
++   `bvh_memory` / `Lower::memory_near` create or reuse handles. Carry the mapping
++   proof with node-address SSA values rather than repeat equivalent lookups.
++   Dependency: exact low/high address and page generation, including 64-bit
++   carry. Test nodes at offsets 0xff80/0xffc0, unmapped second pages, address
++   wrap and changes to the title mapping; count mapping loads and live handles.
++4. **Keep eligible packed-half values in a typed internal representation.**
++   Track the two selected lanes through `packed_src`, `packed16`, and consumers
++   instead of packing to u32 and reconstructing f32 after each operation.
++   Dependency: Half bitcode/casts/metadata plus the contract above. Begin with
++   selection/negation and explicitly proven arithmetic chains. Exhaust all
++   65,536 unary encodings; use stratified binary/FMA cases and unknown-mode joins,
++   then hardware readback and temporal image comparisons. NaN payloads prevent
++   treating every half-to-float-to-half round trip as an identity.
++5. **Bound and join compiler census data to sampled hot hashes.**
++   `bitcode/census.rs::note` and `pipeline::Shader::translated` already expose the
++   two sides. Keep a fixed number of operation-count summaries keyed by complete
++   shader identity and report them only for observed hot hashes. Dependency:
++   distinguish fresh translations from cache hits and stage/masked variants;
++   the current census TLS queue must also be bounded. Test warm-cache runs,
++   high shader cardinality and truncated logs. Do not enable raw shader dumps
++   or make diagnostic settings split translation-cache variants needlessly.
++6. **Make timestamp reporting queue-aware and stall-faithful.** `Meter.frequency`
++   currently comes from the main host queue, while query ownership now knows
++   each actual producer. Associate its queue clock/frequency with each recording,
++   avoid cross-queue unions without calibration, and remove the legacy ten-second
++   per-span clamp using saturating arithmetic and explicit invalid-clock counts.
++   Test differing fake frequencies, zero/reversed/very-long timestamps, and
++   independent producer queues; native acceptance needs real queue timestamps.
++7. **Capture bounded traversal refusal shapes before extending the recognizer.**
++   `rayquery::analyze_bvh32_structure`, `analyze_bvh64_structure`,
++   `finalize_candidate` and `classify_live_outs` reject specific control/dataflow
++   shapes. Aggregate a bounded set of refusal reason + shader identity + live-out
++   categories, then prioritize those observed hot by the sampler. Dependency:
++   matching run/cache identity and no game-code dump. Tests must preserve refusals
++   for side-effecting callbacks, unknown attributes, and unmatched loop exits.
++8. **Maintain valid software structures during partial native coverage.**
++   `hwrt::requested` disables the console builder, while `intersect::bvh_miss`
++   supplies misses for unlifted operations in hardware mode. A useful hybrid
++   requires separate current software/native structure generations and build,
++   refit, alias and geometry-lifetime dependencies. Start with per-dispatch
++   coverage and structure-generation checks; test mixed lifted/unlifted shaders,
++   dynamic refits, alpha callbacks and alias reuse. Re-enabling a miss shortcut
++   or hiding unlifted work is not a faithful performance improvement.
++
++## Reproducible checks
++
++From this resolved engine tree:
++
++```sh
++cargo test --locked -p leila-shader --lib --jobs 2 -- --skip oracle64::legacy_mul_forms_are_exact
++cargo test --locked -p leila-shader --lib address_tests -- --nocapture
++rustc --edition=2024 --test tests/fixtures/cardmeter-retirement.rs -o cardmeter-retirement-tests
++./cardmeter-retirement-tests
++cargo check --locked -p leila --features bench-remote --target x86_64-pc-windows-msvc
++```
++
++Results captured in `docs/validation/phase2-shader-*.txt`:
++
++- Shader library: **356 passed, 6 ignored, 1 filtered**, no failures. The filtered
++  unchanged `oracle64::legacy_mul_forms_are_exact` performs complete u32-domain
++  sweeps; this is not an unqualified full-suite pass.
++- Exact production query tracker and sampler: **10 passed**, including two-queue
++  completion, reset generations, failed signals, device loss, 10,000 repeated
++  submissions without unbounded retirement growth, and shared sampling caps.
++- Full engine Windows target check: passed with only the existing unused
++  `Bench::start` warning. This is a cross-compilation/typecheck, not native GPU
++  execution or a game benchmark.
++
++The portable fixture directly includes production modules, without copying their
++implementation. On Windows, run `address_tests` with the actual DXIL validator
++available, then the existing `emit::intersect_tests` GPU kernels on both hardware
++and WARP. Require hardware results on the RX 7900 XT for driver acceptance; WARP
++alone cannot establish that. A controlled title run must still establish frame
++pacing, real/rendered FPS, image parity and crash behavior.
+diff --git a/docs/validation/phase2-shader-address-tests.txt b/docs/validation/phase2-shader-address-tests.txt
+new file mode 100644
+index 0000000..7e2be30
+--- /dev/null
++++ b/docs/validation/phase2-shader-address-tests.txt
+@@ -0,0 +1,92 @@
++   Compiling leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/crates/leila-shader)
++warning: unused import: `super::bitcode::Attr`
++    --> crates/leila-shader/src/emit/mod.rs:1670:9
++     |
++1670 |     use super::bitcode::Attr;
++     |         ^^^^^^^^^^^^^^^^^^^^
++     |
++     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused import: `super::shader::Shader`
++    --> crates/leila-shader/src/emit/mod.rs:1855:9
++     |
++1855 |     use super::shader::Shader;
++     |         ^^^^^^^^^^^^^^^^^^^^^
++
++warning: unused variable: `out`
++    --> crates/leila-shader/src/emit/mod.rs:2313:17
++     |
++2313 |             let out = emit(&c, &native, &p, &st, &io, &res).unwrap();
++     |                 ^^^ help: if this is intentional, prefix it with an underscore: `_out`
++     |
++     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused variable: `ms`
++    --> crates/leila-shader/src/emit/mod.rs:3131:17
++     |
++3131 |             let ms = triangle_mesh(prim).unwrap_or_else(|e| panic!("{prim:#x}: {e}"));
++     |                 ^^ help: if this is intentional, prefix it with an underscore: `_ms`
++
++warning: variable does not need to be mutable
++    --> crates/leila-shader/src/emit/mod.rs:4001:13
++     |
++4001 |         let mut dxil = l.dxil;
++     |             ----^^^^
++     |             |
++     |             help: remove this `mut`
++     |
++     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused variable: `dxil`
++    --> crates/leila-shader/src/emit/mod.rs:4001:13
++     |
++4001 |         let mut dxil = l.dxil;
++     |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dxil`
++
++warning: function `with_shader_opt` is never used
++   --> crates/leila-shader/src/emit/mod.rs:256:15
++    |
++256 | pub(crate) fn with_shader_opt<R>(passes: u32, f: impl FnOnce() -> R) -> R {
++    |               ^^^^^^^^^^^^^^^
++    |
++    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
++
++warning: function `barrier_modes` is never used
++   --> crates/leila-shader/src/emit/bitcode/census.rs:100:15
++    |
++100 | pub(crate) fn barrier_modes(dxil: &[u8]) -> Option<Vec<u32>> {
++    |               ^^^^^^^^^^^^^
++
++warning: function `with_test_write_only_ok` is never used
++   --> crates/leila-shader/src/emit/lds.rs:129:15
++    |
++129 | pub(super) fn with_test_write_only_ok<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
++    |               ^^^^^^^^^^^^^^^^^^^^^^^
++
++warning: field `has_abort` is never read
++  --> crates/leila-shader/src/emit/lower.rs:75:9
++   |
++57 | pub(crate) struct Lowered {
++   |                   ------- field in this struct
++...
++75 |     pub has_abort: bool,
++   |         ^^^^^^^^^
++
++warning: function `emit_native` is never used
++    --> crates/leila-shader/src/emit/mod.rs:2529:8
++     |
++2529 |     fn emit_native(words: &[u32], input_addr: u32) -> NativeProgram {
++     |        ^^^^^^^^^^^
++
++warning: `leila-shader` (lib test) generated 11 warnings (run `cargo fix --lib -p leila-shader --tests` to apply 6 suggestions)
++    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.67s
++     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-phase2-shader/debug/deps/leila_shader-184a027689c99bdf)
++
++running 2 tests
++bvh32 address old/new (IR instructions, DXIL bytes): [(719, 7628), (715, 7600)]
++bvh64 address old/new (IR instructions, DXIL bytes): [(724, 7652), (719, 7620)]
++test emit::lower::intersect::address_tests::console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64 ... ok
++test emit::lower::intersect::address_tests::emitted_u32_bvh_addresses_match_full_width_reference ... ok
++
++test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 0.60s
++
+diff --git a/docs/validation/phase2-shader-cardmeter-tests.txt b/docs/validation/phase2-shader-cardmeter-tests.txt
+new file mode 100644
+index 0000000..dbeab0f
+--- /dev/null
++++ b/docs/validation/phase2-shader-cardmeter-tests.txt
+@@ -0,0 +1,15 @@
++
++running 10 tests
++test retirement::tests::missing_end_and_device_loss_do_not_read_gpu_memory ... ok
++test retirement::tests::age_and_changed_bytes_never_retire_a_query ... ok
++test retirement::tests::failed_signal_and_reexecution_cannot_use_the_previous_fence ... ok
++test retirement::tests::out_of_order_queues_do_not_block_each_other ... ok
++test retirement::tests::reset_keeps_old_generation_until_its_producer_completes ... ok
++test retirement::tests::two_producer_queues_must_both_complete ... ok
++test sampling::tests::repeating_pipeline_positions_are_not_fixed_stride_aliases ... ok
++test sampling::tests::one_stalled_present_cannot_flood_queries ... ok
++test sampling::tests::concurrent_recorders_share_one_budget ... ok
++test retirement::tests::repeated_submission_stays_bounded_and_does_not_recycle_in_flight_slots ... ok
++
++test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
++
+diff --git a/docs/validation/phase2-shader-cpu-tests.txt b/docs/validation/phase2-shader-cpu-tests.txt
+new file mode 100644
+index 0000000..4bfd31d
+--- /dev/null
++++ b/docs/validation/phase2-shader-cpu-tests.txt
+@@ -0,0 +1,452 @@
++    Blocking waiting for file lock on package cache
++    Blocking waiting for file lock on package cache
++   Compiling leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/crates/leila-shader)
++warning: unused import: `super::bitcode::Attr`
++    --> crates/leila-shader/src/emit/mod.rs:1670:9
++     |
++1670 |     use super::bitcode::Attr;
++     |         ^^^^^^^^^^^^^^^^^^^^
++     |
++     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused import: `super::shader::Shader`
++    --> crates/leila-shader/src/emit/mod.rs:1855:9
++     |
++1855 |     use super::shader::Shader;
++     |         ^^^^^^^^^^^^^^^^^^^^^
++
++warning: unused variable: `out`
++    --> crates/leila-shader/src/emit/mod.rs:2313:17
++     |
++2313 |             let out = emit(&c, &native, &p, &st, &io, &res).unwrap();
++     |                 ^^^ help: if this is intentional, prefix it with an underscore: `_out`
++     |
++     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused variable: `ms`
++    --> crates/leila-shader/src/emit/mod.rs:3131:17
++     |
++3131 |             let ms = triangle_mesh(prim).unwrap_or_else(|e| panic!("{prim:#x}: {e}"));
++     |                 ^^ help: if this is intentional, prefix it with an underscore: `_ms`
++
++warning: variable does not need to be mutable
++    --> crates/leila-shader/src/emit/mod.rs:4001:13
++     |
++4001 |         let mut dxil = l.dxil;
++     |             ----^^^^
++     |             |
++     |             help: remove this `mut`
++     |
++     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused variable: `dxil`
++    --> crates/leila-shader/src/emit/mod.rs:4001:13
++     |
++4001 |         let mut dxil = l.dxil;
++     |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dxil`
++
++warning: function `with_shader_opt` is never used
++   --> crates/leila-shader/src/emit/mod.rs:256:15
++    |
++256 | pub(crate) fn with_shader_opt<R>(passes: u32, f: impl FnOnce() -> R) -> R {
++    |               ^^^^^^^^^^^^^^^
++    |
++    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
++
++warning: function `barrier_modes` is never used
++   --> crates/leila-shader/src/emit/bitcode/census.rs:100:15
++    |
++100 | pub(crate) fn barrier_modes(dxil: &[u8]) -> Option<Vec<u32>> {
++    |               ^^^^^^^^^^^^^
++
++warning: function `with_test_write_only_ok` is never used
++   --> crates/leila-shader/src/emit/lds.rs:129:15
++    |
++129 | pub(super) fn with_test_write_only_ok<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
++    |               ^^^^^^^^^^^^^^^^^^^^^^^
++
++warning: field `has_abort` is never read
++  --> crates/leila-shader/src/emit/lower.rs:75:9
++   |
++57 | pub(crate) struct Lowered {
++   |                   ------- field in this struct
++...
++75 |     pub has_abort: bool,
++   |         ^^^^^^^^^
++
++warning: function `emit_native` is never used
++    --> crates/leila-shader/src/emit/mod.rs:2529:8
++     |
++2529 |     fn emit_native(words: &[u32], input_addr: u32) -> NativeProgram {
++     |        ^^^^^^^^^^^
++
++warning: `leila-shader` (lib test) generated 11 warnings (run `cargo fix --lib -p leila-shader --tests` to apply 6 suggestions)
++    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.77s
++     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-phase2-shader/debug/deps/leila_shader-184a027689c99bdf)
++
++running 362 tests
++test bvh::tests::a_triangle_is_missed_beside_behind_and_edge_on ... ok
++test bvh::tests::a_ray_starting_inside_a_box_enters_it_at_its_origin ... ok
++test bvh::tests::axis_aligned_rays_and_origins_on_a_face_make_no_nan ... ok
++test bvh::tests::an_empty_slot_is_never_entered ... ok
++test bvh::tests::boxes_are_returned_nearest_first_and_misses_last ... ok
++test bvh::tests::a_triangle_returns_distance_and_weights_over_one_denominator ... ok
++test bvh::tests::a_box_switched_off_and_a_missing_child_return_none ... ok
++test bvh::tests::equal_distances_keep_child_order ... ok
++test bvh::tests::instances_and_procedural_nodes_return_all_ones ... ok
++test bvh::tests::node_pointers_name_64_byte_nodes_past_the_descriptors_base ... ok
++test bvh::tests::the_id_dword_says_which_vertices_the_weights_belong_to ... ok
++test bvh::tests::the_largest_axis_and_its_sign_do_not_change_the_answer ... ok
++test bvh::tests::triangles_one_to_three_take_their_vertices_and_their_id_byte ... ok
++test dxbc::tests::extreme_offsets_and_lengths_return_errors_without_panicking ... ok
++test dxbc::tests::rejects_parts_aliasing_header_and_offset_table ... ok
++test dxil::tests::parses_standard_layout ... ok
++test dxil::tests::rejects_missing_bitcode_magic ... ok
++test dxbc::tests::round_trips_parts ... ok
++test dxil::tests::detects_xbox_layout ... ok
++test bvh::tests::a_ray_through_a_shared_edge_misses_neither_triangle ... ok
++test emit::barycentric_tests::a_pixel_first_lane_loop_serves_helper_lanes ... ok
++test emit::barycentric_tests::barycentrics_read_as_values_are_sv_barycentrics ... ok
++test emit::barycentric_tests::a_standalone_first_half_reads_the_vertices ... ok
++test bvh::tests::halves_convert_exactly ... ok
++test emit::barycentric_tests::an_unused_packed_input_matches_its_provoking_vertex_sibling ... ok
++test emit::barycentric_tests::constant_weights_need_no_barycentrics ... ok
++test emit::barycentric_tests::computed_and_loaded_barycentrics_on_one_attribute ... ok
++test emit::atomic_tests::heap_texture_atomic_widths ... ok
++test emit::barycentric_tests::a_first_half_read_beside_its_pair_keeps_its_partial_value ... ok
++test dxbc::tests::rejects_bad_input ... ok
++test emit::barycentric_tests::computed_barycentrics_read_the_vertices ... ok
++test emit::barycentric_tests::interpolation_alone_declares_no_barycentrics ... ok
++test emit::barycentric_tests::mixed_input_interpolation_center_and_centroid_f16 ... ok
++test emit::barycentric_tests::interpolation_and_a_barycentric_value_together ... ok
++test emit::bitcode::census::tests::an_empty_module_takes_no_constants_over_back_edges ... ok
++test emit::bitcode::opt::tests::a_join_of_one_value_and_two_equal_joins ... ok
++test emit::bitcode::opt::tests::a_read_is_reused_within_its_block_until_a_store ... ok
++test emit::bitcode::opt::tests::a_branch_on_a_constant_goes_one_way ... ok
++test emit::bitcode::opt::tests::a_branch_taken_says_what_its_condition_is ... ok
++test emit::bitcode::opt::tests::canonical_facts_propagate_flipped_comparisons ... ok
++test emit::bitcode::opt::tests::adjacent_redundant_barrier_elimination_and_negative_controls ... ok
++test emit::bitcode::opt::tests::branch_conditions_and_phi_cycles ... ok
++test emit::bitcode::opt::tests::a_value_is_reused_below_its_block_and_not_beside_it ... ok
++test emit::bitcode::opt::tests::escaped_private_global_and_loop_header_do_not_misforward ... ok
++test emit::barycentric_tests::two_barycentric_modes_get_two_elements ... ok
++test emit::barycentric_tests::mixed_input_interpolation_incompatible_modes_fail ... ok
++test emit::bitcode::opt::tests::compare_select_zext_fold_and_nan_safety ... ok
++test emit::bitcode::opt::tests::constants_and_identities_fold ... ok
++test emit::barycentric_tests::p10_of_an_interpolated_attribute ... ok
++test emit::bitcode::opt::tests::guarded_demand_negative_controls_preserve_traps_lanes_reads_and_narrowed_false_arm ... ok
++test emit::bitcode::opt::tests::guarded_demand_unwraps_chains_conjunctions_and_bitcast_selects ... ok
++test emit::bitcode::opt::tests::known_and_or_collapses_nested_selects ... ok
++test emit::barycentric_tests::mixed_input_interpolation_center_and_centroid ... ok
++test emit::bitcode::opt::tests::known_bits_bounds_and_unknown_values_are_conservative ... ok
++test emit::bitcode::opt::tests::extended_fold_algebraic_bitwise_shifts_and_strength_reduction ... ok
++test emit::bitcode::opt::tests::fcmp_opposite_matches_ieee754_for_all_predicates_including_nans ... ok
++test emit::bitcode::opt::tests::licm_hoists_pure_invariants_splits_cond_entry_and_respects_traps ... ok
++test emit::bitcode::opt::tests::local_and_shared_memory_forwarding_non_aliasing_and_dse ... ok
++test emit::bitcode::opt::tests::licm_negative_controls_speculative_resources_uniformity_discard_and_signed_const_gep ... ok
++test emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic ... ok
++test emit::bitcode::opt::tests::float_arithmetic_is_not_folded ... ok
++test emit::bitcode::opt::tests::only_reachable_exchange_arrays_survive_and_their_uses_are_remapped ... ok
++test emit::bitcode::opt::tests::wave_operations_have_no_effect_of_their_own ... ok
++test emit::bitcode::opt::tests::unread_results_without_effect_are_dropped ... ok
++test emit::bitcode::opt::tests::simplify_cfg_coalesces_chains_dead_diamonds_and_unlocks_cross_block_opts ... ok
++test emit::bitcode::opt::tests::ptr_path_aliasing_scalar_aggregate_signed_multidim_and_deep_gep ... ok
++test emit::bitcode::tests::bench_write ... ignored, benchmark: cargo test --release -p leila-shader bitcode -- --ignored --nocapture
++test emit::bitcode::tests::a_header_with_two_back_edges_joins_phi_inputs ... ok
++test emit::bitcode::tests::a_block_branching_back_to_two_headers_keeps_phi_consumers ... ok
++test emit::bitcode::tests::empty_latches_to_two_headers_fold_once ... ok
++test emit::bitcode::tests::empty_latch_with_dead_phis_is_folded ... ok
++test emit::bitcode::tests::successors_of_each_terminator ... ok
++test emit::bitcode::tests::unread_phis_are_dropped ... ok
++test emit::bitcode::tests::vbr_and_blocks ... ok
++test emit::card_cost_tests::translate_hot_programs ... ignored
++test emit::container::tests::md5_core_matches_the_standard ... ok
++test emit::container::tests::mesh_output_bytes_at_the_limit ... ok
++test emit::container::tests::mesh_output_bytes_round_the_maxima_up ... ok
++test emit::container::tests::mesh_outputs_and_pixel_inputs_read_psv_interpolation ... ok
++test emit::bitcode::opt::tests::read_after_read_barrier_coalescing_and_soundness_negatives ... ok
++test emit::container::tests::packed_vertex_outputs_preserve_name_order_and_declared_interpolation ... ok
++test emit::cost::tests::every_rewrite_has_a_switch_in_the_fingerprint ... ok
++test emit::cost::tests::legacy_forms_only_where_exact ... ok
++test emit::keep_old_tests::free_guards_are_exact ... ignored
++test emit::keep_old_tests::one_half_lds_runs_hold ... ignored
++test emit::keep_old_tests::pair_first_takes_the_shadow_programs ... ignored
++test emit::cost::tests::the_rewrites_are_on_unless_a_switch_says_0 ... ok
++test emit::bitcode::tests::worklist_liveness_matches_passes ... ok
++test emit::folded_join_tests::a_folded_loop_header_reads_the_mask_join_on_its_back_edge ... ok
++test bvh::tests::half_float_boxes_test_like_their_widened_values ... ok
++test emit::lds::tests::disjoint_constant_offsets_recover_wave32 ... ok
++test emit::lds::tests::dual_offset_and_st64_disjoint_vs_overlap ... ok
++test emit::lds::tests::a_write_under_its_own_lane_mask_reads_the_constants_made_under_it ... ok
++test emit::lds::tests::integer_wrap_tricks_are_refused ... ok
++test emit::lds::tests::atomics_are_rmw_and_require_lane_privacy ... ok
++test emit::bitcode::tests::written_bytes_unchanged ... ok
++test emit::lds::tests::mbcnt_half_only_is_refused_full_pair_is_lane_private ... ok
++test emit::lds::tests::a_loop_counter_stepping_by_the_group_keeps_each_thread_in_its_own_slots ... ok
++test emit::lds::tests::overlapping_constant_offsets_refuse_wave32 ... ok
++test emit::lds::tests::non_uniform_sop_cycles_smem_and_shift_overflow_refused ... ok
++test emit::lds::tests::shared_atomic_add_stays_wave64_after_a_loop_that_can_return ... ok
++test emit::lds::tests::shared_atomic_add_stays_wave64_when_the_other_path_reads_lds ... ok
++test emit::lds::tests::refinement_a_refuses_uniform_address_write_with_lane_varying_data ... ok
++test emit::lds::tests::shared_dag_eval_val_stays_linear_time ... ok
++test emit::lds::tests::lane_private_slots_bounds_masks_and_2d ... ok
++test emit::lds::tests::partial_workgroup_byte_alias_is_refused ... ok
++test emit::lds::tests::unordered_lds_accesses_are_ignored_in_analyze ... ok
++test emit::lds::tests::multi_cluster_mixed_width_loop_phi_and_unknown_ds_refused ... ok
++test emit::lds::tests::wave64_why_distinguishes_write_write_atomic_and_mixed_read_write ... ok
++test emit::lds::tests::uniform_base_shared_disjoint_and_mismatch_refused ... ok
++test emit::lds::tests::the_same_constant_written_in_a_lane_loop_is_accepted_and_two_constants_are_not ... ok
++test emit::lds::tests::wide_b128_disjoint_and_overlap_checks ... ok
++test emit::lds::with_last_resort_restores_after_unwind ... ok
++test emit::lds::tests::valu_carry_scratch_sgpr_divergent_barrier_and_special_const_refused ... ok
++test emit::lds::tests::unproven_write_only_regions_refused_by_default_and_allowed_only_with_opt_in ... ok
++test emit::lower::analysis::exact64_values ... ok
++test emit::lower::analysis::tests::a_nested_with_program_gives_the_outer_program_back ... ok
++test emit::lower::analysis::tests::a_panicking_translation_leaves_the_program_it_found ... ok
++test emit::lower::analysis::tests::an_lds_bounds_exempt_entry_names_a_whole_program_hash ... ok
++test emit::lower::analysis::tests::lds_bounds_exempt_zero_is_none_and_unset_is_the_face_programs ... ok
++test emit::lds::tests::exhaustive_byte_access_oracle_has_zero_false_accepts ... ok
++test emit::lds_loop_tests::split_wave_lds_loop ... ok
++test emit::lower::pair::tests::a_program_is_kept_out_of_the_pair_form_by_the_hash_the_log_names_it_by ... ok
++test emit::lower::scoped_mode_tests::local_any_unwind_restores_both_nested_wave_modes ... ok
++test emit::lower::scoped_mode_tests::translation_modes_restore_across_nested_calls_and_panics ... ok
++test emit::lower::tests::a_descriptor_selected_by_scc_picks_its_heap_index ... ok
++test emit::lower::tests::a_missing_value_stays_missing_through_two_live_joins ... ignored, ours marks joins read through joins only with LEILA_STRICT_JOINS (40 programs stop otherwise)
++test emit::lower::tests::a_scalar_carry_chain_reaches_the_select ... ok
++test emit::lower::tests::buffer_cache_invalidations_lower_as_no_ops ... ok
++test emit::lower::tests::buffer_formats_by_number ... ok
++test emit::lds::tests::waw_and_byte_access_and_u24_checks ... ok
++test emit::lower::tests::divergent_broadcast_quad_read_is_guarded ... ok
++test emit::lower::tests::global_load_adds_the_root_view_index_and_computed_vgpr_offset ... ok
++test emit::lower::tests::computed_3d_sample_offsets_keep_all_three_signed_fields ... ok
++test emit::lower::tests::global_loads_into_lds_are_side_effects ... ok
++test emit::lower::tests::half_meet_orders_a_128_thread_lds_region ... ok
++test emit::lower::tests::mul_hi_uses_exact_32_bit_dxil_intrinsics ... ok
++test emit::lower::cube_array::tests::cube_array_encodings_and_linked_resinfo_lower ... ok
++test emit::lower::tests::oob_select_one_checks_only_indexed_elements_past_num_records ... ok
++test emit::lower::tests::packed_buffer_formats_by_number ... ok
++test emit::lower::tests::packed_elements_behind_another_take_the_first_free_dword ... ok
++test emit::lower::tests::packed_pixel_inputs_find_their_second_row ... ok
++test emit::lower::intersect::address_tests::console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64 ... ok
++test emit::lower::tests::perm_constant_selector_needs_no_int64 ... ok
++test emit::lower::tests::perm_dynamic_selector_needs_no_int64 ... ok
++test emit::lds::tests::write_only_ok_flag_handles_atomics_without_plain_read_and_four_kernels ... ok
++test emit::lower::tests::pixel_3d_sample_offsets_make_all_three_in_range_fields_immediate ... ok
++test emit::lower::tests::scalar_bit_tests_lower ... ok
++test emit::lower::tests::scalar_load_clears_the_two_low_address_bits ... ok
++test emit::lower::tests::sample_offsets_do_not_apply_to_array_slices ... ok
++test emit::lower::tests::scrub_nan_uses_bitwise_iuge_and_clamp_hdr_replaces_nan_with_zero ... ok
++test emit::lower::tests::sdwa_16bit_reserved_dst_unused_is_refused ... ok
++test emit::lower::tests::small_floats_widen_as_halves ... ok
++test emit::lower::tests::scalar_table_load_uses_the_base_index_and_computed_soffset ... ok
++test emit::lower::tests::the_24_bit_multiplies_lower_both_halves ... ok
++test emit::lower::tests::the_code_table_starts_after_the_instructions ... ok
++test emit::lower::tests::sums_of_absolute_differences_lower ... ok
++test emit::lower::tests::native_bitfield_constant_widths_keep_zero_and_full_word_fast_paths ... ok
++test emit::lower::tests::waterfall_loops_over_per_lane_descriptors_sample_with_each_lanes_own ... ok
++test emit::lower::tests::whole_wave_round_mode_changes_the_later_conversion ... ok
++test emit::mesh_link::tests::linking_is_on_unless_turned_off ... ok
++test emit::lower::tests::whole_wave_sections_reject_side_effects ... ok
++test emit::own_bits::tests::a_bit_number_read_after_the_loop_is_not_the_lanes_own ... ok
++test emit::own_bits::tests::a_count_of_the_rounds_is_not_the_lanes_own ... ok
++test emit::own_bits::tests::a_loop_whose_lanes_all_work_at_every_bit_needs_the_whole_waves_or ... ok
++test emit::own_bits::tests::a_wave_or_that_only_steers_a_loop_over_own_bits_is_found ... ok
++test emit::own_bits::tests::an_effect_where_every_lane_passes_is_not_the_lanes_own ... ok
++test emit::own_bits::tests::the_bits_still_to_visit_read_in_the_body_are_not_the_lanes_own ... ok
++test emit::rect::tests::rectangle_stages_that_cannot_be_made_are_refused ... ok
++test emit::sampler::tests::anisotropic_samplers_preserve_mip_point_filtering ... ok
++test emit::sampler::tests::console_compiled_samplers_decode ... ok
++test emit::rect::tests::the_rectangle_stage_is_a_geometry_shader ... ok
++test emit::lower::tests::waterfall_loops_over_descriptors_joined_per_lane_sample_with_each_lanes_own ... ok
++test emit::sampler::tests::host_filter_falls_back_without_changing_reduction_or_lod ... ok
++test emit::sampler::tests::host_filter_keeps_other_filters_unchanged ... ok
++test emit::sampler::tests::mip_lod_bias_for_host_clamps_to_d3d12_bounds ... ok
++test emit::shader::tests::reconcile_row_interp_matches_constant_and_used_siblings ... ok
++test emit::tests::a_backward_permute_reads_the_lane_its_address_names ... ok
++test emit::tests::a_carry_in_from_a_divergent_join_is_refused ... ok
++test emit::tests::a_stencil_export_declares_the_stencil_ref_feature ... ok
++test emit::tests::an_exec_high_write_does_not_overflow_the_stack ... ok
++test emit::tests::calculate_lod_on_array_textures_validates ... ok
++test emit::tests::an_ordered_section_uses_rasterizer_ordered_views ... ok
++test emit::tests::a_mask_whose_high_dword_is_rewritten_is_refused ... ok
++test emit::tests::div_fixup_corner_program_lowers_without_gpu ... ok
++test emit::tests::early_depth_is_given_where_the_console_tests_before_the_program ... ok
++test emit::tests::mesh_stride_multiplies_psv_thread_dimensions_and_applies_output_maxima ... ok
++test emit::tests::reading_a_channel_below_an_input_element_does_not_underflow ... ok
++test emit::tests::immediate_sampler_slots_distinguish_comparison_uses ... ok
++test emit::tests::refused_programs_fold_with_ordered_lds ... ok
++test emit::tests::sample_interpolated_inputs_set_psv_sample_frequency ... ok
++test emit::tests::the_clean_up_switch_parses_or_runs_every_pass ... ok
++test emit::tests::the_code_table_starts_after_the_instructions ... ok
++test emit::tests::the_loop_limit_switch_parses_or_falls_back ... ok
++test emit::tests::the_waters_tiled_light_is_folded_first ... ok
++test emit::tests::primitive_export_indices_drop_the_edge_flags ... ok
++test emit::threading::tests::leaves_unknown_flags_and_divergent_forks_alone ... ok
++test emit::threading::tests::only_the_buffer_load_reaches_the_numeric_read ... ok
++test emit::wave::tests::a_sum_of_halves_over_the_wave_is_followed_in_the_order_of_its_tree ... ok
++test emit::wave::tests::buddies_are_the_two_halves_of_an_aligned_run ... ok
++test emit::wave::tests::constant_decodes_width_and_inline_kinds ... ok
++test emit::tests::valu_div_f32_sequence_executes_on_gpu ... ok
++test emit::wave::tests::exec_minus_two_masks_lane_zero_and_enforces_dpp_guard ... ok
++test emit::wave::tests::dpp_lanes_follow_the_isa ... ok
++test emit::wave::tests::nv05a_readlane_does_not_become_own_lane ... ok
++test emit::wave::tests::nv05a_uniform_readlane_control ... ok
++test emit::tests::the_consoles_early_depth_test_is_declared_with_the_switch ... ok
++test emit::wave::tests::nv05b_symbolic_lane_provenance ... ok
++test emit::wave::tests::one_lane_of_what_a_section_leaves_is_read_after_it ... ok
++test emit::wave::tests::per_lane_prefix_soundness ... ok
++test emit::wave::tests::prefixes_are_recognised ... ok
++test emit::wave::tests::v_add_f16_inline_float_constants_are_not_zero_identity ... ok
++test emit::wave::tests::wave32_mov_b64_all_lanes_keeps_exec_masked_for_dpp ... ok
++test emit::with_wide_fallback_restores_after_unwind ... ok
++test gfx10::opcodes::tests::s_ttracedata_imm_is_sopp_0x28 ... ok
++test gfx10::sp3::tests::atc_probe_immediate_is_not_a_register ... ok
++test gfx10::sp3::tests::fields_the_instruction_lacks_are_not_printed ... ok
++test gfx10::sp3::tests::image_d16_data_is_packed ... ok
++test gfx10::sp3::tests::lane_masks_follow_the_wave_size ... ok
++test gfx10::sp3::tests::memory_and_export ... ok
++test gfx10::sp3::tests::one_sided_packed_negation_is_printed ... ok
++test gfx10::sp3::tests::scalar ... ok
++test gfx10::sp3::tests::vector_modifiers ... ok
++test gfx10::tests::flat_offsets_ignore_bit_eleven ... ok
++test gfx10::tests::follows_branches_and_skips_data ... ok
++test gfx10::tests::follows_far_jumps ... ok
++test gfx10::tests::follows_far_jumps_backward ... ok
++test gfx10::tests::lengths_and_names ... ok
++test gfx10::tests::rejects_bad_code ... ok
++test gfx10::tests::tables_are_sorted ... ok
++test io::tests::a_standalone_f16_first_half_is_weighted ... ok
++test io::tests::computed_barycentrics_evaluate_each_half ... ok
++test io::tests::first_halves_read_through_a_phi_keep_their_partial_values ... ok
++test io::tests::interpolation_pairs_and_color_exports ... ok
++test io::tests::mesh_inputs_and_primitive_export ... ok
++test io::tests::pixel_vgprs_follow_the_input_address ... ok
++test io::tests::unpaired_or_unknown_interpolation_fails ... ok
++test ir::tests::a_scalar_counted_loop_behind_a_skip_does_not_keep_it ... ok
++test ir::tests::a_skip_is_left_out_when_the_scalars_it_changes_come_back_or_are_not_read ... ok
++test ir::tests::an_empty_wave_keeps_its_skip_around_a_loop_that_can_reach_the_watchdog ... ok
++test ir::tests::buffer_cache_invalidations_do_not_create_phantom_phis ... ok
++test ir::tests::buffer_cache_invalidations_have_no_register_effects ... ok
++test ir::tests::drops_scheduling_and_follows_far_jumps ... ok
++test ir::tests::in_place_scalar_ops_read_their_destination ... ok
++test ir::tests::joins_get_phis_only_where_values_differ ... ok
++test ir::tests::loops_carry_values_through_phis ... ok
++test ir::tests::non_trivial_phis_preserve_compressed_representatives ... ok
++test ir::tests::relative_vgpr_access_spans_up_to_the_vgpr_count ... ok
++test ir::tests::reports_what_it_cannot_express ... ok
++test ir::tests::remove_trivial_phis_compresses_reverse_chain_in_bounded_steps ... ok
++test ir::tests::a_live_set_walked_by_its_bits_is_every_place_tested ... ok
++test native::tests::code_for_ir_borrows_without_export_words ... ok
++test native::tests::compute_dispatch_settings ... ok
++test native::tests::finds_graphics_programs ... ok
++test native::tests::finds_mesh_and_compute_programs ... ok
++test native::tests::finds_unpacked_programs ... ok
++test native::tests::initialized_sgprs_covers_user_system_and_scratch ... ok
++test native::tests::loose_compute_parts_make_a_container ... ok
++test native::tests::loose_metadata_reads_both_versions ... ok
++test native::tests::loose_metadata_reads_version_0x403 ... ok
++test native::tests::mesh_stage_io_ignores_unused_vs_input_count ... ok
++test ir::tests::scalar_codes_past_the_registers_do_not_panic ... ok
++test native::tests::nv06_linked_pixel_preserves_mask_metadata ... ok
++test native::tests::oversized_mesh_outputs_fit_linked_at_the_title_maxima ... ok
++test native::tests::pc_layout_has_none ... ok
++test native::tests::reads_mesh_outputs_and_limits ... ok
++test native::tests::reads_every_native_blob ... ok
++test native::tests::reads_mixed_xdat_entries_in_order ... ok
++test native::tests::reads_pixel_io_and_applies_the_full_export_patch ... ok
++test native::tests::rejects_corrupt_blobs ... ok
++test native::tests::rejects_invalid_unpacked_headers ... ok
++test native::tests::rejects_out_of_bounds_unpacked_entries ... ok
++test native::tests::rejects_truncated_oversized_and_bad_checksum_xbch_streams ... ok
++test native::tests::short_loose_metadata_and_huge_thread_groups_are_refused ... ok
++test oracle64::halves_round_trip ... ok
++test oracle64::refused_programs_fold_exactly ... ok
++test native::tests::reads_root_tables ... ok
++test resource::tests::a_code_table_address_taken_from_the_first_lane ... ok
++test resource::tests::a_buffer_descriptor_joined_per_lane_is_traced_on_the_paths_of_lanes_that_load ... ok
++test resource::tests::a_descriptor_kept_per_lane_is_its_load_and_needs_no_waterfall ... ok
++test resource::tests::a_compare_that_does_not_mask_the_access_is_no_waterfall ... ok
++test resource::tests::a_descriptor_made_raw_is_the_loaded_one ... ok
++test resource::tests::a_descriptor_read_from_the_first_lane_of_a_loop_phi_fails_naming_it ... ok
++test resource::tests::a_descriptor_used_after_exec_is_restored_is_no_waterfall ... ok
++test resource::tests::a_first_lane_offset_does_not_prove_a_two_term_address ... ok
++test resource::tests::a_first_lane_read_outside_a_loop_is_no_waterfall ... ok
++test resource::tests::a_first_lane_read_without_its_compare_is_no_waterfall ... ok
++test resource::tests::a_guarded_access_excludes_dead_lane_edges_at_a_join ... ok
++test resource::tests::a_guarded_high_half_carry_requires_exec_coverage ... ok
++test resource::tests::a_guarded_move_is_folded_only_for_lanes_that_run_it ... ok
++test resource::tests::a_lane_spilled_to_again_later_does_not_split_an_earlier_pair ... ok
++test resource::tests::a_first_lane_offset_read_after_its_loop_is_none_by_shape ... ok
++test resource::tests::a_loop_that_drops_unmatched_lanes_is_no_waterfall ... ok
++test resource::tests::a_merged_geometry_shader_keeps_a_raw_address_and_its_table ... ok
++test resource::tests::a_merged_geometry_shaders_root_descriptor_high_half_is_at_s17 ... ok
++test resource::tests::a_merged_geometry_shaders_table_pointer_is_at_s16 ... ok
++test resource::tests::a_pc_relative_address_still_refuses_two_computed_terms ... ok
++test resource::tests::a_per_lane_descriptor_some_lanes_do_not_write_fails ... ok
++test resource::tests::a_retry_that_keeps_other_lanes_than_those_waiting_is_no_waterfall ... ok
++test resource::tests::a_root_indexed_view_needs_at_most_one_computed_term ... ok
++test resource::tests::a_scalar_load_with_no_traced_base_can_still_supply_descriptor_words ... ok
++test resource::tests::a_selection_that_mixes_two_descriptors_fails ... ok
++test resource::tests::a_v_cmpx_waterfall_whose_retry_drops_lanes_is_none ... ok
++test resource::tests::a_vgpr_used_before_holds_spilled_sgprs_from_its_first_save ... ok
++test resource::tests::a_waterfall_comparing_another_lane_value_is_none_by_shape ... ok
++test resource::tests::a_waterfall_loop_with_other_work_in_it_is_none_by_shape ... ok
++test resource::tests::a_waterfall_narrowing_after_an_access_is_none_by_shape ... ok
++test resource::tests::a_waterfall_narrowed_by_v_cmpx_is_one ... ok
++test resource::tests::a_waterfall_nested_in_another_is_refused_by_name ... ok
++test resource::tests::a_wave64_access_with_exec_hi_overwritten_is_no_waterfall ... ok
++test resource::tests::a_waterfall_whose_lanes_to_do_are_not_exec_is_none_by_shape ... ok
++test resource::tests::a_wave64_retry_of_one_half_is_no_waterfall ... ok
++test resource::tests::add_scc_carries_into_address_high_halves ... ok
++test resource::tests::an_access_under_a_further_mask_is_no_waterfall ... ok
++test resource::tests::descriptors_joined_by_control_flow_are_traced_per_edge ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_a_per_lane_choice_are_traced_per_lane ... ok
++test resource::tests::descriptors_joined_from_a_per_lane_load_and_a_per_lane_choice_are_traced_per_path ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_lds_fail_naming_it ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_an_if_else_join_are_traced_per_path ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_per_lane_loads_are_traced_to_them ... ok
++test resource::tests::guarded_add_folds_inside_guard_and_stays_dynamic_after_restore ... ok
++test resource::tests::descriptors_selected_by_scc_are_traced_per_outcome ... ok
++test resource::tests::loads_at_one_first_lane_offset_have_one_address ... ok
++test resource::tests::heap_indices_from_root_constants_in_a_merged_stage ... ok
++test resource::tests::root_constant_zero_offsets_tables_and_root_descriptors ... ok
++test emit::census_tests::every_opcode_translate_or_refuse_never_panic ... ok
++test resource::tests::sampler_words_from_bit_masks_and_wide_literals_are_constants ... ok
++test resource::tests::spilled_sgprs_are_followed_through_vgpr_lanes ... ok
++test resource::tests::table_descriptors_are_loaded_from_their_range ... ok
++test resource::tests::root_descriptors_are_built_in_code ... ok
++test resource::tests::root_constant_zero_offsets_emit_to_dxil ... ok
++test resource::tests::the_console_waterfall_over_a_first_lane_offset_holds_by_its_shape ... ok
++test resource::tests::the_console_waterfall_over_a_first_lane_offset_is_one ... ok
++test resource::tests::the_console_waterfall_over_a_first_lane_offset_is_one_in_a_wave_of_64 ... ok
++test resource::tests::three_xor_swap_preserves_phi_origins_and_non_cancelling_xor_stays_opaque ... ok
++test resource::tests::three_xor_swap_tracks_32bit_64bit_and_vcc_exchanges ... ok
++test resource::tests::two_paths_into_one_code_table_load ... ok
++test resource::tests::untraceable_addresses_fail_with_a_reason ... ok
++test spill::tests::a_used_dword_no_parameter_declares_keeps_its_load ... ok
++test spill::tests::loads_of_the_spilled_table_become_entry_registers ... ok
++test spill::tests::parameters_in_registers_are_left_alone ... ok
++test structure::tests::a_mask_joined_over_a_back_edge_with_a_rewritten_high_dword_is_not_the_compare ... ok
++test structure::tests::a_mask_whose_high_dword_is_rewritten_is_not_the_compare ... ok
++test structure::tests::divergent_if_becomes_a_lane_branch ... ok
++test structure::tests::a_select_on_the_condition_a_lane_loop_ended_with_takes_its_second_operand ... ok
++test structure::tests::divergent_loop_exits_per_lane ... ok
++test structure::tests::exec_narrowed_without_a_branch_leaves_a_guard ... ok
++test structure::tests::guards_follow_exec_and_block_reachability ... ok
++test structure::tests::irreducible_loops_are_split ... ok
++test structure::tests::loop_mask_accumulator_from_zero_tracks_phi_and_edges ... ok
++test structure::tests::loop_mask_phi_reset_to_constant_on_back_edge ... ok
++test structure::tests::mask_phi_joining_constant_and_compare_records_edge_bools ... ok
++test structure::tests::scalar_branches_stay_uniform ... ok
++test structure::tests::split_scalar_copies_across_a_branch_preserve_both_words_of_a_wave64_mask ... ok
++test structure::tests::selecting_lane_masks_preserves_both_branches ... ok
++test emit::lower::tests::native_bitfield_extract_preserves_decoded_scalar_and_vector_semantics ... ok
++test ir::tests::reverse_order_diamond_chain_eliminates_trivial_phis ... ok
++test structure::tests::a_search_that_remembers_answers_as_one_made_anew ... ok
++test emit::lower::intersect::address_tests::emitted_u32_bvh_addresses_match_full_width_reference ... ok
++test emit::bitcode::opt::tests::known_bits_pack_extract_differential ... ok
++test emit::lower::tests::packed_wrapping_arithmetic_preserves_half_selection_and_signed_controls ... ok
++test emit::bitcode::opt::tests::every_pass_leaves_what_random_programs_store ... ok
++
++test result: ok. 356 passed; 0 failed; 6 ignored; 0 measured; 1 filtered out; finished in 6.23s
++
+diff --git a/docs/validation/phase2-shader-windows-check.txt b/docs/validation/phase2-shader-windows-check.txt
+new file mode 100644
+index 0000000..6bdf8d1
+--- /dev/null
++++ b/docs/validation/phase2-shader-windows-check.txt
+@@ -0,0 +1,20 @@
++    Blocking waiting for file lock on package cache
++    Blocking waiting for file lock on package cache
++    Blocking waiting for file lock on build directory
++   Compiling leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/crates/leila-shader)
++   Compiling leila-gpu v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/crates/leila-gpu)
++   Compiling leila v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/apps/leila)
++    Checking leila-game v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/crates/leila-game)
++warning: associated function `start` is never used
++   --> crates/leila-gpu/src/bench.rs:306:19
++    |
++305 | impl Bench {
++    | ---------- associated function in this implementation
++306 |     pub(crate) fn start(path: &Path, now: Instant) -> io::Result<Bench> {
++    |                   ^^^^^
++    |
++    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
++
++warning: `leila-gpu` (lib) generated 1 warning
++    Checking leila-hle v2.0.0 (/workspace/scratch/26b3efab91b4/leila-phase2-shader/crates/leila-hle)
++    Finished `dev` profile [unoptimized + debuginfo] target(s) in 54.60s
+diff --git a/tests/fixtures/cardmeter-retirement.rs b/tests/fixtures/cardmeter-retirement.rs
+new file mode 100644
+index 0000000..0d13b3c
+--- /dev/null
++++ b/tests/fixtures/cardmeter-retirement.rs
+@@ -0,0 +1,6 @@
++// Exact production ownership tracker; no Windows device or copied algorithm.
++#[path = "../../crates/leila-gpu/src/cardmeter/retirement.rs"]
++mod retirement;
++
++#[path = "../../crates/leila-gpu/src/cardmeter/sampling.rs"]
++mod sampling;

@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import { Cpu, FolderOpen, Gauge, Info, MemoryStick, Monitor, Mountain, RefreshCw, Sparkles, SunMedium, Wand2, Wrench } from "lucide-react";
 import { useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import logo from "../assets/logo.png";
 import { Graphics, Options, Report, View } from "../lib/api";
 
@@ -105,6 +106,14 @@ export function Settings({
   const setG = (patch: Partial<Graphics>) => onChange({ ...o, preset: "custom", graphics: { ...g, ...patch } });
   const e = report?.estimate;
   const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const [modError, setModError] = useState<string | null>(null);
+  const pickMod = async () => {
+    try {
+      setModError(null);
+      const path = await open({ multiple: false, directory: false, filters: [{ name: "Leila modification manifest", extensions: ["toml"] }] });
+      if (typeof path === "string") set({ modManifest: path });
+    } catch (error) { setModError(String(error)); }
+  };
 
   return (
     <div className="page settings-page">
@@ -383,6 +392,18 @@ export function Settings({
 
               {tab === "engine" && (
                 <>
+                  <Card title="Performance experiments" description="These changes take effect on the next launch. Your run report records the choices so we can compare results with the same image quality.">
+                    <Toggle title="Incremental texture updates" hint="Reuse unchanged texture levels and copy only verified changed ranges. Experimental; turn off if textures become incorrect." checked={o.textureDirtyMips} onChange={(v) => set({ textureDirtyMips: v })} />
+                    <Toggle title="Combine adjacent readback copies" hint="Reduce copy commands for adjacent ranges while keeping the same bytes and synchronization. Experimental; recorded separately for comparison." checked={o.readbackJoin} onChange={(v) => set({ readbackJoin: v })} />
+                    <Toggle title="Asynchronous FSR frame generation" hint="Allow supported FSR providers to overlap work. Extra input snapshots protect frame contents; enable only when comparing pacing and image correctness." checked={o.fsrAsync} onChange={(v) => set({ fsrAsync: v })} />
+                  </Card>
+                  <Card title="Verified modification pack" description="Optional, exact-build shader, data and asset replacements. The engine verifies the manifest and preserves your original game files.">
+                    <Row title={o.modManifest ? "Pack selected" : "No modification pack"} hint={o.modManifest ?? undefined}>
+                      <button type="button" onClick={() => { void pickMod(); }}>Choose manifest</button>
+                      {o.modManifest && <button type="button" onClick={() => set({ modManifest: null })}>Remove</button>}
+                    </Row>
+                    {modError && <p role="alert">{modError}</p>}
+                  </Card>
                   <Card title="Stability">
                     <Toggle title="Don't close on slow loads" hint="Recommended on slower PCs." checked={o.watchdogOff} onChange={(v) => set({ watchdogOff: v })} />
                   </Card>

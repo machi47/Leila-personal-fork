@@ -1,0 +1,71 @@
+From 4e395548d773b449e47dc6af9b1811d69b1d046a Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:29:00 -0700
+Subject: [PATCH] Distinguish provider disable drain and destruction in stall
+ reports
+
+---
+ crates/leila-gpu/src/bench/phases.rs   |  4 +++-
+ crates/leila-gpu/src/streamline/fsr.rs | 12 +++++++++++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/bench/phases.rs b/crates/leila-gpu/src/bench/phases.rs
+index 1504971..a68b920 100644
+--- a/crates/leila-gpu/src/bench/phases.rs
++++ b/crates/leila-gpu/src/bench/phases.rs
+@@ -11,7 +11,7 @@ use std::sync::atomic::{
+ use std::time::Instant;
+ 
+ const SLOTS: usize = 128;
+-const NAMES: [&str; 15] = [
++const NAMES: [&str; 16] = [
+     "idle",
+     "residency_wait",
+     "queue_residency",
+@@ -27,6 +27,7 @@ const NAMES: [&str; 15] = [
+     "fsr_create",
+     "fsr_callback",
+     "fsr_drain",
++    "fsr_destroy",
+ ];
+ 
+ #[derive(Clone, Copy)]
+@@ -46,6 +47,7 @@ pub(crate) enum Phase {
+     FsrCreate,
+     FsrCallback,
+     FsrDrain,
++    FsrDestroy,
+ }
+ 
+ #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index b0f8479..d457328 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -665,7 +665,10 @@ pub(crate) fn drop_swap_chain() -> bool {
+     if !retire(ffx, live) {
+         return false;
+     }
+-    let code = unsafe { (ffx.destroy)(&mut *live.swap_chain_context, std::ptr::null()) };
++    let code = {
++        let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrDestroy, crate::frame::current(), live.frame_id);
++        unsafe { (ffx.destroy)(&mut *live.swap_chain_context, std::ptr::null()) }
++    };
+     if code != OK {
+         tracing::warn!(code, "FidelityFX could not destroy its swap chain; retaining the presenter and callback storage");
+         return false;
+@@ -703,7 +706,14 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+     };
+     let mut wait = Header::new(DISPATCH_WAIT_FOR_PRESENTS_DX12);
+     let swap_chain_context = &mut live.swap_chain_context;
++    let retiring_frame = live.frame_id;
+     let result = lifecycle::retire_context(&mut live.framegen, |(context, ..), step| {
++        use crate::bench::phases::{self, Phase};
++        let _phase = phases::scope(match step {
++            RetireStep::Disable => Phase::FsrConfigure,
++            RetireStep::Drain => Phase::FsrDrain,
++            RetireStep::Destroy => Phase::FsrDestroy,
++        }, crate::frame::current(), retiring_frame);
+         let code = unsafe {
+             match step {
+                 RetireStep::Disable => (ffx.configure)(&mut **context, &off.header),

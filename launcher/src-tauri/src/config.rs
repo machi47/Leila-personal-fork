@@ -120,6 +120,10 @@ pub struct Options {
     pub mouse_keyboard: bool,
     pub english_keyboard: bool,
     pub starter_pipelines: Option<bool>,
+    pub texture_dirty_mips: bool,
+    pub readback_join: bool,
+    pub fsr_async: bool,
+    pub mod_manifest: Option<PathBuf>,
     pub graphics: Graphics,
 }
 
@@ -143,6 +147,10 @@ impl Default for Options {
             mouse_keyboard: true,
             english_keyboard: true,
             starter_pipelines: None,
+            texture_dirty_mips: false,
+            readback_join: false,
+            fsr_async: false,
+            mod_manifest: None,
             graphics: Graphics::default(),
         }
     }

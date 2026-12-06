@@ -1,0 +1,2886 @@
+From 9a3dd5b16d10fcab578a43f21f2c3886544d5b96 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:19:51 -0700
+Subject: [PATCH] Share compilation work and add exact-build modification
+ contracts and phase capture
+
+---
+ Cargo.lock                                |   3 +
+ apps/leila/Cargo.toml                     |   1 +
+ apps/leila/src/inspect.rs                 |  27 +
+ apps/leila/src/main.rs                    |   9 +
+ apps/leila/src/run.rs                     |  15 +
+ crates/leila-core/Cargo.toml              |   1 +
+ crates/leila-core/src/lib.rs              |   1 +
+ crates/leila-core/src/modpack.rs          | 678 ++++++++++++++++++++++
+ crates/leila-gpu/Cargo.toml               |   1 +
+ crates/leila-gpu/src/bench.rs             |   9 +
+ crates/leila-gpu/src/bench/diagnostics.rs |   3 +
+ crates/leila-gpu/src/bench/phases.rs      | 328 +++++++++++
+ crates/leila-gpu/src/host.rs              |   5 +
+ crates/leila-gpu/src/host/frame_log.rs    |   9 +
+ crates/leila-gpu/src/pipeline.rs          |   6 +-
+ crates/leila-gpu/src/pipeline/host.rs     |  43 ++
+ crates/leila-gpu/src/pipeline/make.rs     |  95 ++-
+ crates/leila-gpu/src/shader_cache.rs      |  87 ++-
+ crates/leila-hle/src/modules/files.rs     |  44 +-
+ crates/leila-hle/src/registry.rs          |  22 +-
+ crates/leila-hle/src/registry_index.rs    | 109 ++++
+ crates/leila-loader/src/lib.rs            |   1 +
+ crates/leila-loader/src/modifications.rs  | 276 +++++++++
+ crates/leila-loader/src/prepare.rs        |  20 +-
+ crates/leila-loader/src/windows.rs        |   3 +-
+ crates/leila-pipeline/src/lib.rs          |   1 +
+ crates/leila-pipeline/src/shared_work.rs  | 318 ++++++++++
+ crates/leila-shader/src/lib.rs            |   1 +
+ crates/leila-shader/src/replacement.rs    | 130 +++++
+ tests/fixtures/phase-state.rs             |   4 +
+ 30 files changed, 2197 insertions(+), 53 deletions(-)
+ create mode 100644 crates/leila-core/src/modpack.rs
+ create mode 100644 crates/leila-gpu/src/bench/phases.rs
+ create mode 100644 crates/leila-hle/src/registry_index.rs
+ create mode 100644 crates/leila-loader/src/modifications.rs
+ create mode 100644 crates/leila-pipeline/src/shared_work.rs
+ create mode 100644 crates/leila-shader/src/replacement.rs
+ create mode 100644 tests/fixtures/phase-state.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 3788139..afdfe73 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -258,6 +258,7 @@ dependencies = [
+  "leila-shader",
+  "memchr",
+  "tempfile",
++ "tracing",
+  "walkdir",
+  "windows-sys",
+ ]
+@@ -267,6 +268,7 @@ name = "leila-core"
+ version = "2.0.0"
+ dependencies = [
+  "anyhow",
++ "blake3",
+  "serde",
+  "tempfile",
+  "thiserror",
+@@ -298,6 +300,7 @@ version = "2.0.0"
+ dependencies = [
+  "anyhow",
+  "blake3",
++ "leila-core",
+  "leila-formats",
+  "leila-pipeline",
+  "leila-shader",
+diff --git a/apps/leila/Cargo.toml b/apps/leila/Cargo.toml
+index 22e5213..3de8fb4 100644
+--- a/apps/leila/Cargo.toml
++++ b/apps/leila/Cargo.toml
+@@ -21,6 +21,7 @@ memchr.workspace = true
+ clap.workspace = true
+ walkdir.workspace = true
+ tempfile.workspace = true
++tracing.workspace = true
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_Threading","Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+diff --git a/apps/leila/src/inspect.rs b/apps/leila/src/inspect.rs
+index 9f407be..ca6c57a 100644
+--- a/apps/leila/src/inspect.rs
++++ b/apps/leila/src/inspect.rs
+@@ -5,6 +5,33 @@ use anyhow::{Context, Result};
+ use leila_pe::implib::ImportLibrary;
+ use leila_pe::{ImageInfo, layout};
+ 
++pub fn mod_info(file: &Path, template: Option<&Path>, manifest: Option<&Path>) -> Result<()> {
++    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
++    let info = ImageInfo::parse(&bytes)?;
++    println!("title_blake3 = {:?}", blake3::hash(&bytes).to_hex().as_str());
++    for section in &info.sections {
++        let start = section.file_offset as usize;
++        let end = start.checked_add(section.file_size as usize).context("section range overflow")?;
++        let data = bytes.get(start..end).context("section outside file")?;
++        println!("section {:?}: rva={:#x}, file_size={}, blake3={}, executable={}", section.name,
++            section.rva, section.file_size, blake3::hash(data).to_hex(), section.characteristics & 0x2000_0000 != 0);
++    }
++    if let Some(output) = template {
++        leila_core::modpack::write_template(output, &bytes)?;
++        println!("Created exact-build template {}", output.display());
++    }
++    if let Some(path) = manifest {
++        let pack = leila_core::modpack::Pack::load(path, file.parent().unwrap_or(Path::new(".")), &bytes)?;
++        let mut prepared = leila_loader::prepare(&bytes)?;
++        let receipt = leila_loader::modifications::apply(&mut prepared, &bytes, &pack.manifest)?;
++        let count = receipt.count();
++        receipt.rollback(&mut prepared)?;
++        println!("Verified {} data patches and every declared payload; originals unchanged.\n{}", count, pack.report());
++        println!("This validates identity and structure. In-game behavior, DLL ABI and shader output equivalence still need their declared tests.");
++    }
++    Ok(())
++}
++
+ pub fn run(file: &Path, list_imports: bool, list_exports: bool) -> Result<()> {
+     let data = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+     let info = ImageInfo::parse(&data).with_context(|| format!("parsing {}", file.display()))?;
+diff --git a/apps/leila/src/main.rs b/apps/leila/src/main.rs
+index 999419f..039484f 100644
+--- a/apps/leila/src/main.rs
++++ b/apps/leila/src/main.rs
+@@ -253,6 +253,14 @@ struct Cli {
+ #[allow(clippy::large_enum_variant)]
+ #[derive(Subcommand)]
+ enum Command {
++    /// Inspect exact-build modification identities, make a template, or verify a pack.
++    ModInfo {
++        file: PathBuf,
++        #[arg(long, conflicts_with = "manifest")]
++        template: Option<PathBuf>,
++        #[arg(long)]
++        manifest: Option<PathBuf>,
++    },
+     Inspect {
+         file: PathBuf,
+         #[arg(long)]
+@@ -501,6 +509,7 @@ fn main() -> Result<()> {
+     }
+     leila_core::logging::init("info");
+     match cli.command {
++        Command::ModInfo { file, template, manifest } => inspect::mod_info(&file, template.as_deref(), manifest.as_deref()),
+         Command::Inspect {
+             file,
+             imports,
+diff --git a/apps/leila/src/run.rs b/apps/leila/src/run.rs
+index 83d8cf7..70ca857 100644
+--- a/apps/leila/src/run.rs
++++ b/apps/leila/src/run.rs
+@@ -395,6 +395,9 @@ pub fn run(
+     let found = title_executable(exe)?;
+     let exe = found.as_path();
+     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
++    let modifications = std::env::var_os("LEILA_MOD_MANIFEST")
++        .map(|path| leila_core::modpack::Pack::load(Path::new(&path), exe.parent().unwrap_or(Path::new(".")), &original))
++        .transpose().context("verifying the requested modification pack")?;
+     let mut prepared = leila_loader::prepare(&original)?;
+     let hash = prepared.original_hash.to_hex();
+     let build = leila_game::identify(&hash);
+@@ -527,6 +530,18 @@ pub fn run(
+         },
+         None => images,
+     };
++    if let Some(pack) = modifications {
++        let receipt = leila_loader::modifications::apply(&mut prepared, &original, &pack.manifest)?;
++        println!("modifications  {} ({} data patches, declared quality: {})", pack.manifest.id, receipt.count(), pack.manifest.quality);
++        let report = pack.report();
++        if let Some(csv) = std::env::var_os("LEILA_BENCH_CSV")
++            && let Some(dir) = Path::new(&csv).parent()
++            && let Err(error) = std::fs::write(dir.join("modifications.toml"), &report)
++        {
++            tracing::warn!(%error, "could not record modification identity");
++        }
++        leila_core::modpack::install(pack)?;
++    }
+     leila_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+     let image = leila_loader::load(&prepared, &images)?;
+     let image_name = prepared.file_name();
+diff --git a/crates/leila-core/Cargo.toml b/crates/leila-core/Cargo.toml
+index 78fb138..48c8ef4 100644
+--- a/crates/leila-core/Cargo.toml
++++ b/crates/leila-core/Cargo.toml
+@@ -12,6 +12,7 @@ anyhow.workspace = true
+ thiserror.workspace = true
+ serde.workspace = true
+ toml.workspace = true
++blake3.workspace = true
+ tracing-subscriber.workspace = true
+ 
+ [dev-dependencies]
+diff --git a/crates/leila-core/src/lib.rs b/crates/leila-core/src/lib.rs
+index e038367..006006b 100644
+--- a/crates/leila-core/src/lib.rs
++++ b/crates/leila-core/src/lib.rs
+@@ -1,6 +1,7 @@
+ pub mod config;
+ pub mod folders;
+ pub mod logging;
++pub mod modpack;
+ pub mod pad;
+ pub mod policy;
+ pub mod renamed;
+diff --git a/crates/leila-core/src/modpack.rs b/crates/leila-core/src/modpack.rs
+new file mode 100644
+index 0000000..7c30400
+--- /dev/null
++++ b/crates/leila-core/src/modpack.rs
+@@ -0,0 +1,678 @@
++//! Explicit, build-pinned modifications. Loading verifies every payload before
++//! publication; original title files are never written. There is no network I/O.
++
++use std::collections::{HashMap, HashSet};
++use std::fs::File;
++use std::io::{Read, Seek};
++use std::path::{Component, Path, PathBuf};
++use std::sync::OnceLock;
++
++use anyhow::{Context, Result, ensure};
++use serde::{Deserialize, Serialize};
++
++const MANIFEST_LIMIT: u64 = 1024 * 1024;
++const PAYLOAD_LIMIT: u64 = 64 * 1024 * 1024;
++const PAYLOAD_TOTAL: usize = 256 * 1024 * 1024;
++const ASSET_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Manifest {
++    pub schema: u32,
++    pub id: String,
++    pub purpose: String,
++    pub title_blake3: String,
++    /// `equivalent` is a declared intention, not an automatically proven result.
++    pub quality: String,
++    #[serde(default)]
++    pub patches: Vec<Patch>,
++    #[serde(default)]
++    pub modules: Vec<Module>,
++    #[serde(default)]
++    pub shaders: Vec<Shader>,
++    #[serde(default)]
++    pub assets: Vec<Asset>,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Patch {
++    pub id: String,
++    pub section: String,
++    pub section_blake3: String,
++    pub rva: u32,
++    pub expected: String,
++    pub replacement: String,
++    pub verification: String,
++    #[serde(default)]
++    pub requires: Vec<String>,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Module {
++    pub id: String,
++    pub name: String,
++    pub original_blake3: String,
++    pub replacement: String,
++    pub replacement_blake3: String,
++    pub abi_contract: String,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Shader {
++    pub id: String,
++    pub source_blake3: String,
++    /// Shader-cache variant key: settings, host capabilities, mask and linking.
++    pub variant_blake3: String,
++    pub baseline_blake3: String,
++    /// Encoded VSH1 HostShader; metadata must equal the translated baseline.
++    pub replacement: String,
++    pub replacement_blake3: String,
++    pub verification: String,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Asset {
++    pub id: String,
++    pub path: String,
++    pub original_blake3: String,
++    pub replacement: String,
++    pub replacement_blake3: String,
++    pub verification: String,
++}
++
++pub struct ShaderPayload {
++    pub spec: Shader,
++    pub bytes: Vec<u8>,
++}
++
++struct PinnedAsset {
++    path: PathBuf,
++    // On Windows this lease denies writes/deletion for the session. Only opens
++    // that share READ can use it; incompatible opens retain the original path.
++    _file: File,
++}
++
++pub struct Pack {
++    pub manifest: Manifest,
++    pub fingerprint: [u8; 32],
++    shaders: HashMap<([u8; 32], [u8; 32]), ShaderPayload>,
++    modules: HashMap<String, (Module, Vec<u8>)>,
++    assets: HashMap<String, PinnedAsset>,
++}
++
++static ACTIVE: OnceLock<Pack> = OnceLock::new();
++
++pub fn active() -> Option<&'static Pack> {
++    ACTIVE.get()
++}
++
++pub fn install(pack: Pack) -> Result<()> {
++    ACTIVE
++        .set(pack)
++        .map_err(|_| anyhow::anyhow!("a modification pack is already installed"))
++}
++
++pub fn digest(value: &str) -> Result<[u8; 32]> {
++    Ok(*blake3::Hash::from_hex(value)
++        .context("expected a full 64-digit BLAKE3 digest")?
++        .as_bytes())
++}
++
++pub fn hex_bytes(value: &str) -> Result<Vec<u8>> {
++    ensure!(
++        !value.is_empty() && value.len() <= 8192 && value.len().is_multiple_of(2),
++        "patch bytes must contain 1..4096 complete bytes"
++    );
++    ensure!(
++        value.bytes().all(|b| b.is_ascii_hexdigit()),
++        "patch bytes must be hexadecimal without separators"
++    );
++    value
++        .as_bytes()
++        .chunks_exact(2)
++        .map(|p| {
++            let s = std::str::from_utf8(p).expect("ASCII hex");
++            u8::from_str_radix(s, 16).context("invalid hex byte")
++        })
++        .collect()
++}
++
++fn relative(value: &str) -> Result<PathBuf> {
++    ensure!(
++        !value.is_empty() && value.is_ascii() && value.len() <= 1024,
++        "mod paths must be nonempty ASCII relative paths"
++    );
++    ensure!(
++        !value.contains(['\\', ':', '\0']),
++        "mod paths use forward slashes and no drive/stream names"
++    );
++    ensure!(
++        value
++            .split('/')
++            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.ends_with(['.', ' '])),
++        "invalid mod path component"
++    );
++    let path = PathBuf::from(value);
++    ensure!(
++        path.components().all(|c| matches!(c, Component::Normal(_))),
++        "absolute or parent paths are not allowed"
++    );
++    Ok(path)
++}
++
++fn under(root: &Path, value: &str) -> Result<PathBuf> {
++    let relative = relative(value)?;
++    let mut current = root.to_owned();
++    for part in relative.components() {
++        current.push(part);
++        let metadata = std::fs::symlink_metadata(&current)?;
++        ensure!(
++            !metadata.file_type().is_symlink(),
++            "mod input contains a symbolic link"
++        );
++        #[cfg(windows)]
++        {
++            use std::os::windows::fs::MetadataExt;
++            ensure!(
++                metadata.file_attributes() & 0x400 == 0,
++                "mod input contains a reparse point"
++            );
++        }
++    }
++    let canonical = current.canonicalize()?;
++    ensure!(
++        canonical.starts_with(root),
++        "mod input escapes its approved folder"
++    );
++    Ok(canonical)
++}
++
++fn verified(
++    root: &Path,
++    value: &str,
++    expected: &str,
++    limit: u64,
++    pin: bool,
++) -> Result<(PathBuf, File, u64)> {
++    let path = under(root, value)?;
++    let mut options = std::fs::OpenOptions::new();
++    options.read(true);
++    #[cfg(windows)]
++    {
++        use std::os::windows::fs::OpenOptionsExt;
++        if pin {
++            options.share_mode(1);
++        } // FILE_SHARE_READ
++    }
++    #[cfg(not(windows))]
++    let _ = pin;
++    let mut file = options
++        .open(&path)
++        .with_context(|| format!("opening mod input {value}"))?;
++    let metadata = file.metadata()?;
++    ensure!(
++        metadata.is_file() && metadata.len() <= limit,
++        "mod input is not a regular bounded file: {value}"
++    );
++    let mut hasher = blake3::Hasher::new();
++    let mut buffer = [0; 64 * 1024];
++    let mut read = 0u64;
++    loop {
++        let count = file.read(&mut buffer)?;
++        if count == 0 {
++            break;
++        }
++        read = read
++            .checked_add(count as u64)
++            .context("mod input size overflow")?;
++        ensure!(read <= limit, "mod input grew beyond its limit");
++        hasher.update(&buffer[..count]);
++    }
++    ensure!(
++        read == metadata.len(),
++        "mod input changed while being verified"
++    );
++    ensure!(
++        hasher.finalize().as_bytes() == &digest(expected)?,
++        "digest mismatch for mod input {value}"
++    );
++    file.rewind()?;
++    Ok((path, file, read))
++}
++
++fn payload(root: &Path, value: &str, expected: &str, total: &mut usize) -> Result<Vec<u8>> {
++    let (_, mut file, len) = verified(root, value, expected, PAYLOAD_LIMIT, true)?;
++    let length = usize::try_from(len)?;
++    *total = total.checked_add(length).context("payload size overflow")?;
++    ensure!(
++        *total <= PAYLOAD_TOTAL,
++        "combined shader/module payloads exceed 256 MiB"
++    );
++    let mut bytes = Vec::with_capacity(length);
++    file.by_ref()
++        .take(PAYLOAD_LIMIT + 1)
++        .read_to_end(&mut bytes)?;
++    ensure!(
++        bytes.len() == length && blake3::hash(&bytes).as_bytes() == &digest(expected)?,
++        "mod payload changed after verification"
++    );
++    Ok(bytes)
++}
++
++fn path_key(path: &Path) -> Option<String> {
++    let value = path.to_str()?;
++    Some(
++        value
++            .strip_prefix(r"\\?\")
++            .unwrap_or(value)
++            .replace('/', "\\")
++            .to_ascii_lowercase(),
++    )
++}
++
++impl Pack {
++    pub fn load(path: &Path, title_root: &Path, original: &[u8]) -> Result<Self> {
++        let path = path.canonicalize()?;
++        let root = path.parent().context("mod manifest has no parent")?;
++        let mut bytes = Vec::new();
++        File::open(&path)?
++            .take(MANIFEST_LIMIT + 1)
++            .read_to_end(&mut bytes)?;
++        ensure!(
++            bytes.len() <= MANIFEST_LIMIT as usize,
++            "mod manifest exceeds 1 MiB"
++        );
++        let manifest: Manifest = toml::from_str(std::str::from_utf8(&bytes)?)?;
++        ensure!(manifest.schema == 1, "unsupported mod manifest schema");
++        ensure!(
++            blake3::hash(original).as_bytes() == &digest(&manifest.title_blake3)?,
++            "mod manifest targets another title build"
++        );
++        ensure!(
++            matches!(
++                manifest.quality.as_str(),
++                "equivalent" | "intentional-change"
++            ),
++            "quality must be equivalent or intentional-change"
++        );
++        ensure!(
++            !manifest.purpose.trim().is_empty() && manifest.purpose.len() <= 2048,
++            "mod purpose is missing or too long"
++        );
++        ensure!(
++            manifest.patches.len() <= 256
++                && manifest.shaders.len() <= 128
++                && manifest.assets.len() <= 128
++                && manifest.modules.len() <= 64,
++            "too many mod entries"
++        );
++        let mut ids = HashSet::new();
++        for id in std::iter::once(&manifest.id)
++            .chain(manifest.patches.iter().map(|p| &p.id))
++            .chain(manifest.shaders.iter().map(|p| &p.id))
++            .chain(manifest.assets.iter().map(|p| &p.id))
++            .chain(manifest.modules.iter().map(|p| &p.id))
++        {
++            ensure!(
++                !id.is_empty()
++                    && id.len() <= 64
++                    && id
++                        .bytes()
++                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
++                "invalid mod entry ID"
++            );
++            ensure!(ids.insert(id.as_str()), "duplicate mod entry ID: {id}");
++        }
++        let mut applied = HashSet::new();
++        for patch in &manifest.patches {
++            ensure!(
++                !patch.verification.trim().is_empty(),
++                "patch verification contract is missing"
++            );
++            digest(&patch.section_blake3)?;
++            ensure!(
++                hex_bytes(&patch.expected)?.len() == hex_bytes(&patch.replacement)?.len(),
++                "patch must preserve byte count"
++            );
++            ensure!(
++                patch.requires.iter().all(|id| applied.contains(id)),
++                "patch dependencies must precede the patch"
++            );
++            applied.insert(patch.id.clone());
++        }
++        let title_root = title_root.canonicalize()?;
++        let mut total = 0;
++        let mut shaders = HashMap::new();
++        for shader in &manifest.shaders {
++            ensure!(
++                !shader.verification.trim().is_empty(),
++                "shader verification contract is missing"
++            );
++            digest(&shader.baseline_blake3)?;
++            let key = (
++                digest(&shader.source_blake3)?,
++                digest(&shader.variant_blake3)?,
++            );
++            let bytes = payload(
++                root,
++                &shader.replacement,
++                &shader.replacement_blake3,
++                &mut total,
++            )?;
++            ensure!(
++                shaders
++                    .insert(
++                        key,
++                        ShaderPayload {
++                            spec: shader.clone(),
++                            bytes
++                        }
++                    )
++                    .is_none(),
++                "ambiguous shader replacement"
++            );
++        }
++        let mut modules = HashMap::new();
++        for module in &manifest.modules {
++            ensure!(
++                !module.name.contains('/') && module.name.to_ascii_lowercase().ends_with(".dll"),
++                "module must be a bare DLL filename"
++            );
++            ensure!(
++                !module.abi_contract.trim().is_empty(),
++                "module ABI contract is missing"
++            );
++            verified(
++                &title_root,
++                &module.name,
++                &module.original_blake3,
++                PAYLOAD_LIMIT,
++                false,
++            )?;
++            let bytes = payload(
++                root,
++                &module.replacement,
++                &module.replacement_blake3,
++                &mut total,
++            )?;
++            ensure!(
++                modules
++                    .insert(module.name.to_ascii_lowercase(), (module.clone(), bytes))
++                    .is_none(),
++                "duplicate DLL replacement"
++            );
++        }
++        let mut assets = HashMap::new();
++        for asset in &manifest.assets {
++            ensure!(
++                !asset.verification.trim().is_empty(),
++                "asset verification contract is missing"
++            );
++            let (original_path, _, original_len) = verified(
++                &title_root,
++                &asset.path,
++                &asset.original_blake3,
++                ASSET_LIMIT,
++                false,
++            )?;
++            let (replacement_path, file, replacement_len) = verified(
++                root,
++                &asset.replacement,
++                &asset.replacement_blake3,
++                ASSET_LIMIT,
++                true,
++            )?;
++            // Directory enumeration remains original. Keep file length consistent.
++            ensure!(
++                original_len == replacement_len,
++                "asset overlays must preserve file length"
++            );
++            let key = path_key(&original_path).context("asset path is not representable")?;
++            ensure!(
++                assets
++                    .insert(
++                        key,
++                        PinnedAsset {
++                            path: replacement_path,
++                            _file: file
++                        }
++                    )
++                    .is_none(),
++                "duplicate asset replacement"
++            );
++        }
++        Ok(Self {
++            fingerprint: *blake3::hash(&bytes).as_bytes(),
++            manifest,
++            shaders,
++            modules,
++            assets,
++        })
++    }
++
++    pub fn shader(&self, source: [u8; 32], variant: [u8; 32]) -> Option<&ShaderPayload> {
++        self.shaders.get(&(source, variant))
++    }
++
++    pub fn module(&self, name: &str, original: &[u8]) -> Result<Option<&[u8]>> {
++        let Some((spec, bytes)) = self.modules.get(&name.to_ascii_lowercase()) else {
++            return Ok(None);
++        };
++        ensure!(
++            blake3::hash(original).as_bytes() == &digest(&spec.original_blake3)?,
++            "module changed after manifest verification: {name}"
++        );
++        Ok(Some(bytes))
++    }
++
++    pub fn asset(
++        &self,
++        path: &Path,
++        access: u32,
++        share: u32,
++        disposition: u32,
++        flags: u32,
++    ) -> Option<&Path> {
++        // A positive read-only allowlist avoids accidentally treating uncommon
++        // mutation rights (WRITE_DAC/OWNER/DELETE/EA) as read-only.
++        const READ_RIGHTS: u32 = 0x8000_0000 | 1 | 8 | 0x80 | 0x0002_0000 | 0x0010_0000;
++        if access & !READ_RIGHTS != 0
++            || share & 1 == 0
++            || disposition != 3
++            || flags & (0x0400_0000 | 0x0020_0000 | 0x0200_0000) != 0
++        {
++            return None;
++        }
++        self.assets
++            .get(&path_key(path)?)
++            .map(|asset| asset.path.as_path())
++    }
++
++    pub fn report(&self) -> String {
++        // No source paths, title bytes, shader bodies or assets in diagnostics.
++        format!(
++            "schema = 1\nid = {:?}\nfingerprint = {:?}\nquality = {:?}\npatches = {}\nmodules = {}\nshaders = {}\nassets = {}\n",
++            self.manifest.id,
++            blake3::Hash::from_bytes(self.fingerprint).to_hex().as_str(),
++            self.manifest.quality,
++            self.manifest.patches.len(),
++            self.modules.len(),
++            self.shaders.len(),
++            self.assets.len()
++        )
++    }
++}
++
++pub fn write_template(output: &Path, original: &[u8]) -> Result<()> {
++    let manifest = Manifest {
++        schema: 1,
++        id: "local-experiment".into(),
++        purpose: "Describe the intended change and test evidence here".into(),
++        title_blake3: blake3::hash(original).to_hex().to_string(),
++        quality: "equivalent".into(),
++        patches: Vec::new(),
++        modules: Vec::new(),
++        shaders: Vec::new(),
++        assets: Vec::new(),
++    };
++    let text = toml::to_string_pretty(&manifest)?;
++    use std::io::Write;
++    let mut file =
++        File::create_new(output).context("template output already exists or cannot be created")?;
++    file.write_all(text.as_bytes())?;
++    file.sync_all()?;
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn fixture() -> (tempfile::TempDir, Vec<u8>, Manifest) {
++        let dir = tempfile::tempdir().unwrap();
++        std::fs::create_dir(dir.path().join("title")).unwrap();
++        let original = b"synthetic title".to_vec();
++        let path = dir.path().join("mod.toml");
++        write_template(&path, &original).unwrap();
++        let manifest = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
++        (dir, original, manifest)
++    }
++
++    fn load(dir: &Path, original: &[u8], manifest: &Manifest) -> Result<Pack> {
++        std::fs::write(dir.join("mod.toml"), toml::to_string(manifest)?).unwrap();
++        Pack::load(&dir.join("mod.toml"), &dir.join("title"), original)
++    }
++
++    #[test]
++    fn only_the_exact_build_and_schema_load() {
++        let (dir, original, mut manifest) = fixture();
++        assert!(load(dir.path(), &original, &manifest).is_ok());
++        assert!(load(dir.path(), b"another title", &manifest).is_err());
++        manifest.schema = 2;
++        assert!(load(dir.path(), &original, &manifest).is_err());
++    }
++
++    #[test]
++    fn paths_reject_parent_absolute_stream_and_ambiguous_components() {
++        for path in [
++            "../x", "/x", "C:/x", "a\\x", "a//b", "a/./b", "a/../b", "a:x", "a ", "a.", "", "a\0b",
++        ] {
++            assert!(relative(path).is_err(), "{path:?}");
++        }
++        assert!(relative("shaders/kernel.vsh").is_ok());
++    }
++
++    #[test]
++    fn hex_bytes_are_bounded_and_exact() {
++        assert_eq!(hex_bytes("00aAFF").unwrap(), [0, 170, 255]);
++        for bad in ["", "0", "gg", "0 00"] {
++            assert!(hex_bytes(bad).is_err());
++        }
++        assert!(hex_bytes(&"00".repeat(4097)).is_err());
++    }
++
++    #[test]
++    fn asset_overlay_is_pinned_verified_read_only_and_same_length() {
++        let (dir, original, mut manifest) = fixture();
++        let path = dir.path().join("title/asset.bin");
++        std::fs::write(&path, b"before").unwrap();
++        std::fs::write(dir.path().join("asset.bin"), b"after!").unwrap();
++        manifest.assets.push(Asset {
++            id: "asset".into(),
++            path: "asset.bin".into(),
++            original_blake3: blake3::hash(b"before").to_hex().to_string(),
++            replacement: "asset.bin".into(),
++            replacement_blake3: blake3::hash(b"after!").to_hex().to_string(),
++            verification: "fixture".into(),
++        });
++        let pack = load(dir.path(), &original, &manifest).unwrap();
++        let original_path = path.canonicalize().unwrap();
++        assert!(pack.asset(&original_path, 0x8000_0000, 1, 3, 0).is_some());
++        for (access, share, disposition, flags) in [
++            (0x4000_0000, 1, 3, 0),
++            (0x10000, 1, 3, 0),
++            (0x40000, 1, 3, 0),
++            (0x8000_0000, 0, 3, 0),
++            (0x8000_0000, 1, 2, 0),
++            (0x8000_0000, 1, 3, 0x0400_0000),
++        ] {
++            assert!(
++                pack.asset(&original_path, access, share, disposition, flags)
++                    .is_none()
++            );
++        }
++        assert_eq!(std::fs::read(path).unwrap(), b"before");
++        drop(pack);
++        std::fs::write(dir.path().join("asset.bin"), b"wrong!").unwrap();
++        assert!(load(dir.path(), &original, &manifest).is_err());
++    }
++
++    #[test]
++    fn module_payload_cannot_be_reused_for_changed_original() {
++        let (dir, original, mut manifest) = fixture();
++        std::fs::write(dir.path().join("title/fixture.dll"), b"original").unwrap();
++        std::fs::write(dir.path().join("replacement.dll"), b"replacement").unwrap();
++        manifest.modules.push(Module {
++            id: "module".into(),
++            name: "fixture.dll".into(),
++            original_blake3: blake3::hash(b"original").to_hex().to_string(),
++            replacement: "replacement.dll".into(),
++            replacement_blake3: blake3::hash(b"replacement").to_hex().to_string(),
++            abi_contract: "fixture only".into(),
++        });
++        let pack = load(dir.path(), &original, &manifest).unwrap();
++        assert_eq!(
++            pack.module("FIXTURE.DLL", b"original").unwrap(),
++            Some(b"replacement".as_slice())
++        );
++        assert!(pack.module("fixture.dll", b"changed").is_err());
++        assert!(pack.module("unlisted.dll", b"anything").unwrap().is_none());
++    }
++
++    #[test]
++    fn unknown_manifest_fields_and_duplicate_ids_are_refused() {
++        let (dir, original, mut manifest) = fixture();
++        std::fs::write(dir.path().join("mod.toml"), "schema = 1\nunknown = true\n").unwrap();
++        assert!(
++            Pack::load(
++                &dir.path().join("mod.toml"),
++                &dir.path().join("title"),
++                &original
++            )
++            .is_err()
++        );
++        manifest.patches.push(Patch {
++            id: manifest.id.clone(),
++            section: ".data".into(),
++            section_blake3: blake3::hash(b"data").to_hex().to_string(),
++            rva: 0,
++            expected: "00".into(),
++            replacement: "01".into(),
++            verification: "fixture".into(),
++            requires: vec![],
++        });
++        assert!(load(dir.path(), &original, &manifest).is_err());
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn symlink_payload_is_not_followed() {
++        let dir = tempfile::tempdir().unwrap();
++        std::fs::write(dir.path().join("real"), b"data").unwrap();
++        std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
++        assert!(
++            verified(
++                &dir.path().canonicalize().unwrap(),
++                "link",
++                &blake3::hash(b"data").to_hex(),
++                1024,
++                true
++            )
++            .is_err()
++        );
++    }
++}
+diff --git a/crates/leila-gpu/Cargo.toml b/crates/leila-gpu/Cargo.toml
+index 2b34543..60bf56d 100644
+--- a/crates/leila-gpu/Cargo.toml
++++ b/crates/leila-gpu/Cargo.toml
+@@ -8,6 +8,7 @@ license.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
++leila-core.workspace = true
+ blake3.workspace = true
+ mimalloc = { version = "0.1.52", default-features = false }
+ zlib-rs.workspace = true
+diff --git a/crates/leila-gpu/src/bench.rs b/crates/leila-gpu/src/bench.rs
+index bd98700..0ce76f0 100644
+--- a/crates/leila-gpu/src/bench.rs
++++ b/crates/leila-gpu/src/bench.rs
+@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
+ 
+ #[path = "bench/diagnostics.rs"]
+ mod diagnostics;
++#[path = "bench/phases.rs"]
++pub(crate) mod phases;
+ 
+ pub(crate) const ROWS_QUEUED: usize = 1024;
+ pub(crate) const SLEEP: Duration = Duration::from_millis(50);
+@@ -104,6 +106,13 @@ columns! {
+     CompilePutOff "compile_put_off" Int D,
+     ShaderMisses "shader_misses" Int D,
+     ShaderHits "shader_hits" Int D,
++    ShaderShared "shader_shared" Int D,
++    ShaderShareBypass "shader_share_bypass" Int D,
++    ShaderShareWaitMs "shader_share_wait_ms" Ns D,
++    PipelineShared "pipeline_shared" Int D,
++    PipelineShareBypass "pipeline_share_bypass" Int D,
++    PipelineAged "pipeline_aged" Int D,
++    PipelineSiblingFull "pipeline_sibling_full" Int D,
+     TexPassMs "tex_pass_ms" Us D,
+     TexPasses "tex_passes" Int D,
+     TexCensusPace "tex_census_pace" Int G,
+diff --git a/crates/leila-gpu/src/bench/diagnostics.rs b/crates/leila-gpu/src/bench/diagnostics.rs
+index a46eec5..344c4c4 100644
+--- a/crates/leila-gpu/src/bench/diagnostics.rs
++++ b/crates/leila-gpu/src/bench/diagnostics.rs
+@@ -391,6 +391,9 @@ impl Capture {
+     }
+ 
+     fn checkpoint(&mut self, attempted: u64, lost: u64, finished: bool) {
++        if let Err(error) = atomic_write(&self.ring.folder.join("phase-state.json"), super::phases::snapshot().as_bytes(), 64 * 1024) {
++            self.snapshot_warning(error, "phase-state.json");
++        }
+         self.checkpoint = Instant::now();
+         self.checkpoint_sequence = self.checkpoint_sequence.saturating_add(1);
+         if self.first_dirty {
+diff --git a/crates/leila-gpu/src/bench/phases.rs b/crates/leila-gpu/src/bench/phases.rs
+new file mode 100644
+index 0000000..f5a49df
+--- /dev/null
++++ b/crates/leila-gpu/src/bench/phases.rs
+@@ -0,0 +1,328 @@
++//! Bounded phase snapshots independent of frame completion. Durations are
++//! inclusive CPU wall time, not additive GPU costs or proof of a deadlock.
++use std::cell::RefCell;
++use std::marker::PhantomData;
++use std::rc::Rc;
++use std::sync::OnceLock;
++use std::sync::atomic::{
++    AtomicU64,
++    Ordering::{Acquire, Relaxed, Release, SeqCst},
++};
++use std::time::Instant;
++
++const SLOTS: usize = 128;
++const NAMES: [&str; 7] = [
++    "idle",
++    "residency_wait",
++    "queue_residency",
++    "settle",
++    "relay_wait",
++    "readback",
++    "pipeline_build",
++];
++
++#[derive(Clone, Copy)]
++#[repr(u64)]
++pub(crate) enum Phase {
++    Residency = 1,
++    QueueResidency,
++    Settle,
++    Relay,
++    Readback,
++    Pipeline,
++}
++
++#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
++struct State {
++    event: u64,
++    phase: u64,
++    started: u64,
++    frame: u64,
++    detail: u64,
++}
++
++struct Slot {
++    owner: AtomicU64,
++    sequence: AtomicU64,
++    event: AtomicU64,
++    phase: AtomicU64,
++    started: AtomicU64,
++    frame: AtomicU64,
++    detail: AtomicU64,
++}
++impl Slot {
++    const fn new() -> Self {
++        Self {
++            owner: AtomicU64::new(0),
++            sequence: AtomicU64::new(0),
++            event: AtomicU64::new(0),
++            phase: AtomicU64::new(0),
++            started: AtomicU64::new(0),
++            frame: AtomicU64::new(0),
++            detail: AtomicU64::new(0),
++        }
++    }
++    fn write(&self, state: State) {
++        // Only the registered owning thread writes this slot. A single atomic
++        // order keeps the diagnostic snapshot valid on weakly ordered hosts too.
++        self.sequence.fetch_add(1, SeqCst);
++        self.event.store(state.event, SeqCst);
++        self.phase.store(state.phase, SeqCst);
++        self.started.store(state.started, SeqCst);
++        self.frame.store(state.frame, SeqCst);
++        self.detail.store(state.detail, SeqCst);
++        self.sequence.fetch_add(1, SeqCst);
++    }
++    fn read(&self) -> Option<State> {
++        for _ in 0..3 {
++            let first = self.sequence.load(SeqCst);
++            if first & 1 != 0 {
++                continue;
++            }
++            let state = State {
++                event: self.event.load(SeqCst),
++                phase: self.phase.load(SeqCst),
++                started: self.started.load(SeqCst),
++                frame: self.frame.load(SeqCst),
++                detail: self.detail.load(SeqCst),
++            };
++            if self.sequence.load(SeqCst) == first {
++                return Some(state);
++            }
++        }
++        None
++    }
++}
++
++static ACTIVE: [Slot; SLOTS] = [const { Slot::new() }; SLOTS];
++static NEXT: AtomicU64 = AtomicU64::new(1);
++static LOST: AtomicU64 = AtomicU64::new(0);
++static FINISHED: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++static DURATION: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++static LONGEST: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++
++fn now() -> u64 {
++    static START: OnceLock<Instant> = OnceLock::new();
++    START
++        .get_or_init(Instant::now)
++        .elapsed()
++        .as_nanos()
++        .min(u128::from(u64::MAX)) as u64
++}
++
++struct ThreadSlot(usize);
++impl Drop for ThreadSlot {
++    fn drop(&mut self) {
++        ACTIVE[self.0].write(State::default());
++        ACTIVE[self.0].owner.store(0, Release);
++    }
++}
++thread_local! { static OWNED: RefCell<Option<ThreadSlot>> = const { RefCell::new(None) }; }
++
++fn owner() -> u64 {
++    #[cfg(windows)]
++    {
++        u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })
++    }
++    #[cfg(not(windows))]
++    {
++        NEXT.fetch_add(1, Relaxed)
++    }
++}
++
++pub(crate) struct Scope {
++    slot: Option<usize>,
++    before: State,
++    state: State,
++    _thread_bound: PhantomData<Rc<()>>,
++}
++
++pub(crate) fn scope(phase: Phase, frame: u64, detail: u64) -> Scope {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    enter(
++        *ENABLED.get_or_init(|| std::env::var_os("LEILA_DIAGNOSTICS").is_some_and(|v| v == "1")),
++        phase,
++        frame,
++        detail,
++    )
++}
++
++fn enter(enabled: bool, phase: Phase, frame: u64, detail: u64) -> Scope {
++    let mut guard = Scope {
++        slot: None,
++        before: State::default(),
++        state: State::default(),
++        _thread_bound: PhantomData,
++    };
++    if !enabled {
++        return guard;
++    }
++    OWNED.with(|owned| {
++        let mut owned = owned.borrow_mut();
++        if owned.is_none() {
++            let owner = owner();
++            *owned = ACTIVE
++                .iter()
++                .position(|slot| {
++                    slot.owner
++                        .compare_exchange(0, owner, std::sync::atomic::Ordering::AcqRel, Relaxed)
++                        .is_ok()
++                })
++                .map(ThreadSlot);
++        }
++        if let Some(ThreadSlot(index)) = *owned {
++            let slot = &ACTIVE[index];
++            let before = slot.read().unwrap_or_default();
++            let state = State {
++                event: NEXT.fetch_add(1, Relaxed),
++                phase: phase as u64,
++                started: now(),
++                frame,
++                detail,
++            };
++            slot.write(state);
++            guard.slot = Some(index);
++            guard.before = before;
++            guard.state = state;
++        } else {
++            LOST.fetch_add(1, Relaxed);
++        }
++    });
++    guard
++}
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        let Some(index) = self.slot else { return };
++        let phase = self.state.phase as usize;
++        let duration = now().saturating_sub(self.state.started);
++        FINISHED[phase].fetch_add(1, Relaxed);
++        DURATION[phase].fetch_add(duration, Relaxed);
++        LONGEST[phase].fetch_max(duration, Relaxed);
++        let slot = &ACTIVE[index];
++        if slot
++            .read()
++            .is_some_and(|state| state.event == self.state.event)
++        {
++            slot.write(self.before);
++        } else {
++            LOST.fetch_add(1, Relaxed);
++        }
++    }
++}
++
++pub(super) fn snapshot() -> String {
++    use std::fmt::Write;
++    let timestamp = now();
++    let mut out = format!(
++        "{{\"schema\":1,\"clock\":\"process_monotonic_ns\",\"captured_ns\":{timestamp},\"lost_scopes\":{},\"timing\":\"inclusive CPU wall time; not additive GPU time\",\"active\":[",
++        LOST.load(Relaxed)
++    );
++    let mut first = true;
++    for (index, slot) in ACTIVE.iter().enumerate() {
++        let owner = slot.owner.load(Acquire);
++        let Some(state) = slot.read().filter(|s| owner != 0 && s.event != 0) else {
++            continue;
++        };
++        if slot.owner.load(Acquire) != owner {
++            continue;
++        }
++        if !first {
++            out.push(',');
++        }
++        first = false;
++        let name = NAMES.get(state.phase as usize).unwrap_or(&"unknown");
++        let _ = write!(
++            out,
++            "{{\"slot\":{index},\"thread\":{owner},\"event\":{},\"phase\":\"{name}\",\"frame\":{},\"detail\":{},\"age_ns\":{}}}",
++            state.event,
++            state.frame,
++            state.detail,
++            timestamp.saturating_sub(state.started)
++        );
++    }
++    out.push_str("],\"completed\":[");
++    for phase in 1..NAMES.len() {
++        if phase > 1 {
++            out.push(',');
++        }
++        let _ = write!(
++            out,
++            "{{\"phase\":\"{}\",\"scopes\":{},\"inclusive_ns\":{},\"max_ns\":{}}}",
++            NAMES[phase],
++            FINISHED[phase].load(Relaxed),
++            DURATION[phase].load(Relaxed),
++            LONGEST[phase].load(Relaxed)
++        );
++    }
++    out.push_str("]}\n");
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn snapshots_never_combine_two_writes() {
++        let slot = Slot::new();
++        std::thread::scope(|scope| {
++            let worker = scope.spawn(|| {
++                for event in 1..100_000 {
++                    slot.write(State {
++                        event,
++                        phase: event,
++                        started: event,
++                        frame: event,
++                        detail: event,
++                    });
++                }
++            });
++            for _ in 0..100_000 {
++                if let Some(s) = slot.read() {
++                    assert_eq!([s.phase, s.started, s.frame, s.detail], [s.event; 4]);
++                }
++            }
++            worker.join().unwrap();
++        });
++    }
++    #[test]
++    fn interrupted_publication_reports_unavailable() {
++        let slot = Slot::new();
++        slot.sequence.store(1, Relaxed);
++        assert!(slot.read().is_none());
++    }
++    #[test]
++    fn nested_phase_restore_preserves_outer_age_and_identity() {
++        let parent = enter(true, Phase::Settle, 5, 6);
++        let slot = &ACTIVE[parent.slot.unwrap()];
++        let saved = slot.read().unwrap();
++        let child = enter(true, Phase::Relay, 5, 1);
++        assert_eq!(slot.read().unwrap().event, child.state.event);
++        assert!(snapshot().contains("relay_wait"));
++        drop(child);
++        assert_eq!(slot.read(), Some(saved));
++        drop(parent);
++        assert_eq!(slot.read(), Some(State::default()));
++        assert!(enter(false, Phase::Pipeline, 0, 0).slot.is_none());
++    }
++
++    #[test]
++    fn scope_unwinds_and_thread_exit_releases_slot() {
++        let index = std::thread::spawn(|| {
++            let outer = enter(true, Phase::Settle, 1, 1);
++            let index = outer.slot.unwrap();
++            let outer_state = ACTIVE[index].read();
++            let _ = std::panic::catch_unwind(|| {
++                let _inner = enter(true, Phase::Readback, 1, 7);
++                panic!("injected operation failure");
++            });
++            assert_eq!(ACTIVE[index].read(), outer_state);
++            drop(outer);
++            index
++        })
++        .join()
++        .unwrap();
++        assert_eq!(ACTIVE[index].owner.load(Acquire), 0);
++        assert_eq!(ACTIVE[index].read(), Some(State::default()));
++    }
++}
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 7dd9a38..97d6f5e 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -554,6 +554,7 @@ pub(crate) fn settle() {
+ 
+ #[cold]
+ fn wait_asked(asked: u64) {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::Residency, crate::frame::current(), asked);
+     static WAITING: Mutex<Option<usize>> = Mutex::new(None);
+     let Some(Some((asker, fence))) = LATER.get() else { return };
+     let started = std::time::Instant::now();
+@@ -605,6 +606,7 @@ fn wait_asked(asked: u64) {
+ }
+ 
+ pub(crate) fn before_send(queue: &ID3D12CommandQueue) {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::QueueResidency, crate::frame::current(), 0);
+     let asked = ASKED.load(Ordering::Acquire);
+     if asked == 0 {
+         return;
+@@ -5504,6 +5506,7 @@ pub(crate) fn tiles_mapped_on(queue: &ID3D12CommandQueue) {
+ }
+ 
+ pub(crate) fn settle_now(why: usize) {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::Settle, crate::frame::current(), why as u64);
+     if !late() {
+         return;
+     }
+@@ -5720,6 +5723,7 @@ fn late_threads() {
+ }
+ 
+ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
++    let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::Relay, crate::frame::current(), why as u64);
+     let mut line = line();
+     if done(&line) {
+         return;
+@@ -8247,6 +8251,7 @@ impl Host {
+         submitted: &mut u64,
+         seen: &mut std::collections::HashSet<(usize, usize, usize)>,
+     ) {
++        let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::Readback, crate::frame::current(), *submitted);
+         if plan.ranges.is_empty() {
+             return;
+         }
+diff --git a/crates/leila-gpu/src/host/frame_log.rs b/crates/leila-gpu/src/host/frame_log.rs
+index af86325..a6000df 100644
+--- a/crates/leila-gpu/src/host/frame_log.rs
++++ b/crates/leila-gpu/src/host/frame_log.rs
+@@ -132,6 +132,15 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
+     r.set(C::CompilePutOff, crate::memguard::refused_all());
+     let (hits, misses) = crate::shader_cache::counts();
+     r.set(C::ShaderHits, hits);
++    let shared = crate::shader_cache::shared_counts();
++    r.set(C::ShaderShared, shared.joined);
++    r.set(C::ShaderShareBypass, shared.bypassed);
++    r.set(C::ShaderShareWaitMs, shared.wait_ns);
++    let shared = crate::pipeline::make::shared_counts();
++    r.set(C::PipelineShared, shared.joined);
++    r.set(C::PipelineShareBypass, shared.bypassed);
++    r.set(C::PipelineAged, crate::pipeline::make::AGED_REQUESTS.load(Relaxed));
++    r.set(C::PipelineSiblingFull, crate::pipeline::make::SIBLING_QUEUE_FULL.load(Relaxed));
+     r.set(C::ShaderMisses, misses);
+ 
+     r.set(C::TexPassMs, get(&crate::draw::TEX_PASS[0]) / 1000);
+diff --git a/crates/leila-gpu/src/pipeline.rs b/crates/leila-gpu/src/pipeline.rs
+index 636aa56..ee1c9d7 100644
+--- a/crates/leila-gpu/src/pipeline.rs
++++ b/crates/leila-gpu/src/pipeline.rs
+@@ -59,7 +59,7 @@ impl std::fmt::Debug for Shader {
+     }
+ }
+ 
+-static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
++static SHADERS: Mutex<Option<HashMap<(&'static str, [u8; 32]), Arc<Shader>>>> = Mutex::new(None);
+ 
+ static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+ 
+@@ -83,7 +83,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
+     let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+     shaders
+         .get_or_insert_with(HashMap::new)
+-        .entry(*full.as_bytes())
++        .entry((stage, *full.as_bytes()))
+         .or_insert_with(|| {
+             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+@@ -1039,7 +1039,7 @@ mod library;
+ #[cfg(windows)]
+ pub(crate) mod loose_trace;
+ #[cfg(windows)]
+-mod make;
++pub(crate) mod make;
+ #[cfg(windows)]
+ mod guard;
+ #[cfg(windows)]
+diff --git a/crates/leila-gpu/src/pipeline/host.rs b/crates/leila-gpu/src/pipeline/host.rs
+index bdf7275..8d0d698 100644
+--- a/crates/leila-gpu/src/pipeline/host.rs
++++ b/crates/leila-gpu/src/pipeline/host.rs
+@@ -295,6 +295,49 @@ impl GraphicsState {
+         )
+     }
+ 
++    /// Complete in-process identity, including float bit patterns. Debug text is
++    /// useful for logs but collapses distinct NaN payloads and is not a contract.
++    pub(crate) fn identity(&self) -> [u8; 32] {
++        let mut hash = blake3::Hasher::new();
++        let mut word = |v: u32| { hash.update(&v.to_le_bytes()); };
++        word(self.blend.AlphaToCoverageEnable.0 as u32);
++        word(self.blend.IndependentBlendEnable.0 as u32);
++        for r in self.blend.RenderTarget {
++            for v in [r.BlendEnable.0 as u32, r.LogicOpEnable.0 as u32,
++                r.SrcBlend.0 as u32, r.DestBlend.0 as u32, r.BlendOp.0 as u32,
++                r.SrcBlendAlpha.0 as u32, r.DestBlendAlpha.0 as u32,
++                r.BlendOpAlpha.0 as u32, r.LogicOp.0 as u32, u32::from(r.RenderTargetWriteMask)] { word(v); }
++        }
++        let r = &self.rasterizer;
++        for v in [self.sample_mask, r.FillMode.0 as u32, r.CullMode.0 as u32,
++            r.FrontCounterClockwise.0 as u32, r.DepthBias as u32,
++            r.DepthBiasClamp.to_bits(), r.SlopeScaledDepthBias.to_bits(),
++            r.DepthClipEnable.0 as u32, r.MultisampleEnable.0 as u32,
++            r.AntialiasedLineEnable.0 as u32, r.ForcedSampleCount, r.ConservativeRaster.0 as u32] { word(v); }
++        let d = &self.depth;
++        for v in [d.DepthEnable.0 as u32, d.DepthWriteMask.0 as u32, d.DepthFunc.0 as u32,
++            d.StencilEnable.0 as u32, u32::from(d.StencilReadMask), u32::from(d.StencilWriteMask),
++            u32::from(self.depth_bounds)] { word(v); }
++        for face in [d.FrontFace, d.BackFace] {
++            for v in [face.StencilFailOp.0 as u32, face.StencilDepthFailOp.0 as u32,
++                face.StencilPassOp.0 as u32, face.StencilFunc.0 as u32] { word(v); }
++        }
++        for v in [self.strip_cut.0 as u32, self.topology.0 as u32, self.targets.NumRenderTargets,
++            self.depth_format.0 as u32, self.samples.Count, self.samples.Quality] { word(v); }
++        for f in self.targets.RTFormats { word(f.0 as u32); }
++        word(self.inputs.len() as u32);
++        word(self.names.len() as u32);
++        for e in &self.inputs {
++            for v in [e.SemanticIndex, e.Format.0 as u32, e.InputSlot, e.AlignedByteOffset,
++                e.InputSlotClass.0 as u32, e.InstanceDataStepRate] { word(v); }
++        }
++        for name in &self.names {
++            hash.update(&(name.as_bytes().len() as u64).to_le_bytes());
++            hash.update(name.as_bytes());
++        }
++        *hash.finalize().as_bytes()
++    }
++
+     fn depth1(&self) -> D3D12_DEPTH_STENCIL_DESC1 {
+         let d = &self.depth;
+         D3D12_DEPTH_STENCIL_DESC1 {
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index b849665..5d6e010 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -25,6 +25,7 @@ pub(crate) struct Pending {
+     left_out: Option<&'static str>,
+     long: bool,
+     asked_frame: AtomicU64,
++    queued_at_ms: AtomicU64,
+     maker: AtomicU64,
+     waiters: AtomicU32,
+     building: Mutex<()>,
+@@ -329,6 +330,7 @@ impl Pending {
+             was_unasked: AtomicBool::new(false),
+             was_early_compute: AtomicBool::new(false),
+             asked_frame: AtomicU64::new(0),
++            queued_at_ms: AtomicU64::new(0),
+             screen_dropped: AtomicU64::new(u64::MAX),
+             dropped_draws: AtomicU64::new(0),
+             ran_out: AtomicBool::new(false),
+@@ -375,6 +377,7 @@ impl Pending {
+     }
+ 
+     fn make_with(&self, build: impl FnOnce(&mut bool) -> Option<HostPipeline>) {
++        let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::Pipeline, crate::frame::current(), self.family);
+         {
+             let _one = loop {
+                 match self.building.try_lock() {
+@@ -766,18 +769,54 @@ fn prefetch_on() -> bool {
+     *ON.get_or_init(|| std::env::var_os("LEILA_PIPELINE_PREFETCH").is_none_or(|v| v != "0"))
+ }
+ 
+-static PREFETCHED: Mutex<Option<std::collections::HashMap<String, Arc<Pending>>>> = Mutex::new(None);
++static PREFETCHED: Mutex<Option<std::collections::HashMap<[u8; 32], Arc<Pending>>>> = Mutex::new(None);
++static SHARED: OnceLock<leila_pipeline::shared_work::WeakInterner<[u8; 32], Pending>> = OnceLock::new();
++
++pub(crate) fn shared_counts() -> leila_pipeline::shared_work::Counts {
++    SHARED.get().map_or_else(Default::default, |pool| pool.counts())
++}
++
++fn share_pending() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_PIPELINE_SHARE_PENDING").is_none_or(|v| v != "0"))
++}
++
++fn pending_identity(p: &Pending) -> [u8; 32] {
++    let mut hash = blake3::Hasher::new();
++    hash.update(b"leila-pending-v1\0");
++    // Host is a process-wide OnceLock: a device cannot be destroyed/recreated
++    // under a cached Pending. Translation settings include host capabilities.
++    hash.update(&crate::shader_cache::translation());
++    for shader in &p.shaders {
++        hash.update(&(shader.stage.len() as u64).to_le_bytes());
++        hash.update(shader.stage.as_bytes());
++        hash.update(blake3::hash(&shader.container).as_bytes());
++        hash.update(&[u8::from(shader.masked)]);
++    }
++    hash.update(&[u8::from(p.graphics.is_some())]);
++    if let Some(graphics) = &p.graphics { hash.update(&graphics.identity()); }
++    // A deliberately refused variant must never borrow an allowed one.
++    hash.update(p.left_out.unwrap_or("").as_bytes());
++    *hash.finalize().as_bytes()
++}
+ 
+ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
+-    let p = if !prefetch_on() || !super::library::wanted_early(&p.key) {
+-        Arc::new(p)
++    let known = prefetch_on() && super::library::wanted_early(&p.key);
++    let sharing = share_pending();
++    let identity = (known || sharing).then(|| pending_identity(&p));
++    let p = if sharing {
++        SHARED.get_or_init(|| leila_pipeline::shared_work::WeakInterner::new(16_384))
++            .intern(identity.expect("shared identity"), p)
+     } else {
++        Arc::new(p)
++    };
++    let p = if known {
+         let mut map = PREFETCHED.lock().unwrap_or_else(|e| e.into_inner());
+-        match map.get_or_insert_default().entry(p.key.clone()) {
++        match map.get_or_insert_default().entry(identity.expect("prefetch identity")) {
+             std::collections::hash_map::Entry::Occupied(made_ready) => return made_ready.get().clone(),
+-            std::collections::hash_map::Entry::Vacant(new) => new.insert(Arc::new(p)).clone(),
++            std::collections::hash_map::Entry::Vacant(new) => new.insert(p).clone(),
+         }
+-    };
++    } else { p };
+     note_family(&p);
+     p
+ }
+@@ -793,6 +832,31 @@ static FAMILIES: Mutex<Option<std::collections::HashMap<u64, Vec<std::sync::Weak
+ static SIBLINGS: AtomicU64 = AtomicU64::new(0);
+ static SIBLINGS_ASKED: AtomicU64 = AtomicU64::new(0);
+ static SIBLINGS_READY: AtomicU64 = AtomicU64::new(0);
++pub(crate) static SIBLING_QUEUE_FULL: AtomicU64 = AtomicU64::new(0);
++pub(crate) static AGED_REQUESTS: AtomicU64 = AtomicU64::new(0);
++
++fn sibling_queue_limit() -> usize {
++    static LIMIT: OnceLock<usize> = OnceLock::new();
++    *LIMIT.get_or_init(|| std::env::var("LEILA_PIPELINE_SIBLING_QUEUE")
++        .ok().and_then(|v| v.parse().ok()).unwrap_or(256).min(4096))
++}
++
++fn requested_max_age() -> u64 {
++    static AGE: OnceLock<u64> = OnceLock::new();
++    *AGE.get_or_init(|| std::env::var("LEILA_PIPELINE_MAX_REQUEST_AGE_MS")
++        .ok().and_then(|v| v.parse().ok()).unwrap_or(2000))
++}
++
++fn oldest_aged(list: &mut VecDeque<Arc<Pending>>, now: u64, max_age: u64) -> Option<Arc<Pending>> {
++    if max_age == 0 { return None; }
++    let at = list.iter().enumerate()
++        .filter(|(_, p)| p.queue_state.load(Ordering::Relaxed) == REQUESTED)
++        .filter(|(_, p)| now.saturating_sub(p.queued_at_ms.load(Ordering::Relaxed)) >= max_age)
++        .min_by_key(|(_, p)| p.queued_at_ms.load(Ordering::Relaxed))
++        .map(|(at, _)| at)?;
++    AGED_REQUESTS.fetch_add(1, Ordering::Relaxed);
++    list.remove(at)
++}
+ 
+ fn note_family(p: &Arc<Pending>) {
+     if p.graphics.is_none() || p.shaders.is_empty() || siblings_most() == 0 {
+@@ -800,6 +864,7 @@ fn note_family(p: &Arc<Pending>) {
+     }
+     let mut families = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+     let family = families.get_or_insert_default().entry(p.family).or_default();
++    if family.iter().any(|other| other.as_ptr() == Arc::as_ptr(p)) { return; }
+     family.push(Arc::downgrade(p));
+     if family.len() >= 16 && family.len().is_power_of_two() {
+         family.retain(|q| q.strong_count() > 0);
+@@ -1396,6 +1461,7 @@ impl Queue {
+         p.queue_state.store(priority, Ordering::Relaxed);
+         if prev == NOT_QUEUED {
+             p.expedited.store(false, Ordering::Relaxed);
++            p.queued_at_ms.store(crate::host::now_ms(), Ordering::Relaxed);
+         }
+         if priority == REQUESTED || !slow {
+             self.others_at = Some(Instant::now());
+@@ -1436,6 +1502,17 @@ impl Queue {
+     }
+ 
+     fn push_sibling(&mut self, p: &Arc<Pending>) -> bool {
++        self.push_sibling_bounded(p, sibling_queue_limit())
++    }
++
++    fn push_sibling_bounded(&mut self, p: &Arc<Pending>, limit: usize) -> bool {
++        if self.siblings.len() >= limit {
++            self.siblings.retain(|q| q.queue_state.load(Ordering::Relaxed) == EARLY);
++            if self.siblings.len() >= limit {
++                SIBLING_QUEUE_FULL.fetch_add(1, Ordering::Relaxed);
++                return false;
++            }
++        }
+         if p.queue_state
+             .compare_exchange(NOT_QUEUED, EARLY, Ordering::Relaxed, Ordering::Relaxed)
+             .is_err()
+@@ -1443,6 +1520,7 @@ impl Queue {
+             return false;
+         }
+         p.expedited.store(false, Ordering::Relaxed);
++        p.queued_at_ms.store(crate::host::now_ms(), Ordering::Relaxed);
+         p.sibling.store(true, Ordering::Relaxed);
+         self.siblings.push_back(p.clone());
+         true
+@@ -1476,7 +1554,8 @@ impl Queue {
+             p = self.blocked.pop_front();
+         }
+         if p.is_none() && !screens_only {
+-            if compute_first() && compute_ahead_places().is_none_or(|n| self.compute_now < n) {
++            p = oldest_aged(&mut self.requested, crate::host::now_ms(), requested_max_age());
++            if p.is_none() && compute_first() && compute_ahead_places().is_none_or(|n| self.compute_now < n) {
+                 p = compute_ahead(&mut self.requested, super::library::slow_ms);
+             }
+             if p.is_none() {
+@@ -1929,7 +2008,7 @@ bbbbbbbbbbbbbbbb {}
+         let graphics = || None;
+         let first = adopt(Pending::new(Vec::new(), graphics()));
+         let again = adopt(Pending::new(Vec::new(), graphics()));
+-        assert!(!Arc::ptr_eq(&first, &again), "not on the early list: each its own");
++        assert_eq!(Arc::ptr_eq(&first, &again), share_pending(), "all-key sharing follows its switch");
+         super::super::library::note_used(&first.key);
+         let ready = adopt(Pending::new(Vec::new(), graphics()));
+         let title = adopt(Pending::new(Vec::new(), graphics()));
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index 2e3b44d..c263c85 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -12,6 +12,16 @@ pub(crate) const FORMAT: u32 = 1;
+ static CACHE: OnceLock<Cache> = OnceLock::new();
+ static HITS: AtomicU64 = AtomicU64::new(0);
+ static MISSES: AtomicU64 = AtomicU64::new(0);
++static TRANSLATING: OnceLock<leila_pipeline::shared_work::SingleFlight<[u8; 32], HostShader>> = OnceLock::new();
++
++pub(crate) fn shared_counts() -> leila_pipeline::shared_work::Counts {
++    TRANSLATING.get().map_or_else(Default::default, |flights| flights.counts())
++}
++
++fn shared_translation() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_SHADER_SINGLE_FLIGHT").is_none_or(|v| v != "0"))
++}
+ 
+ pub fn use_shader_cache(dir: PathBuf) {
+     #[cfg(windows)]
+@@ -42,7 +52,10 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 57] = [
++const KEYED: [&str; 60] = [
++    "LEILA_NATIVE_BITFIELD_EXTRACT",
++    "LEILA_PACKED_INTEGER_WRAP",
++    "LEILA_BVH_U32_ADDRESS",
+     "LEILA_EXACT64",
+     "LEILA_HWRT_MIN_T",
+     "LEILA_VIEW_START_REMAINDER",
+@@ -321,15 +334,79 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
+         .map_err(|e| e.to_string())
+     };
+     let key = variant_key(build(), link.as_ref(), masked);
+-    let shader = match CACHE.get() {
+-        Some(cache) => cached(cache, &key, container, translate),
+-        None => translate(container),
+-    }?;
++    let work = || {
++        let baseline = match CACHE.get() {
++            Some(cache) => cached(cache, &key, container, translate),
++            None => translate(container),
++        }?;
++        save_replacement_contract(container, &key, &baseline);
++        Ok(apply_replacement(container, &key, baseline))
++    };
++    let shader = if shared_translation() {
++        let mut identity = blake3::Hasher::new();
++        identity.update(b"leila-translation-flight-v1\0");
++        identity.update(&key); // translation settings, link input and mask identity
++        identity.update(container); // full source, never its abbreviated display hash
++        if let Some(pack) = leila_core::modpack::active() { identity.update(&pack.fingerprint); }
++        let flights = TRANSLATING.get_or_init(|| leila_pipeline::shared_work::SingleFlight::new(256));
++        let shared = flights.run(*identity.finalize().as_bytes(), work)?;
++        // Most calls own the sole reference and move the result without cloning.
++        std::sync::Arc::try_unwrap(shared).unwrap_or_else(|s| (*s).clone())
++    } else {
++        work()?
++    };
+     #[cfg(windows)]
+     crate::pipeline::samplers::know(&shader.static_samplers);
+     Ok(shader)
+ }
+ 
++fn save_replacement_contract(container: &[u8], key: &[u8; 32], baseline: &HostShader) {
++    let Some(dir) = std::env::var_os("LEILA_SHADER_SAVE") else { return };
++    let source = blake3::hash(container);
++    let variant = blake3::Hash::from_bytes(*key);
++    let bytes = encode(baseline);
++    let name = format!("{}-{}", source.to_hex(), variant.to_hex());
++    let dir = std::path::PathBuf::from(dir);
++    let result = std::fs::create_dir_all(&dir).and_then(|()| {
++        std::fs::write(dir.join(format!("{name}.vsh1")), &bytes)?;
++        std::fs::write(dir.join(format!("{name}.contract.toml")), format!(
++            "source_blake3 = {:?}\nvariant_blake3 = {:?}\nbaseline_blake3 = {:?}\nstage = {:?}\n",
++            source.to_hex().as_str(), variant.to_hex().as_str(), blake3::hash(&bytes).to_hex().as_str(), format!("{:?}", baseline.stage)))
++    });
++    if let Err(error) = result { tracing::warn!(%error, "could not save shader replacement contract"); }
++}
++
++fn apply_replacement(container: &[u8], key: &[u8; 32], baseline: HostShader) -> HostShader {
++    let Some(pack) = leila_core::modpack::active() else { return baseline };
++    let Some(payload) = pack.shader(*blake3::hash(container).as_bytes(), *key) else { return baseline };
++    let verify = || -> Result<HostShader, String> {
++        if blake3::hash(&encode(&baseline)).as_bytes() != &leila_core::modpack::digest(&payload.spec.baseline_blake3).map_err(|e| e.to_string())? {
++            return Err("translated baseline digest differs".into());
++        }
++        let mut replacement = decode(&payload.bytes).ok_or("replacement is not a valid VSH1 shader")?;
++        leila_shader::replacement::verify_contract(&baseline, &replacement).map_err(|e| e.to_string())?;
++        #[cfg(windows)] {
++            use leila_shader::emit::validator::Validator;
++            let mut validator = Validator::load(Validator::default_path().as_deref())?;
++            validator.validate(&mut replacement.dxil)?;
++        }
++        #[cfg(not(windows))]
++        return Err("replacement execution requires the Windows DXIL validator".into());
++        #[cfg(windows)]
++        Ok(replacement)
++    };
++    match verify() {
++        Ok(replacement) => {
++            tracing::info!(id = %payload.spec.id, quality = %pack.manifest.quality, "verified shader override selected; semantic parity depends on its replay evidence");
++            replacement
++        }
++        Err(error) => {
++            tracing::warn!(id = %payload.spec.id, %error, "shader override refused; using general translation");
++            baseline
++        }
++    }
++}
++
+ struct Translate<F> {
+     translate: F,
+     produced: Mutex<Option<HostShader>>,
+diff --git a/crates/leila-hle/src/modules/files.rs b/crates/leila-hle/src/modules/files.rs
+index 8ba258c..9d9eef5 100644
+--- a/crates/leila-hle/src/modules/files.rs
++++ b/crates/leila-hle/src/modules/files.rs
+@@ -5,7 +5,7 @@
+ use std::ffi::{CStr, c_char, c_void};
+ use std::os::windows::ffi::OsStrExt;
+ use std::path::Path;
+-use std::sync::{Mutex, MutexGuard};
++use std::sync::{Mutex, RwLock, RwLockWriteGuard};
+ 
+ use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+ use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+@@ -24,10 +24,10 @@ macro_rules! host {
+ }
+ pub(crate) use host;
+ 
+-static DRIVES: Mutex<Vec<(u16, Vec<u16>)>> = Mutex::new(Vec::new());
++static DRIVES: RwLock<Vec<(u16, Vec<u16>)>> = RwLock::new(Vec::new());
+ 
+-fn drives() -> MutexGuard<'static, Vec<(u16, Vec<u16>)>> {
+-    DRIVES.lock().unwrap_or_else(|e| e.into_inner())
++fn drives() -> RwLockWriteGuard<'static, Vec<(u16, Vec<u16>)>> {
++    DRIVES.write().unwrap_or_else(|e| e.into_inner())
+ }
+ 
+ pub fn mount(root: &Path) -> Option<char> {
+@@ -155,7 +155,7 @@ pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
+     }
+     let letter = u8::try_from(letter).ok().filter(u8::is_ascii_alphabetic)?;
+     let letter = u16::from(letter.to_ascii_uppercase());
+-    let drives = drives();
++    let drives = DRIVES.read().unwrap_or_else(|e| e.into_inner());
+     let (_, root) = drives.iter().find(|(l, _)| *l == letter)?;
+     let tail = &rest[2..];
+     if prefix.is_empty() && root.len() + tail.len() >= LONG {
+@@ -210,6 +210,13 @@ impl Wide {
+             String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+         }
+     }
++
++    fn overlay(&self, access: u32, share: u32, disposition: u32, flags: u32) -> Option<Vec<u16>> {
++        let pack = leila_core::modpack::active()?;
++        let path = self.shown();
++        let replacement = pack.asset(Path::new(&path), access, share, disposition, flags)?;
++        Some(replacement.as_os_str().encode_wide().chain(Some(0)).collect())
++    }
+ }
+ 
+ fn wide(path: *const u16) -> Wide {
+@@ -294,19 +301,21 @@ mod title_io {
+         }
+     }
+ 
+-    pub(super) fn flags(path: &str, access: u32, flags: u32) -> u32 {
++    pub(super) fn flags(path: impl FnOnce() -> String, access: u32, flags: u32) -> u32 {
+         let out = sent(access, flags, buffered());
+         let read_only = access & WRITES == 0;
+         static KINDS: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+         let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+         let kind = (flags & 0xFFFF_0000, read_only);
+-        if !kinds.contains(&kind) {
++        if kinds.len() < 64 && !kinds.contains(&kind) {
+             kinds.push(kind);
++            drop(kinds);
++            let path = path();
+             tracing::info!(
+                 flags = format_args!("{flags:#010x}"),
+                 sent = format_args!("{out:#010x}"),
+                 access = format_args!("{access:#010x}"),
+-                path,
++                path = %path,
+                 "title file opened, the first with these flags"
+             );
+         }
+@@ -372,9 +381,10 @@ pub extern "system" fn CreateFileW(
+     template: Handle,
+ ) -> Handle {
+     let p = wide(path);
+-    let flags = title_io::flags(&p.shown(), access, flags);
++    let flags = title_io::flags(|| p.shown(), access, flags);
++    let overlay = p.overlay(access, share, disposition, flags);
+     host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+-        p.ptr(),
++        overlay.as_ref().map_or(p.ptr(), |p| p.as_ptr()),
+         access,
+         share,
+         security,
+@@ -396,12 +406,13 @@ pub extern "system" fn CreateFileA(
+     match narrow(path) {
+         Some(p) => {
+             let flags = title_io::flags(
+-                &String::from_utf16_lossy(&p[..p.len().saturating_sub(1)]),
++                || String::from_utf16_lossy(&p[..p.len().saturating_sub(1)]),
+                 access,
+                 flags,
+             );
++            let overlay = Wide(p.as_ptr(), None).overlay(access, share, disposition, flags);
+             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+-                p.as_ptr(),
++                overlay.as_ref().map_or(p.as_ptr(), |p| p.as_ptr()),
+                 access,
+                 share,
+                 security,
+@@ -418,7 +429,7 @@ pub extern "system" fn CreateFileA(
+                     .to_string_lossy()
+                     .into_owned()
+             };
+-            let flags = title_io::flags(&shown, access, flags);
++            let flags = title_io::flags(|| shown, access, flags);
+             host!("kernel32.dll", "CreateFileA": extern "system" fn(*const c_char, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+                 path,
+                 access,
+@@ -442,20 +453,23 @@ pub extern "system" fn CreateFile2(
+     let p = wide(path);
+     let mut copy = [0u8; 32];
+     let mut params = params;
++    let mut overlay_flags = params.is_null().then_some(0);
+     if !params.is_null() {
+         let size = unsafe { *(params as *const u32) } as usize;
+         if size >= 12 && size <= copy.len() {
+             unsafe { std::ptr::copy_nonoverlapping(params as *const u8, copy.as_mut_ptr(), size) };
+             let flags = u32::from_le_bytes([copy[8], copy[9], copy[10], copy[11]]);
+-            let sent = title_io::flags(&p.shown(), access, flags);
++            overlay_flags = Some(flags);
++            let sent = title_io::flags(|| p.shown(), access, flags);
+             if sent != flags {
+                 copy[8..12].copy_from_slice(&sent.to_le_bytes());
+                 params = copy.as_ptr() as *const c_void;
+             }
+         }
+     }
++    let overlay = overlay_flags.and_then(|flags| p.overlay(access, share, disposition, flags));
+     host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
+-        p.ptr(),
++        overlay.as_ref().map_or(p.ptr(), |p| p.as_ptr()),
+         access,
+         share,
+         disposition,
+diff --git a/crates/leila-hle/src/registry.rs b/crates/leila-hle/src/registry.rs
+index ece5139..3b25676 100644
+--- a/crates/leila-hle/src/registry.rs
++++ b/crates/leila-hle/src/registry.rs
+@@ -2,6 +2,9 @@ use std::sync::LazyLock;
+ 
+ use crate::modules;
+ 
++#[path = "registry_index.rs"]
++mod index;
++
+ #[derive(Debug, Clone, Copy)]
+ pub struct HleExport {
+     pub name: &'static str,
+@@ -20,13 +23,7 @@ impl HleModule {
+         if !crate::host::is_bare_dll_name(dll) {
+             return false;
+         }
+-        let dll = dll.to_ascii_lowercase();
+-        self.dlls
+-            .iter()
+-            .any(|pattern| match pattern.strip_suffix('*') {
+-                Some(prefix) => dll.starts_with(prefix),
+-                None => dll == *pattern,
+-            })
++        index::matches(self.dlls, dll)
+     }
+ }
+ 
+@@ -47,12 +44,11 @@ pub fn registry() -> &'static [HleModule] {
+ }
+ 
+ pub(crate) fn lookup(dll: &str, name: &str) -> Option<usize> {
+-    registry()
+-        .iter()
+-        .filter(|m| m.serves(dll))
+-        .flat_map(|m| m.exports.iter())
+-        .find(|e| e.name == name)
+-        .map(|e| e.address)
++    if !crate::host::is_bare_dll_name(dll) { return None; }
++    static INDEX: LazyLock<index::ExportIndex> = LazyLock::new(|| index::ExportIndex::new(
++        registry().iter().flat_map(|m| m.exports.iter().map(|e| (e.name, m.dlls, e.address)))
++    ));
++    INDEX.lookup(dll, name)
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/leila-hle/src/registry_index.rs b/crates/leila-hle/src/registry_index.rs
+new file mode 100644
+index 0000000..282b7fa
+--- /dev/null
++++ b/crates/leila-hle/src/registry_index.rs
+@@ -0,0 +1,109 @@
++//! Immutable export index. Export names are case-sensitive; DLL names are not.
++use std::collections::HashMap;
++
++#[derive(Default)]
++pub(crate) struct ExportIndex {
++    names: HashMap<&'static str, Vec<(&'static [&'static str], usize)>>,
++}
++
++pub(crate) fn matches(patterns: &[&str], dll: &str) -> bool {
++    patterns
++        .iter()
++        .any(|pattern| match pattern.strip_suffix('*') {
++            Some(prefix) => dll
++                .get(..prefix.len())
++                .is_some_and(|v| v.eq_ignore_ascii_case(prefix)),
++            None => dll.eq_ignore_ascii_case(pattern),
++        })
++}
++
++impl ExportIndex {
++    pub(crate) fn new(
++        exports: impl IntoIterator<Item = (&'static str, &'static [&'static str], usize)>,
++    ) -> Self {
++        let mut index = Self::default();
++        for (name, patterns, address) in exports {
++            index
++                .names
++                .entry(name)
++                .or_default()
++                .push((patterns, address));
++        }
++        index
++    }
++
++    pub(crate) fn lookup(&self, dll: &str, export: &str) -> Option<usize> {
++        self.names
++            .get(export)?
++            .iter()
++            .find(|(patterns, _)| matches(patterns, dll))
++            .map(|(_, address)| *address)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const FIRST: &[&str] = &["api-ms-win-*", "kernel32.dll"];
++    const SECOND: &[&str] = &["api-ms-win-core-file-l1-1-0.dll", "kernelbase.dll"];
++
++    #[test]
++    fn preserves_module_precedence_across_overlapping_patterns() {
++        let index = ExportIndex::new([
++            ("Open", FIRST, 1),
++            ("Open", SECOND, 2),
++            ("Close", SECOND, 3),
++        ]);
++        assert_eq!(
++            index.lookup("API-MS-WIN-CORE-FILE-L1-1-0.DLL", "Open"),
++            Some(1)
++        );
++        assert_eq!(index.lookup("kernelbase.dll", "Open"), Some(2));
++        assert_eq!(index.lookup("kernel32.dll", "Close"), None);
++        assert_eq!(index.lookup("kernel32.dll", "open"), None);
++        assert_eq!(index.lookup("missing.dll", "Open"), None);
++    }
++
++    #[test]
++    fn indexing_matches_ordered_reference_for_every_candidate() {
++        let exports = [
++            ("Open", FIRST, 1),
++            ("Open", SECOND, 2),
++            ("Close", SECOND, 3),
++        ];
++        let index = ExportIndex::new(exports);
++        for dll in [
++            "KERNEL32.DLL",
++            "kernelbase.dll",
++            "api-ms-win-core-file-l1-1-0.dll",
++            "API-MS-WIN-FOO",
++            "kernel32.dll/evil",
++            "ĶERNEL32.DLL",
++            "",
++        ] {
++            for name in ["Open", "Close", "open", "Missing", ""] {
++                let expected = exports
++                    .iter()
++                    .find(|(n, p, _)| *n == name && matches(p, dll))
++                    .map(|(_, _, a)| *a);
++                assert_eq!(index.lookup(dll, name), expected, "{dll}!{name}");
++            }
++        }
++    }
++
++    #[test]
++    fn concurrent_readers_need_no_mutation_or_lock() {
++        let index = ExportIndex::new([("Open", FIRST, 1), ("Close", SECOND, 3)]);
++        std::thread::scope(|scope| {
++            for _ in 0..8 {
++                let index = &index;
++                scope.spawn(move || {
++                    for _ in 0..10_000 {
++                        assert_eq!(index.lookup("KERNEL32.DLL", "Open"), Some(1));
++                        assert_eq!(index.lookup("kernelbase.dll", "Close"), Some(3));
++                    }
++                });
++            }
++        });
++    }
++}
+diff --git a/crates/leila-loader/src/lib.rs b/crates/leila-loader/src/lib.rs
+index 19e3dba..4ea522a 100644
+--- a/crates/leila-loader/src/lib.rs
++++ b/crates/leila-loader/src/lib.rs
+@@ -12,6 +12,7 @@ pub mod descriptor_sites;
+ pub mod heap_sites;
+ pub mod frame_rate;
+ pub mod prepare;
++pub mod modifications;
+ #[cfg(any(windows, test))]
+ pub(crate) mod publish;
+ pub mod resolve;
+diff --git a/crates/leila-loader/src/modifications.rs b/crates/leila-loader/src/modifications.rs
+new file mode 100644
+index 0000000..e072ddc
+--- /dev/null
++++ b/crates/leila-loader/src/modifications.rs
+@@ -0,0 +1,276 @@
++//! Transactional, exact-build data patches for the prepared image.
++//! Executable-code detours require instruction/unwind analysis and are refused.
++use crate::PreparedImage;
++use anyhow::{Context, Result, ensure};
++use leila_core::modpack::{Manifest, digest, hex_bytes};
++
++#[derive(Debug)]
++pub struct Receipt {
++    before_hash: blake3::Hash,
++    after_hash: blake3::Hash,
++    previous_identity: Option<blake3::Hash>,
++    changes: Vec<(usize, Vec<u8>, Vec<u8>)>,
++}
++
++pub fn apply(image: &mut PreparedImage, original: &[u8], manifest: &Manifest) -> Result<Receipt> {
++    ensure!(
++        image.original_hash.as_bytes() == &digest(&manifest.title_blake3)?
++            && blake3::hash(original) == image.original_hash,
++        "mod build identity does not match the prepared image"
++    );
++    let mut patches = Vec::with_capacity(manifest.patches.len());
++    let mut changes: Vec<(usize, Vec<u8>, Vec<u8>)> = Vec::new();
++    let mut sections = std::collections::HashMap::new();
++    for patch in &manifest.patches {
++        let matching: Vec<_> = image
++            .info
++            .sections
++            .iter()
++            .filter(|s| s.name == patch.section)
++            .collect();
++        ensure!(
++            matching.len() == 1,
++            "patch {} has an unknown or ambiguous section",
++            patch.id
++        );
++        let section = matching[0];
++        ensure!(
++            section.characteristics & 0x2000_0000 == 0,
++            "patch {} targets executable code; an instruction/unwind-aware hook is required",
++            patch.id
++        );
++        let expected = hex_bytes(&patch.expected)?;
++        let replacement = hex_bytes(&patch.replacement)?;
++        ensure!(
++            expected.len() == replacement.len(),
++            "patch {} changes length",
++            patch.id
++        );
++        let section_start = section.file_offset as usize;
++        let section_end = section_start
++            .checked_add(section.file_size as usize)
++            .context("section range overflow")?;
++        let source = original
++            .get(section_start..section_end)
++            .context("section is outside the original file")?;
++        let hash = sections
++            .entry(section.name.as_str())
++            .or_insert_with(|| *blake3::hash(source).as_bytes());
++        ensure!(
++            *hash == digest(&patch.section_blake3)?,
++            "patch {} section digest mismatch",
++            patch.id
++        );
++        let relative = patch
++            .rva
++            .checked_sub(section.rva)
++            .context("patch precedes its section")? as usize;
++        let end = relative
++            .checked_add(expected.len())
++            .context("patch range overflow")?;
++        ensure!(
++            end <= section.file_size as usize && end <= section.virtual_size as usize,
++            "patch {} crosses its section",
++            patch.id
++        );
++        let offset = section_start
++            .checked_add(relative)
++            .context("patch file offset overflow")?;
++        let end = offset
++            .checked_add(expected.len())
++            .context("patch file range overflow")?;
++        ensure!(
++            original.get(offset..end) == Some(expected.as_slice()),
++            "patch {} original bytes mismatch",
++            patch.id
++        );
++        ensure!(
++            image.bytes.get(offset..end) == Some(expected.as_slice()),
++            "patch {} conflicts with an earlier image transformation",
++            patch.id
++        );
++        ensure!(
++            changes
++                .iter()
++                .all(|(at, bytes, _)| end <= *at || offset >= *at + bytes.len()),
++            "patch {} overlaps another patch",
++            patch.id
++        );
++        patches.push((patch.rva, expected.clone(), replacement.clone()));
++        changes.push((offset, expected, replacement));
++    }
++    let before_hash = blake3::hash(&image.bytes);
++    let previous_identity = image.patched;
++    image.patch(&patches)?;
++    Ok(Receipt {
++        before_hash,
++        after_hash: blake3::hash(&image.bytes),
++        previous_identity,
++        changes,
++    })
++}
++
++impl Receipt {
++    pub fn count(&self) -> usize {
++        self.changes.len()
++    }
++
++    /// All preconditions are checked before writing; a stale receipt does nothing.
++    pub fn rollback(self, image: &mut PreparedImage) -> Result<()> {
++        ensure!(
++            blake3::hash(&image.bytes) == self.after_hash,
++            "prepared image changed after this patch transaction"
++        );
++        for (offset, _, after) in &self.changes {
++            ensure!(
++                image.bytes.get(*offset..*offset + after.len()) == Some(after.as_slice()),
++                "replacement bytes changed before rollback"
++            );
++        }
++        for (offset, before, _) in self.changes {
++            image.bytes[offset..offset + before.len()].copy_from_slice(&before);
++        }
++        ensure!(
++            blake3::hash(&image.bytes) == self.before_hash,
++            "rollback digest mismatch"
++        );
++        image.patched = self.previous_identity;
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use leila_core::modpack::Patch;
++    use leila_pe::{ImageInfo, SectionInfo};
++
++    fn fixture() -> (PreparedImage, Vec<u8>, Manifest) {
++        let bytes = (0u8..128).collect::<Vec<_>>();
++        let info = ImageInfo {
++            machine: 0x8664,
++            characteristics: 0,
++            timestamp: 0,
++            subsystem: 0,
++            dll_characteristics: 0,
++            image_base: 0x100000,
++            size_of_image: 0x2000,
++            entry_rva: 0,
++            stack_reserve: 0,
++            stack_commit: 0,
++            sections: vec![SectionInfo {
++                name: ".data".into(),
++                rva: 0x1000,
++                virtual_size: 64,
++                file_offset: 64,
++                file_size: 64,
++                characteristics: 0x4000_0040,
++            }],
++            imports: vec![],
++            delay_imports: vec![],
++            exports: vec![],
++            tls: None,
++            has_relocations: false,
++            has_exception_table: false,
++            has_load_config: false,
++            codeview: None,
++        };
++        let patch = Patch {
++            id: "parameter".into(),
++            section: ".data".into(),
++            section_blake3: blake3::hash(&bytes[64..]).to_hex().to_string(),
++            rva: 0x1004,
++            expected: "4445".into(),
++            replacement: "aaaa".into(),
++            verification: "synthetic parameter".into(),
++            requires: vec![],
++        };
++        let manifest = Manifest {
++            schema: 1,
++            id: "test".into(),
++            purpose: "fixture".into(),
++            quality: "equivalent".into(),
++            title_blake3: blake3::hash(&bytes).to_hex().to_string(),
++            patches: vec![patch],
++            modules: vec![],
++            shaders: vec![],
++            assets: vec![],
++        };
++        (
++            PreparedImage {
++                info,
++                original_hash: blake3::hash(&bytes),
++                patched: None,
++                bytes: bytes.clone(),
++            },
++            bytes,
++            manifest,
++        )
++    }
++
++    #[test]
++    fn applies_transaction_and_rolls_back_exact_bytes_and_identity() {
++        let (mut image, original, manifest) = fixture();
++        let name = image.file_name();
++        let receipt = apply(&mut image, &original, &manifest).unwrap();
++        assert_eq!(&image.bytes[68..70], &[0xaa, 0xaa]);
++        assert_eq!(receipt.count(), 1);
++        assert_ne!(image.file_name(), name);
++        receipt.rollback(&mut image).unwrap();
++        assert_eq!(image.bytes, original);
++        assert_eq!(image.file_name(), name);
++    }
++
++    #[test]
++    fn mismatch_overlap_bounds_and_code_sections_are_atomic_refusals() {
++        for case in 0..6 {
++            let (mut image, original, mut manifest) = fixture();
++            match case {
++                0 => manifest.title_blake3 = blake3::hash(b"other").to_hex().to_string(),
++                1 => manifest.patches[0].expected = "ffff".into(),
++                2 => {
++                    let mut p = manifest.patches[0].clone();
++                    p.id = "overlap".into();
++                    manifest.patches.push(p);
++                }
++                3 => manifest.patches[0].rva = 0x103f,
++                4 => image.info.sections[0].characteristics |= 0x2000_0000,
++                5 => image.bytes[68] = 0,
++                _ => unreachable!(),
++            }
++            let before = image.bytes.clone();
++            assert!(apply(&mut image, &original, &manifest).is_err());
++            assert_eq!(image.bytes, before);
++            assert!(image.patched.is_none());
++        }
++    }
++
++    #[test]
++    fn patch_identity_covers_all_previous_changes() {
++        let (image, _, _) = fixture();
++        let mut a = image.clone();
++        let mut b = image;
++        a.patch(&[(0x1000, vec![64], vec![0])]).unwrap();
++        for image in [&mut a, &mut b] {
++            image.patch(&[(0x1004, vec![68], vec![1])]).unwrap();
++        }
++        assert_ne!(a.file_name(), b.file_name());
++        assert_eq!(a.patched, Some(blake3::hash(&a.bytes)));
++        let before = a.bytes.clone();
++        assert!(
++            a.patch(&[(0x1004, vec![1], vec![2]), (0x1004, vec![1], vec![3])])
++                .is_err()
++        );
++        assert_eq!(a.bytes, before);
++    }
++
++    #[test]
++    fn stale_rollback_does_not_write() {
++        let (mut image, original, manifest) = fixture();
++        let receipt = apply(&mut image, &original, &manifest).unwrap();
++        image.bytes[72] ^= 1;
++        let before = image.bytes.clone();
++        assert!(receipt.rollback(&mut image).is_err());
++        assert_eq!(image.bytes, before);
++    }
++}
+diff --git a/crates/leila-loader/src/prepare.rs b/crates/leila-loader/src/prepare.rs
+index 12769c5..2b1c139 100644
+--- a/crates/leila-loader/src/prepare.rs
++++ b/crates/leila-loader/src/prepare.rs
+@@ -24,12 +24,13 @@ impl PreparedImage {
+             Some(p) => format!(
+                 "leila-image-{}-p{}.dll",
+                 &self.original_hash.to_hex()[..16],
+-                &p.to_hex()[..8]
++                p.to_hex().as_str()
+             ),
+         }
+     }
+ 
+     pub fn patch(&mut self, patches: &[(u32, Vec<u8>, Vec<u8>)]) -> Result<(), PrepareError> {
++        if patches.is_empty() { return Ok(()); }
+         let mut at = Vec::with_capacity(patches.len());
+         for (rva, old, new) in patches {
+             if old.len() != new.len() || new.is_empty() {
+@@ -43,21 +44,23 @@ impl PreparedImage {
+                 .ok_or(PrepareError::Patch(
+                     "a title patch's RVA is not file-backed",
+                 ))? as usize;
+-            if self.bytes.get(offset..offset + old.len()) != Some(old.as_slice()) {
++            let end = offset.checked_add(old.len()).ok_or(PrepareError::Patch("a title patch's range overflows"))?;
++            if at.iter().zip(patches).any(|(&start, (_, other, _))| offset < start + other.len() && start < end) {
++                return Err(PrepareError::Patch("title patches overlap within one transaction"));
++            }
++            if self.bytes.get(offset..end) != Some(old.as_slice()) {
+                 return Err(PrepareError::Patch(
+                     "a title patch's expected bytes are not there (another build?)",
+                 ));
+             }
+             at.push(offset);
+         }
+-        let mut id = blake3::Hasher::new();
+-        for ((rva, old, new), offset) in patches.iter().zip(at) {
++        for ((_, _, new), offset) in patches.iter().zip(at) {
+             self.bytes[offset..offset + new.len()].copy_from_slice(new);
+-            id.update(&rva.to_le_bytes());
+-            id.update(old);
+-            id.update(new);
+         }
+-        self.patched = Some(id.finalize());
++        // Include earlier patches and every prepared byte, not merely the last
++        // patch call. Different cumulative images must not share a cache name.
++        self.patched = Some(blake3::hash(&self.bytes));
+         Ok(())
+     }
+ }
+@@ -370,6 +373,7 @@ mod tests {
+         assert_eq!(a.file_name(), b.file_name());
+     }
+ 
++    #[cfg(windows)]
+     #[test]
+     fn title_patches_check_before_they_write() {
+         let original = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+diff --git a/crates/leila-loader/src/windows.rs b/crates/leila-loader/src/windows.rs
+index e7f3043..a891f90 100644
+--- a/crates/leila-loader/src/windows.rs
++++ b/crates/leila-loader/src/windows.rs
+@@ -146,7 +146,8 @@ fn map_dll(
+         return Ok(());
+     }
+     let original = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+-    let prepared = prepare(&original).with_context(|| format!("preparing {}", path.display()))?;
++    let replacement = leila_core::modpack::active().map(|pack| pack.module(&name, &original)).transpose()?.flatten();
++    let prepared = prepare(replacement.unwrap_or(&original)).with_context(|| format!("preparing {}", path.display()))?;
+     let image = load(&prepared, dirs.1).with_context(|| format!("loading {}", path.display()))?;
+     map_imports(&image.info, dirs, wanted, seen, loaded)?;
+     loaded.push((name, image));
+diff --git a/crates/leila-pipeline/src/lib.rs b/crates/leila-pipeline/src/lib.rs
+index 74601a0..56688da 100644
+--- a/crates/leila-pipeline/src/lib.rs
++++ b/crates/leila-pipeline/src/lib.rs
+@@ -1,4 +1,5 @@
+ mod cache;
++pub mod shared_work;
+ 
+ pub use cache::{Cache, CacheKey};
+ 
+diff --git a/crates/leila-pipeline/src/shared_work.rs b/crates/leila-pipeline/src/shared_work.rs
+new file mode 100644
+index 0000000..446c2a2
+--- /dev/null
++++ b/crates/leila-pipeline/src/shared_work.rs
+@@ -0,0 +1,318 @@
++//! Bounded sharing of immutable objects and concurrent conversion results.
++//!
++//! Locks protect membership/publication only; expensive work never holds the map
++//! lock. Completed results are not retained after their callers release them.
++
++use std::collections::HashMap;
++use std::hash::Hash;
++use std::panic::{AssertUnwindSafe, catch_unwind};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Arc, Condvar, Mutex, Weak};
++use std::thread::ThreadId;
++use std::time::Instant;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Counts {
++    pub created: u64,
++    pub joined: u64,
++    pub bypassed: u64,
++    pub wait_ns: u64,
++    pub panicked: u64,
++}
++
++#[derive(Default)]
++struct Counters {
++    created: AtomicU64,
++    joined: AtomicU64,
++    bypassed: AtomicU64,
++    wait_ns: AtomicU64,
++    panicked: AtomicU64,
++}
++
++impl Counters {
++    fn snapshot(&self) -> Counts {
++        Counts {
++            created: self.created.load(Relaxed),
++            joined: self.joined.load(Relaxed),
++            bypassed: self.bypassed.load(Relaxed),
++            wait_ns: self.wait_ns.load(Relaxed),
++            panicked: self.panicked.load(Relaxed),
++        }
++    }
++}
++
++/// The bound limits bookkeeping, never admission of required work. At capacity,
++/// an unrelated key bypasses sharing; an already present key still joins it.
++pub struct WeakInterner<K, T> {
++    limit: usize,
++    entries: Mutex<HashMap<K, Weak<T>>>,
++    counts: Counters,
++}
++
++impl<K: Eq + Hash, T> WeakInterner<K, T> {
++    pub fn new(limit: usize) -> Self {
++        Self {
++            limit,
++            entries: Mutex::new(HashMap::new()),
++            counts: Counters::default(),
++        }
++    }
++
++    /// `value` is already constructed. No callback runs under the map lock.
++    pub fn intern(&self, key: K, value: T) -> Arc<T> {
++        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(shared) = entries.get(&key).and_then(Weak::upgrade) {
++            self.counts.joined.fetch_add(1, Relaxed);
++            // Destructors of rejected values must not run while holding the map.
++            drop(entries);
++            return shared;
++        }
++        if entries.len() >= self.limit {
++            entries.retain(|_, value| value.strong_count() != 0);
++        }
++        let value = Arc::new(value);
++        if entries.len() < self.limit {
++            entries.insert(key, Arc::downgrade(&value));
++            self.counts.created.fetch_add(1, Relaxed);
++        } else {
++            self.counts.bypassed.fetch_add(1, Relaxed);
++        }
++        value
++    }
++
++    pub fn counts(&self) -> Counts {
++        self.counts.snapshot()
++    }
++}
++
++struct Flight<T> {
++    owner: ThreadId,
++    result: Mutex<Option<Result<Arc<T>, String>>>,
++    ready: Condvar,
++}
++
++pub struct SingleFlight<K, T> {
++    limit: usize,
++    entries: Mutex<HashMap<K, Weak<Flight<T>>>>,
++    counts: Counters,
++}
++
++impl<K: Eq + Hash, T> SingleFlight<K, T> {
++    pub fn new(limit: usize) -> Self {
++        Self {
++            limit,
++            entries: Mutex::new(HashMap::new()),
++            counts: Counters::default(),
++        }
++    }
++
++    /// Concurrent equal keys observe the same successful value or error. A later
++    /// call may retry after every participant has released a failed flight.
++    pub fn run(&self, key: K, build: impl FnOnce() -> Result<T, String>) -> Result<Arc<T>, String> {
++        let (flight, leader) = {
++            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
++            if let Some(flight) = entries.get(&key).and_then(Weak::upgrade) {
++                self.counts.joined.fetch_add(1, Relaxed);
++                (Some(flight), false)
++            } else {
++                if entries.len() >= self.limit {
++                    entries.retain(|_, entry| entry.strong_count() != 0);
++                }
++                if entries.len() >= self.limit {
++                    self.counts.bypassed.fetch_add(1, Relaxed);
++                    (None, true)
++                } else {
++                    let flight = Arc::new(Flight {
++                        owner: std::thread::current().id(),
++                        result: Mutex::new(None),
++                        ready: Condvar::new(),
++                    });
++                    entries.insert(key, Arc::downgrade(&flight));
++                    self.counts.created.fetch_add(1, Relaxed);
++                    (Some(flight), true)
++                }
++            }
++        };
++        if leader {
++            // A caught panic must complete the flight, or waiters never wake.
++            let result = match catch_unwind(AssertUnwindSafe(build)) {
++                Ok(result) => result.map(Arc::new),
++                Err(_) => {
++                    self.counts.panicked.fetch_add(1, Relaxed);
++                    Err("shared conversion panicked".to_owned())
++                }
++            };
++            if let Some(flight) = flight {
++                *flight.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
++                flight.ready.notify_all();
++            }
++            return result;
++        }
++        let flight = flight.expect("a waiter has a flight");
++        let began = Instant::now();
++        let mut result = flight.result.lock().unwrap_or_else(|e| e.into_inner());
++        if result.is_none() && flight.owner == std::thread::current().id() {
++            return Err("recursive conversion for the same key".to_owned());
++        }
++        while result.is_none() {
++            result = flight.ready.wait(result).unwrap_or_else(|e| e.into_inner());
++        }
++        self.counts.wait_ns.fetch_add(
++            began.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
++            Relaxed,
++        );
++        result.as_ref().expect("completed flight").clone()
++    }
++
++    pub fn counts(&self) -> Counts {
++        self.counts.snapshot()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Barrier;
++    use std::time::Duration;
++
++    #[test]
++    fn interner_shares_live_keys_and_reclaims_dead_entries() {
++        let pool = WeakInterner::new(1);
++        let one = pool.intern(1, 7);
++        let same = pool.intern(1, 99);
++        assert!(Arc::ptr_eq(&one, &same));
++        assert_eq!(*pool.intern(2, 10), 10);
++        assert_eq!(pool.counts().bypassed, 1);
++        drop(one);
++        drop(same);
++        assert_eq!(*pool.intern(2, 11), 11);
++        assert_eq!(pool.entries.lock().unwrap().len(), 1);
++        assert_eq!(pool.counts().created, 2);
++    }
++
++    #[test]
++    fn identical_concurrent_work_executes_once_and_returns_one_object() {
++        let flights = SingleFlight::new(4);
++        let start = Barrier::new(9);
++        let calls = AtomicU64::new(0);
++        std::thread::scope(|scope| {
++            let work: Vec<_> = (0..8)
++                .map(|_| {
++                    scope.spawn(|| {
++                        start.wait();
++                        flights
++                            .run(42, || {
++                                calls.fetch_add(1, Relaxed);
++                                // Hold publication until every other participant has joined.
++                                let began = Instant::now();
++                                while flights.counts().joined < 7 {
++                                    assert!(began.elapsed() < Duration::from_secs(10));
++                                    std::thread::yield_now();
++                                }
++                                Ok(vec![11; 4096])
++                            })
++                            .unwrap()
++                    })
++                })
++                .collect();
++            start.wait();
++            let values: Vec<_> = work.into_iter().map(|t| t.join().unwrap()).collect();
++            assert!(values.iter().all(|v| Arc::ptr_eq(v, &values[0])));
++        });
++        assert_eq!(calls.load(Relaxed), 1);
++    }
++
++    #[test]
++    fn different_keys_build_concurrently_without_a_global_work_lock() {
++        let flights = SingleFlight::new(2);
++        let inside = Barrier::new(2);
++        std::thread::scope(|scope| {
++            let a = scope.spawn(|| {
++                flights.run(1, || {
++                    inside.wait();
++                    Ok(1)
++                })
++            });
++            let b = scope.spawn(|| {
++                flights.run(2, || {
++                    inside.wait();
++                    Ok(2)
++                })
++            });
++            assert_eq!(*a.join().unwrap().unwrap(), 1);
++            assert_eq!(*b.join().unwrap().unwrap(), 2);
++        });
++    }
++
++    #[test]
++    fn failures_and_panics_release_waiters_and_allow_retry() {
++        for panics in [false, true] {
++            let flights = SingleFlight::<u8, u8>::new(2);
++            let (started_tx, started_rx) = std::sync::mpsc::channel();
++            std::thread::scope(|scope| {
++                let a = scope.spawn(|| {
++                    flights.run(1, || {
++                        started_tx.send(()).unwrap();
++                        let began = Instant::now();
++                        while flights.counts().joined == 0 {
++                            assert!(began.elapsed() < Duration::from_secs(10));
++                            std::thread::yield_now();
++                        }
++                        if panics {
++                            panic!("injected conversion failure");
++                        }
++                        Err("injected failure".into())
++                    })
++                });
++                started_rx.recv().unwrap();
++                let b = scope.spawn(|| flights.run(1, || panic!("waiter must not build")));
++                assert_eq!(
++                    a.join().unwrap().unwrap_err(),
++                    b.join().unwrap().unwrap_err()
++                );
++            });
++            assert_eq!(*flights.run(1, || Ok(9)).unwrap(), 9);
++            assert_eq!(flights.counts().panicked, u64::from(panics));
++        }
++    }
++
++    #[test]
++    fn recursive_key_fails_instead_of_deadlocking() {
++        let flights = SingleFlight::new(1);
++        let error = flights
++            .run(1, || flights.run(1, || Ok(3)).map(|v| *v))
++            .unwrap_err();
++        assert!(error.contains("recursive"));
++        assert_eq!(*flights.run(1, || Ok(7)).unwrap(), 7);
++    }
++
++    #[test]
++    fn capacity_never_drops_required_work() {
++        let flights = SingleFlight::new(1);
++        let value = flights
++            .run(1, || flights.run(2, || Ok(8)).map(|v| *v))
++            .unwrap();
++        assert_eq!(*value, 8);
++        assert_eq!(flights.counts().bypassed, 1);
++        assert!(flights.entries.lock().unwrap().len() <= 1);
++    }
++
++    #[test]
++    fn rejected_interned_value_is_dropped_outside_the_lock() {
++        struct Reenter(Weak<WeakInterner<u8, Reenter>>);
++        impl Drop for Reenter {
++            fn drop(&mut self) {
++                if let Some(pool) = self.0.upgrade() {
++                    assert!(
++                        pool.entries.try_lock().is_ok(),
++                        "value destructor ran inside its map lock"
++                    );
++                }
++            }
++        }
++        let inner = Arc::new(WeakInterner::new(2));
++        let keep = inner.intern(1, Reenter(Arc::downgrade(&inner)));
++        let other = inner.intern(1, Reenter(Arc::downgrade(&inner)));
++        assert!(Arc::ptr_eq(&keep, &other));
++    }
++}
+diff --git a/crates/leila-shader/src/lib.rs b/crates/leila-shader/src/lib.rs
+index 9fd98e4..49a55b7 100644
+--- a/crates/leila-shader/src/lib.rs
++++ b/crates/leila-shader/src/lib.rs
+@@ -8,6 +8,7 @@ pub mod io;
+ pub mod ir;
+ pub mod native;
+ pub mod resource;
++pub mod replacement;
+ pub mod spill;
+ pub mod structure;
+ #[cfg(test)]
+diff --git a/crates/leila-shader/src/replacement.rs b/crates/leila-shader/src/replacement.rs
+new file mode 100644
+index 0000000..a58c142
+--- /dev/null
++++ b/crates/leila-shader/src/replacement.rs
+@@ -0,0 +1,130 @@
++//! Structural guard for explicitly supplied replacement shaders. This proves an
++//! interface match, not arithmetic/temporal equivalence; replay is still required.
++use crate::emit::HostShader;
++use crate::{Container, DxilProgram, FourCC, ShaderError};
++use std::collections::BTreeMap;
++
++pub fn verify_contract(original: &HostShader, replacement: &HostShader) -> Result<(), ShaderError> {
++    if original.stage != replacement.stage
++        || original.user_data != replacement.user_data
++        || original.samplers != replacement.samplers
++        || original.static_samplers != replacement.static_samplers
++        || original.root_cbvs != replacement.root_cbvs
++        || original.root_srvs != replacement.root_srvs
++        || original.root_uavs != replacement.root_uavs
++        || original.root_indexed_views != replacement.root_indexed_views
++        || original.ray_queries != replacement.ray_queries
++    {
++        return Err(ShaderError::Malformed(
++            "replacement host binding contract differs",
++        ));
++    }
++    verify_container_contract(&original.dxil, &replacement.dxil)
++}
++
++fn parts(bytes: &[u8]) -> Result<BTreeMap<[u8; 4], &[u8]>, ShaderError> {
++    let container = Container::parse(bytes)?;
++    let mut parts = BTreeMap::new();
++    for part in container.parts {
++        if parts.insert(part.fourcc.0, part.data).is_some() {
++            return Err(ShaderError::Malformed(
++                "replacement contract has duplicate container parts",
++            ));
++        }
++    }
++    Ok(parts)
++}
++
++pub fn verify_container_contract(original: &[u8], replacement: &[u8]) -> Result<(), ShaderError> {
++    let mut original = parts(original)?;
++    let mut replacement = parts(replacement)?;
++    let program = |parts: &BTreeMap<[u8; 4], &[u8]>| {
++        let bytes = parts
++            .get(&FourCC::DXIL.0)
++            .ok_or(ShaderError::Malformed("replacement requires standard DXIL"))?;
++        let p = DxilProgram::parse(bytes)?;
++        Ok::<_, ShaderError>((p.kind, p.shader_model, p.dxil_version))
++    };
++    if program(&original)? != program(&replacement)? {
++        return Err(ShaderError::Malformed(
++            "replacement shader stage/model/version differs",
++        ));
++    }
++    // PSV0 contains group sizes and pipeline validation data. Signatures, root
++    // signature and feature flags must remain exact; no inferred rebinding.
++    if !original.contains_key(&FourCC::PSV0.0) {
++        return Err(ShaderError::Malformed(
++            "replacement baseline lacks pipeline validation data",
++        ));
++    }
++    for key in [FourCC::DXIL.0, FourCC::HASH.0] {
++        original.remove(&key);
++        replacement.remove(&key);
++    }
++    if original != replacement {
++        return Err(ShaderError::Malformed(
++            "replacement pipeline metadata differs",
++        ));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn container(kind: u16, body: u8, psv: &[u8], duplicate: bool) -> Vec<u8> {
++        let dxil = crate::dxil::build_standard(
++            kind,
++            (6, 6),
++            0x106,
++            &[0x42, 0x43, 0xc0, 0xde, body, 0, 0, 0],
++        );
++        let mut data = vec![0; 32 + 4 * if duplicate { 3 } else { 2 }];
++        data[..4].copy_from_slice(b"DXBC");
++        data[20..24].copy_from_slice(&1u32.to_le_bytes());
++        let mut parts = vec![(*b"DXIL", dxil.as_slice()), (*b"PSV0", psv)];
++        if duplicate {
++            parts.push((*b"PSV0", psv));
++        }
++        data[28..32].copy_from_slice(&(parts.len() as u32).to_le_bytes());
++        for (i, (key, bytes)) in parts.into_iter().enumerate() {
++            let offset = data.len() as u32;
++            data[32 + i * 4..36 + i * 4].copy_from_slice(&offset.to_le_bytes());
++            data.extend(key);
++            data.extend((bytes.len() as u32).to_le_bytes());
++            data.extend(bytes);
++        }
++        let len = data.len() as u32;
++        data[24..28].copy_from_slice(&len.to_le_bytes());
++        data
++    }
++
++    #[test]
++    fn only_program_body_may_change_under_equal_contract() {
++        let original = container(5, 1, b"same resources and group size", false);
++        let replacement = container(5, 2, b"same resources and group size", false);
++        assert!(verify_container_contract(&original, &replacement).is_ok());
++        assert!(
++            verify_container_contract(&original, &container(5, 2, b"different threads", false))
++                .is_err()
++        );
++        assert!(
++            verify_container_contract(
++                &original,
++                &container(0, 2, b"same resources and group size", false)
++            )
++            .is_err()
++        );
++        assert!(
++            verify_container_contract(
++                &original,
++                &container(5, 2, b"same resources and group size", true)
++            )
++            .is_err()
++        );
++        assert!(
++            verify_container_contract(&original, &replacement[..replacement.len() - 1]).is_err()
++        );
++    }
++}
+diff --git a/tests/fixtures/phase-state.rs b/tests/fixtures/phase-state.rs
+new file mode 100644
+index 0000000..4fd9e0e
+--- /dev/null
++++ b/tests/fixtures/phase-state.rs
+@@ -0,0 +1,4 @@
++#[path = "../../crates/leila-gpu/src/bench/phases.rs"]
++mod phases;
++
++fn main() {}

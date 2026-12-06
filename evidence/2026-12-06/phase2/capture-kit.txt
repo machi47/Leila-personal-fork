@@ -1,0 +1,5 @@
+Host present cadence: 60.00 FPS; p95 16.666 ms; p99 16.666 ms. Displayed FPS: unmeasured.
+Report: /tmp/leila-analysis-test-c4c83c3f4313473f9d8687be4c80f1a1/integration/report.html
+Host present cadence: 60.00 FPS; p95 16.666 ms; p99 16.666 ms. Displayed FPS: unmeasured.
+Report: /tmp/leila-analysis-test-c4c83c3f4313473f9d8687be4c80f1a1/integration/report.html
+PASS: 791 analysis/quoting/syntax checks. Synthetic fixtures only; no game performance was measured.
