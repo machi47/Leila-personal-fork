@@ -1,0 +1,16 @@
+
+running 11 tests
+test transfer::tests::allocation_overflow_returns_an_error_without_discarding_initialized_data ... ok
+test transfer::tests::capacity_and_peak_plan_cover_both_decode_phases_without_triple_counting ... ok
+test transfer::tests::failed_or_invalid_decode_is_never_publishable ... ok
+test transfer::tests::write_error_stops_replay_and_unknown_replacement_keeps_existing_fallback ... ok
+test transfer::tests::successful_short_and_empty_writes_have_exact_coverage_failures_are_conservative ... ok
+test transfer::tests::decode_once_replays_only_verified_prefix_after_multiple_remaps ... ok
+test transfer::tests::concurrent_live_leases_do_not_release_another_workers_bytes ... ok
+test transfer::tests::explicitly_zeroed_and_new_buffers_still_start_zeroed ... ok
+test transfer::tests::remap_limit_does_not_claim_the_fourth_known_mapping_was_written ... ok
+test transfer::tests::live_capacity_is_charged_until_each_owner_drops ... ok
+test transfer::tests::overwritten_reuse_preserves_initialized_bytes_and_zeroes_only_new_tail ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

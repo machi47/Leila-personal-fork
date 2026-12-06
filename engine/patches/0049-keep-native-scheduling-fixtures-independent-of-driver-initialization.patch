@@ -1,0 +1,129 @@
+From 7cd1d99019157289a8c33bde25a6d0ba344ad3f8 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:53:57 -0700
+Subject: [PATCH] Keep native scheduling fixtures independent of driver
+ initialization
+
+---
+ crates/leila-gpu/src/pipeline/make.rs  | 35 +++++++++++++++++++++++---
+ docs/late-table-write-handshake.md     |  6 +++++
+ docs/phase-two-native-queue-fixture.md | 19 ++++++++++++++
+ 3 files changed, 57 insertions(+), 3 deletions(-)
+ create mode 100644 docs/phase-two-native-queue-fixture.md
+
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index a7edeb5..00554ab 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -295,6 +295,20 @@ impl Pending {
+         shaders: Vec<Arc<Shader>>,
+         graphics: Option<Box<GraphicsState>>,
+         dead_rt: DeadRtPolicy,
++    ) -> Pending {
++        Self::new_with_policy(shaders, graphics, |shaders, key| {
++            left_out(shaders, dead_rt)
++                .or_else(|| crashed_the_compiler(key).then_some("crashed the driver's compiler in the preload"))
++        })
++    }
++
++    // Classification and queue bookkeeping need no device. Keep the driver
++    // policy injectable so CPU scheduler tests do not accidentally initialize
++    // the D3D12 host through host_settings / crashed_the_compiler.
++    fn new_with_policy(
++        shaders: Vec<Arc<Shader>>,
++        graphics: Option<Box<GraphicsState>>,
++        policy: impl FnOnce(&[Arc<Shader>], &str) -> Option<&'static str>,
+     ) -> Pending {
+         let mut key = blake3::Hasher::new();
+         for s in &shaders {
+@@ -315,7 +329,7 @@ impl Pending {
+             }
+         }
+         let key = key.finalize().to_hex()[..32].to_owned();
+-        let left_out = left_out(&shaders, dead_rt).or_else(|| crashed_the_compiler(&key).then_some("crashed the driver's compiler in the preload"));
++        let left_out = policy(&shaders, &key);
+         let long = long_compute(&shaders);
+         Pending {
+             screen,
+@@ -1957,7 +1971,7 @@ bbbbbbbbbbbbbbbb {}
+ 
+     #[test]
+     fn phase_two_requested_age_restarts_on_prefetch_promotion() {
+-        let p = Arc::new(Pending::new(Vec::new(), None));
++        let p = Arc::new(Pending::new_with_policy(Vec::new(), None, |_, _| None));
+         let mut queue = Queue::new();
+         assert!(queue.push_as(&p, EARLY, false).is_some());
+         p.queued_at_ms.store(u64::MAX, Ordering::Relaxed);
+@@ -1971,7 +1985,7 @@ bbbbbbbbbbbbbbbb {}
+     #[test]
+     fn phase_two_age_boost_ignores_speculative_and_claimed_work() {
+         let make = |state, at| {
+-            let p = Arc::new(Pending::new(Vec::new(), None));
++            let p = Arc::new(Pending::new_with_policy(Vec::new(), None, |_, _| None));
+             p.queue_state.store(state, Ordering::Relaxed);
+             p.queued_at_ms.store(at, Ordering::Relaxed);
+             p
+@@ -1988,6 +2002,21 @@ bbbbbbbbbbbbbbbb {}
+         assert_eq!(list.len(), 2);
+     }
+ 
++    #[test]
++    fn phase_two_queue_construction_uses_the_injected_policy_once() {
++        let calls = std::cell::Cell::new(0);
++        let p = Pending::new_with_policy(Vec::new(), None, |shaders, key| {
++            calls.set(calls.get() + 1);
++            assert!(shaders.is_empty());
++            assert_eq!(key.len(), 32, "classification still builds the production identity");
++            Some("fixture policy")
++        });
++        assert_eq!(calls.get(), 1);
++        assert_eq!(p.left_out, Some("fixture policy"));
++        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
++        assert!(p.made.get().is_none(), "construction did not build a driver pipeline");
++    }
++
+     #[test]
+     fn the_slow_limit_is_lifted_with_a_warm_library() {
+         assert_eq!(slow_limit_for(None, false, 3), 3, "cold: a quarter of the workers");
+diff --git a/docs/late-table-write-handshake.md b/docs/late-table-write-handshake.md
+index 23aad0d..2944494 100644
+--- a/docs/late-table-write-handshake.md
++++ b/docs/late-table-write-handshake.md
+@@ -21,6 +21,12 @@ The new default-on `LEILA_TABLE_WRITES` path covers **read-only buffer SRVs in d
+ 
+ The counters are cumulative immediate descriptors made, refresh ranges handed to submission, stale ownership notes rejected, and owner mismatches refused. They appear at most once every five seconds in the normal engine log after this path has been used. The automatic diagnostics bundle already captures that log. These counters establish how often the path is used; they do not measure an FPS benefit or per-draw exclusive time.
+ 
++### Submission contract
++
++The refresh snapshot does not take a global descriptor-write lock. An API call can physically rewrite a slot after collection and before the internal `ExecuteCommandLists`, particularly with split publication. Correctness relies on the existing [D3D12 descriptor-table contract](https://learn.microsoft.com/en-us/windows/win32/direct3d12/advanced-use-of-descriptor-tables): once a title submits a command list, it may not change the referenced heap entries until their GPU use finishes. [`DESCRIPTORS_VOLATILE`](https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signature-version-1-1) permits changes after recording and before submission; it does not permit them during that submitted interval. Unreferenced slots may still be written concurrently. The new path supports the former legal late-write case; it does not claim to synchronize illegal concurrent edits of an in-flight slot. A different console contract would require separate evidence and additional handling.
++
++The existing `Host::submitted` mutex serializes prefix mutation. A non-published submission waits for prior published sends; published `Handoff` and `CardTake` values own their prepared data, so later prefix replacement does not invalidate a borrowed metadata slice. Retained notes are checked under the existing per-slot lock against both the descriptor key and the actual kept resource. Reset clears the prefix together with the deferred commands. These are source-level checks, not a substitute for the native concurrency fixture and game trace.
++
+ The stamp allocation is eight bytes per actual non-sampler slot when enabled. Notes are bounded by the slot count rather than an arbitrary global limit that would discard required refreshes. Expiration scans run once per observed frame, not once per note insertion; output deduplication sorts by owner/range rather than performing a quadratic scan for each append. The submission hook avoids scanning heaps before any note has ever been recorded.
+ 
+ ## Validation
+diff --git a/docs/phase-two-native-queue-fixture.md b/docs/phase-two-native-queue-fixture.md
+new file mode 100644
+index 0000000..ac0c8ab
+--- /dev/null
++++ b/docs/phase-two-native-queue-fixture.md
+@@ -0,0 +1,19 @@
++# Native queue fixture isolation
++
++The Windows CI command `cargo test --locked -p leila-gpu --lib phase_two_` reached the two queue-age tests and exited with code 3 before printing their results. Both fixtures constructed an empty `Pending` through the production constructor. That constructor also evaluates driver policy: `water_light_left_out` obtains `leila_shader::emit::host_settings()`, and `crashed_the_compiler` calls `crate::host::host()`. As a result, a CPU queue-age test could initialize a D3D12 device and enter production host failure handling on a CI machine. There is no `Pending` destructor responsible for the failure.
++
++`Pending::new_with_policy` now separates construction/classification from the driver-policy callback. The production constructors supply the same shader exclusions and driver crash policy as before. The queue fixtures inject a policy that accepts their empty synthetic work; all real queue state, timestamp, promotion, and age-selection code remains under test. An additional fixture checks that construction invokes its injected policy exactly once, passes the real computed identity, and does not build a driver pipeline. No production shader exclusion or native validation gate is disabled.
++
++Rerun on Windows with captured output exposed:
++
++```powershell
++cargo test --locked -p leila-gpu --lib phase_two_ -- --nocapture --test-threads=1
++```
++
++The exact GPU unit-test target should also be compiled, rather than relying only on the application's dependency build:
++
++```powershell
++cargo check --locked -p leila-gpu --features bench-remote --tests --target x86_64-pc-windows-msvc
++```
++
++This fix is source-grounded. A new native CI run is required to establish that the reported process abort is resolved; cross-compilation alone cannot establish that result.

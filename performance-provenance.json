@@ -25,7 +25,14 @@
     "4e395548d773b449e47dc6af9b1811d69b1d046a",
     "a1e3f2ae4b04415bbbd1fc927ff8fdc22203f388",
     "9682e5daf1a1ff8850e9fa4427605fca4627060b",
-    "c1a3a69d0267216f33f4d95e83fc39d2cd483360"
+    "c1a3a69d0267216f33f4d95e83fc39d2cd483360",
+    "83f6704c42d238219b428d0856b888312886cc51",
+    "a55cf0fa7278ffbaaaab399a99743cceed6051d3",
+    "12a49af6bf118a3b6f454defd5abed8fda2ef214",
+    "f3c1aa53be51749d85847ca80007a7169dbe94f9",
+    "213a85dee8d7a562eb229b535a9da9b68d3746b4",
+    "247cc3ea0cae4e6291a7b0a03d66b59d30a29223",
+    "7cd1d99019157289a8c33bde25a6d0ba344ad3f8"
   ],
   "baselinePatches": [
     {
@@ -197,9 +204,37 @@
     {
       "path": "engine/patches/0042-expire-consumed-hud-captures-without-releasing-gpu-owners.patch",
       "sha256": "cf48317e75e3396f51fded772e62a334d09b36d356a8fd5e154a2dda8d42ea43"
+    },
+    {
+      "path": "engine/patches/0043-index-exact-placed-view-coverage-and-expose-erased-command-list-work.patch",
+      "sha256": "007ed2d2dd3211bbb3bef5ff5206b7c6b0e3292fe854e85e759ab9de5bbe3dbc"
+    },
+    {
+      "path": "engine/patches/0044-preserve-shader-exclusions-and-saved-controls-across-f1-restarts.patch",
+      "sha256": "792ee6b2f00a155abf91c4647a71ee7312084da01e1c73a3cb57009b1ad31307"
+    },
+    {
+      "path": "engine/patches/0045-reduce-directstorage-scratch-clearing-and-add-owned-decode-replay-with-exact-write-notices.patch",
+      "sha256": "ad936fd2751f06640b48122d7ec3e0f9a571c023c8c6e141e11d620493cd9840"
+    },
+    {
+      "path": "engine/patches/0046-preserve-late-direct-srv-writes-through-submission-preparation.patch",
+      "sha256": "644ec17bf6bec38154105065c50ddc1e36313edfb3f57fd73892e584ce683bc5"
+    },
+    {
+      "path": "engine/patches/0047-track-native-sr-outcomes-and-prevent-stale-interpolation-after-failure.patch",
+      "sha256": "39a0c8290cc581c9021404df4d3aff2464a074eb6a5d7da2d4d1b83fbfbaf870"
+    },
+    {
+      "path": "engine/patches/0048-capture-blocked-native-super-resolution-callbacks-independently-of-frame-progress.patch",
+      "sha256": "45539ed1e4cd12284a1b7bf0b01491cf6f5bb0a3c5c312f265a44a0cc8a5a2c6"
+    },
+    {
+      "path": "engine/patches/0049-keep-native-scheduling-fixtures-independent-of-driver-initialization.patch",
+      "sha256": "371703d52be23b1c912922d3bdbc59921cfd12e0bc2f3c4c571c2fec754d37c8"
     }
   ],
-  "status": "Integrated phase-two source: Windows engine/test and launcher type-checks, frontend build and portable correctness gates passed; native Windows CI/release build in progress; no title/Radeon execution or FPS validation",
+  "status": "Integrated 49-patch candidate: final Windows engine/GPU/HLE test-target and launcher checks, frontend build, focused portable correctness gates and exact tree replay passed; current native Windows release CI pending; no title/Radeon execution or FPS validation",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -207,7 +242,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "0fae561ac392048cb8228821be0041f81665d77d",
+  "preparedEngineTree": "3910b6551eb6810727ff2e588ef432005e2a5454",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 16777216,

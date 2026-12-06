@@ -1,0 +1,310 @@
+From a55cf0fa7278ffbaaaab399a99743cceed6051d3 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:41:31 -0700
+Subject: [PATCH] Preserve shader exclusions and saved controls across F1
+ restarts
+
+---
+ apps/leila/src/play.rs                      | 24 ++++++++
+ apps/leila/src/play/restart_settings.rs     | 38 +++++++++++++
+ crates/leila-gpu/src/host/menu.rs           | 40 ++++++++++++--
+ crates/leila-gpu/src/host/menu/ownership.rs | 61 +++++++++++++++++++++
+ docs/phase3-settings-and-upscale.md         | 28 ++++++++++
+ tests/fsr-lifetimes/lib.rs                  |  4 ++
+ 6 files changed, 191 insertions(+), 4 deletions(-)
+ create mode 100644 apps/leila/src/play/restart_settings.rs
+ create mode 100644 crates/leila-gpu/src/host/menu/ownership.rs
+ create mode 100644 docs/phase3-settings-and-upscale.md
+
+diff --git a/apps/leila/src/play.rs b/apps/leila/src/play.rs
+index 460bb85..4eab9f0 100644
+--- a/apps/leila/src/play.rs
++++ b/apps/leila/src/play.rs
+@@ -711,7 +711,13 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
+         .collect()
+ }
+ 
++mod restart_settings;
++
+ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (BTreeMap<String, String>, bool) {
++    settings_for_start(o, menu, streamline, relaunched())
++}
++
++fn settings_for_start(o: &Play, menu: &[(String, String)], streamline: Option<&Path>, restarted: bool) -> (BTreeMap<String, String>, bool) {
+     let saved = |k: &str| menu.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+     let preset = saved(PRESET).filter(|p| PRESETS.contains(p));
+     let ultra = preset.map_or(saved(ULTRA) == Some("1"), |p| p == "ultra");
+@@ -828,6 +834,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
+     }
+     let more: Vec<String> = o.more.iter().map(|m| leila_core::renamed::new_names(m)).collect();
+     for (k, v) in more.iter().filter_map(|m| m.split_once('=')) {
++        if restarted && restart_settings::saved_overrides(k.trim(), menu) {
++            continue;
++        }
+         if k.trim() == "LEILA_TEXTURE_ROOM_PERCENT" {
+             s.remove("LEILA_FRAMEGEN_ROOM_RESERVE");
+         }
+@@ -2078,6 +2087,21 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn f1_restart_honors_saved_rt_and_other_ui_choices_without_erasing_unrelated_switches() {
++        let o = Play { more: vec!["LEILA_BVH_BUILDER=1".into(), "LEILA_HW_RT=0".into(),
++            "LEILA_RT_HARDWARE=0".into(), "LEILA_AMBIENT=0.80".into(), "LEILA_FSR_ASYNC=1".into()], ..options() };
++        let menu = parse_menu("LEILA_MENU_RT=hardware\nLEILA_AMBIENT=\n");
++        let (fresh, _) = settings_for_start(&o, &menu, None, false);
++        assert_eq!(fresh.get("LEILA_BVH_BUILDER").map(String::as_str), Some("1"));
++        assert_eq!(fresh.get("LEILA_HW_RT").map(String::as_str), Some("0"));
++        let (restarted, _) = settings_for_start(&o, &menu, None, true);
++        assert_eq!(restarted.get("LEILA_HW_RT").map(String::as_str), Some("1"));
++        assert!(!restarted.contains_key("LEILA_BVH_BUILDER"));
++        assert!(!restarted.contains_key("LEILA_AMBIENT"));
++        assert_eq!(restarted.get("LEILA_FSR_ASYNC").map(String::as_str), Some("1"));
++    }
++
+     #[test]
+     fn the_verbatim_prefix_goes_and_a_share_keeps_its_server() {
+         let plain = |p: &str| without_verbatim_prefix(Path::new(p));
+diff --git a/apps/leila/src/play/restart_settings.rs b/apps/leila/src/play/restart_settings.rs
+new file mode 100644
+index 0000000..5d790d4
+--- /dev/null
++++ b/apps/leila/src/play/restart_settings.rs
+@@ -0,0 +1,38 @@
++//! An F1 restart reuses the original CLI, but a saved UI selection now owns its
++//! concrete switches. Fresh command-line launches retain explicit --set priority.
++pub(super) fn saved_overrides(key: &str, menu: &[(String, String)]) -> bool {
++    let owner = match key {
++        "LEILA_BVH_BUILDER" | "LEILA_HW_RT" | "LEILA_RT_HARDWARE" => "LEILA_MENU_RT",
++        "LEILA_FRAMEGEN" | "LEILA_FRAMEGEN_X" => "LEILA_MENU_FRAMEGEN",
++        "LEILA_DLSS" | "LEILA_DLSS_MODE" => "LEILA_MENU_DLSS",
++        "LEILA_FSR_FRAMEGEN" | "LEILA_PC_FSR" => "LEILA_MENU_FG_TYPE",
++        "LEILA_FRAME_INTERVAL_US" => "LEILA_MENU_FPS",
++        _ => key,
++    };
++    menu.iter().any(|(name, _)| name == owner)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn saved_rt_owns_all_old_concrete_flags_including_explicit_zeroes() {
++        for selected in ["off", "software", "hardware"] {
++            let menu = vec![("LEILA_MENU_RT".into(), selected.into())];
++            for key in ["LEILA_BVH_BUILDER", "LEILA_HW_RT", "LEILA_RT_HARDWARE", "LEILA_MENU_RT"] {
++                assert!(saved_overrides(key, &menu));
++            }
++            assert!(!saved_overrides("LEILA_FSR_ASYNC", &menu));
++        }
++    }
++
++    #[test]
++    fn explicit_unset_is_still_intent_and_unrelated_cli_values_survive() {
++        let menu = vec![("LEILA_AMBIENT".into(), "".into()), ("LEILA_LEAVE_OUT".into(), "hash".into())];
++        assert!(saved_overrides("LEILA_AMBIENT", &menu));
++        assert!(saved_overrides("LEILA_LEAVE_OUT", &menu));
++        assert!(!saved_overrides("LEILA_PSO_CACHE", &menu));
++        assert!(!saved_overrides("LEILA_HW_RT", &menu));
++    }
++}
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index 83e3f2e..e35c2b2 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -16,6 +16,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+ use super::font::{Canvas, Face, Rgb, border, bpp, glyph, layout_scale, s, shadow, text_px, theme, ui_scale};
+ use super::{Host, HostList, transition};
+ 
++mod ownership;
++
+ const COLUMNS: u32 = 60;
+ const ROWS: usize = 20;
+ #[cfg(test)]
+@@ -937,6 +939,9 @@ fn fps_line() -> Option<String> {
+ }
+ 
+ fn index_of(item: &Item, value: &str) -> Option<usize> {
++    if item.var == ownership::LEAVE_OUT {
++        return ownership::owned_index(value);
++    }
+     if matches!(item.var, "LEILA_SHADOW_LIFT" | SHARPEN) && value.is_empty() {
+         return Some(0);
+     }
+@@ -1779,7 +1784,12 @@ impl Menu {
+         if item.var == DLSS && listed.get(next as usize).is_some_and(|(v, _)| *v == "dlaa") && self.value(CONSOLE) == "series-s" {
+             next = (next + step.signum()).rem_euclid(n);
+         }
+-        self.values[i] = listed.get(next as usize).map_or_else(|| own.cloned().unwrap_or_default(), |(v, _)| (*v).to_owned());
++        let picked = listed.get(next as usize).map_or_else(|| own.cloned().unwrap_or_default(), |(v, _)| (*v).to_owned());
++        self.values[i] = if item.var == ownership::LEAVE_OUT {
++            ownership::merge_owned(&self.values[i], &picked)
++        } else {
++            picked
++        };
+         if live(item) {
+             self.apply_live(i);
+         }
+@@ -1907,12 +1917,18 @@ impl Menu {
+             if self.values[i] == self.started[i] || item.var == PAGE || item.var == HOME_ROW || item.var == CACHE_ROW {
+                 continue;
+             }
++            let value = if item.var == ownership::LEAVE_OUT {
++                let latest = kept.iter().rev().find(|(k, _)| k == item.var)
++                    .map_or(self.values[i].as_str(), |(_, value)| value.as_str());
++                ownership::merge_owned(latest, &self.values[i])
++            } else {
++                self.values[i].clone()
++            };
+             kept.retain(|(k, _)| k != item.var);
+-            let value = &self.values[i];
+-            if value.is_empty() && item.var.starts_with("LEILA_MENU_") && index_of(item, value).is_none() {
++            if value.is_empty() && item.var.starts_with("LEILA_MENU_") && index_of(item, &value).is_none() {
+                 continue;
+             }
+-            kept.push((item.var.to_owned(), value.clone()));
++            kept.push((item.var.to_owned(), value));
+         }
+         let mut text = String::from("# Saved by the F1 menu; applied over the play settings at every start (an empty value: unset).\r\n");
+         for (k, v) in &kept {
+@@ -2857,6 +2873,22 @@ mod tests {
+         assert_eq!(std::fs::read(&file).unwrap(), original);
+     }
+ 
++    #[test]
++    fn shader_row_changes_only_its_two_hashes_in_the_latest_settings_file() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = dir.path().join("leila-settings.txt");
++        let mut menu = settings_test_menu();
++        let at = ITEMS.iter().position(|item| item.var == ownership::LEAVE_OUT).unwrap();
++        menu.started[at] = "02384a60fda6f2d0,731a39171b568298,old_external".into();
++        menu.values[at] = "old_external".into();
++        std::fs::write(&file, "LEILA_LEAVE_OUT=02384a60fda6f2d0,731a39171b568298,new_external\nLEILA_EXTRA_SWITCH=keep\n").unwrap();
++        assert!(menu.save_to(&file));
++        let saved = std::fs::read_to_string(&file).unwrap();
++        assert!(saved.lines().any(|line| line == "LEILA_LEAVE_OUT=new_external"));
++        assert!(saved.contains("LEILA_EXTRA_SWITCH=keep"));
++        assert!(!saved.contains("old_external"));
++    }
++
+     #[test]
+     fn reset_settings_reports_errors_and_accepts_missing_file() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/crates/leila-gpu/src/host/menu/ownership.rs b/crates/leila-gpu/src/host/menu/ownership.rs
+new file mode 100644
+index 0000000..881a09d
+--- /dev/null
++++ b/crates/leila-gpu/src/host/menu/ownership.rs
+@@ -0,0 +1,61 @@
++//! The lighting row owns two shader exclusions, not the user's entire list.
++pub(super) const LEAVE_OUT: &str = "LEILA_LEAVE_OUT";
++pub(super) const OWNED_SHADERS: [&str; 2] = ["02384a60fda6f2d0", "731a39171b568298"];
++
++fn hashes(value: &str) -> impl Iterator<Item = &str> {
++    value.split(',').map(str::trim).filter(|part| !part.is_empty())
++}
++
++pub(super) fn owned_index(value: &str) -> Option<usize> {
++    let included = OWNED_SHADERS.map(|owned| hashes(value).any(|hash| hash.eq_ignore_ascii_case(owned)));
++    match included {
++        [true, true] => Some(0),
++        [false, false] => Some(1),
++        _ => None,
++    }
++}
++
++/// `latest` is the file read immediately before saving. Edits by another tool
++/// to hashes outside this row's ownership survive either toggle direction.
++pub(super) fn merge_owned(latest: &str, asked: &str) -> String {
++    let mut kept: Vec<&str> = hashes(latest)
++        .filter(|hash| !OWNED_SHADERS.iter().any(|owned| hash.eq_ignore_ascii_case(owned)))
++        .collect();
++    for owned in OWNED_SHADERS {
++        if hashes(asked).any(|hash| hash.eq_ignore_ascii_case(owned)) {
++            kept.push(owned);
++        }
++    }
++    kept.join(",")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn toggling_both_directions_keeps_external_quarantines() {
++        let old = "02384a60fda6f2d0,731a39171b568298,deadbeef01234567";
++        let off = merge_owned(old, "");
++        assert_eq!(off, "deadbeef01234567");
++        let on = merge_owned(&off, &OWNED_SHADERS.join(","));
++        assert_eq!(owned_index(&on), Some(0));
++        assert!(on.starts_with("deadbeef01234567,"));
++    }
++
++    #[test]
++    fn latest_external_edits_win_over_the_open_menus_old_copy() {
++        let menu_opened = "deadbeef01234567,02384a60fda6f2d0,731a39171b568298";
++        let external_edit = "c0ffee0123456789,02384a60fda6f2d0";
++        let saved = merge_owned(external_edit, menu_opened);
++        assert_eq!(saved, "c0ffee0123456789,02384a60fda6f2d0,731a39171b568298");
++        assert!(!saved.contains("deadbeef"));
++    }
++
++    #[test]
++    fn custom_hashes_are_not_a_third_menu_choice_and_partial_owned_choices_stay_custom() {
++        assert_eq!(owned_index("c0ffee0123456789"), Some(1));
++        assert_eq!(owned_index("02384A60FDA6F2D0, 731A39171B568298,c0ffee0123456789"), Some(0));
++        assert_eq!(owned_index("02384a60fda6f2d0,c0ffee0123456789"), None);
++    }
++}
+diff --git a/docs/phase3-settings-and-upscale.md b/docs/phase3-settings-and-upscale.md
+new file mode 100644
+index 0000000..31c0c88
+--- /dev/null
++++ b/docs/phase3-settings-and-upscale.md
+@@ -0,0 +1,28 @@
++# Settings ownership and native upscale completion
++
++## Settings corrections
++
++The F1 lighting row `FACE RELOCATION AND HEAT HAZE` previously assigned all of
++`LEILA_LEAVE_OUT`, although the row owns only two built-in shader hashes. Its
++toggle and save now change only those two hashes. Saving re-reads the latest
++file, preserving externally added quarantines and intentional external removals
++of unrelated hashes. An unrelated custom hash no longer adds a misleading
++third on/off choice. A partially enabled built-in pair remains a custom choice.
++
++`play::set_restart` preserves the original CLI in `LEILA_MENU_ARGS`. On an F1
++restart, old `--set LEILA_BVH_BUILDER=1` and `LEILA_HW_RT=0` formerly applied
++after the newly saved `LEILA_MENU_RT=hardware`, silently undoing it. Restart
++settings now yield to explicitly saved controls for their concrete switches.
++Fresh command-line launches retain `--set` priority; unrelated diagnostic and
++performance switches survive the restart. Explicit saved empty values remain
++intentional unsets.
++
++This is a source fix, not a change to the player's selected quality. The
++launcher companion change belongs to the main application patch: it emits
++explicit off/software RT state and clears its own old F1 RT key on a fresh
++launcher start.
++
++Verification: the portable FSR/settings fixture has 26 passing tests, including
++five new ownership tests. Two additional Windows regression tests exercise
++the actual menu file merge and `play::settings_for_start` integration; they
++require the Windows test run. Native gameplay has not been measured here.
+diff --git a/tests/fsr-lifetimes/lib.rs b/tests/fsr-lifetimes/lib.rs
+index b200e2a..c39ec21 100644
+--- a/tests/fsr-lifetimes/lib.rs
++++ b/tests/fsr-lifetimes/lib.rs
+@@ -3,6 +3,10 @@
+ mod lifecycle;
+ #[path = "../../crates/leila-gpu/src/streamline/fsr/ownership.rs"]
+ mod ownership;
++#[path = "../../crates/leila-gpu/src/host/menu/ownership.rs"]
++mod menu_ownership;
++#[path = "../../apps/leila/src/play/restart_settings.rs"]
++mod restart_settings;
+ 
+ #[cfg(test)]
+ mod integration {

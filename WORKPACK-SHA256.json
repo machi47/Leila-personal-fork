@@ -8,8 +8,8 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 4823,
-      "sha256": "5e24da5d93ec28731067a1af6628571851831b5f730c59af80ed0ea072be2f24"
+      "bytes": 6134,
+      "sha256": "37cee5a73f07ed296c6d9822de687dd6ce3c2364fc683a7074fd095fb3075c40"
     },
     ".gitignore": {
       "bytes": 164,
@@ -40,8 +40,8 @@
       "sha256": "a2d3e0f454d8cb57a85e9b51f314425c996dae95507b6a08fc904f94f0fe4776"
     },
     "VALIDATION.md": {
-      "bytes": 11000,
-      "sha256": "0df6f25da7d4547db900e2d712db9c967bc818e2d4e56477c26ea75615ec8fab"
+      "bytes": 9355,
+      "sha256": "001bb6d6264c74d02145d840ab745118f4748124d869bb3ad68e67301c086a94"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 40681,
@@ -1844,24 +1844,24 @@
       "sha256": "450b6d2991f1516233ff1d17723ef182920ba47b51b8c07713f648f9cdd047d2"
     },
     "engine/base-d/scripts/get-amd-fsr.ps1": {
-      "bytes": 2558,
-      "sha256": "6e2af71cc21171209027377102c11c26bf5b2f0a0cfa9b604c3dee8b002d1699"
+      "bytes": 2508,
+      "sha256": "d5020296dcac51f78843afc60f47457478310a2c9aca237d6752ec66f93d5fc7"
     },
     "engine/base-d/scripts/get-d3d12.ps1": {
-      "bytes": 3049,
-      "sha256": "60e822d46265edfe7440a2d2811e16c0023f56bd8cf155690ff70c28b955265f"
+      "bytes": 2998,
+      "sha256": "d090357b814ab1c2655c1116ad99bf0be0016c46957f2e03e1ffbe7b8a350300"
     },
     "engine/base-d/scripts/get-mfg-unlocker.ps1": {
-      "bytes": 2842,
-      "sha256": "39afbfa6618bb86f755da6ae0189ca99d73652914a69e7e27f4e4d319fcf6bc4"
+      "bytes": 2793,
+      "sha256": "5eab194e9b18ef16309ea98128aa81b4c8a991afe0dd7a1de78215f35d3e3619"
     },
     "engine/base-d/scripts/get-nvidia-sdks.ps1": {
-      "bytes": 7854,
-      "sha256": "cb6d484605fbf9b20d1e7fc8dd8e966c4415930af0ae33862dc4fa042d6de718"
+      "bytes": 7713,
+      "sha256": "82ebd98e57fedae1b71dc4a4911977a223966c4e1adb53b6fd468cbc668b3fae"
     },
     "engine/base-d/scripts/play-nvidia.ps1": {
-      "bytes": 18354,
-      "sha256": "f5f5197f10ac8bcec003081c8f01e096a29ded21d7cf03f80960f762fbd44a40"
+      "bytes": 18050,
+      "sha256": "2749c1f027a52becbf506f82a6870a1b0d0eae756d6fd29a8a2f036a74404ef6"
     },
     "engine/base-d/tests/fixtures/hle-probe/Cargo.lock": {
       "bytes": 153,
@@ -2047,6 +2047,34 @@
       "bytes": 8310,
       "sha256": "cf48317e75e3396f51fded772e62a334d09b36d356a8fd5e154a2dda8d42ea43"
     },
+    "engine/patches/0043-index-exact-placed-view-coverage-and-expose-erased-command-list-work.patch": {
+      "bytes": 18022,
+      "sha256": "007ed2d2dd3211bbb3bef5ff5206b7c6b0e3292fe854e85e759ab9de5bbe3dbc"
+    },
+    "engine/patches/0044-preserve-shader-exclusions-and-saved-controls-across-f1-restarts.patch": {
+      "bytes": 14186,
+      "sha256": "792ee6b2f00a155abf91c4647a71ee7312084da01e1c73a3cb57009b1ad31307"
+    },
+    "engine/patches/0045-reduce-directstorage-scratch-clearing-and-add-owned-decode-replay-with-exact-write-notices.patch": {
+      "bytes": 49848,
+      "sha256": "ad936fd2751f06640b48122d7ec3e0f9a571c023c8c6e141e11d620493cd9840"
+    },
+    "engine/patches/0046-preserve-late-direct-srv-writes-through-submission-preparation.patch": {
+      "bytes": 44648,
+      "sha256": "644ec17bf6bec38154105065c50ddc1e36313edfb3f57fd73892e584ce683bc5"
+    },
+    "engine/patches/0047-track-native-sr-outcomes-and-prevent-stale-interpolation-after-failure.patch": {
+      "bytes": 60485,
+      "sha256": "39a0c8290cc581c9021404df4d3aff2464a074eb6a5d7da2d4d1b83fbfbaf870"
+    },
+    "engine/patches/0048-capture-blocked-native-super-resolution-callbacks-independently-of-frame-progress.patch": {
+      "bytes": 3847,
+      "sha256": "45539ed1e4cd12284a1b7bf0b01491cf6f5bb0a3c5c312f265a44a0cc8a5a2c6"
+    },
+    "engine/patches/0049-keep-native-scheduling-fixtures-independent-of-driver-initialization.patch": {
+      "bytes": 8700,
+      "sha256": "371703d52be23b1c912922d3bdbc59921cfd12e0bc2f3c4c571c2fec754d37c8"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2056,8 +2084,8 @@
       "sha256": "3d4621c859636ce2010b357b1867d75e58e8d0638f55bc0260b4eeee3adc7a44"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
-      "bytes": 27566,
-      "sha256": "e76e4c46a76b808a10eaafe6c5ec19b9959e8694c89df40d32ac4e6062dd401a"
+      "bytes": 30924,
+      "sha256": "3efcb37efccc85cd0ad6cbd65d177b7efaea0c8a101be3af83455cb31fb0f909"
     },
     "engineering/NEXT-OPTIMIZATIONS.md": {
       "bytes": 30217,
@@ -2067,9 +2095,13 @@
       "bytes": 6641,
       "sha256": "69ce10ee7eedb3ad5d93995e108fc4c14fa9d8ed9719313d2e6fb45604752305"
     },
+    "engineering/SPACE-CHECKLIST-CROSSWALK.md": {
+      "bytes": 56070,
+      "sha256": "9785083c21f498420fde80132f6f8080d5293a6d1ba7e579a7f4b885b326a904"
+    },
     "engineering/frame-csv-schema.md": {
-      "bytes": 8659,
-      "sha256": "91be0913ad54dae9c321ce2680c2613d91e698ab2fc665d66f77aff42d002a53"
+      "bytes": 8822,
+      "sha256": "c3a2a4f8265aec98af7f569e3b96ba1a19beaf60852a0adc9d86a01bf871e115"
     },
     "engineering/fsr-transition-fixes.md": {
       "bytes": 7166,
@@ -2078,6 +2110,18 @@
     "engineering/gpu-fence-wait-fixes.md": {
       "bytes": 4544,
       "sha256": "4d7535a4fc4929ae5b319f1db1b0a30a74d03f8b59f4c1b2c571f43c8270d12d"
+    },
+    "engineering/late-table-write-handshake.md": {
+      "bytes": 10200,
+      "sha256": "f6a1d97cbccd156ce47c488bd6247ee93179f0ebf9929f590c6fc223a9f685ef"
+    },
+    "engineering/phase-two-native-queue-fixture.md": {
+      "bytes": 1793,
+      "sha256": "5b6195dbcb1c557279d038bb0f7556453e2a9dcd5e0d76387915c938d06cebfb"
+    },
+    "engineering/phase2-alias-coverage.md": {
+      "bytes": 2113,
+      "sha256": "477300ca6bb49a1500e9bf6d00749b4013efe0b4156c287b838acb0bd4b9b827"
     },
     "engineering/phase2-fg.md": {
       "bytes": 19174,
@@ -2090,6 +2134,14 @@
     "engineering/phase2-texture.md": {
       "bytes": 17574,
       "sha256": "c341fb7a7881b290577f0311591aba08c44a2bc049c54a2157e0e8447927ec3f"
+    },
+    "engineering/phase3-dstorage.md": {
+      "bytes": 10349,
+      "sha256": "fe30fccad14568d4800434333fe188e080e0bb5658b83585f105faee1dde4b8e"
+    },
+    "engineering/phase3-settings-and-upscale.md": {
+      "bytes": 7022,
+      "sha256": "d3d502cf55f6c8a4bafe23b96d7aec159c1c22c3aebf7b3754395f69b451508f"
     },
     "engineering/shader-performance-next.md": {
       "bytes": 16598,
@@ -2275,6 +2327,50 @@
       "bytes": 42,
       "sha256": "532f93c58c17f86be04c722ecc8626981b65ff9b3efda69e2dd2018b5590a666"
     },
+    "evidence/2026-12-06/phase3/analysis-tests.txt": {
+      "bytes": 697,
+      "sha256": "6490fba036229b924580554e171dd11ebf880792037ccb6983f7afd7b688a19e"
+    },
+    "evidence/2026-12-06/phase3/automatic-capture-tests.txt": {
+      "bytes": 2893,
+      "sha256": "e2c4ec3ad9e3a2b4f0a22987a6abb95ff8ea07f0dc38eda4fe9ab369e65a11ac"
+    },
+    "evidence/2026-12-06/phase3/checkpoint.json": {
+      "bytes": 1105,
+      "sha256": "f404273155d7425bc23cb2bdc37addf48a86aba7305200b1257682fc9db3f119"
+    },
+    "evidence/2026-12-06/phase3/dstorage-transfer-tests.txt": {
+      "bytes": 1137,
+      "sha256": "69bd13f7fb214aa45e4b76fb8e17497bc8d34faec9ae60d1d5422fd0e142173e"
+    },
+    "evidence/2026-12-06/phase3/engine-windows-check.txt": {
+      "bytes": 1548,
+      "sha256": "6e001f1263fdb627b23253796c5dfa53957aeb0d3f9c1149b7de98536321ef85"
+    },
+    "evidence/2026-12-06/phase3/frontend-build.txt": {
+      "bytes": 586,
+      "sha256": "a9eb3ca83b1f25bb069f20cdddc76ed2500b8eb94d7aca97c7ed7f47e45ca747"
+    },
+    "evidence/2026-12-06/phase3/fsr-settings-upscale-tests.txt": {
+      "bytes": 4002,
+      "sha256": "7b1a40505e2b11df44a80dcb51fafe0e8de98dfafd686f5b492c328dd95c804c"
+    },
+    "evidence/2026-12-06/phase3/launcher-windows-check.txt": {
+      "bytes": 1516,
+      "sha256": "b05cdd838c0bb91ae9a6e548a81cfd418877e3a04b937ddfbf5254cbd2c4f559"
+    },
+    "evidence/2026-12-06/phase3/patch-replay.txt": {
+      "bytes": 1034,
+      "sha256": "700a6372f04958f78ab3889a6501c253fa34846ba9fe03d8ae51a0ef42591559"
+    },
+    "evidence/2026-12-06/phase3/placed-interval-tests.txt": {
+      "bytes": 490,
+      "sha256": "454ffb7087ac693334edacd76166b1b819219648024f69115e6886b2ac6e8932"
+    },
+    "evidence/2026-12-06/phase3/table-write-handshake-tests.txt": {
+      "bytes": 566,
+      "sha256": "f06e5df5de500c48dc23b11dc32853416445cf4c1bdac7426cfc13a97462e955"
+    },
     "evidence/2026-12-06/windows-check/engine-check.log": {
       "bytes": 2048,
       "sha256": "d7c5409b09807fd05ad7be0b474875b177d0e6d4f858b5b98a94a735d7f1197e"
@@ -2424,8 +2520,8 @@
       "sha256": "c3ff456280e6bd88b876774b335de98d90ebbd6832ff241b95e23318494ad8c8"
     },
     "launcher/src-tauri/src/config.rs": {
-      "bytes": 6402,
-      "sha256": "d8ca973e3c45060848fc4954d0187835f5cece03b56fd0e44d915c708295d78f"
+      "bytes": 6548,
+      "sha256": "47b2fd47729545d147f28bbd33b0ec2ec8dc82e3d8d0ac15afd4e58adc2d2696"
     },
     "launcher/src-tauri/src/diagnostics.rs": {
       "bytes": 58118,
@@ -2476,8 +2572,8 @@
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 60486,
-      "sha256": "1bb47a3718c99b30203ca0d1ac16788ca80a6c9a86b75e83224d33d575598f57"
+      "bytes": 60680,
+      "sha256": "9d02f320658aeee4d8468759122d36c975237f875ddfb253f3179ed98be27cbb"
     },
     "launcher/src-tauri/src/launch_log.rs": {
       "bytes": 13821,
@@ -2576,8 +2672,8 @@
       "sha256": "c786218eabea81cc6f678e47eed6acac7aa818fbe40b9ee5f955660d645006ee"
     },
     "launcher/src/lib/api.ts": {
-      "bytes": 3851,
-      "sha256": "90c8fa35cdb5a2b1a96e847ba34093f42e2525abbca24b1bd2332cccce95fc0a"
+      "bytes": 3910,
+      "sha256": "99b22a266b796c90b54a2d7818eed39735e4239b386c4d1587502a1a0a3e07be"
     },
     "launcher/src/lib/links.ts": {
       "bytes": 163,
@@ -2596,8 +2692,8 @@
       "sha256": "e915d368bb03114a17197f0f3d6042560ce964023f06f254501e74a944a3a1cd"
     },
     "launcher/src/screens/Settings.tsx": {
-      "bytes": 25828,
-      "sha256": "819c7f5df056083e68b6f2ee9851054c94e3abd87632dfdaf09e8b6986cf2a37"
+      "bytes": 26377,
+      "sha256": "d4e04848c9d95580b1b4aa0a730159c43bbfd0d55c7885cc6bfae63b11cbc5f3"
     },
     "launcher/src/styles.css": {
       "bytes": 42293,
@@ -2624,8 +2720,8 @@
       "sha256": "f7b3b77ef8f230ea10a0a9361301b6707405ab1a91f85e9cfdb5b0e8528ccf52"
     },
     "performance-kit/Leila.Performance.psm1": {
-      "bytes": 27082,
-      "sha256": "39ccbc2926665ee0d0ca5326b7cd3e2ad3caed075e7c6be7ca90a893a1d04c39"
+      "bytes": 27781,
+      "sha256": "4807bfd638e42177d0578db978741881a53141c699bd71ba249e5a2dfd6977c7"
     },
     "performance-kit/ProcessHost.cs": {
       "bytes": 5598,
@@ -2652,12 +2748,12 @@
       "sha256": "b622cc6a6388ca30a615fc852c12941ff68d6c71612cb38d44acd5710fa10987"
     },
     "performance-kit/Test-Analysis.ps1": {
-      "bytes": 25559,
-      "sha256": "062a53e9ea28ec2750bd238ec3c1243381469786697453a587c54d9765839b6a"
+      "bytes": 26970,
+      "sha256": "66dad9d209258cb8372fc3d50d5462717d015d0e5544fd29dc88e69d2004f883"
     },
     "performance-provenance.json": {
-      "bytes": 9570,
-      "sha256": "dba1a98d9af3acb5eb9f6cbf9e84b5bc0947ea559e17185e81570f41efdfc5d3"
+      "bytes": 11432,
+      "sha256": "63ef0ac1c2865def0ca0475ebf8940f3b0c2a2d6f3623cd33c15b4241e940f40"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,

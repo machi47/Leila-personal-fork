@@ -11,12 +11,14 @@ $script:checks = 0
 function Assert-True { param([bool]$Condition, [string]$Message) if (-not $Condition) { throw "FAILED: $Message" }; $script:checks++ }
 function Assert-Close { param([double]$Actual, [double]$Expected, [double]$Tolerance, [string]$Message) Assert-True ([Math]::Abs($Actual - $Expected) -le $Tolerance) "$Message (actual $Actual; expected $Expected)" }
 function Write-Fixture {
-    param([string]$Path, [double[]]$Durations, [long]$Start = 1000000000000, [switch]$Loss, [switch]$Missing, [switch]$Partial, [switch]$Failed)
+    param([string]$Path, [double[]]$Durations, [long]$Start = 1000000000000, [switch]$Loss, [switch]$Missing, [switch]$Partial, [switch]$Failed, [switch]$EmptyRecovery)
     $writer = New-Object IO.StreamWriter($Path, $false, (New-Object Text.UTF8Encoding($false)))
     try {
-        $writer.WriteLine('host_row,unix_us,frame_ms,present_status,rows_lost,draws,dropped,pipe_made,pipe_queued,shader_misses,events_lost,prep_ms,vram_used_mb')
+        $recoveryHeader = if ($EmptyRecovery) { ',close_failures,empty_recoveries' } else { '' }
+        $zeroRecovery = if ($EmptyRecovery) { ',0,0' } else { '' }
+        $writer.WriteLine('host_row,unix_us,frame_ms,present_status,rows_lost,draws,dropped,pipe_made,pipe_queued,shader_misses,events_lost,prep_ms,vram_used_mb' + $recoveryHeader)
         # A startup interval before the start marker is deliberately much slower.
-        $writer.WriteLine("0,$($Start - 1),3000,0,0,0,0,0,0,0,0,,")
+        $writer.WriteLine("0,$($Start - 1),3000,0,0,0,0,0,0,0,0,,$zeroRecovery")
         $timestamp = $Start
         for ($i = 0; $i -lt $Durations.Count; $i++) {
             $timestamp += [long][Math]::Round(1000 * $Durations[$i])
@@ -27,7 +29,8 @@ function Write-Fixture {
             $status = if ($Failed -and $i -eq 2) { '2' } else { '0' }
             $prep = if ($Missing) { '' } else { '1.5' }
             $frame = $Durations[$i].ToString('0.######', [Globalization.CultureInfo]::InvariantCulture)
-            $writer.WriteLine("$rowNumber,$timestamp,$frame,$status,$lost,7482,$dropped,0,0,0,0,$prep,16384")
+            $recovery = if ($EmptyRecovery -and $i -eq 2) { ',1,1' } else { $zeroRecovery }
+            $writer.WriteLine("$rowNumber,$timestamp,$frame,$status,$lost,7482,$dropped,0,0,0,0,$prep,16384$recovery")
         }
         if ($Partial) { $writer.Write('999999,123') }
     } finally { $writer.Dispose() }
@@ -189,6 +192,15 @@ foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEIL
     Assert-True ($smooth.assessment.near60HostCadence -eq $true) 'Declared near-60 host screen passes smooth fixture'
     Assert-True ($smooth.assessment.verified60Rendered120Displayed -eq $false) 'A timing CSV never proves real60/display120'
     Assert-True ($smooth.counters.pipe_queued.aggregation -eq 'max') 'Pipeline queue depth is a gauge'
+
+    $recoveryPath = Join-Path $temporary 'empty-recovery.csv'
+    $recoveryEnd = Write-Fixture $recoveryPath ([double[]](1..4000 | ForEach-Object { 16.666667 })) -EmptyRecovery
+    $recovery = Get-LeilaAnalysis $recoveryPath 1000000000000 $recoveryEnd
+    Assert-True ($recovery.counters.close_failures.value -eq 1 -and $recovery.counters.empty_recoveries.value -eq 1) 'Release close failures and erased recordings retain their distinct counters'
+    Assert-True ($recovery.samples.selected -eq 4000 -and $recovery.samples.malformedRows -eq 0) 'Empty recovery never removes measured intervals'
+    Assert-True ($recovery.assessment.integrityIssues -gt 0 -and $null -eq $recovery.assessment.near60HostCadence) 'Erased GPU work invalidates an apparent near-60 result'
+    Assert-True (($recovery.warnings -join ' ').Contains('equivalent-work speedup')) 'Erased command-list work is explained in the report'
+    Assert-True ($null -eq $smooth.counters.empty_recoveries.value -and $smooth.counters.empty_recoveries.missingRows -eq 7200) 'Old capture recovery counters remain unknown, not zero'
 
     $mixedPath = Join-Path $temporary 'mixed.csv'
     $mixedEnd = Write-Fixture $mixedPath ([double[]]@(10,30))

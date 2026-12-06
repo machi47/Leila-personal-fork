@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "engineCommit": "7cd1d99019157289a8c33bde25a6d0ba344ad3f8",
+  "engineTree": "3910b6551eb6810727ff2e588ef432005e2a5454",
+  "patchCount": 49,
+  "checks": {
+    "windowsEngineGpuHleTestTargets": "passed",
+    "windowsLauncherTestTargets": "passed",
+    "frontendBuild": "passed",
+    "automaticCaptureTests": 22,
+    "fsrSettingsUpscaleTests": 34,
+    "placedIntervalTests": 4,
+    "directStorageTransferTests": 11,
+    "descriptorHandshakeTests": 5,
+    "captureKitSyntheticChecks": 796,
+    "orderedPatchReplay": "passed; all 49 patches match prepared source tree"
+  },
+  "nativeRelease": {
+    "older26PatchCommit": "3bd126e47b4a18123d41a08782addfe9f800f62c",
+    "olderRun": 47696273674,
+    "olderResult": "success",
+    "preceding42PatchCommit": "47c0bc9ae19deebec9e2e7b64b8e09366eb85079",
+    "precedingRun": 47699155831,
+    "precedingResult": "native queue fixture initialized production GPU and exited 3; fixed in current source; rerun pending"
+  },
+  "gameExecuted": false,
+  "hardwareGpuExecuted": false,
+  "measuredFpsGain": null,
+  "reportedCutsceneCrashReproduced": false
+}

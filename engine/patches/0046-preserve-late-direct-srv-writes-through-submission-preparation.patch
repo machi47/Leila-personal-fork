@@ -1,0 +1,864 @@
+From f3c1aa53be51749d85847ca80007a7169dbe94f9 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:50:02 -0700
+Subject: [PATCH] Preserve late direct SRV writes through submission
+ preparation
+
+---
+ crates/leila-gpu/src/descriptor.rs            |  44 +++-
+ crates/leila-gpu/src/descriptor/host.rs       | 234 ++++++++++++++++--
+ crates/leila-gpu/src/descriptor/tablewrite.rs | 200 +++++++++++++++
+ crates/leila-gpu/src/draw.rs                  |   5 +
+ crates/leila-gpu/src/host.rs                  |  23 ++
+ crates/leila-gpu/src/shadow.rs                |  41 ++-
+ docs/late-table-write-handshake.md            |  57 +++++
+ tests/fixtures/table-write-handshake.rs       |   3 +
+ 8 files changed, 581 insertions(+), 26 deletions(-)
+ create mode 100644 crates/leila-gpu/src/descriptor/tablewrite.rs
+ create mode 100644 docs/late-table-write-handshake.md
+ create mode 100644 tests/fixtures/table-write-handshake.rs
+
+diff --git a/crates/leila-gpu/src/descriptor.rs b/crates/leila-gpu/src/descriptor.rs
+index a36acc6..0926b55 100644
+--- a/crates/leila-gpu/src/descriptor.rs
++++ b/crates/leila-gpu/src/descriptor.rs
+@@ -9,6 +9,8 @@ pub(crate) mod host;
+ pub(crate) mod noneutral;
+ #[cfg(any(windows, test))]
+ mod slots;
++#[cfg(any(windows, test))]
++pub(crate) mod tablewrite;
+ 
+ thread_local! {
+     pub(crate) static IN_TEXTURE_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+@@ -182,7 +184,7 @@ fn mirror_slots(heap: &Heap, slots: impl IntoIterator<Item = (u32, u64)>) {
+         }
+     };
+     if let Some(host) = host {
+-        let mut batch = host::QueueFlusher::new(host);
++        let mut batch = host::QueueFlusher::title_writes(host);
+         for (index, handle) in slots {
+             batch.mirror(index, handle, false);
+         }
+@@ -227,7 +229,7 @@ fn mirror_ranges(step: u64, ranges: impl Iterator<Item = (u64, u32)>) {
+         }
+         if let Some(host) = heap.host.get() {
+             if let Some(host) = host {
+-                let mut b = host::QueueFlusher::new(host);
++                let mut b = host::QueueFlusher::title_writes(host);
+                 for i in 0..count {
+                     let index = first + i;
+                     if index >= heap.desc.count {
+@@ -248,7 +250,7 @@ fn mirror_ranges(step: u64, ranges: impl Iterator<Item = (u64, u32)>) {
+             Some(host) => {
+                 drop(pending);
+                 if let Some(host) = host {
+-                    let mut b = host::QueueFlusher::new(host);
++                    let mut b = host::QueueFlusher::title_writes(host);
+                     for i in 0..count {
+                         let index = first + i;
+                         if index >= heap.desc.count {
+@@ -305,7 +307,7 @@ fn mirror_ranges(step: u64, ranges: impl Iterator<Item = (u64, u32)>) {
+             }
+             continue;
+         }
+-        let mut batch = heap.host.get().and_then(|h| h.as_ref()).map(host::QueueFlusher::new);
++        let mut batch = heap.host.get().and_then(|h| h.as_ref()).map(host::QueueFlusher::title_writes);
+         mirror_into(step, heap, &mut batch, first, dst, count);
+         let disjoint = !heaps.iter().any(|&(s, e, a)| a != at && s < end && start < e);
+         if disjoint {
+@@ -880,6 +882,40 @@ pub(crate) fn with_heap<T>(heap: usize, f: impl FnOnce(&Heap) -> T) -> Option<T>
+     heaps.iter().any(|&(_, _, h)| h == heap).then(|| f(unsafe { &*(heap as *const Heap) }))
+ }
+ 
++/// Collect while the heap registry pins each HostHeap, then retain only actual
++/// shadow owners outside it. No delayed raw title handle is dereferenced.
++#[cfg(windows)]
++pub(crate) fn late_table_refreshes() -> Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> {
++    use std::sync::atomic::Ordering::{Acquire, Relaxed};
++    if !tablewrite::on() || !tablewrite::EVER_NOTED.load(Acquire) { return Vec::new(); }
++    let frame = crate::frame::current();
++    let mut copies = Vec::new();
++    {
++        let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
++        for &(_, _, at) in heaps.iter() {
++            let heap = unsafe { &*(at as *const Heap) };
++            if let Some(Some(host)) = heap.host.get() {
++                host.late_table_copies(frame, &mut copies);
++            }
++        }
++    }
++    let mut ranges = Vec::new();
++    for (shadow, address, len) in copies {
++        shadow.refresh_ranges(address, len, &mut ranges);
++    }
++    ranges.sort_unstable_by_key(|(shadow, address, len)| (std::sync::Arc::as_ptr(shadow) as usize, *address, *len));
++    ranges.dedup_by(|a, b| std::sync::Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1 && a.2 == b.2);
++    tablewrite::COUNTS[1].fetch_add(ranges.len() as u64, Relaxed);
++    static TOLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    let now = crate::host::now_ms();
++    let previous = TOLD.load(Relaxed);
++    if now.saturating_sub(previous) >= 5000 && TOLD.compare_exchange(previous, now, Relaxed, Relaxed).is_ok() {
++        let [made, refreshed, stale, refused] = std::array::from_fn(|i| tablewrite::COUNTS[i].load(Relaxed));
++        tracing::info!(made, refreshed, stale, refused, "late direct-table buffer writes: cumulative ownership and submission refresh counts (LEILA_TABLE_WRITES)");
++    }
++    ranges
++}
++
+ #[cfg(windows)]
+ #[allow(dead_code)]
+ pub(crate) fn release_dynamic(heap: usize, id: u64, first: u32, n: u32, retire_resources: bool) {
+diff --git a/crates/leila-gpu/src/descriptor/host.rs b/crates/leila-gpu/src/descriptor/host.rs
+index f973c7c..f294fff 100644
+--- a/crates/leila-gpu/src/descriptor/host.rs
++++ b/crates/leila-gpu/src/descriptor/host.rs
+@@ -197,6 +197,8 @@ pub(crate) struct HostHeap {
+     due_hints: [std::sync::atomic::AtomicUsize; 3],
+     tabled: Vec<std::sync::atomic::AtomicU32>,
+     table_read: Box<[std::sync::atomic::AtomicU32]>,
++    direct_read: super::tablewrite::Reads,
++    late_table: Mutex<super::tablewrite::Notes<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>>,
+     placed: std::sync::Arc<Mutex<Spans>>,
+     spanned: Slots,
+     remap_cursor: Mutex<u64>,
+@@ -2114,11 +2116,19 @@ impl QueueBatch {
+ pub(crate) struct QueueFlusher<'a> {
+     host: &'a HostHeap,
+     batch: QueueBatch,
++    title_writes: bool,
+ }
+ 
+ impl<'a> QueueFlusher<'a> {
+     pub(crate) fn new(host: &'a HostHeap) -> Self {
+-        QueueFlusher { host, batch: QueueBatch::default() }
++        QueueFlusher { host, batch: QueueBatch::default(), title_writes: false }
++    }
++
++    /// A synchronous title descriptor API write/copy, completed before Submit.
++    /// Background raw-memory heap synchronization must not discover a new
++    /// refresh after the submission's dependency preparation has already run.
++    pub(crate) fn title_writes(host: &'a HostHeap) -> Self {
++        QueueFlusher { host, batch: QueueBatch::default(), title_writes: true }
+     }
+ 
+     pub(crate) fn same_host(&self, host: &HostHeap) -> bool {
+@@ -2126,7 +2136,7 @@ impl<'a> QueueFlusher<'a> {
+     }
+ 
+     pub(crate) fn mirror(&mut self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+-        self.host.mirror_batched(index, handle, for_draw, &mut self.batch)
++        self.host.mirror_inner(index, handle, for_draw, false, self.title_writes, Some(&mut self.batch)).map(|(v, _)| v)
+     }
+ 
+     pub(crate) fn mirror_tabled(&mut self, index: u32, handle: u64) -> Option<(View, bool)> {
+@@ -2752,6 +2762,8 @@ impl HostHeap {
+             table_read: (0..if sampler || !crate::resource::tex_residency_two() { 0 } else { count })
+                 .map(|_| std::sync::atomic::AtomicU32::new(0))
+                 .collect(),
++            direct_read: super::tablewrite::Reads::new(if sampler || !super::tablewrite::on() { 0 } else { count }),
++            late_table: Mutex::new(super::tablewrite::Notes::new(if sampler { 0 } else { count })),
+             placed: {
+                 let spans = std::sync::Arc::<Mutex<Spans>>::default();
+                 if !sampler {
+@@ -4115,6 +4127,29 @@ impl HostHeap {
+         self.tabled_in(index, read, crate::frame::current());
+     }
+ 
++    /// A direct read-only SRV table access, published before the title record
++    /// or a memoized table result is inspected. Fresh snapshot tables and UAVs
++    /// have different ownership/writeback contracts and do not use this path.
++    pub(crate) fn direct_table_reads(&self, index: u32, frame: u64) {
++        self.direct_read.mark(index, frame);
++    }
++
++    pub(crate) fn late_table_copies(
++        &self,
++        frame: u64,
++        out: &mut Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
++    ) {
++        let notes = self.late_table.lock().unwrap_or_else(|e| e.into_inner()).current(frame);
++        for (index, key, copy) in notes {
++            let _held = self.made.lock(index);
++            if self.made.get(index) == Some(key) && self.shows(index, &copy.0.buffer) == Some(true) {
++                out.push(copy);
++            } else {
++                super::tablewrite::COUNTS[2].fetch_add(1, Ordering::Relaxed);
++            }
++        }
++    }
++
+     fn tabled_in(&self, index: u32, read: bool, frame: u64) {
+         self.tabled_in_as(index, read, frame, tabled_reread());
+     }
+@@ -5338,17 +5373,7 @@ impl HostHeap {
+     }
+ 
+     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+-        self.mirror_inner(index, handle, for_draw, false, None).map(|(v, _)| v)
+-    }
+-
+-    pub(crate) fn mirror_batched(
+-        &self,
+-        index: u32,
+-        handle: u64,
+-        for_draw: bool,
+-        batch: &mut QueueBatch,
+-    ) -> Option<View> {
+-        self.mirror_inner(index, handle, for_draw, false, Some(batch)).map(|(v, _)| v)
++        self.mirror_inner(index, handle, for_draw, false, false, None).map(|(v, _)| v)
+     }
+ 
+     pub(crate) fn mirror_tabled_batched(
+@@ -5357,7 +5382,7 @@ impl HostHeap {
+         handle: u64,
+         batch: &mut QueueBatch,
+     ) -> Option<(View, bool)> {
+-        self.mirror_inner(index, handle, true, true, Some(batch))
++        self.mirror_inner(index, handle, true, true, false, Some(batch))
+     }
+ 
+     fn stamp_tabled_atomic(&self, index: u32, read: bool, frame: u64) {
+@@ -5379,8 +5404,10 @@ impl HostHeap {
+         handle: u64,
+         for_draw: bool,
+         tabled_read: bool,
++        title_write: bool,
+         batch: Option<&mut QueueBatch>,
+     ) -> Option<(View, bool)> {
++        use windows::core::Interface;
+         if index >= self.count {
+             static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+             if HIGHEST.fetch_max(index, std::sync::atomic::Ordering::Relaxed) < index {
+@@ -5434,7 +5461,23 @@ impl HostHeap {
+             if let Some(texture) = waiting {
+                 super::wait_for(texture, handle);
+             }
+-            let later = !for_draw && (view.is_buffer() || waiting.is_some());
++            // A direct table draw may already have been translated. Making its
++            // later read-only buffer write null would wait for a draw that will
++            // never come. Only admit an exact retained buffer owner; UAVs,
++            // textures and CBV copies keep their existing contracts.
++            let read_only_buffer = match &view {
++                View::Shader(_, Some(d)) => d[1] == 1,
++                View::Placed(false, r, d) => r[0] == 1 && d[1] == 1,
++                _ => false,
++            };
++            let late_copy = (title_write && !for_draw
++                && waiting.is_none()
++                && super::tablewrite::on()
++                && read_only_buffer
++                && self.direct_read.read_now(index, frame)
++                )
++                .then(|| buffer_copy(&view)).flatten();
++            let later = !for_draw && (view.is_buffer() || waiting.is_some()) && late_copy.is_none();
+             let mut kin_shown = None;
+             if later
+                 && keep_views()
+@@ -5524,11 +5567,24 @@ impl HostHeap {
+             self.quick_is(index, 0);
+             self.made.set(index, if later { 0 } else { key });
+             let mut bias = 0;
+-            let kept = if later {
++            let mut kept = if later {
+                 None
+             } else {
+                 make_twinned(&view, self.at(index), self.twin(index), Some(&mut bias))
+             };
++            let late_copy = late_copy.filter(|(shadow, _, _)| {
++                let same = kept.as_ref().and_then(Option::as_ref)
++                    .is_some_and(|resource| resource.as_raw() == shadow.buffer.as_raw());
++                if !same {
++                    // Do not refresh a different backing from the descriptor.
++                    // Retain the old null/deferred behavior if it cannot be
++                    // represented by the exact copy owner.
++                    super::tablewrite::COUNTS[3].fetch_add(1, Ordering::Relaxed);
++                    kept = None;
++                    self.made.set(index, 0);
++                }
++                same
++            });
+             if kept.is_none() && !self.sampler && is_texture_view(&view) {
+                 let site = if later { noneutral::Site::Later } else { noneutral::Site::AtOnce };
+                 let again = noneutral::on()
+@@ -5569,7 +5625,14 @@ impl HostHeap {
+             }
+             self.keep(index, kept.flatten().or(stand_in));
+             self.note_tlas_slot(index, if later { None } else { tlas_view_va(&view) });
+-            self.quick_is(index, if later { 0 } else { key });
++            self.quick_is(index, self.made.get(index).unwrap_or(0));
++            if let Some(copy) = late_copy {
++                let noted = self.late_table.lock().unwrap_or_else(|e| e.into_inner()).record(index, frame, key, copy);
++                if noted {
++                    super::tablewrite::COUNTS[0].fetch_add(1, Ordering::Relaxed);
++                    super::tablewrite::EVER_NOTED.store(true, Ordering::Release);
++                }
++            }
+             drop(held);
+             self.unmake_stale(index, stale);
+         }
+@@ -8391,6 +8454,143 @@ void main() {
+         });
+     }
+ 
++    #[test]
++    #[ignore = "requires Windows D3D12; run alone with --ignored --test-threads=1"]
++    fn a_late_direct_srv_write_refreshes_the_new_owner_before_the_closed_draw() {
++        use crate::descriptor::{HeapDesc, Placement};
++        use crate::object::{S_OK, This};
++        assert!(crate::descriptor::tablewrite::on(), "LEILA_TABLE_WRITES must be enabled");
++        let host = host().expect("D3D12 device required; this is not a hostless skip");
++        crate::frame::test_advance();
++        let frame = crate::frame::current();
++
++        #[repr(C)]
++        struct Extended(HeapDesc, Placement);
++        struct TitleHeap(This);
++        impl Drop for TitleHeap {
++            fn drop(&mut self) { crate::descriptor::release(self.0); }
++        }
++        let extended = Extended(
++            HeapDesc { kind: 0, count: 4, flags: 1, nodes: 0 },
++            Placement { address: 0, size: 0 },
++        );
++        let mut title_heap = std::ptr::null();
++        assert_eq!(crate::descriptor::create_heap(
++            std::ptr::null(), &extended.0, &crate::descriptor::HEAP_IIDS[0], &mut title_heap,
++        ), S_OK);
++        let title_heap = TitleHeap(title_heap);
++        let title = crate::descriptor::heap(title_heap.0);
++        let heap = title.host().expect("shader-visible heap");
++
++        const WINDOW: u64 = 4 << 20;
++        // Distinct windows and off-element starts ensure distinct owned copies.
++        let memory = vec![0u64; (3 * WINDOW / 8) as usize];
++        let old = (memory.as_ptr() as u64).next_multiple_of(WINDOW) + 8;
++        let new = old + WINDOW;
++        let view = |address: u64| {
++            let resource = [1, 0, 0, 0, 64, 0, 1, 1 | 1 << 16, 0, 1, 0, 1, 0, 0];
++            let mut desc = [0u32; 16];
++            desc[..10].copy_from_slice(&[39, 1, 5768, 0, 0, 0, 16, 0, 1, 0]);
++            (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
++            View::Placed(false, resource, desc)
++        };
++        let old_view = view(old);
++        let new_view = view(new);
++        for (address, word) in [(old, 0x1234_5678u32), (new, 0x8765_4321)] {
++            for i in 0..16 {
++                unsafe { (address as *mut u32).add(i).write_volatile(word + i as u32); }
++            }
++        }
++        let list = host.new_list().expect("draw recording");
++        crate::descriptor::record(title.start, old_view.clone());
++        heap.direct_table_reads(0, frame);
++        heap.mirror(0, title.start, true).expect("initial table read");
++        let (old_copy, address, len) = buffer_copy(&old_view).expect("initial copy");
++        old_copy.refresh(&list, address, len);
++
++        const CS: &str = r#"
++#define RS "DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), UAV(u0)"
++ByteAddressBuffer source : register(t0);
++RWByteAddressBuffer output : register(u0);
++[RootSignature(RS)] [numthreads(1, 1, 1)]
++void main() {
++    uint size; source.GetDimensions(size);
++    output.Store(0, source.Load(0));
++    output.Store(4, source.Load(60));
++    output.Store(8, source.Load(64));
++    output.Store(12, size);
++}
++"#;
++        let code = crate::host::compile(CS, windows::core::s!("main"), windows::core::s!("cs_5_1")).expect("test shader");
++        let root: ID3D12RootSignature = unsafe { host.device.CreateRootSignature(0, &code) }.expect("root signature");
++        let pso: ID3D12PipelineState = unsafe {
++            host.device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
++                pRootSignature: std::mem::transmute_copy(&root),
++                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
++                ..Default::default()
++            })
++        }.expect("pipeline");
++        let (output, data) = host.shared_buffer(256).expect("test output");
++        unsafe {
++            list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
++            list.list.SetComputeRootSignature(&root);
++            list.list.SetPipelineState(&pso);
++            list.list.SetComputeRootDescriptorTable(0, heap.gpu_handle(0));
++            list.list.SetComputeRootUnorderedAccessView(1, output.GetGPUVirtualAddress());
++            list.list.Dispatch(1, 1, 1);
++        }
++        list.close();
++
++        // The original draw is now closed. This real descriptor API path must
++        // publish the new descriptor and retain its exact refresh owner.
++        crate::descriptor::record(title.start, new_view.clone());
++        let (copy, address, len) = buffer_copy(&new_view).expect("new copy");
++        assert!(!std::sync::Arc::ptr_eq(&copy, &old_copy));
++        assert_eq!(heap.shows(0, &copy.buffer), Some(true));
++        let mut notes = Vec::new();
++        heap.late_table_copies(frame, &mut notes);
++        assert_eq!(notes.len(), 1);
++        assert!(std::sync::Arc::ptr_eq(&notes[0].0, &copy));
++        assert_eq!((notes[0].1, notes[0].2), (address, len));
++        assert_eq!(crate::frame::current(), frame, "run this fixture alone");
++        host.execute(&[&list]);
++        let read = || unsafe { std::array::from_fn::<_, 4, _>(|i| data.cast::<u32>().add(i).read_volatile()) };
++        assert_eq!(read(), [0x8765_4321, 0x8765_4330, 0, 64]);
++
++        // Reusing the same closed recording must replace its metadata prefix
++        // and copy newly written bytes, without retaining another prefix.
++        unsafe { (new as *mut u32).write_volatile(0xCAFE_BABE); }
++        host.execute(&[&list]);
++        assert_eq!(read(), [0xCAFE_BABE, 0x8765_4330, 0, 64]);
++        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
++
++        // Background sync has a different preparation boundary. It must keep
++        // the old deferral behavior even when the slot has a direct read mark.
++        heap.direct_table_reads(1, frame);
++        let [i, generation] = crate::descriptor::words_for(new_view);
++        let raw = [VIEW_TAG, i, generation];
++        QueueFlusher::new(heap).mirror(1, raw.as_ptr() as u64, false);
++        assert_eq!(heap.made.get(1), Some(0));
++
++        // General multi-range descriptor copies use the same synchronous-write
++        // origin, including the reused active-heap batch in mirror_ranges.
++        let third = new + 128;
++        for i in 0..16 {
++            unsafe { (third as *mut u32).add(i).write_volatile(0xABCD_0000 + i as u32); }
++        }
++        let mut source = [0u64; 8];
++        let source_start = source.as_mut_ptr() as u64;
++        crate::descriptor::record(source_start, view(third));
++        crate::descriptor::record(source_start + 32, old_view);
++        let destinations = [title.start, title.start + 64];
++        let sources = [source_start, source_start + 32];
++        crate::descriptor::copy(std::ptr::null(), 2, destinations.as_ptr(), std::ptr::null(),
++            2, sources.as_ptr(), std::ptr::null(), 0);
++        host.execute(&[&list]);
++        assert_eq!(read(), [0xABCD_0000, 0xABCD_000F, 0, 64]);
++        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
++    }
++
+     #[test]
+     fn a_streamed_out_slot_whose_memory_came_back_goes_first() {
+         let mut q = TextureQueue::default();
+diff --git a/crates/leila-gpu/src/descriptor/tablewrite.rs b/crates/leila-gpu/src/descriptor/tablewrite.rs
+new file mode 100644
+index 0000000..d4df19d
+--- /dev/null
++++ b/crates/leila-gpu/src/descriptor/tablewrite.rs
+@@ -0,0 +1,200 @@
++//! Ordering and bounded ownership for late writes to directly read table slots.
++//! Kept separate from texture-residency stamps: those also describe snapshots,
++//! may be disabled, and do not publish before the descriptor record is read.
++
++use std::collections::BTreeMap;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::OnceLock;
++
++pub(crate) fn on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_TABLE_WRITES").is_none_or(|v| v != "0"))
++}
++
++pub(crate) static EVER_NOTED: AtomicBool = AtomicBool::new(false);
++// Made immediately, ranges handed to submission, stale notes, failed ownership.
++pub(crate) static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
++
++pub(crate) struct Reads(Box<[AtomicU64]>);
++
++impl Reads {
++    pub(crate) fn new(count: u32) -> Self {
++        Self((0..count).map(|_| AtomicU64::new(0)).collect())
++    }
++
++    fn token(frame: u64) -> Option<u64> {
++        // A title without a moving frame index must not mark a slot forever.
++        (frame != 0).then(|| frame.checked_add(1)).flatten()
++    }
++
++    /// Publish before *any* record/cache read. The writer keeps the existing
++    /// slot lock and uses the full fence in read_now after its title-record
++    /// write. Either the reader sees the record or the writer sees the mark.
++    pub(crate) fn mark(&self, index: u32, frame: u64) {
++        let (Some(stamp), Some(now)) = (self.0.get(index as usize), Self::token(frame)) else { return };
++        let old = stamp.load(Ordering::Relaxed);
++        if old < now {
++            // A delayed recording cannot move a slot back to an older frame.
++            // RMW publication supplies a full store/load boundary before the
++            // following descriptor or memo-cache read.
++            stamp.fetch_max(now, Ordering::SeqCst);
++        }
++    }
++
++    pub(crate) fn read_now(&self, index: u32, frame: u64) -> bool {
++        let (Some(stamp), Some(now)) = (self.0.get(index as usize), Self::token(frame)) else { return false };
++        std::sync::atomic::fence(Ordering::SeqCst);
++        stamp.load(Ordering::SeqCst) == now
++    }
++}
++
++#[derive(Clone)]
++struct Note<T> {
++    frame: u64,
++    key: u64,
++    value: T,
++}
++
++/// At most one note per actual heap slot, with no overflow that silently loses
++/// a required refresh. Values belong to this heap and retain their real owner.
++pub(crate) struct Notes<T> {
++    count: u32,
++    entries: BTreeMap<u32, Note<T>>,
++    pruned: Option<u64>,
++}
++
++impl<T> Notes<T> {
++    pub(crate) fn new(count: u32) -> Self {
++        Self { count, entries: BTreeMap::new(), pruned: None }
++    }
++
++    fn recent(noted: u64, frame: u64) -> bool {
++        frame.saturating_sub(noted) <= 1
++    }
++
++    fn prune(&mut self, frame: u64) {
++        if self.pruned != Some(frame) {
++            self.entries.retain(|_, note| Self::recent(note.frame, frame));
++            self.pruned = Some(frame);
++        }
++    }
++
++    pub(crate) fn record(&mut self, index: u32, frame: u64, key: u64, value: T) -> bool {
++        if index >= self.count || Reads::token(frame).is_none() { return false; }
++        self.prune(frame);
++        self.entries.insert(index, Note { frame, key, value });
++        true
++    }
++
++    pub(crate) fn current(&mut self, frame: u64) -> Vec<(u32, u64, T)> where T: Clone {
++        self.prune(frame);
++        self.entries.iter().map(|(&index, note)| (index, note.key, note.value.clone())).collect()
++    }
++}
++
++/// Each resubmission replaces its own prepended metadata. Reusing a closed list
++/// must not accumulate a refresh per submission. Call before other prefix jobs
++/// are inserted, then once more with the new prefix after those jobs are ready.
++pub(crate) fn replace_prefix<T>(items: &mut Vec<T>, previous: &mut usize, next: impl IntoIterator<Item = T>) {
++    let end = (*previous).min(items.len());
++    items.drain(..end);
++    let next: Vec<_> = next.into_iter().collect();
++    *previous = next.len();
++    items.splice(0..0, next);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::{Arc, Barrier, Mutex};
++
++    #[test]
++    fn only_the_current_real_frame_and_slot_is_published() {
++        let reads = Reads::new(2);
++        reads.mark(0, 0);
++        assert!(!reads.read_now(0, 0));
++        reads.mark(0, 41);
++        assert!(reads.read_now(0, 41));
++        assert!(!reads.read_now(1, 41));
++        assert!(!reads.read_now(0, 42));
++        reads.mark(0, (1 << 32) + 41);
++        assert!(!reads.read_now(0, 41), "no shortened frame identity");
++        assert!(reads.read_now(0, (1 << 32) + 41));
++        reads.mark(9, 41);
++        reads.mark(0, u64::MAX);
++        assert!(!reads.read_now(0, u64::MAX));
++    }
++
++    #[test]
++    fn racing_reader_and_writer_cannot_both_miss_the_change() {
++        let reads = Reads::new(1);
++        let record = AtomicU64::new(0);
++        let slot = Mutex::new(());
++        let start = Barrier::new(2);
++        let done = Barrier::new(2);
++        let observed = AtomicU64::new(0);
++        let remade = AtomicBool::new(false);
++        std::thread::scope(|scope| {
++            let reader = scope.spawn(|| {
++                for frame in 1..=10_000 {
++                    start.wait();
++                    reads.mark(0, frame);
++                    observed.store(record.load(Ordering::Relaxed), Ordering::Relaxed);
++                    done.wait();
++                }
++            });
++            for frame in 1..=10_000 {
++                start.wait();
++                record.store(frame, Ordering::Relaxed);
++                let lock = slot.lock().unwrap();
++                remade.store(reads.read_now(0, frame), Ordering::Relaxed);
++                drop(lock);
++                done.wait();
++                assert!(observed.load(Ordering::Relaxed) == frame || remade.load(Ordering::Relaxed));
++            }
++            reader.join().unwrap();
++        });
++    }
++
++    #[test]
++    fn notes_replace_by_slot_expire_and_never_drop_because_of_a_small_global_cap() {
++        let mut notes = Notes::new(128);
++        for index in 0..128 { assert!(notes.record(index, 8, 100 + u64::from(index), index)); }
++        assert!(!notes.record(128, 8, 1, 1));
++        assert_eq!(notes.current(8).len(), 128, "more than 64 late writes remain covered");
++        assert!(notes.record(17, 8, 999, 777));
++        assert_eq!(notes.current(9).len(), 128);
++        assert!(notes.current(9).contains(&(17, 999, 777)));
++        assert!(notes.current(10).is_empty());
++    }
++
++    #[test]
++    fn a_heap_note_owns_its_input_until_expiry_and_cannot_survive_heap_reuse() {
++        let owner = Arc::new(42);
++        let weak = Arc::downgrade(&owner);
++        let mut notes = Notes::new(1);
++        notes.record(0, 3, 4, owner);
++        assert!(weak.upgrade().is_some());
++        let saved = notes.current(3);
++        notes.current(5);
++        assert!(weak.upgrade().is_some(), "submission snapshot owns it");
++        drop(saved);
++        assert!(weak.upgrade().is_none());
++        let mut new_heap = Notes::<Arc<i32>>::new(1);
++        assert!(new_heap.current(3).is_empty());
++    }
++
++    #[test]
++    fn repeated_submissions_replace_only_their_own_prefix() {
++        let mut jobs = vec![10, 11, 12];
++        let mut prefix = 0;
++        for n in 0..10_000 {
++            replace_prefix(&mut jobs, &mut prefix, std::iter::empty());
++            replace_prefix(&mut jobs, &mut prefix, [n, n + 1]);
++            assert_eq!(&jobs[2..], &[10, 11, 12]);
++            assert_eq!(jobs.len(), 5);
++        }
++        replace_prefix(&mut jobs, &mut prefix, std::iter::empty());
++        assert_eq!(jobs, [10, 11, 12]);
++    }
++}
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index f49484c..56d7ed9 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -5047,6 +5047,11 @@ impl State {
+         let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
+             return;
+         };
++        // Publish before either the direct record read or SAME_ENTRIES hit.
++        // A later title write must rebuild a slot already used by this frame.
++        if u.kind == ResourceType::Srv && crate::descriptor::tablewrite::on() {
++            host.direct_table_reads(index, crate::frame::current());
++        }
+         #[cfg(feature = "diagnostics")]
+         crate::copystat::add(crate::copystat::C::TableEntries, 1);
+         let key: Option<SameEntry> = (table_same() && u.kind != ResourceType::Uav).then(|| {
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 984eca5..748ca91 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -4068,6 +4068,7 @@ enum Step {
+ struct Deferred {
+     framegen_camera: crate::streamline::fsr::camera::Recording,
+     copies: Vec<Step>,
++    late_table_prefix: usize,
+     uploads: Vec<ID3D12Resource>,
+     pooled: Vec<(Chunk, u64, bool)>,
+     plane_uploads: Vec<(Chunk, u64)>,
+@@ -4132,6 +4133,7 @@ impl Deferred {
+         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
+         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
+         self.copies.trim();
++        self.late_table_prefix = 0;
+         self.uploads.trim();
+         self.prelude_uploads.clear();
+         self.hoisted_uploads.clear();
+@@ -8860,11 +8862,22 @@ impl Host {
+         if !publish {
+             wait_sent();
+         }
++        // Replace the previous submission's prefix before other prefix jobs
++        // are added. Closed-list resubmission must not accumulate these notes.
++        let late_tables = crate::descriptor::tablewrite::EVER_NOTED.load(Ordering::Acquire);
++        if late_tables {
++            for list in runs {
++                list.late_table_refreshes(Vec::new());
++            }
++        }
+         if let Some(first) = runs.first()
+             && heap_order::on()
+         {
+             heap_order::take_into(first);
+         }
++        if late_tables && let Some(first) = runs.first() {
++            first.late_table_refreshes(crate::descriptor::late_table_refreshes());
++        }
+         next("submit: upscaling bookkeeping");
+         for run in runs {
+             let before_upscale = crate::streamline::submitted_input_id();
+@@ -11197,6 +11210,16 @@ impl HostList {
+             .push(Step::Refresh(shadow.clone(), address, len));
+     }
+ 
++    fn late_table_refreshes(&self, ranges: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>) {
++        let mut deferred = self.deferred();
++        let Deferred { copies, late_table_prefix, .. } = &mut *deferred;
++        crate::descriptor::tablewrite::replace_prefix(
++            copies,
++            late_table_prefix,
++            ranges.into_iter().map(|(shadow, address, len)| Step::Refresh(shadow, address as usize, len as usize)),
++        );
++    }
++
+     pub(crate) fn defer_gpu_write(
+         &self,
+         shadow: &std::sync::Arc<crate::shadow::Shadow>,
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index f9b9695..6ab2d9d 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -6182,10 +6182,42 @@ impl Shadow {
+     }
+ 
+     fn refresh_as(self: &Arc<Self>, list: &HostList, address: u64, len: u64, read: Option<crate::winreads::Kind>) {
++        let Some(len) = self.refresh_metadata(address, len, read) else { return };
++        list.defer_refresh(self, address as usize, len as usize);
++        self.forward(address, len, |before, address, len| before.refresh_as(list, address, len, None));
++    }
++
++    /// Late table writes are discovered after recording has closed. Preserve
++    /// the ordinary refresh/forward metadata, but return ranges for the front
++    /// of submission preparation rather than appending after title GPU writes.
++    pub(crate) fn refresh_ranges(
++        self: &Arc<Self>,
++        address: u64,
++        len: u64,
++        out: &mut Vec<(Arc<Shadow>, u64, u64)>,
++    ) {
++        self.refresh_ranges_as(address, len, Some(crate::winreads::Kind::Exact), out);
++    }
++
++    fn refresh_ranges_as(
++        self: &Arc<Self>,
++        address: u64,
++        len: u64,
++        read: Option<crate::winreads::Kind>,
++        out: &mut Vec<(Arc<Shadow>, u64, u64)>,
++    ) {
++        let Some(len) = self.refresh_metadata(address, len, read) else { return };
++        out.push((self.clone(), address, len));
++        self.forward(address, len, |before, address, len| before.refresh_ranges_as(address, len, None, out));
++    }
++
++    fn refresh_metadata(self: &Arc<Self>, address: u64, len: u64, read: Option<crate::winreads::Kind>) -> Option<u64> {
+         if self.place.is_some() && crate::heap_twin::contains(self.start, self.len) {
+-            return;
++            return None;
+         }
+-        let len = len.min(self.start + self.len - address);
++        let end = self.start.checked_add(self.len)?;
++        if address < self.start || address > end { return None; }
++        let len = len.min(end - address);
+         if let Some(kind) = read
+             && self.window
+             && crate::winreads::on()
+@@ -6197,8 +6229,7 @@ impl Shadow {
+         }
+         #[cfg(feature = "diagnostics")]
+         crate::facewatch::asked(self.face_side(), address, len);
+-        list.defer_refresh(self, address as usize, len as usize);
+-        self.forward(address, len, |before, address, len| before.refresh_as(list, address, len, None));
++        Some(len)
+     }
+ 
+     pub(crate) fn window_reads(&self) -> Option<&crate::winreads::Reads> {
+@@ -6231,7 +6262,7 @@ impl Shadow {
+         }
+     }
+ 
+-    fn forward(&self, address: u64, len: u64, f: impl Fn(&Arc<Shadow>, u64, u64)) {
++    fn forward(&self, address: u64, len: u64, mut f: impl FnMut(&Arc<Shadow>, u64, u64)) {
+         if !grow() {
+             return;
+         }
+diff --git a/docs/late-table-write-handshake.md b/docs/late-table-write-handshake.md
+new file mode 100644
+index 0000000..23aad0d
+--- /dev/null
++++ b/docs/late-table-write-handshake.md
+@@ -0,0 +1,57 @@
++# Late writes to direct buffer descriptor tables
++
++## Scope and source evidence
++
++This change adapts the cause described in [ReVIctory PR 178](https://github.com/ReTerryDavis/ReVIctory/pull/178), merged upstream as `c40330951c4071c0222d20a3c0a00acdbe8ce13a`. The upstream performance and visual reports belong to that implementation and machine; they are not Leila measurements.
++
++In this Leila tree, `draw.rs::State::table_entry` can finish translating a draw whose host descriptor table points at a title heap slot. A later synchronous descriptor API write calls `HostHeap::mirror_inner(..., for_draw = false)`. The old buffer branch sets `later = true`, writes a deferred/null host descriptor, and expects a later draw translation to make it. The earlier, already-closed draw does not perform that translation again. Moreover, its recorded `Step::Refresh` can still refer to the previous buffer owner and range.
++
++The existing `table_read` stamps are texture-residency metadata. They are conditional on that feature, may describe copied/snapshot tables, use relaxed ordering, and are not published before every direct record/cache read. They remain unchanged.
++
++The new default-on `LEILA_TABLE_WRITES` path covers **read-only buffer SRVs in direct title tables, written by synchronous descriptor create/copy APIs after a same-frame table read**. `LEILA_TABLE_WRITES=0` selects the previous behavior for a diagnostic comparison. It does not repair raw title-memory heap writes discovered by background synchronization, UAV/CBV writes, or texture descriptor updates. It does not replace the complete lifetime protocol for command lists reused across arbitrarily many frames.
++
++## Implemented behavior
++
++1. A separate per-slot 64-bit stamp is published before the raw descriptor read and before a `SAME_ENTRIES` cache hit. Sequentially consistent publication and the writer's store/load fence form the read/write handshake. A late recording cannot move a slot stamp backward. Frame zero and the unrepresentable final token are refused; no truncated 32-bit frame comparison is used.
++2. Only synchronous API mirroring carries the explicit `QueueFlusher::title_writes` origin. Ordinary/background `QueueFlusher::new` cannot activate immediate late-buffer handling. This matters because heap synchronization can finish after submission preparation; publishing a newly discovered backing at that point would be too late to add its refresh safely.
++3. An eligible write makes the descriptor immediately. Its kept D3D12 resource must be the exact resource owned by `buffer_copy`'s retained `Arc<Shadow>`. If that correspondence cannot be established, the code keeps deferred/null behavior and increments a refusal counter.
++4. Each `HostHeap` owns a note map indexed by its actual slot. There is at most one retained note per slot, current/prior-frame notes expire, and heap destruction destroys the map. There is no global 64-note cap and no delayed dereference of a raw title descriptor handle. The heap registry read guard pins each heap during collection; the existing slot lock and made-key/resource checks reject overwritten notes.
++5. Submission collection retains actual shadow owners, releases the heap registry guard, preserves normal read metadata and shadow-forwarding behavior, and deduplicates exact owner/address/length ranges. The refresh prefix is inserted **before** `Batch::copy_spans`, watch requests, card-step preparation, and existing dependency checks. It participates in those checks rather than adding an unconditional GPU wait or a global queue drain.
++6. A closed list's previous late-refresh prefix is replaced on resubmission, before any other prefix jobs are inserted. Repeated submissions within the covered frame cannot append an unbounded series of refresh records. Reset clears the prefix count with the existing deferred metadata. The generated submission `Handoff` owns its prepared lists/ranges; it does not retain a borrowed slice into this mutable prefix.
++
++The counters are cumulative immediate descriptors made, refresh ranges handed to submission, stale ownership notes rejected, and owner mismatches refused. They appear at most once every five seconds in the normal engine log after this path has been used. The automatic diagnostics bundle already captures that log. These counters establish how often the path is used; they do not measure an FPS benefit or per-draw exclusive time.
++
++The stamp allocation is eight bytes per actual non-sampler slot when enabled. Notes are bounded by the slot count rather than an arbitrary global limit that would discard required refreshes. Expiration scans run once per observed frame, not once per note insertion; output deduplication sorts by owner/range rather than performing a quadratic scan for each append. The submission hook avoids scanning heaps before any note has ever been recorded.
++
++## Validation
++
++The portable fixture directly compiles the production helper. It covers current-frame identity and 32-bit wrap separation, 10,000 reader/writer races, 128 simultaneous late writes without a 64-entry truncation, replacement and expiry, retained owner lifetime and heap recreation, and 10,000 closed-list prefix replacements without growth. The race test exercises the actual atomics; it is not a formal weak-memory model checker.
++
++```bash
++rustc --edition=2024 --test tests/fixtures/table-write-handshake.rs -o table-write-handshake-test
++./table-write-handshake-test
++```
++
++Five portable tests passed during implementation. Both the production engine and the GPU unit-test target are checked for Windows; final integrated results belong in the fork's validation record.
++
++```bash
++cargo check -p leila --features bench-remote --target x86_64-pc-windows-msvc --tests
++cargo check -p leila-gpu --features bench-remote --target x86_64-pc-windows-msvc --tests
++```
++
++The ignored native regression `descriptor::host::tests::a_late_direct_srv_write_refreshes_the_new_owner_before_the_closed_draw` requires a real Windows D3D12 device and fails if none exists. It creates a registered title heap, records and closes a shader dispatch against the old buffer, rewrites the slot through the real descriptor API, and checks the new buffer's first value, last value, out-of-bounds zero, and extent after production submission. It repeats the closed list with changed source bytes, verifies background mirroring retains its prior deferral behavior, and covers the general multi-range descriptor-copy path. Run it alone to keep the global title-frame counter stable.
++
++```powershell
++cargo test -p leila-gpu --features bench-remote a_late_direct_srv_write_refreshes_the_new_owner_before_the_closed_draw -- --ignored --test-threads=1 --nocapture
++```
++
++This workspace has compiled that fixture for Windows but has not run it on D3D12. Game scenes, RDNA3 GPU behavior, DRED results, and frame-time changes remain unmeasured.
++
++## Preserved boundaries and next discriminating work
++
++- **Raw-memory writes:** Do not enable immediate publication from `sync_heaps` until a targeted ordering design collects any new refresh before dependency preparation, without moving all heap synchronization onto the serial submission path. Test asynchronous heap synchronization that completes after the preparation snapshot.
++- **Cross-frame reusable lists:** Notes currently retain the same current/prior-frame scope as the upstream repair. A reusable-list extension needs recording identities, exact slot associations, and heap lifetime ownership so that it can refresh changed slots indefinitely without scanning every historically read buffer on every submit. Test a closed list reused after multiple title frame advances and a heap/address reuse before doing this.
++- **UAV/CBV support:** `View::is_buffer()` also includes UAV and placed-texture cases. Broadening that predicate would require the UAV writeback/state contract and CBV snapshot semantics. Do not infer safety from the SRV fixture. Test GPU-produced input and overlapping writer/reader aliases for any expansion.
++- **Compiler workarounds:** No dimension-query substitution or uniformity annotation was enabled in this change. Those need exact emitted shader cases, stage/resource contracts, and DXIL/GPU parity fixtures. A descriptor ordering repair does not establish that a shader query or divergence classification is wrong.
++
++Acceptance on the user's GPU is removal of the reproducible late-slot defect with matching buffer contents, unchanged bounds, no new device errors, and bounded preparation/collection cost. Keep the old path available for A/B comparison; no game-file changes or image-quality reductions are involved in this repair.
+diff --git a/tests/fixtures/table-write-handshake.rs b/tests/fixtures/table-write-handshake.rs
+new file mode 100644
+index 0000000..92636f3
+--- /dev/null
++++ b/tests/fixtures/table-write-handshake.rs
+@@ -0,0 +1,3 @@
++#![allow(dead_code)]
++#[path = "../../crates/leila-gpu/src/descriptor/tablewrite.rs"]
++mod tablewrite;

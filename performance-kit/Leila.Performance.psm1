@@ -240,7 +240,7 @@ function Get-LeilaAnalysis {
         if ($frame -gt 100) { $over100++ }
     }
     $counters = [ordered]@{}
-    foreach ($name in @('rows_lost','events_lost','title_presents','draws','dispatches','dropped','drop_not_made','drop_refused','drop_left_out','drop_bind','drop_other','pipe_made','pipe_made_ms','pipe_loaded','pipe_loaded_ms','pipe_wait_ms','pipe_waits_without_pipeline','compile_put_off','shader_misses','shader_hits','copies_mb','copyback_mb','tex_refresh_read_mb','tex_uploaded_mb','tex_let_go_mb','tex_remade_mb','alloc_failed')) {
+    foreach ($name in @('rows_lost','events_lost','title_presents','draws','dispatches','dropped','drop_not_made','drop_refused','drop_left_out','drop_bind','drop_other','close_failures','empty_recoveries','pipe_made','pipe_made_ms','pipe_loaded','pipe_loaded_ms','pipe_wait_ms','pipe_waits_without_pipeline','compile_put_off','shader_misses','shader_hits','copies_mb','copyback_mb','tex_refresh_read_mb','tex_uploaded_mb','tex_let_go_mb','tex_remade_mb','alloc_failed')) {
         $counters[$name] = Get-LeilaCounterSummary $selected.ToArray() $name sum
     }
     foreach ($name in @('pipe_queued','vram_used_mb','vram_budget_mb','shared_used_mb','shared_budget_mb','proc_private_mb','proc_ws_mb','tex_queue','tex_due','tex_oldest_due_frames','host_pressured','upload_refused')) {
@@ -281,6 +281,9 @@ function Get-LeilaAnalysis {
     if ($counters.events_lost.value -gt 0) { $warnings.Add('Detailed events were lost. Phase/counter summaries are incomplete.') }
     if ($counters.dropped.value -gt 0) { $warnings.Add('Some draw/dispatch work was dropped or intentionally left out. Visual completeness must be reviewed before accepting any speedup.') }
     if ($counters.dropped.missingRows -gt 0) { $warnings.Add('Dropped-work telemetry is missing in some rows; rendering completeness is unknown.') }
+    if ($counters.close_failures.value -gt 0) { $warnings.Add('A command list failed to close. Inspect the captured engine error and provider state; the affected work may not have reached the GPU.') }
+    if ($counters.empty_recoveries.value -gt 0) { $warnings.Add('Failed command lists were replaced by empty recoveries. Recorded rendering was erased, so this run cannot establish an equivalent-work speedup. All measured intervals remain in the report.'); $integrityIssues++ }
+    if ($counters.empty_recoveries.missingRows -gt 0) { $warnings.Add('Empty-recovery telemetry is missing in some rows; an older capture cannot rule out erased command-list work.') }
     if ($counters.pipe_made.value -gt 0 -or $counters.shader_misses.value -gt 0 -or $counters.pipe_queued.value -gt 0) { $warnings.Add('Shader/pipeline work occurred or remained queued. Label this a compilation-active capture and repeat the route after warming.') }
     if ($counters.alloc_failed.value -gt 0 -or $counters.host_pressured.value -gt 0 -or $counters.upload_refused.value -gt 0) { $warnings.Add('Allocation, upload, or host-memory pressure was reported.') }
     if ($integrityIssues -gt 0) { $warnings.Add('Capture-integrity checks failed. Inspect raw evidence; do not use this run to claim a performance target.') }

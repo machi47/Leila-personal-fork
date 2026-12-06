@@ -1,0 +1,10 @@
+
+running 5 tests
+test tablewrite::tests::a_heap_note_owns_its_input_until_expiry_and_cannot_survive_heap_reuse ... ok
+test tablewrite::tests::only_the_current_real_frame_and_slot_is_published ... ok
+test tablewrite::tests::notes_replace_by_slot_expire_and_never_drop_because_of_a_small_global_cap ... ok
+test tablewrite::tests::repeated_submissions_replace_only_their_own_prefix ... ok
+test tablewrite::tests::racing_reader_and_writer_cannot_both_miss_the_change ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+

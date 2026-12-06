@@ -44,6 +44,8 @@ export type Options = {
   starterPipelines: boolean | null;
   textureDirtyMips: boolean;
   readbackJoin: boolean;
+  dstorageLiveStaging: boolean;
+  dstorageReplay: boolean;
   fsrAsync: boolean;
   modManifest: string | null;
   graphics: Graphics;

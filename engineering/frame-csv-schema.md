@@ -68,6 +68,8 @@ These counters are not timing-savings estimates. All columns preserve unknown va
 | `drop_left_out` | integer (see field name) | counter delta |
 | `drop_bind` | integer (see field name) | counter delta |
 | `drop_other` | integer (see field name) | counter delta |
+| `close_failures` | rejected command-list closes | counter delta |
+| `empty_recoveries` | command lists whose work was erased by empty recovery | counter delta |
 | `pipe_queued` | integer (see field name) | sampled value |
 | `pipe_made` | integer (see field name) | counter delta |
 | `pipe_made_ms` | milliseconds (raw microseconds) | counter delta |

@@ -1,0 +1,9 @@
+
+running 4 tests
+test placed_intervals::tests::a_long_texture_can_overlap_far_beyond_the_old_lookback ... ok
+test placed_intervals::tests::unknown_zero_or_overflowing_size_is_conservative ... ok
+test placed_intervals::tests::nested_adjacent_and_duplicate_views_merge_without_losing_gaps ... ok
+test placed_intervals::tests::indexed_queries_match_an_exhaustive_independent_overlap_oracle ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+

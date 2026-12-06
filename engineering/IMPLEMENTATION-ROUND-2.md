@@ -26,9 +26,7 @@ These 22 formal tickets are a subset of the broader Space/history checklist,
 which also contains earlier prior-art and implementation items. This matrix is
 not a claim that the entire Page or every earlier checklist item is covered or
 complete. Preserve the separate historical-item crosswalk and its open states.
-Additional reviews of streaming scratch/remap/coverage/accounting, FSR
-super-resolution dispatch and configuration ownership, and alias lookback/
-descriptor handshakes are not marked implemented by this snapshot.
+The subsequent integration implements concrete parts of those earlier items: streaming scratch/remap/coverage/accounting, native SR outcome propagation, settings ownership, exact placed-view overlap queries, and synchronous direct-SRV descriptor handshakes. Their full scope and remaining work are recorded in [the 109-item crosswalk](SPACE-CHECKLIST-CROSSWALK.md).
 
 Engine source anchors refer to the **resolved engine after the complete ordered
 patch series**, not the unpatched `engine/base-d` input. The detailed component
@@ -52,8 +50,8 @@ the game, or the Radeon driver.
 | Ticket | Current state | Concrete implementation in this candidate | Remaining work or acceptance |
 | --- | --- | --- | --- |
 | **CAP-01** Automatic capture | **Implemented / native gate** | Normal launcher Play starts bounded frame, log, and process recording. Exit, crash, Stop, and eligible restart recovery produce a capped report. The report now also includes bounded phase state and modification identity when present. | Exercise normal exit, the reported crash, Stop during a hang, launcher termination/restart, PID reuse/uncertainty, and long-run rotation on Windows. Verify one readable archive, retained recent evidence, and actual capture overhead. |
-| **P0-01** Native validation | **Partial; native gate open** | Portable regression/fault suites and Windows target compilation cover the implemented code. A dedicated native FSR fixture and explicit texture/write-watch/GPU checks are available. | Execute release/link/startup gates and native tests, including RX 7900 XT shader parity and the exact cutscene transition. Neither compilation nor WARP-only execution establishes Radeon or gameplay acceptance. |
-| **P0-02** Stall attribution | **Partial** | Fixed-size per-thread phase snapshots cover residency, settle/relay/readback, pipeline building, FSR API wait/create/configure/prepare/callback/drain/retirement, and Present. Snapshots continue independently of new frame rows. Actual query retirement and bounded sampled pipeline reports improve GPU evidence. | A phase is not a call stack or a calibrated cross-queue GPU timeline. Native stack/ETW/DRED correlation, complete submission dependency reconstruction, and profiling overhead remain open. |
+| **P0-01** Native validation | **Partial; native gate open** | Portable regression/fault suites and Windows target compilation cover the implemented code. A dedicated native FSR fixture and explicit texture/write-watch/GPU checks are available. | Require the current candidate release/link result and execute native tests, including RX 7900 XT shader parity and the exact cutscene transition. Neither compilation nor WARP-only execution establishes Radeon or gameplay acceptance. |
+| **P0-02** Stall attribution | **Partial** | Fixed-size per-thread phase snapshots cover residency, settle/relay/readback, pipeline building, FSR API wait/create/configure/prepare/callback/drain/retirement, native SR dispatch, and Present. Snapshots continue independently of new frame rows. Actual query retirement and bounded sampled pipeline reports improve GPU evidence. | A phase is not a call stack or a calibrated cross-queue GPU timeline. Native stack/ETW/DRED correlation, complete submission dependency reconstruction, and profiling overhead remain open. |
 | **TEX-01** Atomic dirty-part selection | **Implemented opt-in / native gate** | One transaction projects the existing 4 KiB write journal and its epoch for each independent observer. Missing fine history becomes a full 64 KiB page; dirty CPU mip/slice selection keeps conservative tail coverage. | Execute the real Windows write-watch regression and remap/alias/concurrent-write stress. First use, unknown layout, volume, on-demand and GPU-detile paths retain full refresh. |
 | **TEX-02** Selective source copies | **Implemented opt-in / native gate** | Conservative source spans are clipped, merged, and copied at original offsets. Dense/fragmented plans use full copy; a mapping race triggers a full recopy before full detile. Actual requested bytes and fallback reasons are counted. | Validate native sparse/mapped memory behavior and measure copy plus detile cost. The tested XOR span geometry is not permission to bypass runtime staging/ownership gates. |
 | **TEX-03** Immutable selective uploads | **Partial; supported CPU-prelude path implemented** | Per-claim resource/refresh/submission identity and an initialization ledger produce an immutable selected-output snapshot retained by the consuming command list. Live snapshot allocations are bounded. Empty initialized updates can record no copies. | Run complete GPU readback parity. Ordinary early-recorded uploads, GPU detile, on-demand storage, ambiguous arrays, address-created and potentially aliased views remain full paths. Snapshot CPU cost and retained memory must be included in timing. |
@@ -256,3 +254,23 @@ recoverable FPS amount. Their exact interpretation remains documented in
 The additional source-grounded implementation queue is
 [NEXT-OPTIMIZATIONS.md](NEXT-OPTIMIZATIONS.md). It separates proposed work from
 this candidate and gives an acceptance and fallback for each change.
+
+## Further historical-checklist implementation
+
+The full Space review went beyond these 22 formal tickets. The following changes
+are also integrated; each component document records its native acceptance limits.
+
+| Area | Implemented behavior | Remaining boundary |
+| --- | --- | --- |
+| DirectStorage | Reuse initialized scratch without clearing overwritten bytes; keep live capacity charged through owner lifetimes; optional complete staging reservation and decode-once remap replay; report exact successful written prefixes; reject exhausted remap retries instead of returning false success. | New staging/replay modes are opt-in. Synchronous file I/O and separate worker pools remain; this is not completion-driven I/O or a shared CPU scheduler. See [streaming implementation](phase3-dstorage.md). |
+| Placed-view overlap | Replace the fixed 256 MiB lookback and temporary overlap vector with an exact immutable-coverage index under the existing registry lock. Unknown coverage remains conservative. | This retains the existing append-only resource registry. It is not reclamation, a backing-generation allocator, or a general alias-lifetime protocol. See [coverage implementation](phase2-alias-coverage.md). |
+| Late descriptor writes | Ordered read/write handshake and retained owner for same-frame direct read-only buffer SRVs written by synchronous title APIs; corresponding refreshes enter preparation; repeated submission replaces its prefix. | Background raw heap writes, UAV/CBV semantics and arbitrary cross-frame closed-list reuse remain open. Referenced slots retain the existing no-edit-while-submitted contract. See [descriptor repair](late-table-write-handshake.md). |
+| Native SR | Distinguish queued, recorded, fallback, failed and discarded work; invalidate stale FG inputs; preserve history reset across concurrent invalidation; retain every list's SR context; fence-own fallback descriptors. | A provider error after partial recording has no invented same-list rollback. Base output can be stale/partial until successful recovery. See [SR and settings](phase3-settings-and-upscale.md). |
+| Settings and overlays | Preserve external shader quarantines and explicitly saved F1 controls across restarts. Report actual SR provider/render samples, queue-estimate semantics and requested FG multiplier. Launcher emits explicit owned RT state. | Actual provider/game transitions remain native gates. No displayed FPS is inferred from a multiplier. |
+| Failed-list evidence | Release counters record failed Close and empty recovery. The analyzer retains all intervals and rejects an apparent equivalent-work speedup if rendering was erased. | Counters do not reconstruct the erased draw count or replace image review. Older captures with absent columns stay unknown. |
+
+The Windows scheduling fixture now injects driver policy into the actual pending
+work constructor, so CPU age/promotion tests do not initialize a production GPU.
+Production exclusions are unchanged. The preceding 42-patch CI failure and the
+fix are recorded in [the fixture diagnosis](phase-two-native-queue-fixture.md);
+only a successful rerun establishes native acceptance.

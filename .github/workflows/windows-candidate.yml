@@ -52,21 +52,35 @@ jobs:
           try {
             cargo test --locked -p leila-core -p leila-pipeline -p leila-formats -p leila-loader --lib
             if ($LASTEXITCODE -ne 0) { throw 'Native CPU tests failed' }
-            cargo check --locked -p leila -p leila-gpu --tests --features bench-remote
+            cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote
             if ($LASTEXITCODE -ne 0) { throw 'Diagnostics engine/test check failed' }
-            cargo test --locked -p leila-gpu --lib phase_two_
+            cargo test --locked -p leila-gpu --lib phase_two_ -- --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'Requested pipeline scheduling tests failed' }
             cargo test --locked -p leila-gpu --lib bench::phases::tests
             if ($LASTEXITCODE -ne 0) { throw 'Native phase recorder tests failed' }
             cargo test --locked -p leila-gpu --lib every_switch_of_the_translator_is_in_the_key
             if ($LASTEXITCODE -ne 0) { throw 'Shader cache variant coverage failed' }
+            foreach ($test in @(
+              'host::menu::tests::shader_row_changes_only_its_two_hashes_in_the_latest_settings_file',
+              'host::menu::tests::fsr_target_does_not_multiply_the_observed_fps_in_the_mini_hud',
+              'host::panel::tests::native_upscaler_failure_and_spatial_recovery_are_never_reported_as_dlss_or_title_success'
+            )) {
+              $result = & cargo test --locked -p leila-gpu --lib $test -- --exact --nocapture --test-threads=1 2>&1
+              $code = $LASTEXITCODE
+              $result | ForEach-Object { Write-Host $_ }
+              if ($code -ne 0 -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw "Native integration test failed or did not run: $test" }
+            }
+            $result = & cargo test --locked -p leila --bin leila play::tests::f1_restart_honors_saved_rt_and_other_ui_choices_without_erasing_unrelated_switches -- --exact --nocapture --test-threads=1 2>&1
+            $code = $LASTEXITCODE
+            $result | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0 -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw 'Native F1 restart integration test failed or did not run' }
             cargo test --locked -p leila-gpu --features diagnostics atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'Native write-watch observer regression failed' }
             cargo test --locked --manifest-path tests/fsr-lifetimes/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'FSR lifetime/fault tests failed' }
             cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'Automatic capture/phase tests failed' }
-            foreach ($fixture in @('fsr-lifecycle', 'fence-wait', 'texture-incremental', 'prelude-policy', 'cardmeter-retirement')) {
+            foreach ($fixture in @('fsr-lifecycle', 'fence-wait', 'texture-incremental', 'prelude-policy', 'cardmeter-retirement', 'placed-intervals', 'dstorage-transfer', 'table-write-handshake')) {
               $output = "$fixture-tests.exe"
               rustc --edition=2024 --test "tests/fixtures/$fixture.rs" -o $output
               if ($LASTEXITCODE -ne 0) { throw "$fixture did not compile" }

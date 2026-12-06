@@ -271,6 +271,8 @@ pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
     }
     set("LEILA_FSR_ASYNC", if o.fsr_async { "1".into() } else { "0".into() });
     set("LEILA_READBACK_JOIN", if o.readback_join { "1".into() } else { "0".into() });
+    set("LEILA_DSTORAGE_LIVE_STAGING", if o.dstorage_live_staging { "1".into() } else { "0".into() });
+    set("LEILA_DSTORAGE_REPLAY", if o.dstorage_replay { "1".into() } else { "0".into() });
     if let Some(path) = &o.mod_manifest { set("LEILA_MOD_MANIFEST", path.to_string_lossy().into_owned()); }
     set("LEILA_AMBIENT", format!("{:.2}", o.ambient.clamp(0.0, 2.0)));
     set("LEILA_WATER_LIGHT", if o.water_light { "1".into() } else { "0".into() });

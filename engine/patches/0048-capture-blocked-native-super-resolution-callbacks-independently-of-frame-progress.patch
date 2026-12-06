@@ -1,0 +1,88 @@
+From 247cc3ea0cae4e6291a7b0a03d66b59d30a29223 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:53:45 -0700
+Subject: [PATCH] Capture blocked native super-resolution callbacks
+ independently of frame progress
+
+---
+ crates/leila-gpu/src/bench/phases.rs |  4 +++-
+ crates/leila-gpu/src/streamline.rs   | 19 ++++++++++++++-----
+ docs/phase3-settings-and-upscale.md  |  6 ++++++
+ 3 files changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/crates/leila-gpu/src/bench/phases.rs b/crates/leila-gpu/src/bench/phases.rs
+index a68b920..7fa45e8 100644
+--- a/crates/leila-gpu/src/bench/phases.rs
++++ b/crates/leila-gpu/src/bench/phases.rs
+@@ -11,7 +11,7 @@ use std::sync::atomic::{
+ use std::time::Instant;
+ 
+ const SLOTS: usize = 128;
+-const NAMES: [&str; 16] = [
++const NAMES: [&str; 17] = [
+     "idle",
+     "residency_wait",
+     "queue_residency",
+@@ -28,6 +28,7 @@ const NAMES: [&str; 16] = [
+     "fsr_callback",
+     "fsr_drain",
+     "fsr_destroy",
++    "fsr_super_resolution",
+ ];
+ 
+ #[derive(Clone, Copy)]
+@@ -48,6 +49,7 @@ pub(crate) enum Phase {
+     FsrCallback,
+     FsrDrain,
+     FsrDestroy,
++    FsrSuperResolution,
+ }
+ 
+ #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index 1081b32..d134eb5 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -1260,11 +1260,20 @@ pub fn record_host_upscale(
+             Ok(())
+         })();
+         let outcome = match prepared {
+-            Ok(()) => match record(&host.list, textures) {
+-                Ok(reset) => { up.camera.reset |= reset; HostUpscaleStatus::Recorded }
+-                // A failing native call may already have changed command-list
+-                // or resource state. Do not append an unproven fallback to it.
+-                Err(code) => HostUpscaleStatus::Failed { code, reason: "native_dispatch_failed" },
++            Ok(()) => {
++                // This scope also survives a blocked provider callback: the
++                // independent recorder can checkpoint it without a new frame.
++                let _phase = crate::bench::phases::scope(
++                    crate::bench::phases::Phase::FsrSuperResolution,
++                    crate::frame::current(),
++                    id,
++                );
++                match record(&host.list, textures) {
++                    Ok(reset) => { up.camera.reset |= reset; HostUpscaleStatus::Recorded }
++                    // A failing native call may already have changed command-list
++                    // or resource state. Do not append an unproven fallback to it.
++                    Err(code) => HostUpscaleStatus::Failed { code, reason: "native_dispatch_failed" },
++                }
+             },
+             Err(reason) => {
+                 // Our preparation has not called the provider: tracked resource
+diff --git a/docs/phase3-settings-and-upscale.md b/docs/phase3-settings-and-upscale.md
+index 9ceccf0..5d7b181 100644
+--- a/docs/phase3-settings-and-upscale.md
++++ b/docs/phase3-settings-and-upscale.md
+@@ -77,6 +77,12 @@ sample is rate-limited to one per two seconds, and failures use bounded
+ first/power-of-two reporting. These are
+ recording/submission observations; they do not assert GPU completion.
+ 
++The independent phase recorder now includes `fsr_super_resolution` around the
++actual provider callback, with the frame and upscale IDs. A callback that blocks
++can therefore appear in `phase-state.json` without another completed frame.
++Its inclusive CPU wall time includes the PC context lock and dispatch call;
++it does not measure the GPU execution of the upscaling commands.
++
+ ## Observed statistics
+ 
+ The panel now shows successful PC FSR SR render dimensions and the actual

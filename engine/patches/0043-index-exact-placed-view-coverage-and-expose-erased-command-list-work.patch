@@ -1,0 +1,403 @@
+From 83f6704c42d238219b428d0856b888312886cc51 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:44:40 -0700
+Subject: [PATCH] Index exact placed-view coverage and expose erased
+ command-list work
+
+---
+ crates/leila-gpu/src/bench.rs                 |   4 +-
+ crates/leila-gpu/src/host.rs                  |   7 +
+ crates/leila-gpu/src/host/frame_log.rs        |   2 +
+ crates/leila-gpu/src/resource.rs              |  58 ++++----
+ .../src/resource/placed_intervals.rs          | 124 ++++++++++++++++++
+ docs/frame-csv-schema.md                      |   2 +
+ docs/phase2-alias-coverage.md                 |  33 +++++
+ tests/fixtures/placed-intervals.rs            |   3 +
+ 8 files changed, 206 insertions(+), 27 deletions(-)
+ create mode 100644 crates/leila-gpu/src/resource/placed_intervals.rs
+ create mode 100644 docs/phase2-alias-coverage.md
+ create mode 100644 tests/fixtures/placed-intervals.rs
+
+diff --git a/crates/leila-gpu/src/bench.rs b/crates/leila-gpu/src/bench.rs
+index c89f824..7efb6a2 100644
+--- a/crates/leila-gpu/src/bench.rs
++++ b/crates/leila-gpu/src/bench.rs
+@@ -96,6 +96,8 @@ columns! {
+     DropLeftOut "drop_left_out" Int D,
+     DropBind "drop_bind" Int D,
+     DropOther "drop_other" Int D,
++    CloseFailures "close_failures" Int D,
++    EmptyRecoveries "empty_recoveries" Int D,
+     PipeQueued "pipe_queued" Int G,
+     PipeMade "pipe_made" Int D,
+     PipeMadeMs "pipe_made_ms" Us D,
+@@ -642,7 +644,7 @@ mod tests {
+              settles,settle_ms,\
+              card_lists_ms,card_lists,card_sync_ms,card_check_ms,card_read_upto_present,\
+              draws,dispatches,dropped,drop_not_made,drop_refused,drop_left_out,drop_bind,\
+-             drop_other,\
++             drop_other,close_failures,empty_recoveries,\
+              pipe_queued,pipe_made,pipe_made_ms,pipe_loaded,pipe_loaded_ms,pipe_wait_ms,\
+              pipe_waits_without_pipeline,\
+              compile_put_off,shader_misses,shader_hits,\
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 829d3ea..984eca5 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -2176,6 +2176,11 @@ type Prelude = (ID3D12CommandAllocator, ID3D12GraphicsCommandList);
+ 
+ static PRELUDES: Mutex<Vec<(Prelude, u64)>> = Mutex::new(Vec::new());
+ 
++// Always available in ordinary release captures. A recovered list omitted work
++// even when the individual draw-drop counters stayed at zero.
++pub(crate) static CLOSE_FAILURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++pub(crate) static EMPTY_RECOVERIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
+ impl Drop for HostList {
+     fn drop(&mut self) {
+         crate::cardmeter::discard(&self.list);
+@@ -10040,6 +10045,7 @@ impl HostList {
+             other => other,
+         };
+         if let Err(e) = closed {
++            CLOSE_FAILURES.fetch_add(1, Ordering::Relaxed);
+             if self.close_empty_after_failure(&e) { return false; }
+             if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                 fail(format_args!(
+@@ -10071,6 +10077,7 @@ impl HostList {
+         }
+         // Recovery erased the producer CopyResource commands too. Publishing
+         // their IDs would advertise snapshots/HUD pixels that never existed.
++        EMPTY_RECOVERIES.fetch_add(1, Ordering::Relaxed);
+         crate::streamline::discard_pending(self.take_upscale());
+         crate::streamline::discard_pending_hudless(self.take_hudless());
+         self.deferred().framegen_camera = Default::default();
+diff --git a/crates/leila-gpu/src/host/frame_log.rs b/crates/leila-gpu/src/host/frame_log.rs
+index a6000df..41bde45 100644
+--- a/crates/leila-gpu/src/host/frame_log.rs
++++ b/crates/leila-gpu/src/host/frame_log.rs
+@@ -122,6 +122,8 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
+     r.set(C::Draws, crate::draw::drawn());
+     r.set(C::Dispatches, crate::draw::dispatched());
+     r.set(C::Dropped, crate::draw::dropped_all());
++    r.set(C::CloseFailures, super::CLOSE_FAILURES.load(Relaxed));
++    r.set(C::EmptyRecoveries, super::EMPTY_RECOVERIES.load(Relaxed));
+     r.set(C::PipeQueued, crate::pipeline::making());
+     let [made, made_us, loaded, loaded_us] = crate::pipeline::library_counts();
+     r.set(C::PipeMade, made);
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index 6fef79c..246aa1b 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -3052,7 +3052,7 @@ pub(crate) fn placed_known(address: u64, desc: &[u32; 14]) -> Option<This> {
+     key[1] = 0;
+     key[13] = 0;
+     let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+-    map.get(&(address, key)).or_else(|| map.get(&(address, *desc))).map(|&r| r as This)
++    map.by_key.get(&(address, key)).or_else(|| map.by_key.get(&(address, *desc))).map(|&r| r as This)
+ }
+ 
+ #[cfg(windows)]
+@@ -3328,7 +3328,7 @@ pub(crate) fn let_go_idle() {
+             let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+             let mut out = Vec::with_capacity(ranges.len().min(512));
+             for (from, to) in ranges {
+-                for (&(addr, ref key), &at) in map.range((from, [0; 14])..(to, [0; 14])) {
++                for (&(addr, ref key), &at) in map.by_key.range((from, [0; 14])..(to, [0; 14])) {
+                     let span = placed_bytes(key).unwrap_or(crate::stream_retire::STREAM_PAGE as u64);
+                     out.push((at, addr, span));
+                     if out.len() >= 1024 {
+@@ -5122,7 +5122,7 @@ impl Drop for HostTexture {
+ 
+ #[cfg(all(windows, feature = "diagnostics"))]
+ pub(crate) fn placed_textures() -> u64 {
+-    PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).len() as u64
++    PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).by_key.len() as u64
+ }
+ 
+ #[cfg(windows)]
+@@ -5894,8 +5894,18 @@ pub(crate) extern "system" fn create_at_address(
+ }
+ 
+ #[cfg(windows)]
+-static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
+-    std::sync::Mutex::new(std::collections::BTreeMap::new());
++mod placed_intervals;
++
++#[cfg(windows)]
++struct PlacedTextures {
++    by_key: std::collections::BTreeMap<(u64, [u32; 14]), usize>,
++    coverage: placed_intervals::Coverage,
++}
++
++#[cfg(windows)]
++static PLACED_TEXTURES: std::sync::Mutex<PlacedTextures> = std::sync::Mutex::new(PlacedTextures {
++    by_key: std::collections::BTreeMap::new(), coverage: placed_intervals::Coverage::new(),
++});
+ 
+ #[cfg(all(windows, feature = "diagnostics"))]
+ static PLACED_RAW: std::sync::Mutex<std::collections::BTreeSet<(u64, [u32; 14])>> =
+@@ -5986,23 +5996,18 @@ pub(crate) fn texture_bytes(this: This) -> Option<u64> {
+ 
+ #[cfg(windows)]
+ pub(crate) fn placed_texture_over(from: u64, to: u64) -> bool {
+-    const LOOKBACK: u64 = 256 << 20;
+-    const MOST: usize = 4096;
+-    if from >= to {
+-        return false;
+-    }
+-    let before: Vec<(u64, usize)> = {
+-        let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+-        let mut before = Vec::new();
+-        for (&(at, _), &r) in map.range((from.saturating_sub(LOOKBACK), [0; 14])..(to, [0; 14])) {
+-            if at >= from || before.len() >= MOST {
+-                return true;
+-            }
+-            before.push((at, r));
+-        }
+-        before
+-    };
+-    before.into_iter().any(|(at, r)| texture_bytes(r as This).is_none_or(|bytes| at.saturating_add(bytes) > from))
++    if from >= to { return false; }
++    let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
++    static INDEXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if *INDEXED.get_or_init(|| std::env::var_os("LEILA_PLACED_INTERVALS").is_none_or(|v| v != "0")) {
++        return map.coverage.overlaps(from, to);
++    }
++    // Complete metadata-only reference fallback. The former fixed 256 MiB
++    // lookback could miss a larger view and dereferenced resource pointers
++    // outside the registry lock. No overlap query now borrows a Resource.
++    map.by_key.range(..(to, [0; 14])).any(|(&(at, ref desc), _)| {
++        placed_intervals::conservative_end(at, placed_bytes(desc)) > from
++    })
+ }
+ 
+ #[cfg(windows)]
+@@ -6011,7 +6016,7 @@ pub(crate) fn texture_at_made(address: u64, desc: &[u32; 14]) -> Option<This> {
+     key[1] = 0;
+     key[13] = 0;
+     let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+-    let found = map.get(&(address, key)).or_else(|| map.get(&(address, *desc)))?;
++    let found = map.by_key.get(&(address, key)).or_else(|| map.by_key.get(&(address, *desc)))?;
+     Some(*found as This)
+ }
+ 
+@@ -6122,7 +6127,7 @@ pub(crate) fn placed_twins(this: This) -> Vec<(This, u32)> {
+     let address = at as u64;
+     let block = |f: u32| element(pc_format(f));
+     let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+-    map.range((address, [0; 14])..=(address, [u32::MAX; 14]))
++    map.by_key.range((address, [0; 14])..=(address, [u32::MAX; 14]))
+         .filter(|&((_, k), &r)| {
+             r != this as usize
+                 && (k[4], k[5], k[6]) == (words[4], words[5], words[6])
+@@ -6167,7 +6172,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
+             }
+         }
+     }
+-    if let Some(&r) = map.get(&(address, *desc)) {
++    if let Some(&r) = map.by_key.get(&(address, *desc)) {
+         return Some(r as This);
+     }
+     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+@@ -6187,7 +6192,8 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
+     if made != S_OK {
+         return None;
+     }
+-    map.insert((address, *desc), out as usize);
++    map.coverage.insert(address, footprint(&d).map(|f| f.size));
++    map.by_key.insert((address, *desc), out as usize);
+     tracing::debug!(
+         address = format_args!("{address:#x}"),
+         width = d.width,
+diff --git a/crates/leila-gpu/src/resource/placed_intervals.rs b/crates/leila-gpu/src/resource/placed_intervals.rs
+new file mode 100644
+index 0000000..703e3f1
+--- /dev/null
++++ b/crates/leila-gpu/src/resource/placed_intervals.rs
+@@ -0,0 +1,124 @@
++//! Exact overlap coverage for the append-only placed-view registry.
++//!
++//! This stores immutable address metadata, never resource pointers. Intervals
++//! are merged because callers ask only whether any retained view overlaps.
++//! The registry retains its initial resource reference for process lifetime;
++//! removing registry entries in the future requires a counted index/rebuild.
++use std::collections::BTreeMap;
++
++pub(super) struct Coverage {
++    ranges: BTreeMap<u64, u64>,
++}
++
++impl Coverage {
++    pub(super) const fn new() -> Self {
++        Self {
++            ranges: BTreeMap::new(),
++        }
++    }
++
++    pub(super) fn insert(&mut self, start: u64, bytes: Option<u64>) {
++        let mut end = conservative_end(start, bytes);
++        if start >= end {
++            return;
++        }
++        let mut begin = start;
++        if let Some((&before, &through)) = self.ranges.range(..=start).next_back()
++            && through >= start
++        {
++            begin = before;
++            end = end.max(through);
++            self.ranges.remove(&before);
++        }
++        while let Some((&at, &through)) = self.ranges.range(begin..=end).next() {
++            end = end.max(through);
++            self.ranges.remove(&at);
++        }
++        self.ranges.insert(begin, end);
++    }
++
++    pub(super) fn overlaps(&self, from: u64, to: u64) -> bool {
++        from < to
++            && self
++                .ranges
++                .range(..to)
++                .next_back()
++                .is_some_and(|(_, &end)| end > from)
++    }
++}
++
++pub(super) fn conservative_end(start: u64, bytes: Option<u64>) -> u64 {
++    bytes
++        .filter(|&bytes| bytes != 0)
++        .and_then(|bytes| start.checked_add(bytes))
++        .unwrap_or(u64::MAX)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_long_texture_can_overlap_far_beyond_the_old_lookback() {
++        let mut index = Coverage::new();
++        index.insert(4096, Some(512 << 20));
++        assert!(index.overlaps(400 << 20, (400 << 20) + 4096));
++        assert!(!index.overlaps(0, 4096));
++        assert!(!index.overlaps(4096 + (512 << 20), 4096 + (512 << 20) + 1));
++    }
++
++    #[test]
++    fn nested_adjacent_and_duplicate_views_merge_without_losing_gaps() {
++        let mut index = Coverage::new();
++        for (start, size) in [(10, 10), (12, 2), (20, 10), (10, 10), (40, 10)] {
++            index.insert(start, Some(size));
++        }
++        assert_eq!(index.ranges.len(), 2);
++        assert!(index.overlaps(29, 31));
++        assert!(!index.overlaps(30, 40));
++        assert!(!index.overlaps(15, 15));
++        assert!(!index.overlaps(20, 10));
++        index.insert(30, Some(10));
++        assert_eq!(index.ranges.len(), 1);
++        assert!(index.overlaps(30, 40));
++    }
++
++    #[test]
++    fn unknown_zero_or_overflowing_size_is_conservative() {
++        for bytes in [None, Some(0), Some(u64::MAX)] {
++            let mut index = Coverage::new();
++            index.insert(17, bytes);
++            assert!(!index.overlaps(0, 17));
++            assert!(index.overlaps(17, 18));
++            assert!(index.overlaps(u64::MAX - 1, u64::MAX));
++        }
++    }
++
++    #[test]
++    fn indexed_queries_match_an_exhaustive_independent_overlap_oracle() {
++        let mut state = 0x7dd4_ae91_57a2_b36fu64;
++        let mut next = || {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            state
++        };
++        let mut index = Coverage::new();
++        let mut reference = Vec::new();
++        for _ in 0..2048 {
++            let start = next() % (1 << 42);
++            let length = 1 + next() % (1 << 29);
++            index.insert(start, Some(length));
++            reference.push((start as u128, start as u128 + length as u128));
++            for _ in 0..16 {
++                let from = next() % (1 << 42);
++                let to = from + next() % (1 << 30);
++                let expected = from < to
++                    && reference
++                        .iter()
++                        .any(|&(start, end)| start < to as u128 && end > from as u128);
++                assert_eq!(index.overlaps(from, to), expected, "{from}..{to}");
++            }
++        }
++    }
++}
+diff --git a/docs/frame-csv-schema.md b/docs/frame-csv-schema.md
+index 0c67727..960c953 100644
+--- a/docs/frame-csv-schema.md
++++ b/docs/frame-csv-schema.md
+@@ -68,6 +68,8 @@ These counters are not timing-savings estimates. All columns preserve unknown va
+ | `drop_left_out` | integer (see field name) | counter delta |
+ | `drop_bind` | integer (see field name) | counter delta |
+ | `drop_other` | integer (see field name) | counter delta |
++| `close_failures` | rejected command-list closes | counter delta |
++| `empty_recoveries` | command lists whose work was erased by empty recovery | counter delta |
+ | `pipe_queued` | integer (see field name) | sampled value |
+ | `pipe_made` | integer (see field name) | counter delta |
+ | `pipe_made_ms` | milliseconds (raw microseconds) | counter delta |
+diff --git a/docs/phase2-alias-coverage.md b/docs/phase2-alias-coverage.md
+new file mode 100644
+index 0000000..6fe88b0
+--- /dev/null
++++ b/docs/phase2-alias-coverage.md
+@@ -0,0 +1,33 @@
++# Exact placed-view overlap coverage
++
++The old `resource::placed_texture_over` considered only view starts within
++256 MiB before the queried range. A larger overlapping texture could begin
++outside that window. Each query could also allocate a temporary vector of up to
++4,096 resource pointers and recompute footprints after releasing the registry lock.
++
++The registry now maintains merged immutable address coverage alongside its
++existing descriptor-to-resource map, under the same mutex. An overlap query is
++one ordered-map lookup, with no temporary vector or resource dereference. Unknown,
++zero or overflowing footprint sizes conservatively cover the remaining address
++range. Half-open bounds preserve adjacent non-overlap. `LEILA_PLACED_INTERVALS=0`
++selects a complete descriptor-metadata scan for comparison, never the incomplete
++lookback rule.
++
++This is intentionally an index of the **existing retained placed-view registry**.
++That registry retains its initial resource references and currently has no erase
++operation. It does not make new assumptions about free/remap visibility or extend
++resource lifetimes. If registry reclamation is added later, coverage must become
++counted or rebuilt when entries are removed; a plain union cannot subtract an
++individual overlapping view. Old retained views remain conservative exclusions
++for GPU-only copies. Other raw resource lookup APIs are unchanged.
++
++Four production-helper tests pass: a 512 MiB view beyond the former lookback,
++nested/adjacent/duplicate views and gaps, unknown/overflow sizes, and 32,768 queries
++against an independent exhaustive u128 interval oracle after 2,048 insertions.
++The complete Windows engine/test type-check passes. Native alias/copy stress,
++target timing and game image parity remain open; this is not an FPS measurement.
++
++The same batch adds ordinary-release `close_failures` and `empty_recoveries`
++counters to automatic CSVs. Empty recovery erased a complete command list; it
++must disqualify an equivalent-rendering speedup even when per-draw drops are zero.
++The counters do not pretend to know how many GPU invocations were erased.
+diff --git a/tests/fixtures/placed-intervals.rs b/tests/fixtures/placed-intervals.rs
+new file mode 100644
+index 0000000..b5b4d2d
+--- /dev/null
++++ b/tests/fixtures/placed-intervals.rs
+@@ -0,0 +1,3 @@
++//! Exact production metadata index; no GPU or resource-pointer dereferences.
++#[path = "../../crates/leila-gpu/src/resource/placed_intervals.rs"]
++mod placed_intervals;

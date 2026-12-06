@@ -1,0 +1,1253 @@
+From 213a85dee8d7a562eb229b535a9da9b68d3746b4 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:53:09 -0700
+Subject: [PATCH] Track native SR outcomes and prevent stale interpolation
+ after failure
+
+---
+ crates/leila-gpu/src/host.rs                  |  20 +-
+ crates/leila-gpu/src/host/menu.rs             |  29 ++-
+ crates/leila-gpu/src/host/panel.rs            |  62 ++++--
+ crates/leila-gpu/src/streamline.rs            | 196 ++++++++++++++----
+ crates/leila-gpu/src/streamline/fsr.rs        |   5 +-
+ .../src/streamline/upscale_status.rs          |  95 +++++++++
+ crates/leila-gpu/src/upscale_fallback.rs      | 128 ++++++------
+ crates/leila-hle/src/modules/fidelityfx/pc.rs |  64 ++++--
+ .../src/modules/fidelityfx/pc/recording.rs    |  43 ++++
+ docs/phase3-settings-and-upscale.md           |  83 ++++++++
+ tests/fsr-lifetimes/lib.rs                    |   4 +
+ 11 files changed, 587 insertions(+), 142 deletions(-)
+ create mode 100644 crates/leila-gpu/src/streamline/upscale_status.rs
+ create mode 100644 crates/leila-hle/src/modules/fidelityfx/pc/recording.rs
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 748ca91..d7047f5 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -2189,6 +2189,9 @@ impl Drop for HostList {
+         }
+         crate::streamline::discard_pending(*self.upscale.get_mut());
+         crate::streamline::discard_pending_hudless(*self.hudless.get_mut());
++        for id in self.deferred.get_mut().unwrap_or_else(|e| e.into_inner()).host_upscales.drain(..) {
++            crate::streamline::discard_host_upscale(id);
++        }
+         if self.prelude.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
+             PRELUDES_ALIVE.fetch_sub(1, Ordering::Relaxed);
+         }
+@@ -4067,6 +4070,7 @@ enum Step {
+ #[derive(Default)]
+ struct Deferred {
+     framegen_camera: crate::streamline::fsr::camera::Recording,
++    host_upscales: Vec<u64>,
+     copies: Vec<Step>,
+     late_table_prefix: usize,
+     uploads: Vec<ID3D12Resource>,
+@@ -4125,6 +4129,7 @@ impl Deferred {
+         self.constants.clear();
+     }
+     fn clear(&mut self) {
++        for id in self.host_upscales.drain(..) { crate::streamline::discard_host_upscale(id); }
+         give_chunks(std::mem::take(&mut self.plane_uploads));
+         give_uploads(std::mem::take(&mut self.pooled));
+         let mut uavs = std::mem::take(&mut self.retired_uavs);
+@@ -8880,6 +8885,7 @@ impl Host {
+         }
+         next("submit: upscaling bookkeeping");
+         for run in runs {
++            for id in run.take_host_upscales() { crate::streamline::host_upscale_submitted(id); }
+             let before_upscale = crate::streamline::submitted_input_id();
+             let id = run.take_upscale();
+             if crate::streamline::fsr::ml_active() {
+@@ -10093,6 +10099,7 @@ impl HostList {
+         EMPTY_RECOVERIES.fetch_add(1, Ordering::Relaxed);
+         crate::streamline::discard_pending(self.take_upscale());
+         crate::streamline::discard_pending_hudless(self.take_hudless());
++        for id in self.take_host_upscales() { crate::streamline::discard_host_upscale(id); }
+         self.deferred().framegen_camera = Default::default();
+         if n <= 20 || n.is_power_of_two() {
+             tracing::error!(
+@@ -11637,6 +11644,14 @@ impl HostList {
+         crate::streamline::discard_pending(self.upscale.swap(id, Ordering::Relaxed));
+     }
+ 
++    pub(crate) fn track_host_upscale(&self, id: u64) {
++        self.deferred().host_upscales.push(id);
++    }
++
++    fn take_host_upscales(&self) -> Vec<u64> {
++        std::mem::take(&mut self.deferred().host_upscales)
++    }
++
+     pub(crate) fn take_upscale(&self) -> u64 {
+         self.upscale.swap(0, Ordering::Relaxed)
+     }
+@@ -15368,8 +15383,9 @@ impl Meter {
+                 }
+             }
+         }
+-        let shown = fps * f64::from(crate::streamline::shown_per_frame().max(1));
+-        let text = format!("Leila  |  {shown:.0} FPS  |  {ms:.1} MS");
++        // This counter observes host frames. FG target multipliers are not a
++        // measurement of the monitor's physical display rate.
++        let text = format!("Leila  |  {fps:.0} FPS  |  {ms:.1} MS");
+         let mut text: Vec<u16> = text.encode_utf16().collect();
+         text.push(0);
+         static PENDING: Mutex<Option<(usize, Vec<u16>)>> = Mutex::new(None);
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index e35c2b2..7cda871 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -462,9 +462,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
+             "",
+         ],
+         "LEILA_PANEL_GPU" => [
+-            "HOW LONG THE GPU WORKS ON A FRAME AND HOW LONG THE GAME",
+-            "WAITS FOR IT. DRAWS A FRAME, AND DRAWS SKIPPED.",
+-            "A BUSY GPU MEANS THE GPU LIMITS YOUR FPS.",
++            "QUEUE OCCUPANCY ESTIMATE, NOT GPU TIMESTAMP DURATION.",
++            "CPU GPU WAITS CAN OVERLAP THIS ESTIMATE AND EACH OTHER.",
++            "DRAWS PER FRAME AND DRAWS SKIPPED ARE COUNTED SEPARATELY.",
+         ],
+         "LEILA_PANEL_MEMORY" => [
+             "THE RAM THE GAME USES, AND THE VIDEO MEMORY IT USES",
+@@ -932,10 +932,16 @@ fn fps_line() -> Option<String> {
+     if fps <= 0.0 {
+         return None;
+     }
+-    Some(match crate::streamline::shown_per_frame() {
+-        1 => format!("FPS: {fps:.1}"),
+-        per => format!("FPS: {fps:.1}  FG: {:.1}", fps * f64::from(per)),
+-    })
++    Some(fps_text(fps, crate::streamline::framegen_reading()))
++}
++
++fn fps_text(fps: f64, reading: crate::streamline::FramegenReading) -> String {
++    use crate::streamline::FramegenReading;
++    match reading {
++        FramegenReading::Fsr => format!("FPS: {fps:.1}  FG: TARGET 2X"),
++        FramegenReading::Dlss(Some(per)) if per > 1 => format!("FPS: {fps:.1}  EST FG: {:.1}", fps * f64::from(per)),
++        _ => format!("FPS: {fps:.1}"),
++    }
+ }
+ 
+ fn index_of(item: &Item, value: &str) -> Option<usize> {
+@@ -2889,6 +2895,15 @@ mod tests {
+         assert!(!saved.contains("old_external"));
+     }
+ 
++    #[test]
++    fn fsr_target_does_not_multiply_the_observed_fps_in_the_mini_hud() {
++        use crate::streamline::FramegenReading::*;
++        assert_eq!(fps_text(0.1, Fsr), "FPS: 0.1  FG: TARGET 2X");
++        assert_eq!(fps_text(60.0, Fsr), "FPS: 60.0  FG: TARGET 2X");
++        assert_eq!(fps_text(27.5, Dlss(Some(2))), "FPS: 27.5  EST FG: 55.0");
++        assert_eq!(fps_text(27.5, Off), "FPS: 27.5");
++    }
++
+     #[test]
+     fn reset_settings_reports_errors_and_accepts_missing_file() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/crates/leila-gpu/src/host/panel.rs b/crates/leila-gpu/src/host/panel.rs
+index 71693be..af7ef8d 100644
+--- a/crates/leila-gpu/src/host/panel.rs
++++ b/crates/leila-gpu/src/host/panel.rs
+@@ -401,8 +401,8 @@ fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> StatRow {
+     let (label, value, color) = match reading {
+         FramegenReading::Off => ("FRAME GEN".to_owned(), "OFF".to_owned(), theme::MUTED),
+         FramegenReading::Dlss(None) => ("FRAME GEN".to_owned(), "WAITING FOR PRESENT".to_owned(), theme::AMBER),
+-        FramegenReading::Dlss(Some(per)) => (format!("FRAME GEN {per}X"), format!("SHOWN {:.1} FPS", fps * f64::from(per)), theme::MINT),
+-        FramegenReading::Fsr => ("FSR 3 FRAME GEN".to_owned(), "TARGET 2X".to_owned(), theme::MINT),
++        FramegenReading::Dlss(Some(per)) => (format!("FRAME GEN {per}X"), format!("EST. {:.1} FPS", fps * f64::from(per)), theme::MINT),
++        FramegenReading::Fsr => ("FIDELITYFX FG".to_owned(), "TARGET 2X".to_owned(), theme::MINT),
+     };
+     StatRow::Metric { label, value, color, bold: true, small: false }
+ }
+@@ -411,10 +411,28 @@ fn upscaler(dlss: Option<(&str, Option<char>)>) -> StatRow {
+     match dlss {
+         Some((mode, Some(preset))) => metric("DLSS", format!("{mode}  PRESET {preset}").to_uppercase(), theme::CYAN),
+         Some((mode, None)) => metric("DLSS", mode.to_uppercase(), theme::CYAN),
+-        None => metric("DLSS", "OFF  THE TITLE UPSCALES".to_owned(), theme::MUTED),
++        None => metric("UPSCALER", "NO HOST SAMPLE".to_owned(), theme::MUTED),
+     }
+ }
+ 
++fn host_upscaler(outcome: crate::streamline::HostUpscaleStatus) -> StatRow {
++    use crate::streamline::HostUpscaleStatus::*;
++    let (label, value, color) = match outcome {
++        Recorded => ("PC FSR SR", "RECORDED".into(), theme::CYAN),
++        Fallback => ("BILINEAR", "SR INPUT RECOVERY".into(), theme::AMBER),
++        Failed { code, .. } => ("PC FSR SR", format!("FAILED ({code})"), theme::CORAL),
++        Queued => ("PC FSR SR", "QUEUED".into(), theme::MUTED),
++        Discarded => ("PC FSR SR", "DISCARDED".into(), theme::CORAL),
++    };
++    metric(label, value, color)
++}
++
++fn sr_provider(name: &str) -> StatRow {
++    // Full provider identity remains in the log; this is a bounded panel row.
++    let value = name.chars().map(|c| if c.is_ascii() && !c.is_ascii_control() { c.to_ascii_uppercase() } else { '?' }).take(23).collect();
++    metric("SR PROVIDER", value, theme::MUTED)
++}
++
+ struct Numbers {
+     ms: f64,
+     worst: f64,
+@@ -433,6 +451,7 @@ struct Numbers {
+     scene: Option<[u32; 2]>,
+     output: [u32; 2],
+     upscaler: StatRow,
++    provider: Option<StatRow>,
+     framegen: StatRow,
+     hdr: Option<u32>,
+     rays: (&'static str, bool),
+@@ -468,6 +487,7 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
+         };
+         group.push(metric("OUTPUT", output, theme::TEXT));
+         group.push(n.upscaler.clone());
++        if let Some(provider) = &n.provider { group.push(provider.clone()); }
+         group.push(n.framegen.clone());
+         let (rays, on) = n.rays;
+         group.push(StatRow::Metric { label: "RAY TRACING".to_owned(), value: rays.to_owned(), color: if on { theme::PINK } else { theme::MUTED }, bold: on, small: false });
+@@ -476,8 +496,8 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
+     if parts.gpu {
+         let dropped = if c[8] >= 1.0 { theme::CORAL } else { theme::MINT };
+         groups.push(vec![
+-            metric("GPU BUSY", format!("{:.1} MS", ms - idle), theme::TEXT),
+-            metric("WAITS FOR GPU", format!("{:.1} MS", c[3] / 1e3), theme::TEXT),
++            metric("GPU QUEUE EST", format!("{:.1} MS", ms - idle), theme::TEXT),
++            metric("CPU GPU WAITS", format!("{:.1} MS", c[3] / 1e3), theme::TEXT),
+             metric("DRAWS", format!("{:.0}", c[10]), theme::TEXT),
+             metric("DROPPED", format!("{:.0}", c[8]), dropped),
+         ]);
+@@ -549,6 +569,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
+         crate::console::Console::SeriesX => "SERIES X",
+     };
+     let dlss = crate::streamline::upscaled_lately();
++    let native = crate::streamline::host_upscaled_lately();
+     let rays = if crate::hwrt::active() {
+         ("HARDWARE (DXR)", true)
+     } else if std::env::var_os("LEILA_BVH_BUILDER").is_some_and(|v| v == "1") {
+@@ -571,9 +592,11 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
+         submit: Vec::new(),
+         console,
+         build: env!("LEILA_BUILD").to_owned(),
+-        scene: dlss.map(|(_, scene, ..)| scene),
+-        output: dlss.map_or([output.0, output.1], |(_, _, out, _)| out),
+-        upscaler: upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
++        scene: native.as_ref().filter(|(outcome, ..)| outcome.writes_output()).map(|(_, scene, ..)| *scene)
++            .or_else(|| dlss.map(|(_, scene, ..)| scene)),
++        output: [output.0, output.1],
++        upscaler: native.as_ref().map_or_else(|| upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))), |(outcome, ..)| host_upscaler(*outcome)),
++        provider: native.as_ref().and_then(|(_, _, _, provider)| provider.as_deref()).map(sr_provider),
+         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
+         hdr: crate::host::hdr_display_info().filter(|_| super::hdr_active()).map(|[_, max, _]| max.round() as u32),
+         rays,
+@@ -1233,10 +1256,10 @@ mod tests {
+         };
+         assert_eq!(told(27.5, Off), "FRAME GEN: OFF");
+         assert_eq!(told(27.5, Dlss(None)), "FRAME GEN: WAITING FOR PRESENT");
+-        assert_eq!(told(27.5, Dlss(Some(0))), "FRAME GEN 0X: SHOWN 0.0 FPS");
+-        assert_eq!(told(27.5, Dlss(Some(1))), "FRAME GEN 1X: SHOWN 27.5 FPS");
+-        assert_eq!(told(27.5, Dlss(Some(2))), "FRAME GEN 2X: SHOWN 55.0 FPS");
+-        assert_eq!(told(27.5, Fsr), "FSR 3 FRAME GEN: TARGET 2X");
++        assert_eq!(told(27.5, Dlss(Some(0))), "FRAME GEN 0X: EST. 0.0 FPS");
++        assert_eq!(told(27.5, Dlss(Some(1))), "FRAME GEN 1X: EST. 27.5 FPS");
++        assert_eq!(told(27.5, Dlss(Some(2))), "FRAME GEN 2X: EST. 55.0 FPS");
++        assert_eq!(told(27.5, Fsr), "FIDELITYFX FG: TARGET 2X");
+         rows_fit(&[generated(999.9, Dlss(Some(6))), generated(27.5, Dlss(None)), generated(27.5, Fsr)]);
+     }
+ 
+@@ -1244,10 +1267,19 @@ mod tests {
+     fn the_upscaler_is_told() {
+         assert_eq!(label_and_value(&upscaler(Some(("quality", Some('K'))))), ("DLSS", "QUALITY  PRESET K"));
+         assert_eq!(label_and_value(&upscaler(Some(("ultra performance", None)))), ("DLSS", "ULTRA PERFORMANCE"));
+-        assert_eq!(label_and_value(&upscaler(None)), ("DLSS", "OFF  THE TITLE UPSCALES"));
++        assert_eq!(label_and_value(&upscaler(None)), ("UPSCALER", "NO HOST SAMPLE"));
+         rows_fit(&[upscaler(Some(("ultra performance", Some('M')))), upscaler(None)]);
+     }
+ 
++    #[test]
++    fn native_upscaler_failure_and_spatial_recovery_are_never_reported_as_dlss_or_title_success() {
++        use crate::streamline::HostUpscaleStatus::*;
++        assert_eq!(label_and_value(&host_upscaler(Recorded)), ("PC FSR SR", "RECORDED"));
++        assert_eq!(label_and_value(&host_upscaler(Fallback)), ("BILINEAR", "SR INPUT RECOVERY"));
++        assert_eq!(label_and_value(&host_upscaler(Failed { code: 17, reason: "native" })), ("PC FSR SR", "FAILED (17)"));
++        rows_fit(&[host_upscaler(Failed { code: u32::MAX, reason: "native" }), sr_provider("123456789012345678901234567890")]);
++    }
++
+     fn rows_fit(rows: &[StatRow]) {
+         let mut c = Canvas::new(8, 8).expect("a canvas");
+         for pct in SCALES {
+@@ -1304,6 +1336,7 @@ mod tests {
+             scene: Some([3840, 2160]),
+             output: [7680, 4320],
+             upscaler: upscaler(Some(("ultra performance", Some('M')))),
++            provider: None,
+             framegen: generated(999.9, crate::streamline::FramegenReading::Dlss(Some(6))),
+             hdr: Some(400),
+             rays: ("HARDWARE (DXR)", true),
+@@ -1332,7 +1365,7 @@ mod tests {
+         assert_eq!(labels(Parts { fps: true, ..NONE }), ["FPS", "FRAME", "LONGEST"]);
+         assert_eq!(labels(Parts { game: true, ..NONE }), ["CONSOLE", "BUILD"]);
+         assert_eq!(labels(Parts { picture: true, ..NONE }), ["SCENE", "OUTPUT", "DLSS", "FRAME GEN 6X", "RAY TRACING"]);
+-        assert_eq!(labels(Parts { gpu: true, ..NONE }), ["GPU BUSY", "WAITS FOR GPU", "DRAWS", "DROPPED"]);
++        assert_eq!(labels(Parts { gpu: true, ..NONE }), ["GPU QUEUE EST", "CPU GPU WAITS", "DRAWS", "DROPPED"]);
+         assert_eq!(labels(Parts { memory: true, ..NONE }), ["GAME RAM", "VRAM", "SHARED"]);
+         let names = |rows: &[StatRow]| rows.iter().map(|r| match r {
+             StatRow::Bar { name, .. } => *name,
+@@ -1652,6 +1685,7 @@ mod tests {
+             scene: Some([1707, 960]),
+             output: [2560, 1440],
+             upscaler: upscaler(Some(("quality", Some('K')))),
++            provider: None,
+             framegen: generated(27.5, crate::streamline::FramegenReading::Dlss(Some(2))),
+             hdr: None,
+             rays: ("OFF", false),
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index b834a15..1081b32 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -3,6 +3,8 @@
+ pub(crate) mod abi;
+ pub mod plan;
+ mod probe;
++mod upscale_status;
++pub use upscale_status::Outcome as HostUpscaleStatus;
+ pub use probe::verified_check;
+ pub use probe::fg::{framegen_check, combined_check};
+ 
+@@ -1218,44 +1220,86 @@ pub fn host_upscale_device() -> Option<ID3D12Device> {
+ }
+ 
+ pub fn record_host_upscale(
+-    up: Upscale,
+-    record: impl FnOnce(&ID3D12GraphicsCommandList, [Option<ID3D12Resource>; 7]) -> bool + Send + 'static,
+-) -> bool {
++    mut up: Upscale,
++    provider: Option<Arc<str>>,
++    reset_required: Arc<AtomicBool>,
++    record: impl FnOnce(&ID3D12GraphicsCommandList, [Option<ID3D12Resource>; 7]) -> Result<bool, u32> + Send + 'static,
++) -> HostUpscaleStatus {
++    let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
+     if up.resources[OUTPUT].0.is_null()
+         || up.resources.iter().any(|&(resource, state)| {
+             !resource.is_null()
+                 && (!crate::resource::is_resource(resource) || plan::host_state(state).is_none())
+         })
+     {
+-        return false;
++        INVALIDATED_INPUT_ID.fetch_max(id, Relaxed);
++        return HostUpscaleStatus::Failed { code: 6, reason: "invalid_resource_or_state" };
+     }
+-    let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
+-    crate::list::external(up.list, Box::new(move |host| crate::alias_rt::layer(crate::alias_rt::Site::HostUpscale, || {
++    let ticket = upscale_status::Ticket::new();
++    let completed = ticket.clone();
++    let guard = ticket.guard();
++    let queued = crate::list::external(up.list, Box::new(move |host| crate::alias_rt::layer(crate::alias_rt::Site::HostUpscale, || {
+         let mut textures = std::array::from_fn(|_| None);
+-        for (i, (resource, state)) in up.resources.into_iter().enumerate() {
+-            if resource.is_null() {
+-                continue;
++        let prepared = (|| {
++            if up.camera.render.contains(&0) || up.camera.output.contains(&0) { return Err("empty_dimensions"); }
++            for (i, (resource, state)) in up.resources.into_iter().enumerate() {
++                if resource.is_null() { continue; }
++                if i != OUTPUT && crate::external::prepare_input(host, resource).is_none() {
++                    return Err("input_unavailable");
++                }
++                let Some(wanted) = plan::host_state(state) else { return Err("invalid_input_state") };
++                let Some((texture, actual)) = crate::external::host_texture(host, resource, wanted) else {
++                    return Err("host_texture_unavailable");
++                };
++                if actual != wanted { return Err("unsupported_texture_state"); }
++                textures[i] = Some(texture);
+             }
+-            if i != OUTPUT && crate::external::prepare_input(host, resource).is_none() {
+-                return false;
++            if [COLOUR, DEPTH, MOTION, OUTPUT].iter().any(|&i| textures[i].is_none()) {
++                return Err("required_texture_missing");
+             }
+-            let Some(wanted) = plan::host_state(state) else { return false };
+-            let Some((texture, actual)) = crate::external::host_texture(host, resource, wanted) else {
+-                return false;
+-            };
+-            if actual != wanted {
+-                return false;
++            Ok(())
++        })();
++        let outcome = match prepared {
++            Ok(()) => match record(&host.list, textures) {
++                Ok(reset) => { up.camera.reset |= reset; HostUpscaleStatus::Recorded }
++                // A failing native call may already have changed command-list
++                // or resource state. Do not append an unproven fallback to it.
++                Err(code) => HostUpscaleStatus::Failed { code, reason: "native_dispatch_failed" },
++            },
++            Err(reason) => {
++                // Our preparation has not called the provider: tracked resource
++                // states are still authoritative, so spatial recovery is safe.
++                if crate::upscale_fallback::record_inline(host, &up) {
++                    HostUpscaleStatus::Fallback
++                } else {
++                    HostUpscaleStatus::Failed { code: 6, reason }
++                }
+             }
+-            textures[i] = Some(texture);
+-        }
+-        if record(&host.list, textures) {
++        };
++        if outcome == HostUpscaleStatus::Recorded {
+             crate::external::output_written(up.resources[OUTPUT].0);
+-            if fsr::noting() {
+-                note(host, &up, id, framegen_wanted() != 0);
++        }
++        let noted = outcome.can_interpolate() && fsr::noting() && note(host, &up, id, framegen_wanted() != 0);
++        if !noted { host.mark_upscale(id); }
++        lock(&HOST_UPSCALE_PENDING).push(HostUpscaleRecord { id, outcome, render: up.camera.render,
++            output: up.camera.output, provider, ticket: completed, inputs_noted: noted, reset_required });
++        host.track_host_upscale(id);
++        if !outcome.can_interpolate() {
++            let count = HOST_UPSCALE_FAILURES.fetch_add(1, Relaxed) + 1;
++            if count == 1 || count.is_power_of_two() {
++                tracing::warn!(id, count, ?outcome, render=?up.camera.render, output=?up.camera.output,
++                    "PC FidelityFX upscale did not record native output; interpolation disabled for this input (fallback is explicit)");
+             }
+         }
++        guard.finish(outcome);
++        // This bool means replay the title's D3D state, not success. Both our
++        // preparation and a refused provider call can have changed that state.
+         true
+-    })))
++    })));
++    if queued { ticket.get() } else {
++        INVALIDATED_INPUT_ID.fetch_max(id, Relaxed);
++        HostUpscaleStatus::Failed { code: 6, reason: "no_host_recording" }
++    }
+ }
+ 
+ pub fn finish_host_upscale() {
+@@ -1285,18 +1329,18 @@ fn validate(up: &Upscale) -> Result<(), &'static str> {
+     Ok(())
+ }
+ 
+-fn note(host: &crate::host::HostList, up: &Upscale, id: u64, snapshot: bool) {
++fn note(host: &crate::host::HostList, up: &Upscale, id: u64, snapshot: bool) -> bool {
+     let (Some(depth), Some(motion)) =
+         (crate::resource::host_copy(up.resources[DEPTH].0), crate::resource::host_copy(up.resources[MOTION].0))
+     else {
+         if fsr::ml_active() {
+             once!(warn, "FSR 4: upscale depth or motion has no host copy");
+         }
+-        return;
++        return false;
+     };
+     let (depth, motion) = if snapshot {
+         let Some(copy) = snapshot_fg_inputs(host, up, [&depth.texture, &motion.texture]) else {
+-            return;
++            return false;
+         };
+         (Source::Snapshot(copy.clone(), 0), Source::Snapshot(copy, 1))
+     } else {
+@@ -1321,6 +1365,7 @@ fn note(host: &crate::host::HostList, up: &Upscale, id: u64, snapshot: bool) {
+     });
+     drop(pending);
+     host.mark_upscale(id);
++    true
+ }
+ 
+ fn fg_inputs_aliased(up: &Upscale) -> bool {
+@@ -1479,13 +1524,16 @@ impl Source {
+ 
+ pub(crate) fn fresh_inputs() -> Option<Inputs> {
+     let latest = SUBMITTED.lock().unwrap_or_else(|e| e.into_inner());
+-    let n = latest.as_ref().filter(|n| n.id > PRESENTED_ID.load(Relaxed))?;
++    let n = latest.as_ref()?;
++    let reset = upscale_status::fresh_after(n.id, PRESENTED_ID.load(Relaxed), INVALIDATED_INPUT_ID.load(Relaxed))?;
+     PRESENTED_ID.store(n.id, Relaxed);
+     let snapshot = match (&n.depth, &n.motion) {
+         (Source::Snapshot(depth, 0), Source::Snapshot(motion, 1)) if Arc::ptr_eq(depth, motion) => Some(depth.clone()),
+         _ => None,
+     };
+-    Some(Inputs { id: n.id, depth: n.depth.current(), motion: n.motion.current(), camera: n.camera, frame_ms: n.frame_ms, view_space_to_meters: n.view_space_to_meters, pose: n.pose, snapshot })
++    let mut camera = n.camera;
++    camera.reset |= reset;
++    Some(Inputs { id: n.id, depth: n.depth.current(), motion: n.motion.current(), camera, frame_ms: n.frame_ms, view_space_to_meters: n.view_space_to_meters, pose: n.pose, snapshot })
+ }
+ 
+ const MOVIE_PLANE_HOLD_FRAMES: u64 = 4;
+@@ -1588,6 +1636,11 @@ fn scene_upscaled_lately() -> bool {
+     if !*ON.get_or_init(|| std::env::var_os("LEILA_MOVIE_GATE_SCENE").is_none_or(|v| v != "0")) {
+         return false;
+     }
++    let host = lock(&HOST_UPSCALE_LATEST);
++    if host.as_ref().is_some_and(|(record, at)| record.outcome.writes_output() && at.elapsed() <= std::time::Duration::from_millis(SCENE_UPSCALED_MS)) {
++        return true;
++    }
++    drop(host);
+     let last = LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()).map(|l| l.4);
+     last.is_some_and(|at| at.elapsed() <= std::time::Duration::from_millis(SCENE_UPSCALED_MS))
+ }
+@@ -1617,6 +1670,49 @@ unsafe impl Send for Source {}
+ static PENDING: Mutex<Vec<Noted>> = Mutex::new(Vec::new());
+ static SUBMITTED: Mutex<Option<Noted>> = Mutex::new(None);
+ static PRESENTED_ID: AtomicU64 = AtomicU64::new(0);
++static INVALIDATED_INPUT_ID: AtomicU64 = AtomicU64::new(0);
++static HOST_UPSCALE_FAILURES: AtomicU64 = AtomicU64::new(0);
++static HOST_UPSCALE_LOG_MS: AtomicU64 = AtomicU64::new(0);
++
++#[derive(Clone)]
++struct HostUpscaleRecord {
++    id: u64,
++    outcome: HostUpscaleStatus,
++    render: [u32; 2],
++    output: [u32; 2],
++    provider: Option<Arc<str>>,
++    ticket: upscale_status::Ticket,
++    inputs_noted: bool,
++    reset_required: Arc<AtomicBool>,
++}
++
++static HOST_UPSCALE_PENDING: Mutex<Vec<HostUpscaleRecord>> = Mutex::new(Vec::new());
++static HOST_UPSCALE_LATEST: Mutex<Option<(HostUpscaleRecord, std::time::Instant)>> = Mutex::new(None);
++
++fn take_host_upscale(id: u64) -> Option<HostUpscaleRecord> {
++    let mut pending = lock(&HOST_UPSCALE_PENDING);
++    let at = pending.iter().position(|record| record.id == id)?;
++    Some(pending.swap_remove(at))
++}
++
++pub(crate) fn host_upscaled_lately() -> Option<(HostUpscaleStatus, [u32; 2], [u32; 2], Option<Arc<str>>)> {
++    let latest = lock(&HOST_UPSCALE_LATEST);
++    let (record, at) = latest.as_ref()?;
++    (at.elapsed() < std::time::Duration::from_secs(2))
++        .then(|| (record.outcome, record.render, record.output, record.provider.clone()))
++}
++
++fn upscale_refusal_reason() -> Option<&'static str> {
++    let latest = lock(&HOST_UPSCALE_LATEST);
++    let (record, _) = latest.as_ref()?;
++    if record.id < INVALIDATED_INPUT_ID.load(Relaxed) { return None; }
++    match record.outcome {
++        HostUpscaleStatus::Failed { .. } => Some("native_upscale_failed"),
++        HostUpscaleStatus::Fallback => Some("spatial_upscale_fallback"),
++        HostUpscaleStatus::Recorded if !record.inputs_noted => Some("upscale_inputs_unavailable"),
++        _ => None,
++    }
++}
+ 
+ fn pending() -> std::sync::MutexGuard<'static, Vec<Noted>> {
+     PENDING.lock().unwrap_or_else(|e| e.into_inner())
+@@ -1635,6 +1731,34 @@ pub(crate) fn discard_pending(id: u64) {
+     drop(take_pending(id));
+ }
+ 
++pub(crate) fn discard_host_upscale(id: u64) {
++    if let Some(record) = take_host_upscale(id) {
++        record.ticket.discard(&record.reset_required);
++    }
++}
++
++pub(crate) fn host_upscale_submitted(id: u64) {
++    if let Some(record) = take_host_upscale(id) {
++        if !record.outcome.can_interpolate() || !record.inputs_noted {
++            INVALIDATED_INPUT_ID.fetch_max(record.id, Relaxed);
++        }
++        let mut latest = lock(&HOST_UPSCALE_LATEST);
++        if latest.as_ref().is_none_or(|(old, _)| old.id <= record.id) {
++            let now = crate::host::now_ms().max(1);
++            let previous = HOST_UPSCALE_LOG_MS.load(Relaxed);
++            let report_due = (previous == 0 || now.saturating_sub(previous) >= 2000)
++                && HOST_UPSCALE_LOG_MS.compare_exchange(previous, now, Relaxed, Relaxed).is_ok();
++            let report = report_due.then(|| (record.outcome, record.render, record.output, record.provider.clone()));
++            *latest = Some((record, std::time::Instant::now()));
++            drop(latest);
++            if let Some((outcome, render, output, provider)) = report {
++                tracing::info!(id, ?outcome, ?render, ?output, provider=provider.as_deref().unwrap_or("unreported"),
++                    "PC FidelityFX upscale recording submitted (GPU completion and physical display not inferred)");
++            }
++        }
++    }
++}
++
+ pub(crate) fn submitted(id: u64, camera: Option<fsr::camera::Recording>) {
+     let mut noted = take_pending(id);
+     if let Some(camera) = camera {
+@@ -1878,8 +2002,6 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
+         return Err(format!("slDLSSSetOptions: {} ({code})", abi::result_name(code)));
+     }
+     let changed = calls.last != Some((mode, camera.render, output));
+-    calls.last = Some((mode, camera.render, output));
+-    *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((mode, camera.render, output, plan.asked.preset, std::time::Instant::now()));
+     let token = frame_token(sl, id as u32).ok_or("no frame token")?;
+     let in_order = dlss_planes_order_on();
+     let constants = camera.for_upscaling(in_order).constants(plan.asked.jitter, plan.asked.mvec);
+@@ -1927,6 +2049,8 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
+     let Some(over_budget) = evaluated(code) else {
+         return Err(format!("slEvaluateFeature: {} ({code})", abi::result_name(code)));
+     };
++    calls.last = Some((mode, camera.render, output));
++    *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((mode, camera.render, output, plan.asked.preset, std::time::Instant::now()));
+     if let Some(began) = began {
+         spent(T_UPSCALE, began);
+     }
+@@ -2467,14 +2591,6 @@ pub(crate) fn set_framegen(times: u32) {
+     tracing::info!(times, kind = framegen_kind().unwrap_or("none"), "frame generation: asked from the settings menu");
+ }
+ 
+-pub(crate) fn shown_per_frame() -> u32 {
+-    match framegen_reading() {
+-        FramegenReading::Dlss(Some(per)) => per.max(1),
+-        FramegenReading::Fsr => 2,
+-        _ => 1,
+-    }
+-}
+-
+ pub(crate) enum FramegenReading {
+     Off,
+     Dlss(Option<u32>),
+@@ -2482,7 +2598,7 @@ pub(crate) enum FramegenReading {
+ }
+ 
+ pub(crate) fn framegen_reading() -> FramegenReading {
+-    if fsr::shown_per_frame().is_some() {
++    if fsr::generation_target().is_some() {
+         return FramegenReading::Fsr;
+     }
+     match FG_PER.load(Relaxed) {
+@@ -2893,7 +3009,7 @@ fn check_present_with_fsr(
+             if host.present_planes(&base, 0, None, frame, false).is_none() {
+                 return Err(format!("no presentation for frame {frame} at {output:?}"));
+             }
+-            active += u32::from(fsr::shown_per_frame() == Some(2));
++            active += u32::from(fsr::generation_target() == Some(2));
+             std::thread::sleep(std::time::Duration::from_millis(16));
+         }
+         crate::host::settle_for_fence();
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index b122bf9..a6d0793 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -507,7 +507,8 @@ pub(crate) fn live_swap_chain() -> bool {
+     SWAP_CHAIN.load(Acquire)
+ }
+ 
+-pub(crate) fn shown_per_frame() -> Option<u32> {
++/// Requested generation ratio while configured; not a displayed-frame count.
++pub(crate) fn generation_target() -> Option<u32> {
+     (SWAP_CHAIN.load(Relaxed) && ON.load(Relaxed)).then_some(2)
+ }
+ 
+@@ -793,7 +794,7 @@ pub(crate) fn before_present(
+     let input_id = fresh.as_ref().map(|input| input.id);
+     let mut reason = if video { Some("movie") } else if !line { Some("submission_line_unavailable") }
+         else if crate::frame::pause_idle_active() { Some("paused") }
+-        else if !wanted { Some("disabled") } else if fresh.is_none() { Some("missing_or_repeated_input") } else { None };
++        else if !wanted { Some("disabled") } else if fresh.is_none() { Some(super::upscale_refusal_reason().unwrap_or("missing_or_repeated_input")) } else { None };
+     let captured = if !two_planes && super::hudless_wanted() {
+         fresh.as_ref().and_then(|input| super::fsr_hudless_for(base.0, input.id))
+     } else { None };
+diff --git a/crates/leila-gpu/src/streamline/upscale_status.rs b/crates/leila-gpu/src/streamline/upscale_status.rs
+new file mode 100644
+index 0000000..bb12224
+--- /dev/null
++++ b/crates/leila-gpu/src/streamline/upscale_status.rs
+@@ -0,0 +1,95 @@
++//! Recording acceptance is not provider success, and neither is GPU completion.
++use std::sync::{Arc, Mutex};
++use std::sync::atomic::{AtomicBool, Ordering::Release};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Outcome {
++    Queued,
++    Recorded,
++    Fallback,
++    Failed { code: u32, reason: &'static str },
++    Discarded,
++}
++
++impl Outcome {
++    pub fn writes_output(self) -> bool { matches!(self, Self::Recorded | Self::Fallback) }
++    pub fn can_interpolate(self) -> bool { self == Self::Recorded }
++}
++
++#[derive(Clone)]
++pub(super) struct Ticket(Arc<Mutex<Outcome>>);
++
++impl Ticket {
++    pub fn new() -> Self { Self(Arc::new(Mutex::new(Outcome::Queued))) }
++    pub fn get(&self) -> Outcome { *self.0.lock().unwrap_or_else(|error| error.into_inner()) }
++    pub fn finish(&self, outcome: Outcome) { *self.0.lock().unwrap_or_else(|error| error.into_inner()) = outcome; }
++    pub fn discard(&self, reset: &AtomicBool) { self.finish(Outcome::Discarded); reset.store(true, Release); }
++    pub fn guard(&self) -> Guard { Guard { ticket: self.clone(), finished: false } }
++}
++
++pub(super) struct Guard { ticket: Ticket, finished: bool }
++impl Guard {
++    pub fn finish(mut self, outcome: Outcome) { self.ticket.finish(outcome); self.finished = true; }
++}
++impl Drop for Guard {
++    fn drop(&mut self) { if !self.finished { self.ticket.finish(Outcome::Discarded); } }
++}
++
++/// An invalid submitted upscale must suppress any older unconsumed FG input.
++/// The next valid input resets interpolation even if no Present occurred in the gap.
++pub(super) fn fresh_after(id: u64, presented: u64, invalidated: u64) -> Option<bool> {
++    (id > presented && id > invalidated).then_some(invalidated > presented)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn deferred_acceptance_does_not_claim_success_and_worker_error_is_preserved() {
++        let ticket = Ticket::new();
++        let work = ticket.guard();
++        assert_eq!(ticket.get(), Outcome::Queued);
++        assert!(!ticket.get().writes_output());
++        std::thread::spawn(move || work.finish(Outcome::Failed { code: 17, reason: "provider" })).join().unwrap();
++        assert_eq!(ticket.get(), Outcome::Failed { code: 17, reason: "provider" });
++        assert!(!ticket.get().can_interpolate());
++    }
++
++    #[test]
++    fn unexecuted_external_work_is_discarded_and_success_remains_explicit() {
++        let ticket = Ticket::new();
++        drop(ticket.guard());
++        assert_eq!(ticket.get(), Outcome::Discarded);
++        let ticket = Ticket::new();
++        ticket.guard().finish(Outcome::Recorded);
++        assert!(ticket.get().writes_output());
++        assert!(ticket.get().can_interpolate());
++    }
++
++    #[test]
++    fn spatial_fallback_writes_a_base_picture_but_never_publishes_temporal_inputs() {
++        assert!(Outcome::Fallback.writes_output());
++        assert!(!Outcome::Fallback.can_interpolate());
++    }
++
++    #[test]
++    fn erasing_previously_recorded_work_invalidates_provider_history() {
++        use std::sync::atomic::Ordering::Acquire;
++        let ticket = Ticket::new();
++        ticket.guard().finish(Outcome::Recorded);
++        let reset = AtomicBool::new(false);
++        ticket.discard(&reset);
++        assert_eq!(ticket.get(), Outcome::Discarded);
++        assert!(reset.load(Acquire));
++    }
++
++    #[test]
++    fn failed_newer_upscale_blocks_old_inputs_and_resets_the_next_good_one() {
++        assert_eq!(fresh_after(10, 8, 11), None);
++        assert_eq!(fresh_after(11, 8, 11), None);
++        assert_eq!(fresh_after(12, 8, 11), Some(true));
++        assert_eq!(fresh_after(13, 12, 11), Some(false));
++        assert_eq!(fresh_after(12, 12, 11), None);
++    }
++}
+diff --git a/crates/leila-gpu/src/upscale_fallback.rs b/crates/leila-gpu/src/upscale_fallback.rs
+index c78f4d5..aff46df 100644
+--- a/crates/leila-gpu/src/upscale_fallback.rs
++++ b/crates/leila-gpu/src/upscale_fallback.rs
+@@ -5,9 +5,9 @@ use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+ use windows::Win32::Graphics::Direct3D::ID3DBlob;
+ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::Win32::Graphics::Dxgi::Common::*;
+-use windows::core::s;
++use windows::core::{Interface, s};
+ 
+-use crate::host::Host;
++use crate::host::{Host, HostList};
+ use crate::streamline::{COLOUR, OUTPUT, Upscale};
+ 
+ const SOURCE: &str = r#"
+@@ -30,14 +30,9 @@ void cs(uint3 id : SV_DispatchThreadID) {
+ }
+ "#;
+ 
+-const RING: u32 = 32;
+-
+ struct Pass {
+     root: ID3D12RootSignature,
+     pso: ID3D12PipelineState,
+-    views: ID3D12DescriptorHeap,
+-    step: u32,
+-    next: u32,
+ }
+ unsafe impl Send for Pass {}
+ 
+@@ -64,15 +59,7 @@ impl Pass {
+                 ..Default::default()
+             };
+             let pso = host.device.CreateComputePipelineState(&desc)?;
+-            let views = host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+-                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+-                NumDescriptors: 2 * RING,
+-                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+-                NodeMask: 0,
+-            })?;
+-            crate::cardledger::descriptors(&views);
+-            let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+-            Ok(Pass { root, pso, views, step, next: 0 })
++            Ok(Pass { root, pso })
+         }
+     }
+ }
+@@ -103,27 +90,43 @@ pub(crate) fn record(
+     render: [u32; 2],
+     output: &ID3D12Resource,
+     size: [u32; 2],
+-) -> bool {
++) -> Option<ID3D12DescriptorHeap> {
+     let (s, o) = unsafe { (source.GetDesc(), output.GetDesc()) };
+     let (Some(read), Some(store)) = (read_format(s.Format), store_format(o.Format)) else {
+-        return false;
++        return None;
+     };
+-    if s.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || o.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS != D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS {
+-        return false;
++    if s.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || o.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
++        || s.DepthOrArraySize != 1 || o.DepthOrArraySize != 1 || s.SampleDesc.Count != 1 || o.SampleDesc.Count != 1
++        || o.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS != D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS {
++        return None;
+     }
++    if render.contains(&0) || size.contains(&0) || s.Width == 0 || s.Height == 0
++        || o.Width == 0 || o.Height == 0 || source.as_raw() == output.as_raw()
++    { return None; }
+     let mut pass = PASS.lock().unwrap_or_else(|e| e.into_inner());
+     if pass.is_none() {
+         match Pass::new(host) {
+             Ok(p) => *pass = Some(p),
+             Err(e) => {
+                 tracing::warn!(error = %e, "fallback upscaling: the pass was not made");
+-                return false;
++                return None;
+             }
+         }
+     }
+-    let Some(p) = pass.as_mut() else { return false };
+-    let slot = p.next % RING;
+-    p.next = p.next.wrapping_add(1);
++    let p = pass.as_ref()?;
++    let (root, pso) = (p.root.clone(), p.pso.clone());
++    drop(pass);
++    // The old modulo-32 heap overwrote descriptors without a retirement fence.
++    // A rare fallback owns a tiny heap through its command list's normal lease.
++    let views = match unsafe { host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
++        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: 2,
++        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0,
++    }) } {
++        Ok(views) => views,
++        Err(error) => { tracing::warn!(%error, "fallback upscaling: descriptor allocation failed"); return None; }
++    };
++    crate::cardledger::descriptors(&views);
++    let step = unsafe { host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+     let size = [size[0].min(o.Width as u32), size[1].min(o.Height)];
+     let scale = [render[0] as f32 / s.Width as f32, render[1] as f32 / s.Height as f32].map(|v| v.clamp(0.0, 1.0));
+     let texels = [s.Width as f32, s.Height as f32];
+@@ -140,9 +143,9 @@ pub(crate) fn record(
+         high[1].to_bits(),
+     ];
+     unsafe {
+-        let cpu = p.views.GetCPUDescriptorHandleForHeapStart();
+-        let gpu = p.views.GetGPUDescriptorHandleForHeapStart();
+-        let at = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + ((2 * slot + i) * p.step) as usize };
++        let cpu = views.GetCPUDescriptorHandleForHeapStart();
++        let gpu = views.GetGPUDescriptorHandleForHeapStart();
++        let at = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + (i * step) as usize };
+         let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+             Format: read,
+             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+@@ -156,11 +159,11 @@ pub(crate) fn record(
+             Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
+         };
+         host.device.CreateUnorderedAccessView(output, None, Some(&uav), at(1));
+-        list.SetDescriptorHeaps(&[Some(p.views.clone())]);
+-        list.SetComputeRootSignature(&p.root);
+-        list.SetPipelineState(&p.pso);
++        list.SetDescriptorHeaps(&[Some(views.clone())]);
++        list.SetComputeRootSignature(&root);
++        list.SetPipelineState(&pso);
+         list.SetComputeRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
+-        list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(2 * slot * p.step) });
++        list.SetComputeRootDescriptorTable(1, gpu);
+         list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+         list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+@@ -170,10 +173,10 @@ pub(crate) fn record(
+             },
+         }]);
+     }
+-    true
++    Some(views)
+ }
+ 
+-pub fn upscale(up: &Upscale) -> bool {
++pub(crate) fn record_inline(host_list: &HostList, up: &Upscale) -> bool {
+     let (colour, output) = (up.resources[COLOUR].0, up.resources[OUTPUT].0);
+     if colour.is_null() || output.is_null() || up.camera.render.contains(&0) || up.camera.output.contains(&0) {
+         return false;
+@@ -182,33 +185,35 @@ pub fn upscale(up: &Upscale) -> bool {
+         return false;
+     }
+     let (render, size) = (up.camera.render, up.camera.output);
+-    let (colour_at, output_at) = (colour as usize, output as usize);
+-    crate::list::external(
+-        up.list,
+-        Box::new(move |host_list| crate::alias_rt::layer(crate::alias_rt::Site::HostUpscale, || {
+-            let (colour, output) = (colour_at as *const crate::object::Object, output_at as *const crate::object::Object);
+-            let Some(host) = crate::host::host() else { return false };
+-            const SHADER_READ: u32 = 0x40;
+-            const UNORDERED: u32 = 0x8;
+-            if crate::external::prepare_input(host_list, colour).is_none() {
+-                return false;
+-            }
+-            let Some((source, read)) = crate::external::host_texture(host_list, colour, SHADER_READ) else { return false };
+-            let Some((target, write)) = crate::external::host_texture(host_list, output, UNORDERED) else { return false };
+-            if read & SHADER_READ == 0 || write != UNORDERED {
+-                return false;
+-            }
+-            if !record(host, &host_list.list, &source, render, &target, size) {
+-                return false;
+-            }
+-            crate::external::output_written(output);
+-            let n = RAN.fetch_add(1, Relaxed) + 1;
+-            if n == 1 || n.is_power_of_two() {
+-                tracing::info!(n, ?render, ?size, "fallback upscaling (bilinear) where DLSS took none and the title's own cannot run");
+-            }
+-            true
+-        })),
+-    )
++    let Some(host) = crate::host::host() else { return false };
++    const SHADER_READ: u32 = 0x40;
++    const UNORDERED: u32 = 0x8;
++    if crate::external::prepare_input(host_list, colour).is_none() { return false; }
++    let Some((source, read)) = crate::external::host_texture(host_list, colour, SHADER_READ) else { return false };
++    let Some((target, write)) = crate::external::host_texture(host_list, output, UNORDERED) else { return false };
++    if read & SHADER_READ == 0 || write != UNORDERED { return false; }
++    let Some(views) = record(host, &host_list.list, &source, render, &target, size) else { return false };
++    host_list.keep(&views);
++    host_list.keep(&source);
++    host_list.keep(&target);
++    crate::external::output_written(output);
++    let n = RAN.fetch_add(1, Relaxed) + 1;
++    if n == 1 || n.is_power_of_two() {
++        tracing::info!(n, ?render, ?size, "fallback upscaling recorded (bilinear; temporal inputs are not published)");
++    }
++    true
++}
++
++pub fn upscale(up: &Upscale) -> bool {
++    if up.camera.render.contains(&0) || up.camera.output.contains(&0)
++        || [COLOUR, OUTPUT].iter().any(|&i| up.resources[i].0.is_null() || !crate::resource::is_resource(up.resources[i].0))
++    { return false; }
++    let up = *up;
++    crate::list::external(up.list, Box::new(move |host_list| crate::alias_rt::layer(crate::alias_rt::Site::HostUpscale, || {
++        let _recorded = record_inline(host_list, &up);
++        // Preparation can alter root/descriptor state even when it fails.
++        true
++    })))
+ }
+ 
+ #[cfg(all(test, feature = "diagnostics"))]
+@@ -264,7 +269,8 @@ mod tests {
+                 crate::host::transition(&source, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                 crate::host::transition(&output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+             ]);
+-            assert!(record(host, cmds, &source, [2, 1], &output, [4, 1]));
++            let views = record(host, cmds, &source, [2, 1], &output, [4, 1]).expect("fallback recorded");
++            list.keep(&views);
+             cmds.ResourceBarrier(&[crate::host::transition(&output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+             let (buffer, footprint) = crate::capture::read_back(&host.device, cmds, &output).unwrap();
+             list.close();
+diff --git a/crates/leila-hle/src/modules/fidelityfx/pc.rs b/crates/leila-hle/src/modules/fidelityfx/pc.rs
+index cd06403..22b1f70 100644
+--- a/crates/leila-hle/src/modules/fidelityfx/pc.rs
++++ b/crates/leila-hle/src/modules/fidelityfx/pc.rs
+@@ -3,6 +3,7 @@ use std::ffi::CStr;
+ use std::path::Path;
+ use std::ptr::{null, null_mut};
+ use std::sync::{Arc, OnceLock};
++use std::sync::atomic::{AtomicBool, Ordering::Release};
+ use windows_sys::Win32::Foundation::FreeLibrary;
+ use windows_sys::Win32::System::LibraryLoader::{
+     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+@@ -14,6 +15,8 @@ const GET_PROVIDER_VERSION: u64 = 6;
+ const QUERY_MEMORY_USAGE: u64 = 0x1_0009;
+ const NO_PROVIDER: u32 = 4;
+ 
++mod recording;
++
+ #[repr(C)]
+ struct Versions {
+     header: Header,
+@@ -52,6 +55,8 @@ static API: OnceLock<Api> = OnceLock::new();
+ struct Context {
+     handle: Mutex<usize>,
+     created: Created,
++    provider: Option<Arc<str>>,
++    reset_required: Arc<AtomicBool>,
+ }
+ 
+ impl Drop for Context {
+@@ -163,6 +168,7 @@ pub(super) fn create(
+         max_output: asked.max_output,
+         clamped: false,
+     };
++    let provider = provider_version(api, context);
+     CONTEXTS
+         .lock()
+         .unwrap_or_else(|e| e.into_inner())
+@@ -172,9 +178,10 @@ pub(super) fn create(
+             Arc::new(Context {
+                 handle: Mutex::new(handle),
+                 created,
++                provider: provider.as_deref().map(Arc::from),
++                reset_required: Arc::new(AtomicBool::new(true)),
+             }),
+         );
+-    let provider = provider_version(api, context);
+     tracing::info!(
+         render = ?asked.max_render,
+         output = ?asked.max_output,
+@@ -233,33 +240,49 @@ pub(super) fn call(slot: *mut *mut c_void, desc: *mut Header, query: bool) -> Op
+     Some(unsafe { call(&mut handle, desc) })
+ }
+ 
+-struct Dispatch(DispatchUpscale);
++struct Dispatch {
++    descriptor: DispatchUpscale,
++    context: Arc<Context>,
++    completed: bool,
++}
+ 
+ unsafe impl Send for Dispatch {}
+ 
++impl Drop for Dispatch {
++    fn drop(&mut self) {
++        // Deferred work can be dropped without invoking the provider (list
++        // reset, failed preparation, or shutdown). The next dispatch must not
++        // reuse temporal history across that missing input.
++        if !self.completed { self.context.reset_required.store(true, Release); }
++    }
++}
++
+ impl Dispatch {
+     fn record(
+         mut self,
+         api: &Api,
+-        context: &Context,
+         list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+         textures: [Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>; 7],
+-    ) -> bool {
++    ) -> Result<bool, u32> {
+         use windows::core::Interface;
+-        self.0.list = list.as_raw();
+-        for (desc, texture) in self.0.resources.iter_mut().zip(&textures) {
++        self.descriptor.list = list.as_raw();
++        for (desc, texture) in self.descriptor.resources.iter_mut().zip(&textures) {
+             desc.resource = texture.as_ref().map_or(null_mut(), Interface::as_raw);
+         }
+-        let handle = context.handle.lock().unwrap_or_else(|e| e.into_inner());
++        let handle = self.context.handle.lock().unwrap_or_else(|e| e.into_inner());
+         let mut handle = *handle as *mut c_void;
+-        let code = unsafe { (api.dispatch)(&mut handle, &mut self.0.header) };
+-        if code == OK {
+-            once!(info, render = ?self.0.render_size, output = ?self.0.upscale_size,
++        let recorded = recording::with_reset(&self.context.reset_required, self.descriptor.reset != 0, |reset| {
++            self.descriptor.reset = u8::from(reset);
++            unsafe { (api.dispatch)(&mut handle, &mut self.descriptor.header) }
++        });
++        self.completed = true;
++        if recorded.is_ok() {
++            once!(info, render = ?self.descriptor.render_size, output = ?self.descriptor.upscale_size,
+                 "PC FidelityFX recorded its first host upscale");
+         } else {
+-            once!(warn, code, "PC FidelityFX refused a host upscale dispatch");
++            once!(warn, code=recorded.as_ref().err().copied().unwrap_or(PARAMETER), "PC FidelityFX refused a host upscale dispatch");
+         }
+-        code == OK
++        recorded
+     }
+ }
+ 
+@@ -278,9 +301,18 @@ pub(super) fn dispatch(slot: *mut *mut c_void, desc: *mut Header) -> Option<u32>
+     for resource in &mut desc.resources {
+         resource.resource = null_mut();
+     }
+-    let dispatch = Dispatch(desc);
+-    let queued = streamline::record_host_upscale(up, move |list, textures| {
+-        dispatch.record(api, &context, list, textures)
++    let provider = context.provider.clone();
++    let reset_required = context.reset_required.clone();
++    let dispatch = Dispatch { descriptor: desc, context, completed: false };
++    let outcome = streamline::record_host_upscale(up, provider, reset_required, move |list, textures| {
++        dispatch.record(api, list, textures)
+     });
+-    Some(if queued { OK } else { PARAMETER })
++    // Queued means accepted by a deferred title command list. Its eventual
++    // native result is recorded separately and gates FG inputs at submission.
++    Some(match outcome {
++        streamline::HostUpscaleStatus::Queued | streamline::HostUpscaleStatus::Recorded
++            | streamline::HostUpscaleStatus::Fallback => OK,
++        streamline::HostUpscaleStatus::Failed { code, .. } => code,
++        streamline::HostUpscaleStatus::Discarded => PARAMETER,
++    })
+ }
+diff --git a/crates/leila-hle/src/modules/fidelityfx/pc/recording.rs b/crates/leila-hle/src/modules/fidelityfx/pc/recording.rs
+new file mode 100644
+index 0000000..205d96c
+--- /dev/null
++++ b/crates/leila-hle/src/modules/fidelityfx/pc/recording.rs
+@@ -0,0 +1,43 @@
++use std::sync::atomic::{AtomicBool, Ordering::{AcqRel, Release}};
++
++/// Consume resets before entering the provider. A concurrent invalidation while
++/// the native dispatch runs must remain pending for its successor.
++pub(super) fn with_reset(reset: &AtomicBool, title_reset: bool, dispatch: impl FnOnce(bool) -> u32) -> Result<bool, u32> {
++    let reset_this = reset.swap(false, AcqRel) || title_reset;
++    let code = dispatch(reset_this);
++    if code == 0 { Ok(reset_this) } else {
++        reset.store(true, Release);
++        Err(code)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::Ordering::Acquire;
++
++    #[test]
++    fn provider_error_requests_a_reset_on_the_next_successful_call() {
++        let reset = AtomicBool::new(false);
++        assert_eq!(with_reset(&reset, false, |asked| { assert!(!asked); 17 }), Err(17));
++        assert_eq!(with_reset(&reset, false, |asked| { assert!(asked); 0 }), Ok(true));
++        assert_eq!(with_reset(&reset, false, |_| 0), Ok(false));
++    }
++
++    #[test]
++    fn successful_provider_return_does_not_erase_a_concurrent_invalidation() {
++        let reset = AtomicBool::new(false);
++        assert_eq!(with_reset(&reset, false, |_| { reset.store(true, Release); 0 }), Ok(false));
++        assert!(reset.load(Acquire));
++        assert_eq!(with_reset(&reset, false, |_| 0), Ok(true));
++        assert!(!reset.load(Acquire));
++    }
++
++    #[test]
++    fn explicit_title_reset_also_consumes_the_old_pending_reset() {
++        let reset = AtomicBool::new(true);
++        assert_eq!(with_reset(&reset, true, |_| 0), Ok(true));
++        assert!(!reset.load(Acquire));
++        assert_eq!(with_reset(&reset, false, |_| 0), Ok(false));
++    }
++}
+diff --git a/docs/phase3-settings-and-upscale.md b/docs/phase3-settings-and-upscale.md
+index 31c0c88..9ceccf0 100644
+--- a/docs/phase3-settings-and-upscale.md
++++ b/docs/phase3-settings-and-upscale.md
+@@ -26,3 +26,86 @@ Verification: the portable FSR/settings fixture has 26 passing tests, including
+ five new ownership tests. Two additional Windows regression tests exercise
+ the actual menu file merge and `play::settings_for_start` integration; they
+ require the Windows test run. Native gameplay has not been measured here.
++
++## Native FidelityFX SR completion
++
++`list::external` returns acceptance of work into a title recording. Its callback
++returns whether the translator must restore the title's D3D state. Neither
++boolean is a native provider success result. The previous native SR wrapper
++reported acceptance as `FFX_OK` and had no submitted failure marker. A previous
++unconsumed depth/motion pair could therefore remain eligible after a newer
++native SR dispatch had failed.
++
++The replacement carries separate **Queued, Recorded, Fallback, Failed, and
++Discarded** outcomes. A synchronous native error returns its actual error code;
++a deferred acceptance remains queued until the recording worker runs it.
++The worker publishes an output only after successful native recording or the
++explicit spatial fallback. Each command list retains all native SR outcome IDs,
++including multiple contexts or multiple upscales on one list. Normal submission
++consumes the records, while reset, drop, and recovered-empty Close mark erased
++recordings discarded. Superseding the FG annotation does not discard native
++commands that remain in the list.
++
++Submitted failed/fallback inputs invalidate older unconsumed FG inputs. The next
++valid frame resets interpolation even if no Present occurred during the gap.
++Native SR also forces its own history reset after missing, dropped, or failed
++work; its actual reset flag is carried into the FG camera metadata. Reset
++consumption uses an atomic swap before dispatch so a concurrent invalidation
++cannot be overwritten by a successful provider return.
++
++When the translator cannot prepare SR inputs **before calling the provider**, it
++can record a bilinear color-to-output fallback using its known resource states.
++That path never publishes temporal FG inputs. The fallback previously reused a
++modulo-32 descriptor heap without a completion fence. Each fallback now retains
++its tiny descriptor heap, input, and output through the existing command-list
++retirement mechanism, eliminating descriptor overwrite while work remains in
++flight. The pipeline/root signature remain cached.
++
++An error returned after entering the native provider is different: it may have
++already changed command-list or resource state. This patch does not append an
++unproven fallback to those commands. It records the error, publishes no new SR
++output, disables interpolation for that input, and requests a reset on the next
++provider dispatch. The existing base output may consequently remain stale or
++partial. Proving recovery from arbitrary provider failure would require an
++isolated recording/rollback contract or verified provider error semantics; that
++is a remaining native validation issue, not a claimed FPS improvement.
++
++The normal automatic log records provider identity, input/output dimensions,
++periodic outcome samples, failure counts, and specific FG refusal reasons.
++Dimension changes cannot create a per-frame logging flood: the submission
++sample is rate-limited to one per two seconds, and failures use bounded
++first/power-of-two reporting. These are
++recording/submission observations; they do not assert GPU completion.
++
++## Observed statistics
++
++The panel now shows successful PC FSR SR render dimensions and the actual
++provider name returned by the SDK query. Failed or spatial-recovery SR has an
++explicit status. No sample is labeled `NO HOST SAMPLE`; it no longer implies
++that the title's own upscaler necessarily succeeded. The output row uses the
++actual current presentation dimensions. DLSS's recent-success timestamp moves
++after its successful evaluation rather than before it.
++
++`GPU BUSY` becomes `GPU QUEUE EST`, and the F1 help explains that the value is
++queue occupancy estimation, not timestamped GPU execution. `CPU GPU WAITS` can
++overlap that estimate and other waits. These values must not be added together
++or used alone to assert a hardware GPU bottleneck.
++
++The mini HUD reports FidelityFX's **target 2x** without inventing a displayed FPS
++by multiplying the host rate. The window caption reports the observed host
++rate. DLSS multiplication remains explicitly marked as an estimate, and the
++panel no longer labels every FidelityFX frame-generation provider as FSR 3.
++
++Eight additional portable completion/reset tests bring the fixture to 34 passing
++tests: deferred native error propagation, dropped work, spatial-fallback input
++policy, erased-recording reset, and the failed-input/next-good-input history
++boundary, native-error reset, concurrent reset preservation, and explicit
++title-reset consumption. Added Windows GPU tests also cover the corrected panel/HUD strings
++and layout. Actual provider execution, image quality, and measured frame-time
++change remain Windows native-run validation.
++
++Validation evidence: the Windows engine and GPU unit-test targets passed type
++checking with only the existing `Bench::start` unused-function warning. The
++final extraction of the already checked native reset operation into its pure
++helper and the two-second log-rate bound will be included in the integrator
++check. The portable suite executes all 34 tests successfully.
+diff --git a/tests/fsr-lifetimes/lib.rs b/tests/fsr-lifetimes/lib.rs
+index c39ec21..57ac846 100644
+--- a/tests/fsr-lifetimes/lib.rs
++++ b/tests/fsr-lifetimes/lib.rs
+@@ -7,6 +7,10 @@ mod ownership;
+ mod menu_ownership;
+ #[path = "../../apps/leila/src/play/restart_settings.rs"]
+ mod restart_settings;
++#[path = "../../crates/leila-gpu/src/streamline/upscale_status.rs"]
++mod upscale_status;
++#[path = "../../crates/leila-hle/src/modules/fidelityfx/pc/recording.rs"]
++mod native_sr_recording;
+ 
+ #[cfg(test)]
+ mod integration {

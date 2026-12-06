@@ -1,0 +1,28 @@
+    Checking leila-core v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-core)
+   Compiling leila-gpu v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-gpu)
+    Checking leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-shader)
+    Checking leila-pipeline v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-pipeline)
+    Checking leila-loader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-loader)
+    Checking anstyle-wincon v3.0.11
+    Checking anstyle-query v1.1.5
+    Checking anstream v1.0.0
+    Checking winapi-util v0.1.11
+    Checking clap_builder v4.6.7
+    Checking same-file v1.0.6
+   Compiling leila v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/apps/leila)
+    Checking walkdir v2.5.1
+    Checking clap v4.6.9
+    Checking leila-game v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-game)
+warning: associated function `start` is never used
+   --> crates/leila-gpu/src/bench.rs:317:19
+    |
+316 | impl Bench {
+    | ---------- associated function in this implementation
+317 |     pub(crate) fn start(path: &Path, now: Instant) -> io::Result<Bench> {
+    |                   ^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `leila-gpu` (lib) generated 1 warning
+    Checking leila-hle v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-hle)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 46.20s
