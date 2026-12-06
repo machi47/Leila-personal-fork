@@ -1,0 +1,83 @@
+name: Windows candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [performance/7900xt-4k]
+    paths:
+      - .github/workflows/windows-candidate.yml
+      - scripts/**
+      - engine/**
+      - launcher/**
+      - performance-provenance.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUSTUP_TOOLCHAIN: 1.98.1
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Preserve source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
+      - name: Reconstruct and verify exact engine
+        run: ./scripts/prepare-candidate.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+      - name: Native CPU correctness gates
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
+            cargo test --locked -p leila-core -p leila-pipeline -p leila-formats -p leila-loader --lib
+            if ($LASTEXITCODE -ne 0) { throw 'Native CPU tests failed' }
+            cargo check --locked -p leila --features bench-remote
+            if ($LASTEXITCODE -ne 0) { throw 'Diagnostics engine check failed' }
+            rustc --edition=2024 --test tests/fixtures/fsr-lifecycle.rs -o fsr-lifecycle-tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'FSR lifecycle fixture did not compile' }
+            ./fsr-lifecycle-tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'FSR lifecycle fixture failed' }
+            rustc --edition=2024 --test tests/fixtures/fence-wait.rs -o fence-wait-tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Fence fixture did not compile' }
+            ./fence-wait-tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Fence fixture failed' }
+          } finally { Pop-Location }
+      - name: Build full launcher and embedded release engine
+        run: |
+          ./scripts/build-auto-capture.ps1
+          $destination = Join-Path $env:RUNNER_TEMP 'leila-candidate'
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          Copy-Item target/launcher/release/leila.exe $destination
+          Copy-Item launcher/src-tauri/resources/engine/performance-build.json $destination
+          Copy-Item VALIDATION.md $destination
+          $sha = (Get-FileHash (Join-Path $destination 'leila.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{ sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha; gameValidated = $false; hardwareGpuValidated = $false } |
+            ConvertTo-Json | Set-Content (Join-Path $destination 'candidate.json') -Encoding utf8
+      - name: Upload candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: Leila-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/leila-candidate/
+          if-no-files-found: error
+          retention-days: 14
