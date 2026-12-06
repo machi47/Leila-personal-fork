@@ -1,0 +1,34 @@
+   Compiling serde_json v1.0.154
+   Compiling leila-diagnostics-tests v0.1.0 (/workspace/scratch/26b3efab91b4/leila-auto-capture/launcher/src-tauri/src/diagnostics/portable-tests)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.32s
+     Running unittests ../../diagnostics.rs (/workspace/scratch/26b3efab91b4/toolchain/target-diagnostics/debug/deps/leila_diagnostics_tests-62d3bec14d753fc1)
+
+running 19 tests
+ZipWriter drop failed: Io(Custom { kind: Other, error: "Diagnostics ZIP hard byte limit reached" })test tests::hard_writer_limit_covers_seeks_and_zip_central_directory ... ok
+test tests::json_and_jsonl_redaction_preserves_escaped_quotes_and_u128_counter_lexemes ... ok
+test tests::merged_metadata_preserves_full_launch_evidence_and_reports_capture_errors ... ok
+test tests::archive_is_complete_atomic_allowlisted_and_redacted ... ok
+test tests::incomplete_partial_archive_is_rebuilt_and_missing_sources_are_explicit ... ok
+test tests::multithreaded_checkpoints_and_utf8_truncation_remain_valid ... ok
+test tests::recovery_never_trusts_metadata_paths_or_oversized_records ... ok
+test tests::redaction_handles_json_escaped_windows_paths_and_common_credentials ... ok
+test tests::recovery_preserves_live_unknown_and_reused_pid_is_safe ... ok
+test tests::crash_log_is_bounded_and_only_title_relative_path_is_allowed ... ok
+test tests::incomplete_engine_coverage_is_explicit_even_when_archive_sources_exist ... ok
+test tests::symlink_sources_directories_and_destinations_are_rejected ... ok
+test tests::real_engine_capture_fixture_survives_bundle_with_units_and_sample_order ... ok
+test tests::metadata_overflow_and_heartbeat_are_bounded_without_event_spam ... ok
+test tests::truncated_json_and_jsonl_remain_parseable_and_explicitly_partial ... ok
+test tests::oversized_text_retains_head_tail_and_reports_loss ... ok
+test tests::event_log_is_bounded_and_dropped_events_are_recorded ... ok
+test tests::retention_keeps_eight_valid_archives_and_never_removes_unknown_files ... ok
+test tests::full_incompressible_capture_stays_under_finished_zip_cap ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.78s
+
+   Doc-tests leila_diagnostics_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

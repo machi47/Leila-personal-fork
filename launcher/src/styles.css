@@ -311,3 +311,9 @@ html[data-motion=still] *,html[data-motion=still] *::before,html[data-motion=sti
 .quick-head:hover .quick-chevron{color:#fff}
 .quick-picks button:not(:disabled):not([aria-pressed=true]):hover{color:#fff;background:#ffffff12}
 html[data-motion=reduced] .quick-panel{translate:none!important}
+.diagnostics-status{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:14px;padding:13px 16px;border-radius:12px;border:1px solid #ffffff12;background:#140b1cb3}
+.diagnostics-status>div{min-width:0;display:flex;flex-direction:column;gap:4px}
+.diagnostics-status strong{font-size:12px;font-weight:650;color:#e9dce4}
+.diagnostics-status span{font-size:11px;color:#b9a8b4;overflow-wrap:anywhere}
+.diagnostics-status .diagnostics-error{color:var(--sun)}
+.diagnostics-status button{flex-shrink:0}

@@ -1,0 +1,103 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+    Checking windows-link v0.2.1
+    Checking windows-sys v0.61.2
+   Compiling syn v2.0.119
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling cc v1.11.3
+   Compiling syn v3.0.10
+   Compiling blake3 v1.8.7
+   Compiling serde_core v1.0.229
+    Checking once_cell v1.21.4
+    Checking cfg-if v1.0.5
+    Checking tracing-core v0.1.36
+   Compiling thiserror v2.0.21
+   Compiling tracing-attributes v0.1.31
+   Compiling thiserror-impl v2.0.21
+    Checking regex-syntax v0.8.12
+    Checking pin-project-lite v0.2.18
+    Checking tracing v0.1.44
+    Checking regex-automata v0.4.19
+   Compiling windows-implement v0.60.2
+   Compiling windows-interface v0.59.3
+    Checking windows-strings v0.5.1
+    Checking windows-result v0.4.1
+   Compiling anyhow v1.0.104
+   Compiling serde v1.0.229
+    Checking winnow v1.0.5
+    Checking lazy_static v1.5.1
+    Checking log v0.4.35
+    Checking tracing-log v0.2.0
+    Checking sharded-slab v0.1.7
+    Checking toml_parser v1.1.6+spec-1.1.0
+    Checking matchers v0.2.0
+   Compiling serde_derive v1.0.229
+    Checking windows-core v0.62.2
+    Checking serde_spanned v1.1.3
+    Checking toml_datetime v1.1.3+spec-1.1.0
+    Checking thread_local v1.1.10
+    Checking nu-ansi-term v0.50.3
+    Checking cpufeatures v0.3.1
+    Checking toml_writer v1.2.0+spec-1.1.0
+    Checking constant_time_eq v0.4.2
+    Checking smallvec v1.16.6
+    Checking arrayvec v0.7.8
+    Checking tracing-subscriber v0.3.23
+    Checking toml v1.2.2+spec-1.1.0
+   Compiling libmimalloc-sys v0.1.49
+    Checking windows-threading v0.2.1
+    Checking memchr v2.8.3
+   Compiling getrandom v0.4.3
+    Checking object v0.41.0
+    Checking windows-future v0.3.2
+    Checking windows-numerics v0.3.1
+    Checking windows-collections v0.3.2
+    Checking once_cell_polyfill v1.70.2
+   Compiling leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-shader)
+    Checking zlib-rs v0.6.8
+    Checking anstyle v1.0.14
+    Checking utf8parse v0.2.2
+    Checking anstyle-parse v1.0.0
+    Checking anstyle-wincon v3.0.11
+    Checking windows v0.62.2
+    Checking leila-core v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-core)
+    Checking leila-pe v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-pe)
+   Compiling leila-gpu v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-gpu)
+    Checking anstyle-query v1.1.5
+    Checking colorchoice v1.0.5
+    Checking fastrand v2.5.0
+    Checking leila-formats v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-formats)
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstream v1.0.0
+    Checking tempfile v3.27.0
+    Checking leila-loader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-loader)
+    Checking mimalloc v0.1.52
+    Checking leila-pipeline v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-pipeline)
+    Checking leila-simd v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-simd)
+    Checking winapi-util v0.1.11
+   Compiling heck v0.5.0
+    Checking opus-pure v0.2.4
+    Checking clap_lex v1.1.2
+    Checking strsim v0.11.1
+    Checking clap_builder v4.6.7
+   Compiling clap_derive v4.6.9
+    Checking same-file v1.0.6
+   Compiling leila v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/apps/leila)
+    Checking walkdir v2.5.1
+    Checking clap v4.6.9
+    Checking leila-game v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-game)
+warning: associated function `start` is never used
+   --> crates/leila-gpu/src/bench.rs:306:19
+    |
+305 | impl Bench {
+    | ---------- associated function in this implementation
+306 |     pub(crate) fn start(path: &Path, now: Instant) -> io::Result<Bench> {
+    |                   ^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `leila-gpu` (lib) generated 1 warning
+    Checking leila-hle v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-hle)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 59s

@@ -1,0 +1,10 @@
+{
+  "command": "cargo check --locked -p leila --features bench-remote --target x86_64-pc-windows-msvc --jobs 2",
+  "exitCode": 0,
+  "rust": "1.98.1",
+  "clang": "19.1.7",
+  "windowsSdk": "10.0.22621",
+  "engineCommit": "373953a700754f7cf0f0be375c05e8dfcb711e97",
+  "engineTree": "5d038588c0834ac256af61465b1cc22d6293835f",
+  "scope": "Windows target type-check; no link or Windows/GPU execution"
+}

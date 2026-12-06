@@ -1,0 +1,21 @@
+{
+  "command": "cargo check --locked --target x86_64-pc-windows-msvc --jobs 2",
+  "exitCode": 0,
+  "rust": "1.98.1",
+  "clang": "19.1.7",
+  "windowsSdk": "10.0.22621",
+  "scope": "Full Windows Tauri launcher type-check; no release linking or Windows GUI/process execution",
+  "sourceSha256": {
+    "launcher/src-tauri/Cargo.toml": "84f5e2bc752c6759f5775868a48630521b9ae6cb36a09c18dedb4c1b61de9753",
+    "launcher/src-tauri/Cargo.lock": "0fe894a1b5afbb123e81645abf07b2d8918df55843d29b38c66dcda11a60c037",
+    "launcher/src-tauri/src/diagnostics.rs": "3da2f6b70509b12e4d83c01ccc6b923bc65e0472e35bfd2b45d41261104bfbcc",
+    "launcher/src-tauri/src/launch.rs": "c9ebce164574a2810d6869989b56fd2aa0351d591cf10cd2540610b2ac28f301",
+    "launcher/src-tauri/src/launch_log.rs": "7cc1d03177e9e3c255fb4ec83ee3c398f3297f6a2b8bfa5a513262ee5db4c37b",
+    "launcher/src-tauri/src/lib.rs": "897631555716550168c15388654dcff924918d153e788ad5a7168fd3473b5f2e",
+    "launcher/src-tauri/src/system.rs": "a694c81d560f5cc1145335d085c615dd9d6f8c566f77170521d3ed3b35178e01",
+    "launcher/src/App.tsx": "ddf1b736330ab7e8a0149f3a69b3490de7e67a4488b2f96493f1028eb58ed793",
+    "launcher/src/lib/api.ts": "96f08ff04b9b4c9f7db52a5fb8cc604531d0f5435cc895b034558ec3b81c5834",
+    "launcher/src/screens/Play.tsx": "e915d368bb03114a17197f0f3d6042560ce964023f06f254501e74a944a3a1cd",
+    "launcher/src/styles.css": "6bb0ff8e10c71b634e56d50e617ff342adbf2b0555baa239276ffde0fdc42832"
+  }
+}

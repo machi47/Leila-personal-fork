@@ -1,0 +1,21 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--offline",
+    "--manifest-path",
+    "launcher/src-tauri/src/diagnostics/portable-tests/Cargo.toml"
+  ],
+  "exit_code": 0,
+  "passed": 19,
+  "failed": 0,
+  "platform": "Linux portable module runtime tests",
+  "windows_runtime_tested": false,
+  "timestamp_utc": "2026-12-06T19:41:25.077839+00:00",
+  "notes": [
+    "ZIP hard-cap test deliberately exercises zip-writer footer failure; the expected library drop diagnostic is not a test failure.",
+    "Includes exact engine-generated 512-frame fixture; raw units, counts, rotation ordering and sample bytes preserved.",
+    "Archive completeness is distinct from bounded frame coverage.",
+    "JSON/JSONL redaction regressions cover escaped quotes, numeric credentials, u128 counter precision and parseable truncation."
+  ]
+}

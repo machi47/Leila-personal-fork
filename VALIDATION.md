@@ -17,7 +17,50 @@ and Software RT on a Ryzen 7 7800X3D / RX 7900 XT 20 GB / 64 GB Windows PC.
 | Launcher control helpers | **9 passed**, plus Windows helper target check | Preload receipts/retries, cancellation, process ownership after query/stop failure and exact-path filtering. |
 | Capture kit | **162 checks passed** under PowerShell 7.7 | Real argument builder across FPS/FG modes, Software/Off RT, explicit dirty-mip off/on, precedence, quoting, parsing, reports, loss handling and asynchronous process logging. |
 | Stall/crash collector | **16 fixtures passed** under PowerShell 7.7 | Bounded logs, title crashes.log selection, exited runtime identity, PE parsing and snapshot logic. Windows CIM/live collection remains untested. |
-| Patch reproduction | See `evidence/2026-12-06/patch-reproduction.json` | Fresh ordered application of all 25 hash-checked patches reproduces the complete tested engine git tree. |
+| Patch reproduction | **Matched 486 files**, see `evidence/2026-12-06/automatic-diagnostics/patch-reproduction.json` | Fresh `git am` of all 26 hash-checked patches reproduces engine tree `5d038588c0834ac256af61465b1cc22d6293835f`. |
+
+## Automatic capture validation
+
+The full launcher now starts capture with normal Play and packages one local ZIP
+capped at 16 MiB after exit/crash/Stop. The new engine patch is
+`0026-bounded-automatic-diagnostics.patch`; launcher and UI changes are in the
+normal launcher sources. These checks validate capture behavior on portable
+fixtures and Windows compilation; they do not establish native gameplay behavior
+or capture overhead on the 7800X3D / 7900 XT.
+
+| Capture gate | Result | Evidence/scope |
+|---|---|---|
+| Production engine recorder through exact-source portable fixture | **17 passed; 1 unchanged documentation assertion filtered** | Queue/delta/CSV behavior, fixed bounds, rotation, first/worst samples, histogram boundaries, loss, continuous-producer fairness, idle checkpoints and snapshot failures. |
+| Independent recorder JSON/CSV parsing | **Passed, 512 synthetic rows** | Exact copyback total 536,870,912 bytes; absent pipeline-wait samples remain null; p95 bounds 16.5–16.75 ms; five deliberately injected 500 ms intervals. This is synthetic data, not a game run. |
+| Production archive/session module | **19 passed** | Finished ZIP cap including central directory, incompressible input, metadata/heartbeat bounds, real recorder fixture integration, safe sources, redaction, JSON escaping and exact u128 preservation, recovery uncertainty/PID reuse, concurrent checkpoints, retention and coverage semantics. |
+| Production launcher log module | **9 passed** | Rotation order/caps, UTF-8/raw streams, complete JSON records, failed writes/rotation, latest preload attempt reset and final error metadata. |
+| Updated Windows engine | **Passed** | Complete `cargo check` with normal dependencies; no release link or Windows execution. |
+| Updated Windows launcher | **Passed** | Complete Tauri and Windows API type-check including pipes, process sampling, safe file paths and recovery. No GUI/native execution. |
+| Updated launcher frontend | **Passed** | TypeScript and Vite production build. No Windows visual/runtime test. |
+| Full-launcher build scripts | **Syntax passed** | PowerShell parser check; Windows build execution remains open. |
+
+The filtered engine test (`the_header_is_the_documented_column_list`) predates
+this change and expects a `//!` documentation table absent from the published
+source. The CSV schema is unchanged. The standalone fixture documents this
+precise exclusion rather than treating a non-Windows build of the Windows GPU
+crate as an execution pass.
+
+All current capture evidence and raw test logs are under
+`evidence/2026-12-06/automatic-diagnostics/`. The ZIP cap failure test deliberately
+exercises a ZIP-writer footer error and can print its expected drop diagnostic
+while passing. `archive_completeness` is separate from `frame_coverage`: a
+periodic checkpoint is not relabelled a complete terminal trace. First/worst
+samples, overwritten rows, lost/pending rows, failed queries and truncation are
+explicit. Ordinary process exit may still leave a periodic engine snapshot;
+launcher termination evidence is separate.
+
+Native acceptance still needs normal exit, the reported cutscene crash, Stop
+during a hang, launcher kill/restart with surviving processes, a long rotation
+run, and target-machine overhead measurement. The launcher minimizes to keep
+Stop reachable, and pending orphaned sessions expose Stop engine and finish
+report. Automatic recovery never kills a process or assumes an uncertain
+identity has exited. The archive contains diagnostics and no game assets/saves,
+and the application needs no GitHub token or upload access.
 
 ## Measured CPU example, not game FPS
 

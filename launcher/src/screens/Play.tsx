@@ -4,7 +4,7 @@ import { GlowCard } from "../components/GlowCard";
 import logo from "../assets/logo.png";
 import { LaunchCard } from "../components/LaunchCard";
 import { QuickSettings } from "../components/QuickSettings";
-import { Options, Progress, Report, Status, View } from "../lib/api";
+import { DiagnosticsState, Options, Progress, Report, Status, View } from "../lib/api";
 
 const heroArt = Object.values(import.meta.glob<string>("../assets/local/hero.*", { eager: true, query: "?url", import: "default" }))[0];
 
@@ -17,6 +17,8 @@ export function Play({
   report,
   status,
   progress,
+  diagnostics,
+  onDiagnostics,
   onLibrary,
   onSettings,
   onPrerequisites,
@@ -30,6 +32,8 @@ export function Play({
   report: Report | null;
   status: Status;
   progress: Progress | null;
+  diagnostics: DiagnosticsState;
+  onDiagnostics: () => void;
   onLibrary: () => void;
   onSettings: () => void;
   onPrerequisites: () => void;
@@ -43,6 +47,7 @@ export function Play({
   const hasBuild = Boolean(view.config.gameDir);
   const running = status.state === "running";
   const preparing = status.state === "preparing";
+  const finishRecovery = diagnostics.recoveryPending && !diagnostics.recording && !diagnostics.finalizing && !running && !preparing;
   const pct = progress && progress.total > 0 ? Math.min(100, (progress.current / progress.total) * 100) : null;
   const preset = o.preset === "custom" ? "Custom" : o.preset.charAt(0).toUpperCase() + o.preset.slice(1);
 
@@ -76,14 +81,14 @@ export function Play({
               </span>
             </div>
             <h1 className="home-banner-title">{running ? "Playing" : preparing ? progress?.label ?? "Getting ready" : hasBuild ? "Ready to play" : "Add your build"}</h1>
-            {(running || preparing) && (
+            {(running || preparing || finishRecovery) && (
               <div className="home-banner-actions">
                 <button className="home-stop" onClick={onStop}>
-                  <Square size={12} fill="currentColor" /> {preparing ? "Cancel" : "Stop"}
+                  <Square size={12} fill="currentColor" /> {finishRecovery ? "Stop engine and finish report" : preparing ? "Cancel" : "Stop"}
                 </button>
               </div>
             )}
-            {!running && !preparing && hasBuild && view.engineBundled && (
+            {!running && !preparing && !finishRecovery && hasBuild && view.engineBundled && (
               <div className="home-banner-actions">
                 <button className={`home-stop home-build ${view.shadersReady ? "" : "needed"}`} onClick={onBuildShaders} disabled={view.shadersReady}>
                   {view.shadersReady ? <Check size={14} /> : <Cpu size={14} />} {view.shadersReady ? "Shaders ready" : "Build shaders"}
@@ -111,6 +116,15 @@ export function Play({
         <Stat icon={<Gauge size={16} />} value={preset} label="Graphics" sub={`${o.console === "series-x" ? "Series X" : "Series S"} / ${UPSCALER[o.dlss] ?? o.dlss}`} onClick={onSettings} />
         <Stat icon={<ListChecks size={16} />} value="Check" label="Prerequisites" sub="Drivers, runtime, memory and space" onClick={onPrerequisites} />
       </motion.div>
+      <section className="diagnostics-status" aria-live="polite">
+        <div>
+          <strong>{diagnostics.recording ? "Diagnostics recording" : diagnostics.finalizing ? "Saving diagnostics" : diagnostics.archivePath ? "Latest report saved" : "Diagnostics ready"}</strong>
+          <span>{diagnostics.recording ? "This session is captured automatically." : diagnostics.finalizing ? "Finishing this session’s report." : diagnostics.archivePath ? "Your latest session report is available." : "A report is saved automatically when you finish playing."}</span>
+          {diagnostics.recoveryPending && <span>A previous session is preserved until its processes have finished.</span>}
+          {diagnostics.error && <span className="diagnostics-error">Capture issue: {diagnostics.error}</span>}
+        </div>
+        <button className="secondary-button" onClick={onDiagnostics} disabled={diagnostics.finalizing}>Show diagnostics</button>
+      </section>
     </div>
   );
 }

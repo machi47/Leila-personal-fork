@@ -34,10 +34,11 @@ is `89e5b4b037f255ac3e7ea5215cec8ef66eef7627`. This checkpoint precedes the addi
 texture, shader, FSR, fence and launcher work described below.
 
 **Use `performance-provenance.json` as the authoritative ordered patch list and
-hash inventory after integration.** The current stack contains 25 patches: 20
-baseline patches and five candidate patches. Additions are
-`0023-dirty-mip-refresh.patch`, `0024-native-integer-shader-lowering.patch` and
-`0025-fsr-lifecycle-and-fence-waits.patch`; restored 0021/0022 remain included.
+hash inventory after integration.** The current stack contains 26 patches: 20
+baseline patches and six candidate patches. Additions are
+`0023-dirty-mip-refresh.patch`, `0024-native-integer-shader-lowering.patch`,
+`0025-fsr-lifecycle-and-fence-waits.patch` and
+`0026-bounded-automatic-diagnostics.patch`; restored 0021/0022 remain included.
 Final commit/hash identities are recorded by integration rather than inferred
 from a patch filename. Root launcher changes live in `launcher/src-tauri`; engine
 changes are reconstructed by the manifest-driven build script.
@@ -186,6 +187,20 @@ be relabeled as measured display rate without its documented event semantics.
 Sixty host presents per second alone does not establish sixty unique simulation
 updates. Keep the raw trace alongside the host report and visual recordings.
 
+## Automatic evidence and screenshot priority
+
+The full launcher now owns ordinary capture: Play starts a bounded frame/log/process
+recording, exit/crash/Stop finalizes a ZIP no larger than 16 MiB, and Show diagnostics
+selects it. Launcher restart recovers eligible interrupted sessions. No credentials
+or upload are part of this feature. Build through `scripts/build-auto-capture.ps1`;
+read `engineering/AUTOMATIC-DIAGNOSTICS.md` and current validation before native use.
+
+`engineering/SCREENSHOT-PRIORITIES.md` records the exact supplied readings and their
+source definitions. Promote dependency/readback handling, faithful RT/shader work
+and memory duplication for this Software-RT workload. The queue estimate and CPU
+waits overlap; the allocation RT bar is render targets. The screenshots identify
+credible targets, not a measured recoverable FPS amount.
+
 ## Work queue
 
 Work within each ownership area can proceed in parallel. Land small reviewed
@@ -193,6 +208,21 @@ changes with discriminating tests; retain one combined candidate and independent
 fallback switches. Each task below has a concrete entry point and acceptance
 condition. A missing capture blocks a performance claim or a specific irreversible
 design choice, not implementation of known safe prerequisites.
+
+### CAP-01 — Validate automatic capture on the target Windows machine
+
+**Implementation:** bounded asynchronous engine CSV ring, whole-run aggregates,
+first/worst frame samples, independent process samples, rotating output logs,
+full run metadata, checked recovery and a hard-capped ZIP with one launcher button.
+See `engineering/AUTOMATIC-DIAGNOSTICS.md` for the source map and semantics.
+
+**Acceptance:** build the full launcher; normal exit, game crash, Stop during a
+hang and launcher kill/restart each retain one readable report or an explicit
+preserved/uncertain session. A long run rotates files without increasing the
+finished report above 16 MiB. Verify source/binary/settings identity, retained
+recent evidence, missing/truncated markers, and unchanged gameplay settings.
+Native overhead and Windows process/GUI behavior remain to be measured. Preserve
+bounded storage, a nonblocking frame producer and no credential/upload dependency.
 
 ### P0-01 — Finish native validation of the implemented fixes
 

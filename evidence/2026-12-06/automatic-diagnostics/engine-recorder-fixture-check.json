@@ -1,0 +1,17 @@
+{
+  "jsonParsed": true,
+  "rows": 512,
+  "lost": 0,
+  "p95NanosecondBounds": [
+    16500000,
+    16750000
+  ],
+  "copybackBytes": 536870912,
+  "missingPipeWaitIsNull": true,
+  "files": {
+    "frame-summary.json": 16732,
+    "frames-000.csv": 80101,
+    "frames-worst.csv": 11389,
+    "frames-first.csv": 11174
+  }
+}

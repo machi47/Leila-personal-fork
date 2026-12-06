@@ -1,8 +1,10 @@
 mod config;
+mod diagnostics;
 mod download;
 mod engine;
 mod game_settings;
 mod launch;
+mod launch_log;
 mod prereqs;
 mod runtime_control;
 mod system;
@@ -167,8 +169,13 @@ fn build_shaders(app: AppHandle, shared: State<Arc<Shared>>) -> Result<(), Strin
 }
 
 #[tauri::command]
-fn stop(shared: State<Arc<Shared>>) -> Result<(), String> {
-    launch::stop(&shared)
+fn stop(app: AppHandle, shared: State<Arc<Shared>>) -> Result<(), String> {
+    launch::stop(&shared)?;
+    if !*shared.busy.lock().unwrap_or_else(|e| e.into_inner()) {
+        let shared = shared.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || launch::recover_diagnostics(&app, &shared));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -191,14 +198,27 @@ fn open_folder(which: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn diagnostics_state(shared: State<Arc<Shared>>) -> launch::DiagnosticsView {
+    shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[tauri::command]
+fn show_diagnostics(shared: State<Arc<Shared>>) -> Result<(), String> {
+    launch::show_diagnostics(&shared)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             first_start();
-            app.manage(Arc::new(Shared::default()));
-            std::thread::spawn(|| {
+            let shared = Arc::new(Shared::default());
+            app.manage(shared.clone());
+            let app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                launch::recover_diagnostics(&app_handle, &shared);
                 update::clean_up();
                 specs();
             });
@@ -218,7 +238,9 @@ pub fn run() {
             build_shaders,
             stop,
             preload_again,
-            open_folder
+            open_folder,
+            diagnostics_state,
+            show_diagnostics
         ])
         .run(tauri::generate_context!())
         .expect("error while running Leila");

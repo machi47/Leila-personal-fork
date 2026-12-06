@@ -1,0 +1,4 @@
+PowerShell 7.7.0 System.Management.Automation.Language.Parser check; both scripts parsed without errors.
+scripts/build-auto-capture.ps1 syntax passed
+scripts/build.ps1 syntax passed
+Windows build-script execution was not performed.

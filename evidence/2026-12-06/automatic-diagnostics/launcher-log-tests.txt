@@ -1,0 +1,17 @@
+   Compiling leila-launch-log-tests v0.0.0 (/workspace/scratch/26b3efab91b4/leila-auto-capture/launcher/src-tauri/src/launch_log/portable-tests)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running unittests ../../launch_log.rs (/workspace/scratch/26b3efab91b4/target-launch-log/debug/deps/leila_launch_log_tests-b853fe15df009891)
+
+running 9 tests
+test tests::final_metadata_reports_completion_and_known_stream_error ... ok
+test tests::preload_retry_clears_only_its_four_known_stream_segments ... ok
+test tests::rotation_checkpoint_updates_before_next_periodic_flush ... ok
+test tests::rotation_write_error_preserves_previous_index_and_surfaces_error ... ok
+test tests::oversized_arbitrary_bytes_are_bounded_without_line_buffering ... ok
+test tests::structured_records_remain_whole_across_rotations ... ok
+test tests::unsafe_prefix_is_rejected_without_creating_paths ... ok
+test tests::utf8_split_across_raw_segments_round_trips_when_reassembled ... ok
+test tests::wrapping_preserves_machine_readable_chronological_order_and_caps ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

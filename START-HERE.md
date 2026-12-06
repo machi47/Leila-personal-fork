@@ -6,7 +6,7 @@ Series X, 3840 × 2160 output, FSR Quality and Software RT, with 60 rendered FPS
 and separately verified 2× frame generation toward 120 displayed FPS.
 
 **Start an implementation session with [CODEX-START-HERE.md](CODEX-START-HERE.md).**
-The complete source map, commands and 21 ordered engineering tickets are in
+The complete source map, commands and 22 engineering tickets are in
 [WINDOWS-PERFORMANCE-HANDOFF.md](WINDOWS-PERFORMANCE-HANDOFF.md).
 
 ## What is implemented
@@ -23,6 +23,22 @@ Portable suites and fault tests pass. The texture benchmark demonstrates less
 CPU work for partial writes; it does not establish game FPS. See
 [VALIDATION.md](VALIDATION.md) for exact results and execution boundaries.
 
+## Normal Play with automatic diagnostics
+
+The updated full launcher records a bounded session automatically. After exit,
+crash or Stop, **Show diagnostics** selects one ZIP capped at 16 MiB for attaching
+to chat. Recovery on the next launcher start preserves incomplete sessions.
+No GitHub token or manual profiling hotkey is needed. Build it on Windows with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-capture.ps1
+```
+
+Run `target/launcher/release/leila.exe`. This builds both the updated GUI and its
+embedded candidate engine. The upstream EXE already downloaded is a separate
+binary. See [automatic diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md) for
+capture contents, bounds, interpretation and native-validation limits.
+
 ## Build both engines on Windows
 
 Install Git, Rust/rustup and Visual Studio C++ Build Tools with a Windows SDK.
@@ -35,7 +51,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-performa
 The script verifies the ordered patch hashes, builds matching baseline/candidate
 CLI engines and retains resolved sources, logs and binary manifests under
 `performance-build/<build-id>/`. Baseline applies the original 20 patches;
-candidate adds five patches, 0021 through 0025. Node is needed for the separate
+candidate adds six patches, 0021 through 0026. Node is needed for the separate
 GUI launcher build, not this engine-only build.
 
 Do not build only `engine/base-d`: it is the vendored input to the patch series.

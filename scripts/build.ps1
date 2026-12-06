@@ -72,6 +72,30 @@ if (-not $SkipEngine) {
     $hash = (Get-FileHash (Join-Path $out 'leila.exe') -Algorithm SHA256).Hash.ToLower()
     $version = (Select-String -Path (Join-Path $src 'Cargo.toml') -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     Set-Content -Path (Join-Path $out 'engine.txt') -Value "$version`n$hash`n$translator" -NoNewline
+
+    $provenancePath = Join-Path $root 'performance-provenance.json'
+    if (Test-Path -LiteralPath $provenancePath) {
+        $provenance = Get-Content -LiteralPath $provenancePath -Raw | ConvertFrom-Json
+        $sourceCommit = (& git -C $root rev-parse HEAD 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { $sourceCommit = $null }
+        $sourceStatus = (& git -C $root status --porcelain --untracked-files=no 2>$null | Out-String).Trim()
+        $sourceDirty = if ($LASTEXITCODE -eq 0) { [bool]$sourceStatus } else { $null }
+        $buildManifest = [ordered]@{
+            schema = 1
+            sourceCommit = $sourceCommit
+            sourceDirty = $sourceDirty
+            upstreamCommit = $provenance.upstreamCommit
+            sourcePatches = @($provenance.baselinePatches) + @($provenance.performancePatches)
+            executableSha256 = $hash
+            translatorKey = $translator
+            rustToolchain = (& rustc --version | Out-String).Trim()
+            profile = 'release'
+            automaticDiagnosticsSchema = 1
+            builtUtc = [DateTime]::UtcNow.ToString('o')
+            gameValidated = $false
+        }
+        $buildManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $out 'performance-build.json') -Encoding UTF8
+    }
 }
 
 foreach ($f in 'leila.exe', 'engine.txt') {

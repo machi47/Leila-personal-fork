@@ -8,7 +8,8 @@
     "465f94b7c1a46f336e5958e6a5863ae7059ea36e",
     "2c5d9aabc798a347102748b74344e5e4418dc8e8",
     "d84b852cc2d2e000c778e6db3fa0d2057583ec96",
-    "d94629cacf8962ee5f7eb5602792048d8642eb8a"
+    "d94629cacf8962ee5f7eb5602792048d8642eb8a",
+    "373953a700754f7cf0f0be375c05e8dfcb711e97"
   ],
   "baselinePatches": [
     {
@@ -112,9 +113,13 @@
     {
       "path": "engine/patches/0025-fsr-lifecycle-and-fence-waits.patch",
       "sha256": "f8eb2cb10c362815a9d4db5fb15d8660af879e3d6ec6a635b2193d93cc4ce4e0"
+    },
+    {
+      "path": "engine/patches/0026-bounded-automatic-diagnostics.patch",
+      "sha256": "0c2978b517400ef12f47d4e37147136c74a7ff050fd2b15a0582a65e071a03d7"
     }
   ],
-  "status": "Full Windows engine and Windows shader-test type-checks passed; no Windows link, GPU runtime validation or target-machine game benchmark",
+  "status": "Full Windows engine and launcher checks, frontend build and portable automatic-capture tests passed; no Windows release link, native game/GPU validation or target-machine FPS/capture-overhead measurement",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -122,5 +127,12 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "daf807b415ab70e5667d3b04f9f12949d1b6cc0e"
+  "preparedEngineTree": "5d038588c0834ac256af61465b1cc22d6293835f",
+  "automaticDiagnostics": {
+    "schema": 1,
+    "archiveMaxBytes": 16777216,
+    "enginePatch": "engine/patches/0026-bounded-automatic-diagnostics.patch",
+    "launcherBuildScript": "scripts/build-auto-capture.ps1",
+    "nativeWindowsValidated": false
+  }
 }

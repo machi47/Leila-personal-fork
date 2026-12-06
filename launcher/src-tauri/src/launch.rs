@@ -1,12 +1,19 @@
 use crate::config::{Config, GAME_EXE};
-use crate::{download, engine, game_settings, prereqs, runtime_control, system};
+use crate::launch_log::RotatingLog;
+use crate::{diagnostics, download, engine, game_settings, prereqs, runtime_control, system};
 use regex::Regex;
 use serde::Serialize;
-use std::io::{BufRead, BufReader, Write};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -32,6 +39,154 @@ pub struct Status {
 pub struct Shared {
     pub child: Mutex<Option<Child>>,
     pub busy: Mutex<bool>,
+    pub diagnostics: Mutex<DiagnosticsView>,
+    pub diagnostics_gate: Mutex<()>,
+    stop_requested: AtomicBool,
+    capture_writers: Arc<AtomicUsize>,
+    active_streams: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsView {
+    pub revision: u64,
+    pub recording: bool,
+    pub finalizing: bool,
+    pub archive_path: Option<String>,
+    pub error: Option<String>,
+    pub recovery_pending: bool,
+}
+
+fn diagnostics_root(cfg: &Config) -> PathBuf {
+    cfg.install_dir.join("diagnostics")
+}
+
+fn redactions(cfg: &Config) -> Vec<(String, String)> {
+    let mut replacements = vec![(cfg.install_dir.to_string_lossy().into_owned(), "<LEILA>".into())];
+    if let Some(game) = &cfg.game_dir {
+        replacements.push((game.to_string_lossy().into_owned(), "<GAME>".into()));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        replacements.push((profile.to_string_lossy().into_owned(), "<USER>".into()));
+    }
+    replacements.retain(|(path, _)| !path.is_empty());
+    replacements.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    replacements
+}
+
+fn emit_diagnostics(app: &AppHandle, shared: &Shared) {
+    let mut state = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+    state.revision = state.revision.saturating_add(1);
+    let view = state.clone();
+    drop(state);
+    let _ = app.emit("diagnostics", view);
+}
+
+fn capture_error(app: &AppHandle, shared: &Shared, error: impl Into<String>) {
+    let error = error.into();
+    eprintln!("diagnostics: {error}");
+    shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).error = Some(error);
+    emit_diagnostics(app, shared);
+}
+
+fn checkpoint(app: &AppHandle, shared: &Shared, capture: Option<&diagnostics::DiagnosticsSession>, stage: &str, detail: Value) {
+    if let Some(capture) = capture {
+        if let Err(error) = capture.checkpoint(stage, detail) {
+            capture_error(app, shared, error);
+        }
+    }
+}
+
+fn capture_metadata(app: &AppHandle, shared: &Shared, capture: Option<&diagnostics::DiagnosticsSession>, value: Value) {
+    if let Some(capture) = capture {
+        if let Err(error) = capture.merge_metadata(value) { capture_error(app, shared, error); }
+    }
+}
+
+pub fn recover_diagnostics(app: &AppHandle, shared: &Shared) {
+    // Startup recovery and creation of a new session cannot race. Unknown/live
+    // processes are preserved by the recovery module, never treated as exited.
+    let _gate = shared.diagnostics_gate.lock().unwrap_or_else(|e| e.into_inner());
+    // Recovery after an explicit Stop can race a new Play request. Hold the
+    // launch slot idle through recovery, and never inspect an active run as final.
+    let idle = shared.busy.lock().unwrap_or_else(|e| e.into_inner());
+    if *idle { return; }
+    {
+        let view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        if view.recording || view.finalizing { return; }
+    }
+    let cfg = Config::load();
+    let root = diagnostics_root(&cfg);
+    let runtime = runtime_control::engine_running(&engine::exe(&cfg.install_dir));
+    let safe_to_recover = matches!(runtime, Ok(false));
+    let recovered = if safe_to_recover {
+        shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).finalizing = true;
+        emit_diagnostics(app, shared);
+        diagnostics::recover(&root, &redactions(&cfg))
+    } else { Vec::new() };
+    let recent = diagnostics::recent(&root);
+    let mut view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+    view.finalizing = false;
+    view.archive_path = recent.iter().find_map(|entry| entry.archive_path.clone());
+    view.recovery_pending = (!safe_to_recover && recent.iter().any(|entry| entry.archive_path.is_none()))
+        || recovered.iter().any(|entry| matches!(entry.state.as_str(), "preserved_live" | "preserved_uncertain"));
+    view.error = recovered.iter().find_map(|entry| entry.error.clone()).or_else(|| runtime.err().map(|error| format!("Previous diagnostics are preserved: {error}")));
+    drop(view);
+    emit_diagnostics(app, shared);
+}
+
+pub fn show_diagnostics(shared: &Shared) -> Result<(), String> {
+    let cfg = Config::load();
+    let archive = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).archive_path.clone();
+    if let Some(archive) = archive.filter(|path| Path::new(path).is_file()) {
+        // The stored path is published only after the ZIP has been finalized.
+        if tauri_plugin_opener::reveal_item_in_dir(&archive).is_ok() {
+            return Ok(());
+        }
+    }
+    let root = diagnostics_root(&cfg);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    tauri_plugin_opener::open_path(root, None::<&str>).map_err(|e| e.to_string())
+}
+
+fn executable_identity(path: &Path) -> Value {
+    // Only the launcher/runtime binaries are hashed, never title archives.
+    // Bound even a damaged or accidentally replaced executable before reading it.
+    let result = (|| -> Result<(u64, String), String> {
+        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let length = file.metadata().map_err(|e| e.to_string())?.len();
+        if length > 512 * 1024 * 1024 {
+            return Err("binary exceeds the 512 MiB diagnostic hash limit".into());
+        }
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 128 * 1024];
+        let mut read = 0u64;
+        loop {
+            let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            read += n as u64;
+            if read > 512 * 1024 * 1024 { return Err("binary grew beyond the hash limit".into()); }
+            hash.update(&buffer[..n]);
+        }
+        if read != length { return Err("binary changed size while hashing".into()); }
+        Ok((length, format!("{:x}", hash.finalize())))
+    })();
+    match result {
+        Ok((bytes, sha256)) => json!({"file": path.file_name().map(|n| n.to_string_lossy()), "bytes": bytes, "sha256": sha256}),
+        Err(error) => json!({"file": path.file_name().map(|n| n.to_string_lossy()), "error": error}),
+    }
+}
+
+fn build_manifest(cfg: &Config) -> Value {
+    let path = engine::dir(&cfg.install_dir).join("performance-build.json");
+    let result = (|| -> Result<Value, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.take(256 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() > 256 * 1024 { return Err("build manifest exceeds 256 KiB".into()); }
+        serde_json::from_slice(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).map_err(|e| e.to_string())
+    })();
+    result.unwrap_or_else(|error| json!({"unavailable": error}))
 }
 
 pub fn emit_progress(app: &AppHandle, stage: &str, label: &str, detail: String, current: u64, total: u64) {
@@ -202,7 +357,7 @@ const STOPPED: &str = "the shader preload was stopped";
 fn log_kind(name: &str) -> Option<&str> {
     let (kind, rest) = name.split_once('-')?;
     let digits = rest.strip_suffix(".log")?.trim_end_matches(".err");
-    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(kind)
+    (!digits.is_empty() && digits.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))).then_some(kind)
 }
 
 fn old_logs(names: &[String]) -> Vec<String> {
@@ -251,30 +406,282 @@ fn preload_failed(cfg: &Config, error: String) -> String {
     }
 }
 
-fn log_file(cfg: &Config, kind: &str) -> Result<(std::path::PathBuf, std::fs::File), String> {
-    let dir = cfg.logs_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let path = dir.join(format!("{kind}-{stamp}.log"));
-    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-    Ok((path, file))
+const STREAM_SEGMENT_BYTES: usize = 1024 * 1024;
+const PROGRESS_LINE_BYTES: usize = 16 * 1024;
+
+fn process_sample(child: &Child) -> Value {
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::{GetProcessIoCounters, GetProcessTimes, IO_COUNTERS};
+    let handle = HANDLE(child.as_raw_handle());
+    let ticks = |time: FILETIME| ((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64;
+    let (mut creation, mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    let cpu = match unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } {
+        Ok(()) => json!({"kernel100ns": ticks(kernel), "user100ns": ticks(user), "creationFiletime100ns": ticks(creation).to_string(), "error": null}),
+        Err(error) => json!({"kernel100ns": null, "user100ns": null, "creationFiletime100ns": null, "error": error.to_string()}),
+    };
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+    let memory = match unsafe { GetProcessMemoryInfo(handle, &mut memory as *mut _ as *mut PROCESS_MEMORY_COUNTERS, std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) } {
+        Ok(()) => json!({"workingSetBytes": memory.WorkingSetSize, "privateCommitBytes": memory.PrivateUsage, "pageFaultCount": memory.PageFaultCount, "error": null}),
+        Err(error) => json!({"workingSetBytes": null, "privateCommitBytes": null, "pageFaultCount": null, "error": error.to_string()}),
+    };
+    let mut counters = IO_COUNTERS::default();
+    let io = match unsafe { GetProcessIoCounters(handle, &mut counters) } {
+        Ok(()) => json!({"readBytes": counters.ReadTransferCount, "writeBytes": counters.WriteTransferCount, "otherBytes": counters.OtherTransferCount, "readOperations": counters.ReadOperationCount, "writeOperations": counters.WriteOperationCount, "error": null}),
+        Err(error) => json!({"readBytes": null, "writeBytes": null, "otherBytes": null, "readOperations": null, "writeOperations": null, "error": error.to_string()}),
+    };
+    json!({"pid": child.id(), "cpu": cpu, "memory": memory, "io": io})
 }
 
-fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path) -> Result<bool, String> {
+struct ProcessCapture {
+    log: Option<RotatingLog>,
+    last_sample: Instant,
+    sequence: u64,
+    started: Instant,
+    error: Option<String>,
+}
+
+impl ProcessCapture {
+    fn new(app: &AppHandle, shared: &Shared, capture: Option<&diagnostics::DiagnosticsSession>) -> Self {
+        let log = capture.and_then(|capture| match RotatingLog::new(capture.directory(), "process", None, 128 * 1024) {
+            Ok(log) => Some(log),
+            Err(error) => { capture_error(app, shared, error); None }
+        });
+        Self { log, last_sample: Instant::now(), sequence: 0, started: Instant::now(), error: None }
+    }
+
+    fn sample(&mut self, app: &AppHandle, shared: &Shared, capture: Option<&diagnostics::DiagnosticsSession>, stage: &str) {
+        let Some(capture) = capture else { return };
+        if self.last_sample.elapsed() < Duration::from_secs(2) { return; }
+        self.last_sample = Instant::now();
+        self.sequence += 1;
+        // Observe our owned handle independently of the render/present callback.
+        // These cumulative OS counters do not pretend to measure GPU utilization.
+        let process = shared.child.lock().unwrap().as_ref().map(process_sample);
+        let sample = json!({
+            "schema": 1, "sequence": self.sequence, "stage": stage,
+            "unixMs": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            "elapsedMs": self.started.elapsed().as_millis(), "process": process,
+        });
+        if self.error.is_none() {
+            if let Some(log) = self.log.as_mut() {
+                let result = serde_json::to_vec(&sample).map_err(|e| e.to_string()).and_then(|mut line| {
+                    line.push(b'\n');
+                    log.write_record(&line).map_err(|e| e.to_string())
+                });
+                if let Err(error) = result {
+                    capture_error(app, shared, format!("process capture: {error}"));
+                    self.error = Some(error);
+                }
+            }
+        }
+        if let Err(error) = capture.heartbeat() { capture_error(app, shared, error); }
+    }
+
+    fn finish(mut self, app: &AppHandle, shared: &Shared) {
+        if let Some(log) = self.log.as_mut() {
+            if let Err(error) = log.flush().and_then(|_| log.summary(true, self.error.as_deref())) {
+                capture_error(app, shared, error.to_string());
+            }
+        }
+    }
+}
+
+trait PipeReader: Read + AsRawHandle + Send {}
+impl<T: Read + AsRawHandle + Send> PipeReader for T {}
+type ProgressLine = Box<dyn FnMut(&str) + Send>;
+
+struct PipeSink {
+    input: Option<mpsc::SyncSender<Box<dyn PipeReader>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl PipeSink {
+    fn new(directory: &Path, prefix: &str, attempt: Option<u32>, mut line: Option<ProgressLine>, writers: Arc<AtomicUsize>, active: Arc<Mutex<BTreeSet<PathBuf>>>) -> Result<Self, String> {
+        let stream = directory.join(prefix);
+        if !active.lock().unwrap_or_else(|e| e.into_inner()).insert(stream.clone()) {
+            return Err(format!("Previous {prefix} capture is still draining; this output stream is skipped so its files remain intact."));
+        }
+        let mut log = match RotatingLog::new(directory, prefix, attempt, STREAM_SEGMENT_BYTES) {
+            Ok(log) => log,
+            Err(error) => { active.lock().unwrap_or_else(|e| e.into_inner()).remove(&stream); return Err(error); }
+        };
+        let (input, received) = mpsc::sync_channel::<Box<dyn PipeReader>>(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        // Start both consumers before spawning the engine: reader creation failure
+        // falls back to a null stream, never an undrained child pipe.
+        writers.fetch_add(1, Ordering::AcqRel);
+        let worker_count = writers.clone();
+        let worker_streams = active.clone();
+        let worker_stream = stream.clone();
+        let thread = std::thread::Builder::new().name(format!("diagnostics-{prefix}")).spawn(move || {
+            struct WriterGuard(Arc<AtomicUsize>, Arc<Mutex<BTreeSet<PathBuf>>>, PathBuf);
+            impl Drop for WriterGuard {
+                fn drop(&mut self) {
+                    self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.2);
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _guard = WriterGuard(worker_count, worker_streams, worker_stream);
+            let Ok(mut pipe) = received.recv() else { return Ok(()) };
+            let mut buffer = [0u8; 8192];
+            let mut pending = Vec::with_capacity(PROGRESS_LINE_BYTES);
+            let mut oversized = false;
+            let mut error = None;
+            let mut final_bytes = 0usize;
+            loop {
+                let mut available = 0u32;
+                let peek = unsafe {
+                    windows::Win32::System::Pipes::PeekNamedPipe(
+                        windows::Win32::Foundation::HANDLE(pipe.as_raw_handle()),
+                        None, 0, None, Some(&mut available), None,
+                    )
+                };
+                if let Err(e) = peek {
+                    if e.code() != windows::core::HRESULT::from_win32(windows::Win32::Foundation::ERROR_BROKEN_PIPE.0) {
+                        error.get_or_insert_with(|| format!("could not read engine output: {e}"));
+                    }
+                    break;
+                }
+                if available == 0 {
+                    if stopping.load(Ordering::Acquire) { break; }
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                let count = (available as usize).min(buffer.len());
+                match pipe.read(&mut buffer[..count]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if error.is_none() {
+                            if let Err(e) = log.write(&buffer[..n]) {
+                                // Continue draining even if the disk is full, so
+                                // a diagnostics failure cannot stall the engine.
+                                error = Some(format!("could not save engine output: {e}"));
+                            }
+                        }
+                        if let Some(callback) = line.as_mut() {
+                            for &byte in &buffer[..n] {
+                                if byte == b'\n' {
+                                    if !oversized { callback(String::from_utf8_lossy(&pending).trim()); }
+                                    pending.clear();
+                                    oversized = false;
+                                } else if !oversized {
+                                    if pending.len() < PROGRESS_LINE_BYTES { pending.push(byte); }
+                                    else { pending.clear(); oversized = true; }
+                                }
+                            }
+                        }
+                        if stopping.load(Ordering::Acquire) {
+                            final_bytes += n;
+                            if final_bytes >= 256 * 1024 {
+                                error.get_or_insert_with(|| "engine output remained open after exit; final drain capped at 256 KiB".into());
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => { error.get_or_insert_with(|| format!("could not read engine output: {e}")); break; }
+                }
+            }
+            if !oversized && !pending.is_empty() {
+                if let Some(callback) = line.as_mut() { callback(String::from_utf8_lossy(&pending).trim()); }
+            }
+            if let Err(e) = log.flush() { error.get_or_insert_with(|| format!("could not flush engine output: {e}")); }
+            if let Err(e) = log.summary(true, error.as_deref()) { error.get_or_insert_with(|| format!("could not save stream summary: {e}")); }
+            error.map_or(Ok(()), Err)
+        }).map_err(|e| {
+            writers.fetch_sub(1, Ordering::AcqRel);
+            active.lock().unwrap_or_else(|e| e.into_inner()).remove(&stream);
+            format!("could not start diagnostics reader: {e}")
+        })?;
+        Ok(Self { input: Some(input), stop, thread: Some(thread) })
+    }
+
+    fn attach(&mut self, pipe: Option<impl PipeReader + 'static>) -> Result<(), String> {
+        if let Some(pipe) = pipe {
+            self.input.take().ok_or("diagnostics pipe already attached")?.send(Box::new(pipe)).map_err(|_| "diagnostics reader stopped before attachment".to_string())
+        } else {
+            self.input.take();
+            Err("engine did not provide its diagnostics pipe".into())
+        }
+    }
+
+    fn stop(&mut self) {
+        self.input.take();
+        self.stop.store(true, Ordering::Release);
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.stop();
+        let Some(thread) = self.thread.take() else { return Ok(()) };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !thread.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !thread.is_finished() { return Err("diagnostics writer is still flushing; session preserved for recovery".into()); }
+        thread.join().map_err(|_| "diagnostics reader stopped unexpectedly".to_string())?
+    }
+}
+
+impl Drop for PipeSink { fn drop(&mut self) { self.stop(); } }
+
+struct OutputCapture {
+    stdout: Option<PipeSink>,
+    stderr: Option<PipeSink>,
+    directory: PathBuf,
+}
+
+impl OutputCapture {
+    fn new(app: &AppHandle, shared: &Shared, cfg: &Config, capture: Option<&diagnostics::DiagnosticsSession>, attempt: Option<u32>, line: Option<ProgressLine>) -> Self {
+        let preload = attempt.is_some();
+        let directory = capture.map(|c| c.directory().to_path_buf()).unwrap_or_else(|| cfg.logs_dir());
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let (out, err) = if capture.is_some() {
+            if preload { ("preload-stdout".into(), "preload-stderr".into()) } else { ("stdout".into(), "stderr".into()) }
+        } else {
+            (format!("{}-{stamp}", if preload { "preload" } else { "game" }), format!("{}-{stamp}", if preload { "preloaderr" } else { "gameerr" }))
+        };
+        let create = |prefix: &str, callback| match PipeSink::new(&directory, prefix, attempt, callback, shared.capture_writers.clone(), shared.active_streams.clone()) {
+            Ok(sink) => Some(sink),
+            Err(error) => { capture_error(app, shared, error); None }
+        };
+        Self { stdout: create(&out, line), stderr: create(&err, None), directory }
+    }
+
+    fn configure(&self, command: &mut Command) {
+        command.stdout(if self.stdout.is_some() { Stdio::piped() } else { Stdio::null() });
+        command.stderr(if self.stderr.is_some() { Stdio::piped() } else { Stdio::null() });
+    }
+
+    fn attach(&mut self, child: &mut Child, app: &AppHandle, shared: &Shared) {
+        if let Some(sink) = self.stdout.as_mut() {
+            if let Err(error) = sink.attach(child.stdout.take()) { capture_error(app, shared, error); }
+        }
+        if let Some(sink) = self.stderr.as_mut() {
+            if let Err(error) = sink.attach(child.stderr.take()) { capture_error(app, shared, error); }
+        }
+    }
+
+    fn finish(mut self, app: &AppHandle, shared: &Shared) {
+        // Signal both readers before waiting for either of them.
+        for sink in [&mut self.stdout, &mut self.stderr].into_iter().flatten() { sink.stop(); }
+        for sink in [self.stdout.take(), self.stderr.take()].into_iter().flatten() {
+            if let Err(error) = sink.finish() { capture_error(app, shared, error); }
+        }
+    }
+}
+
+fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path, capture: Option<&diagnostics::DiagnosticsSession>, process: &mut ProcessCapture, attempt: u32) -> Result<bool, String> {
+    if shared.stop_requested.load(Ordering::Acquire) { return Err(STOPPED.into()); }
     let exe = engine::exe(&cfg.install_dir);
-    let (path, mut log) = log_file(cfg, "preload")?;
-    let errors = std::fs::File::create(path.with_extension("err.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
     let mut cmd = command(cfg, specs, &exe);
-    cmd.arg("preload").arg(game_dir).env("NO_COLOR", "1").stdout(Stdio::piped()).stderr(errors);
+    cmd.arg("preload").arg(game_dir).env("NO_COLOR", "1").stdin(Stdio::null());
     let starter = engine::dir(&cfg.install_dir).join("starter-pipelines.bin");
     let use_starter = cfg.options.starter_pipelines == Some(true) && starter.is_file();
     if use_starter {
         cmd.env("LEILA_STARTER", &starter);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the engine: {e}"))?;
-    let stdout = child.stdout.take().ok_or("no output from the engine")?;
-    *shared.child.lock().unwrap() = Some(child);
-
     let shaders = Regex::new(r"^(\d+) shaders in the cache").unwrap();
     let to_make = Regex::new(r"; (\d+) to make, \d+ processes").unwrap();
     let made = Regex::new(r"^(\d+) of (\d+), \d+ s$").unwrap();
@@ -286,9 +693,9 @@ fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs
     } else {
         emit_progress(app, "preload", "Translating shaders", "Starting".into(), 0, 0);
     }
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        let _ = writeln!(log, "{line}");
-        let line = line.trim();
+    let progress_app = app.clone();
+    let on_line: ProgressLine = Box::new(move |line| {
+        let app = &progress_app;
         if line.starts_with("starter pipelines:") {
             emit_progress(app, "preload", "Translating shaders", "Starting".into(), 0, 0);
         } else if let Some(c) = shaders.captures(line) {
@@ -307,20 +714,44 @@ fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs
             let (n, t): (u64, u64) = (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0));
             emit_progress(app, "preload", "Storing loading pipelines", format!("{n} of {t}"), n, t);
         }
+    });
+    let mut output = OutputCapture::new(app, shared, cfg, capture, Some(attempt), Some(on_line));
+    output.configure(&mut cmd);
+    checkpoint(app, shared, capture, "preload_start", json!({"starter": use_starter, "attempt": attempt, "logPolicy": "latest attempt only; four 1 MiB segments per stream"}));
+    let mut slot = shared.child.lock().unwrap();
+    if shared.stop_requested.load(Ordering::Acquire) {
+        drop(slot);
+        output.finish(app, shared);
+        return Err(STOPPED.into());
     }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            drop(slot);
+            output.finish(app, shared);
+            return Err(format!("could not start the engine: {error}"));
+        }
+    };
+    if let Some(capture) = capture {
+        if let Err(error) = capture.set_pid(child.id()) { capture_error(app, shared, error); }
+    }
+    output.attach(&mut child, app, shared);
+    *slot = Some(child);
+    drop(slot);
     // stdout can close before the process exits. Keep the child registered so
     // Stop can terminate it, and do not turn a failed status query into a retry.
     let mut query_warned = false;
-    loop {
+    let result = loop {
+        process.sample(app, shared, capture, "preload");
         let poll = runtime_control::poll_child(&mut shared.child.lock().unwrap(), Child::try_wait);
         match poll {
-            runtime_control::ChildPoll::Exited(status) if status.success() => return Ok(use_starter),
-            runtime_control::ChildPoll::Exited(status) => return Err(format!("the shader preload stopped ({status})")),
-            runtime_control::ChildPoll::Absent => return Err(STOPPED.into()),
+            runtime_control::ChildPoll::Exited(status) if status.success() => break Ok(use_starter),
+            runtime_control::ChildPoll::Exited(status) => break Err(format!("the shader preload stopped ({status})")),
+            runtime_control::ChildPoll::Absent => break Err(STOPPED.into()),
             runtime_control::ChildPoll::Failed(error) => {
                 if !query_warned {
                     let message = format!("could not read shader preload status: {error}; still monitoring the owned process. Stop remains available.");
-                    let _ = writeln!(log, "launcher: {message}");
+                    checkpoint(app, shared, capture, "process_query_error", json!({"stage": "preload", "error": message}));
                     emit_status(app, "preparing", message);
                     query_warned = true;
                 }
@@ -328,7 +759,10 @@ fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs
             runtime_control::ChildPoll::Running => {}
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
-    }
+    };
+    output.finish(app, shared);
+    checkpoint(app, shared, capture, "preload_exit", json!({"success": result.is_ok(), "error": result.as_ref().err()}));
+    result
 }
 
 struct Hidden<'a>(&'a AppHandle);
@@ -336,7 +770,9 @@ struct Hidden<'a>(&'a AppHandle);
 impl<'a> Hidden<'a> {
     fn new(app: &'a AppHandle) -> Self {
         if let Some(w) = app.get_webview_window("main") {
-            let _ = w.hide();
+            // Keep the taskbar route to Stop reachable even when the engine is
+            // alive but hung. The launcher already suspends its backdrop while playing.
+            let _ = w.minimize();
         }
         Hidden(app)
     }
@@ -373,29 +809,70 @@ fn leave_ours_to_us(cfg: &Config) {
     }
 }
 
-fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path) -> Result<(), String> {
+fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path, capture: Option<&diagnostics::DiagnosticsSession>, process: &mut ProcessCapture) -> Result<(), String> {
+    if shared.stop_requested.load(Ordering::Acquire) { return Err("Launch cancelled.".into()); }
     let exe = engine::exe(&cfg.install_dir);
     leave_ours_to_us(cfg);
-    let (log_path, log) = log_file(cfg, "game")?;
-    let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = command(cfg, specs, &exe);
-    cmd.args(play_args(cfg, specs, &game_dir.join(GAME_EXE))).stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(err));
-    let child = cmd.spawn().map_err(|e| format!("could not start the game: {e}"))?;
-    *shared.child.lock().unwrap() = Some(child);
+    let args = play_args(cfg, specs, &game_dir.join(GAME_EXE));
+    let mut effective_environment = environment(cfg, specs);
+    effective_environment.push(("NO_COLOR".into(), "1".into()));
+    if let Some(capture) = capture {
+        effective_environment.push(("LEILA_DIAGNOSTICS".into(), "1".into()));
+        effective_environment.push(("LEILA_BENCH_CSV".into(), capture.frame_csv().to_string_lossy().into_owned()));
+    }
+    // Capture only explicit launcher-owned flags, never the inherited environment.
+    cmd.args(&args).envs(effective_environment.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
+    capture_metadata(app, shared, capture, json!({
+        "engine": executable_identity(&exe), "engineVersion": engine::installed_version(&cfg.install_dir),
+        "translator": engine::translator(), "buildManifest": build_manifest(cfg),
+        "settings": cfg.options, "arguments": args, "environment": effective_environment,
+        "hardware": specs, "displayDrivers": system::driver_metadata(),
+        "installed_files": [
+            executable_identity(&engine::fsr_dir(&cfg.install_dir).join("amd_fidelityfx_loader_dx12.dll")),
+            executable_identity(&engine::fsr_dir(&cfg.install_dir).join("amd_fidelityfx_framegeneration_dx12.dll")),
+            executable_identity(&engine::fsr_dir(&cfg.install_dir).join("amd_fidelityfx_upscaler_dx12.dll")),
+        ],
+        "installed_files_note": "Files present before launch; actual loaded FidelityFX provider must be identified from runtime logs.",
+    }));
+    checkpoint(app, shared, capture, "game_launch", json!({"capture": capture.is_some()}));
+    let mut output = OutputCapture::new(app, shared, cfg, capture, None, None);
+    let log_path = output.directory.clone();
+    output.configure(&mut cmd);
+    let mut slot = shared.child.lock().unwrap();
+    if shared.stop_requested.load(Ordering::Acquire) {
+        drop(slot);
+        output.finish(app, shared);
+        return Err("Launch cancelled.".into());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            drop(slot);
+            output.finish(app, shared);
+            checkpoint(app, shared, capture, "spawn_error", json!({"error": error.to_string()}));
+            return Err(format!("could not start the game: {error}"));
+        }
+    };
+    if let Some(capture) = capture {
+        if let Err(error) = capture.set_pid(child.id()) { capture_error(app, shared, error); }
+    }
+    output.attach(&mut child, app, shared);
+    *slot = Some(child);
+    drop(slot);
     let mut hidden = Some(Hidden::new(app));
     let mut query_warned = false;
     emit_status(app, "running", "Playing");
     let status = loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
+        process.sample(app, shared, capture, "game");
         let poll = runtime_control::poll_child(&mut shared.child.lock().unwrap(), Child::try_wait);
         match poll {
-            runtime_control::ChildPoll::Exited(status) => break status,
+            runtime_control::ChildPoll::Exited(status) => break Some(status),
             runtime_control::ChildPoll::Failed(error) => {
                 if !query_warned {
                     let message = format!("could not read the game process status: {error}. Still monitoring; use Stop to close it. Log: {}", log_path.display());
-                    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(&log_path) {
-                        let _ = writeln!(log, "launcher: {message}");
-                    }
+                    checkpoint(app, shared, capture, "process_query_error", json!({"stage": "game", "error": message}));
                     // Make Stop reachable while preserving the live child and busy
                     // state. A failed query must never allow a second engine launch.
                     drop(hidden.take());
@@ -404,19 +881,40 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
                 }
             }
             runtime_control::ChildPoll::Running => {}
-            runtime_control::ChildPoll::Absent => return Ok(()),
+            runtime_control::ChildPoll::Absent => break None,
         }
     };
-    if !status.success() {
+    // Do not bundle streams while a runtime descendant may still be writing them.
+    // A process enumeration error is uncertainty, not evidence of a completed run.
+    let mut descendants_warned = false;
+    loop {
+        process.sample(app, shared, capture, "waiting_for_runtime_exit");
+        match runtime_control::engine_running(&exe) {
+            Ok(false) => break,
+            Ok(true) => {},
+            Err(error) => {
+                if !descendants_warned {
+                    drop(hidden.take());
+                    emit_status(app, "running", format!("Could not confirm the engine finished: {error}. Stop remains available."));
+                    checkpoint(app, shared, capture, "process_query_error", json!({"stage": "descendants", "error": error}));
+                    descendants_warned = true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    output.finish(app, shared);
+    let exit = json!({
+        "exitCode": status.as_ref().and_then(|s| s.code()),
+        "success": status.as_ref().map(|s| s.success()),
+        "stopped": shared.stop_requested.load(Ordering::Acquire),
+    });
+    capture_metadata(app, shared, capture, json!({"gameExit": exit}));
+    checkpoint(app, shared, capture, "game_exit", exit);
+    if let Some(status) = status.filter(|status| !status.success()) {
         let code = status.code().map(|code| format!("0x{:08X}", code as u32)).unwrap_or_else(|| status.to_string());
         let message = format!("The game stopped unexpectedly ({code}). Log: {}", log_path.display());
-        if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(&log_path) {
-            let _ = writeln!(log, "\nlauncher: engine exit {status}; code={code}");
-        }
         return Err(message);
-    }
-    while runtime_control::engine_running(&exe)? {
-        std::thread::sleep(std::time::Duration::from_secs(1));
     }
     Ok(())
 }
@@ -428,8 +926,59 @@ pub fn run(app: AppHandle, shared: Arc<Shared>, start_game: bool) {
             return;
         }
         *busy = true;
+        shared.stop_requested.store(false, Ordering::Release);
     }
-    let result = steps(&app, &shared, start_game);
+    let started = SystemTime::now();
+    let cfg = Config::load();
+    let capture = if start_game {
+        let _gate = shared.diagnostics_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let launcher = std::env::current_exe().map(|path| executable_identity(&path)).unwrap_or_else(|e| json!({"error": e.to_string()}));
+        let metadata = json!({
+            "launcherVersion": crate::update::current(), "launcher": launcher,
+            "requestedSettings": cfg.options, "captureVersion": 1,
+            "automatic": true, "networkUpload": false,
+        });
+        match diagnostics::DiagnosticsSession::start(&diagnostics_root(&cfg), metadata, redactions(&cfg)) {
+            Ok(capture) => {
+                let mut view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+                view.recording = true;
+                view.finalizing = false;
+                view.error = None;
+                drop(view);
+                emit_diagnostics(&app, &shared);
+                Some(capture)
+            }
+            Err(error) => { capture_error(&app, &shared, error); None }
+        }
+    } else { None };
+    let mut process = ProcessCapture::new(&app, &shared, capture.as_ref());
+    let result = steps(&app, &shared, start_game, capture.as_ref(), &mut process);
+    process.finish(&app, &shared);
+    if let Some(capture) = capture {
+        let mut view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        view.recording = false;
+        view.finalizing = true;
+        drop(view);
+        emit_diagnostics(&app, &shared);
+        copy_current_crash_log(&app, &shared, &capture, &cfg, started);
+        let capture_issue = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).error.clone();
+        let outcome = json!({
+            "success": result.is_ok(), "error": result.as_ref().err(),
+            "stopped": shared.stop_requested.load(Ordering::Acquire), "captureError": capture_issue,
+        });
+        if shared.capture_writers.load(Ordering::Acquire) == 0 && shared.child.lock().unwrap().is_none() {
+            match capture.finish(outcome) {
+                Ok(archive) => shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).archive_path = Some(archive.to_string_lossy().into_owned()),
+                Err(error) => capture_error(&app, &shared, error),
+            }
+        } else {
+            let _ = capture.checkpoint("recovery_pending", outcome);
+            shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).recovery_pending = true;
+            capture_error(&app, &shared, "Diagnostics are still being written; the session will be recovered on the next launcher start.");
+        }
+        shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).finalizing = false;
+        emit_diagnostics(&app, &shared);
+    }
     *shared.busy.lock().unwrap() = false;
     match result {
         Ok(()) => emit_status(&app, "idle", if start_game { "Ready" } else { "Shaders ready" }),
@@ -437,7 +986,28 @@ pub fn run(app: AppHandle, shared: Arc<Shared>, start_game: bool) {
     }
 }
 
-fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), String> {
+fn copy_current_crash_log(app: &AppHandle, shared: &Shared, capture: &diagnostics::DiagnosticsSession, cfg: &Config, since: SystemTime) {
+    let root = cfg.data_dir();
+    let newest = std::fs::read_dir(&root).ok().into_iter().flatten().take(64).filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.len() == 8 && name.bytes().all(|b| b.is_ascii_hexdigit())
+                && entry.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+        })
+        .filter_map(|entry| {
+            let relative = PathBuf::from(entry.file_name()).join("crashes.log");
+            let modified = std::fs::metadata(root.join(&relative)).ok()?.modified().ok()?;
+            (modified >= since).then_some((modified, relative))
+        }).max_by_key(|(modified, _)| *modified);
+    if let Some((_, relative)) = newest {
+        if let Err(error) = capture.copy_crash_log(&root, &relative) { capture_error(app, shared, error); }
+    } else {
+        checkpoint(app, shared, Some(capture), "crash_log", json!({"available": false, "reason": "no new title crash log for this session"}));
+    }
+}
+
+fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&diagnostics::DiagnosticsSession>, process: &mut ProcessCapture) -> Result<(), String> {
     let mut cfg = Config::load();
     if shared.child.lock().unwrap().is_some() || runtime_control::engine_running(&engine::exe(&cfg.install_dir))? {
         return Err("The engine is still running. Stop it before starting another run.".into());
@@ -502,10 +1072,11 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), Strin
     let done = cfg.preloaded.as_deref().is_some_and(|p| p == translator || p == version) && !starter_wanted;
     if !done {
         emit_status(app, "preparing", "Preloading shaders. The first time takes a while.");
+        let mut attempt = 0;
         let outcome = runtime_control::preload_with_retries(
             PRELOAD_TRIES,
             start_game,
-            || preload(app, shared, &cfg, &specs, &game_dir),
+            || { attempt += 1; preload(app, shared, &cfg, &specs, &game_dir, capture, process, attempt) },
             |error| error != STOPPED && prereqs::free_space_mb(&cfg.cache_dir()).is_none_or(|mb| mb >= PRELOAD_ROOM_MB),
             |next, total, _| emit_status(app, "preparing", &format!("Preloading shaders, picking up where it stopped (try {next} of {total}).")),
         ).map_err(|error| preload_failed(&cfg, error))?;
@@ -538,7 +1109,7 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), Strin
         return Ok(());
     }
     emit_progress(app, "game", "Starting the game", String::new(), 0, 0);
-    play(app, shared, &cfg, &specs, &game_dir)?;
+    play(app, shared, &cfg, &specs, &game_dir, capture, process)?;
     let _ = game_settings::apply(&cfg.data_dir(), &cfg.options);
     Ok(())
 }
@@ -546,6 +1117,7 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), Strin
 pub fn stop(shared: &Shared) -> Result<(), String> {
     // Prevent a new run/folder change while terminating this installation.
     let _busy = shared.busy.lock().unwrap();
+    shared.stop_requested.store(true, Ordering::Release);
     let terminate = |pid: u32| -> Result<(), String> {
         let status = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])

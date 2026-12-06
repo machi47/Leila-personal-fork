@@ -9,7 +9,7 @@ import { Dialog } from "./components/Dialog";
 import { Prerequisites } from "./components/Prerequisites";
 import { Screen, SideRail } from "./components/SideRail";
 import { TitleBar } from "./components/TitleBar";
-import { api, onProgress, onStatus, Options, Progress, Report, Status, View } from "./lib/api";
+import { api, onDiagnostics, onProgress, onStatus, DiagnosticsState, Options, Progress, Report, Status, View } from "./lib/api";
 import { Library } from "./screens/Library";
 import { Play } from "./screens/Play";
 import { Settings } from "./screens/Settings";
@@ -19,6 +19,10 @@ export default function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [screen, setScreen] = useState<Screen>("play");
   const [status, setStatus] = useState<Status>({ state: "idle", message: "Ready" });
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsState>({ revision: 0, recording: false, finalizing: false, archivePath: null, error: null, recoveryPending: false });
+  const updateDiagnostics = useCallback((next: DiagnosticsState) => {
+    setDiagnostics((current) => next.revision >= current.revision ? next : current);
+  }, []);
   const [focused, setFocused] = useState(() => document.hasFocus());
   useEffect(() => {
     const on = () => setFocused(true);
@@ -43,8 +47,10 @@ export default function App() {
   useEffect(() => {
     refresh();
     api.report().then(setReport);
+    api.diagnostics().then(updateDiagnostics).catch((error) => setDiagnostics((current) => ({ ...current, error: String(error) })));
     const offs = [
       onProgress(setProgress),
+      onDiagnostics(updateDiagnostics),
       onStatus((s) => {
         setStatus(s);
         if (s.state === "idle" || s.state === "error") {
@@ -59,7 +65,7 @@ export default function App() {
       offs.forEach((p) => p.then((off) => off()));
       document.removeEventListener("contextmenu", block, true);
     };
-  }, [refresh]);
+  }, [refresh, updateDiagnostics]);
 
   useEffect(() => {
     if (!notice) return;
@@ -176,6 +182,8 @@ export default function App() {
                       onPreset={(n) => void applyPreset(n)}
                       status={status}
                       progress={progress}
+                      diagnostics={diagnostics}
+                      onDiagnostics={() => void api.showDiagnostics().catch((e) => setNotice(String(e)))}
                       onLibrary={() => setScreen("library")}
                       onSettings={() => setScreen("settings")}
                       onPrerequisites={() => setPrereqs(true)}

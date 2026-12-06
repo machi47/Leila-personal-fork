@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-06",
+  "portableTests": {
+    "engineRecorder": {
+      "passed": 17,
+      "filteredExistingDocumentationAssertion": 1
+    },
+    "archiveRecovery": {
+      "passed": 19
+    },
+    "launcherLogs": {
+      "passed": 9
+    }
+  },
+  "totalPortablePassed": 45,
+  "engineWindowsCheck": "passed",
+  "launcherWindowsCheck": "passed",
+  "frontendBuild": "passed",
+  "buildScriptParser": "passed",
+  "patchReproduction": {
+    "patches": 26,
+    "files": 486,
+    "tree": "5d038588c0834ac256af61465b1cc22d6293835f"
+  },
+  "nativeWindowsExecuted": false,
+  "gameExecuted": false,
+  "fpsImprovementMeasured": false,
+  "captureOverheadMeasured": false
+}

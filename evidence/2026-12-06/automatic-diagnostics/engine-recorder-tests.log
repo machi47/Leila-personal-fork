@@ -1,0 +1,25 @@
+$ cargo test --locked --offline --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml --jobs 2 -- --skip the_header_is_the_documented_column_list
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/main.rs (/workspace/scratch/26b3efab91b4/toolchain/target-bench-tests/debug/deps/leila_automatic_frame_capture_tests-a70b3142c7fcb3f9)
+
+running 17 tests
+test bench::diagnostics::tests::percentile_bounds_cover_every_boundary_and_large_stall ... ok
+test bench::diagnostics::tests::failed_summary_checkpoint_does_not_stop_csv_recording ... ok
+test bench::diagnostics::tests::a_checkpoint_is_readable_without_dropping_the_live_writer ... ok
+test bench::tests::cells_are_written_in_their_units_and_unknown_ones_empty ... ok
+test bench::diagnostics::tests::periodic_checkpoint_continues_when_no_new_frame_arrives ... ok
+test bench::tests::deltas_follow_totals_and_a_total_that_went_back_writes_zero ... ok
+test bench::tests::pipeline_waits_add_to_the_interval_where_they_complete ... ok
+test bench::tests::the_title_clock_sums_intervals_and_time_inside ... ok
+test bench::tests::with_the_switch_unset_nothing_is_set_up ... ok
+test bench::diagnostics::tests::oversized_row_fails_before_it_can_exceed_ring_limit ... ok
+test bench::tests::the_writer_drains_and_flushes_and_never_overwrites_a_file ... ok
+test bench::diagnostics::tests::rotation_has_a_hard_byte_cap_and_preserves_full_rows ... ok
+test bench::diagnostics::tests::maximum_numeric_rows_and_histogram_fit_the_documented_snapshot_caps ... ok
+test bench::tests::automatic_writer_checkpoints_and_accounts_for_async_queue_loss ... ok
+test bench::diagnostics::tests::first_and_worst_samples_stay_bounded_and_missing_is_not_zero ... ok
+test bench::tests::rows_past_a_full_channel_are_counted_lost_without_waiting ... ok
+test bench::tests::an_active_producer_cannot_starve_an_automatic_checkpoint ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.03s
+

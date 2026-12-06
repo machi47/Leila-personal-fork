@@ -25,9 +25,13 @@ the implemented fixes. Do not reimplement an existing optimization.
    upstream commit is `82424d15e4933df258169c953ff1a9598ddd549a`; the restored engine
    through patches 0021/0022 is `89e5b4b037f255ac3e7ea5215cec8ef66eef7627`. The final
    manifest contains the additional patches and is authoritative. The integrated
-   stack is 25 patches: 20 baseline plus five candidate patches, through
-   `0025-fsr-lifecycle-and-fence-waits.patch`.
-2. Run `scripts/build-performance.ps1 -Variant Both` on Windows. Retain separate
+   stack is 26 patches: 20 baseline plus six candidate patches, through
+   `0026-bounded-automatic-diagnostics.patch`.
+2. Build the full automatic-capture launcher with `scripts/build-auto-capture.ps1`
+   on Windows. Normal Play records and packages one bounded report; the user should
+   not need a separate hotkey or collector for ordinary runs. Read
+   `engineering/AUTOMATIC-DIAGNOSTICS.md`. For matched engine-only A/B work,
+   run `scripts/build-performance.ps1 -Variant Both` on Windows. Retain separate
    baseline/candidate executables, resolved source trees, logs and manifests. Check
    that the candidate includes the new texture/shader/FSR/fence patches. The script
    builds CLI engines; launcher changes additionally use the launcher build path.
@@ -35,8 +39,10 @@ the implemented fixes. Do not reimplement an existing optimization.
    Radeon completion for native shader parity tests. Distinguish cargo type-check,
    release link, game startup and GPU execution. Do not report an unrun stage as
    passed. Fix concrete compiler/semantic failures before broad optional testing.
-4. Reproduce the cutscene transition using the supplied collector and exact source
-   save. Verify abnormal exit, preload completion and provider lifetime fixes.
+4. Reproduce the cutscene transition using the automatic-capture launcher and
+   exact source save. Retrieve its single report with Show diagnostics. The
+   separate collector remains available for specialized investigations. Verify
+   abnormal exit, preload completion and provider lifetime fixes.
    Classify detected movie-plane transitions separately from rendered cutscenes.
 5. Use the capture kit to record matched uncapped FG-off/FG-on runs at the same
    profile, explicitly `-RayTracing Software`; then capped target pacing. The
@@ -60,7 +66,8 @@ Preserve immutable XOR plans; known-bit integer simplification; native high-word
 multiply; native IBFE/UBFE with correct scalar/vector widths; packed-i16 wrapping
 arithmetic simplification; optional dirty-mip CPU detile; FSR movie/history/reset/
 retirement fixes; checked GPU fence waits; launcher preload/process/exit fixes;
-and the isolated capture/collector tools.
+the automatic bounded frame/process/log recorder and single-ZIP launcher workflow;
+and the isolated capture/collector tools for specialized A/B work.
 
 Portable results are 99 formats tests passed with seven existing ignored; 350
 shader tests passed with six ignored and one untouched exhaustive float oracle
@@ -79,6 +86,17 @@ copy plus detile on Linux EPYC, not on the user's PC; the all-dirty case was abo
 earlier sample. Native integer changes reduce synthetic
 IR; the Radeon driver may already optimize some old forms. Keep these limits in
 all summaries and avoid converting them into guessed game FPS.
+
+## Screenshot-derived priorities
+
+Read `engineering/SCREENSHOT-PRIORITIES.md`. The supplied Software-RT screenshots
+point toward flight/dependency/readback work, expensive traversal/shader expansion,
+and memory duplication/copies. The older RT-disabled audit ranking does not
+establish the right order for this workload. GPU BUSY is a queue-empty estimate;
+RT in the lower allocation band means render targets. Default capture includes
+existing delayed list timestamp totals but does not measure each RT pass or
+physical generated-frame delivery. Preserve these distinctions when selecting
+and reporting the next optimization.
 
 ## Parallel implementation tracks
 

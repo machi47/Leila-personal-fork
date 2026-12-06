@@ -1,0 +1,13 @@
+[package]
+name = "leila-launch-log-tests"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../../launch_log.rs"
+
+[dependencies]
+serde_json = "1"
+
+[workspace]

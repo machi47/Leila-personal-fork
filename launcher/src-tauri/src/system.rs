@@ -125,6 +125,28 @@ pub fn specs() -> Specs {
     }
 }
 
+/// Read only display driver version fields. Do not collect registry dumps,
+/// device instance identifiers, serial numbers, or the user's environment.
+pub fn driver_metadata() -> serde_json::Value {
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let key = match key {
+        Ok(key) => key,
+        Err(error) => return serde_json::json!({"unavailable": error.to_string()}),
+    };
+    let drivers: Vec<_> = key.enum_keys().take(64).filter_map(Result::ok)
+        .filter(|name| name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|name| {
+            let adapter = key.open_subkey(name).ok()?;
+            let description: String = adapter.get_value("DriverDesc").ok()?;
+            let version: Option<String> = adapter.get_value("DriverVersion").ok();
+            let date: Option<String> = adapter.get_value("DriverDate").ok();
+            let provider: Option<String> = adapter.get_value("ProviderName").ok();
+            Some(serde_json::json!({"description": description, "version": version, "date": date, "provider": provider}))
+        }).collect();
+    serde_json::json!({"source": "Windows display driver registry", "adapters": drivers})
+}
+
 fn number_after(name: &str, prefix: &str) -> Option<u32> {
     let at = name.find(prefix)? + prefix.len();
     let digits: String = name[at..].trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();

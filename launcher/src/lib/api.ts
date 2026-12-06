@@ -90,6 +90,15 @@ export type Progress = { stage: string; label: string; detail: string; current: 
 
 export type Status = { state: "idle" | "preparing" | "running" | "error"; message: string };
 
+export type DiagnosticsState = {
+  revision: number;
+  recording: boolean;
+  finalizing: boolean;
+  archivePath: string | null;
+  error: string | null;
+  recoveryPending: boolean;
+};
+
 export const api = {
   state: () => invoke<View>("state"),
   setGameDir: (path: string) => invoke<View>("set_game_dir", { path }),
@@ -105,7 +114,10 @@ export const api = {
   stop: () => invoke<void>("stop"),
   preloadAgain: () => invoke<View>("preload_again"),
   openFolder: (which: string) => invoke<void>("open_folder", { which }),
+  diagnostics: () => invoke<DiagnosticsState>("diagnostics_state"),
+  showDiagnostics: () => invoke<void>("show_diagnostics"),
 };
 
 export const onProgress = (f: (p: Progress) => void) => listen<Progress>("progress", (e) => f(e.payload));
 export const onStatus = (f: (s: Status) => void) => listen<Status>("status", (e) => f(e.payload));
+export const onDiagnostics = (f: (s: DiagnosticsState) => void) => listen<DiagnosticsState>("diagnostics", (e) => f(e.payload));

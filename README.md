@@ -5,7 +5,9 @@ Series X / 4K output / FSR Quality on a 7800X3D and RX 7900 XT.
 
 - [Start here](START-HERE.md)
 - [Codex execution brief](CODEX-START-HERE.md)
-- [Implementation handoff and 21 engineering tasks](WINDOWS-PERFORMANCE-HANDOFF.md)
+- [Implementation handoff and 22 engineering tasks](WINDOWS-PERFORMANCE-HANDOFF.md)
+- [Automatic one-file diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md)
+- [Screenshot-based source priorities](engineering/SCREENSHOT-PRIORITIES.md)
 - [Current validation and measured limits](VALIDATION.md)
 
 The full Windows-target engine and launcher type-checks pass. Native game/GPU

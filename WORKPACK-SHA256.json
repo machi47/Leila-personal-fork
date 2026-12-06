@@ -16,8 +16,8 @@
       "sha256": "b98e51083e904bec7ea04b5e95e91ea9c739025beac7e3f131399aa69b9fbd91"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 9052,
-      "sha256": "195b09252a610f38143b6845e5f4e954876eaf276ddb281abeb83807be1fa70d"
+      "bytes": 10235,
+      "sha256": "ed1930b9f13e50167d90057367fb94ebdddd89d137ce4fe9a576fbfdf68cc820"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -28,20 +28,20 @@
       "sha256": "6efbf22883d0b9bcec4346ef7ffef4ff4ca396bab180ebb7bf00aad0b8c7aa2d"
     },
     "README.md": {
-      "bytes": 6079,
-      "sha256": "9333e61b6c976165270e95dc26667a2e08a673031d9a7f7570b7cd667cec0ca3"
+      "bytes": 6229,
+      "sha256": "fcb04f78793518c48e0fd0068b4d9b7e3332f576e953dc9f295df63377917dc3"
     },
     "START-HERE.md": {
-      "bytes": 3534,
-      "sha256": "220f6f291356a2643e35b583757aec439aaa9c5b50bd2352032ffa395eb1dcf5"
+      "bytes": 4304,
+      "sha256": "a2d3e0f454d8cb57a85e9b51f314425c996dae95507b6a08fc904f94f0fe4776"
     },
     "VALIDATION.md": {
-      "bytes": 5719,
-      "sha256": "751693eef6d6a698bbef3ecc51d4ffe589c8b24f9af95203ee625f9b71966f15"
+      "bytes": 9374,
+      "sha256": "b052db4341783f432aa94080b59586e95ac624b43524ed84832cb616bf231970"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
-      "bytes": 38828,
-      "sha256": "4b118b6421e4875f7f67ee27836bd64c620e2ff7518aa20ac04d977a4ed20c5a"
+      "bytes": 40681,
+      "sha256": "93aa0564ca9c560817d69bbb42df2da668b700a70d066d57b432c8d440422759"
     },
     "engine/base-d/.gitattributes": {
       "bytes": 85,
@@ -1975,9 +1975,21 @@
       "bytes": 47579,
       "sha256": "f8eb2cb10c362815a9d4db5fb15d8660af879e3d6ec6a635b2193d93cc4ce4e0"
     },
+    "engine/patches/0026-bounded-automatic-diagnostics.patch": {
+      "bytes": 63646,
+      "sha256": "0c2978b517400ef12f47d4e37147136c74a7ff050fd2b15a0582a65e071a03d7"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
+    },
+    "engineering/AUTOMATIC-DIAGNOSTICS.md": {
+      "bytes": 10477,
+      "sha256": "3d4621c859636ce2010b357b1867d75e58e8d0638f55bc0260b4eeee3adc7a44"
+    },
+    "engineering/SCREENSHOT-PRIORITIES.md": {
+      "bytes": 6641,
+      "sha256": "69ce10ee7eedb3ad5d93995e108fc4c14fa9d8ed9719313d2e6fb45604752305"
     },
     "engineering/fsr-transition-fixes.md": {
       "bytes": 7166,
@@ -1994,6 +2006,58 @@
     "engineering/texture-performance-next.md": {
       "bytes": 14355,
       "sha256": "5fb57153a0d9af65448179febfa7d2dddad483e29af0d5670c45dbaf037fa3f5"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/build-script-parser-check.txt": {
+      "bytes": 232,
+      "sha256": "2bcf84faaa101ee39602767fa8fd0690d97278d18f1400a8c73f76b156ee6e69"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/diagnostics-module-tests.json": {
+      "bytes": 823,
+      "sha256": "688b53d35b22261e827bdbc465da5883d7a9dece1282b5e991d59f3abe6ec484"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/diagnostics-module-tests.log": {
+      "bytes": 2325,
+      "sha256": "63665e1f7053f978ef2ec848284eb0f82becd54107140cb87383b43fdf831278"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/engine-recorder-fixture-check.json": {
+      "bytes": 316,
+      "sha256": "34e4bf91ac229f9d8275b20de7d78dd52b1c7f8843ed16332d7c624164734146"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/engine-recorder-tests.log": {
+      "bytes": 2005,
+      "sha256": "5f1d344193164bf07656d5e2ea5f8f10fc8056dff1bca3b4bba8f410b12c7ad3"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/engine-windows-check.json": {
+      "bytes": 398,
+      "sha256": "be172c58e9ec229394b5654cb01809f43e54cfe1f1216b9663afcd3d77af5fc0"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/engine-windows-check.log": {
+      "bytes": 4208,
+      "sha256": "9444d84db7058b9c89bb7925b0aceb654fb2b8a624deeeafbef85da295637710"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/launcher-log-tests.txt": {
+      "bytes": 1166,
+      "sha256": "4a1fc0575eaf4a0c5cc7ec0404598d25e366ba654338c76f40c6319a125f7dd5"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/launcher-ui-build.txt": {
+      "bytes": 586,
+      "sha256": "058fbdb74e795bea02784f80be72436ccfe17772feb12818a9e52da4f11c0982"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/launcher-windows-check.json": {
+      "bytes": 1454,
+      "sha256": "308c747d5231bdd26657dee33fa3d501af3148e18eaa4ff767f76043747b69b7"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/launcher-windows-check.log": {
+      "bytes": 1927,
+      "sha256": "5062d8b5a193913726cef5e76fd40e81acce5df0f9902a44be4cdbb18c74c8eb"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/patch-reproduction.json": {
+      "bytes": 4118,
+      "sha256": "15e5d74388396cf763ba88bbb1d09a7a77d2be4e6050512d7ab80fdb35c9fc3c"
+    },
+    "evidence/2026-12-06/automatic-diagnostics/validation-summary.json": {
+      "bytes": 664,
+      "sha256": "34c38f7c2786e8c2f68ad88e8a9812019a99618e84e32af5ac999a3f564012bd"
     },
     "evidence/2026-12-06/capture-rt-profile/test-output.txt": {
       "bytes": 281,
@@ -2176,8 +2240,8 @@
       "sha256": "0fe894a1b5afbb123e81645abf07b2d8918df55843d29b38c66dcda11a60c037"
     },
     "launcher/src-tauri/Cargo.toml": {
-      "bytes": 968,
-      "sha256": "3a0619b5b8a27b7cfcf9ebf4baacb19c4824e5f2f3a19a775b28d340dd9258bf"
+      "bytes": 1078,
+      "sha256": "84f5e2bc752c6759f5775868a48630521b9ae6cb36a09c18dedb4c1b61de9753"
     },
     "launcher/src-tauri/build.rs": {
       "bytes": 1301,
@@ -2219,6 +2283,42 @@
       "bytes": 6140,
       "sha256": "0ae8bd053a80425c8898f430bab32e0e2e985b5f659ca96d068a340bec73a739"
     },
+    "launcher/src-tauri/src/diagnostics.rs": {
+      "bytes": 58022,
+      "sha256": "3da2f6b70509b12e4d83c01ccc6b923bc65e0472e35bfd2b45d41261104bfbcc"
+    },
+    "launcher/src-tauri/src/diagnostics/README.md": {
+      "bytes": 6216,
+      "sha256": "d76f8a4b276df7503a2e1d0694e5621065a674c21f013046aeadbe467d44d2ec"
+    },
+    "launcher/src-tauri/src/diagnostics/fixtures/frame-summary.json": {
+      "bytes": 16732,
+      "sha256": "553789ef9f27cbb41e419589bab2fb3134322fb90ef9ada42cb87202bfeb05cd"
+    },
+    "launcher/src-tauri/src/diagnostics/fixtures/frames-000.csv": {
+      "bytes": 80101,
+      "sha256": "66dfd7d155467aa6e41f09a09212e9c437a6dc44d6455db301ed489714e7947f"
+    },
+    "launcher/src-tauri/src/diagnostics/fixtures/frames-first.csv": {
+      "bytes": 11174,
+      "sha256": "f40e90cfb82a55f3c8c705ab3a57ae50e3f6fa3f361cf3a22bf4c479cf688a1f"
+    },
+    "launcher/src-tauri/src/diagnostics/fixtures/frames-worst.csv": {
+      "bytes": 11389,
+      "sha256": "bdf326690524e370c87ec56052caa88c752b9c5555db5ab8b17f2e52d0725b36"
+    },
+    "launcher/src-tauri/src/diagnostics/portable-tests/Cargo.lock": {
+      "bytes": 11825,
+      "sha256": "5e405dfa6957c3a6dfcf67c6ba11ee6acd706e859eb16bcf9c328826f96ab103"
+    },
+    "launcher/src-tauri/src/diagnostics/portable-tests/Cargo.toml": {
+      "bytes": 532,
+      "sha256": "056dd9fc15ae67ece1b0f6e637e1e87df75c6f719c155fca8aafe6c0bca49917"
+    },
+    "launcher/src-tauri/src/diagnostics/tests.rs": {
+      "bytes": 24469,
+      "sha256": "79570f5a2bf393a822e234df5df59c100fc7674207ee32fbe7953a05f839da40"
+    },
     "launcher/src-tauri/src/download.rs": {
       "bytes": 9631,
       "sha256": "4e521bb3b6c18c9ba78d15816cbcb70dea433a4169c1a9f9de9a78b8763a3fac"
@@ -2232,12 +2332,24 @@
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 29090,
-      "sha256": "01a283cd6b33a8f11937b2fbf0514eb5b116f65b2ae0166228fcfe25f324757c"
+      "bytes": 58874,
+      "sha256": "c9ebce164574a2810d6869989b56fd2aa0351d591cf10cd2540610b2ac28f301"
+    },
+    "launcher/src-tauri/src/launch_log.rs": {
+      "bytes": 13821,
+      "sha256": "7cc1d03177e9e3c255fb4ec83ee3c398f3297f6a2b8bfa5a513262ee5db4c37b"
+    },
+    "launcher/src-tauri/src/launch_log/portable-tests/Cargo.lock": {
+      "bytes": 2653,
+      "sha256": "d22aad5f6a696d590642274c66f52654312ae0ef31304e666a52662b6977a105"
+    },
+    "launcher/src-tauri/src/launch_log/portable-tests/Cargo.toml": {
+      "bytes": 175,
+      "sha256": "216d68a912283de24f6233b3d7eb02665817e9aa29f96abbad120f653da189ed"
     },
     "launcher/src-tauri/src/lib.rs": {
-      "bytes": 6221,
-      "sha256": "6f94579d327cb0608fa528c57ec66e89ed79aa853641617c8376d30d29b4efbd"
+      "bytes": 7025,
+      "sha256": "897631555716550168c15388654dcff924918d153e788ad5a7168fd3473b5f2e"
     },
     "launcher/src-tauri/src/main.rs": {
       "bytes": 103,
@@ -2252,8 +2364,8 @@
       "sha256": "962ea6f2403ba7deff0a3a32c4518357b30585ef707c5e71c86f8487acf5a9f9"
     },
     "launcher/src-tauri/src/system.rs": {
-      "bytes": 11811,
-      "sha256": "43b4daf872f08fb610372b0696de049867a7f22c4816a4bf9f1754cab12337df"
+      "bytes": 13104,
+      "sha256": "a694c81d560f5cc1145335d085c615dd9d6f8c566f77170521d3ed3b35178e01"
     },
     "launcher/src-tauri/src/update.rs": {
       "bytes": 704,
@@ -2264,8 +2376,8 @@
       "sha256": "8be92316866e84858d4b3ed3f733a9e46ce8d849ef06194047900a8fbf5e750f"
     },
     "launcher/src/App.tsx": {
-      "bytes": 11429,
-      "sha256": "af716d67c8e9024f16c7bf70596cc6c3f70d43bbe46f6abe6acc33dff2e08e54"
+      "bytes": 12151,
+      "sha256": "ddf1b736330ab7e8a0149f3a69b3490de7e67a4488b2f96493f1028eb58ed793"
     },
     "launcher/src/assets/logo.png": {
       "bytes": 33679,
@@ -2320,8 +2432,8 @@
       "sha256": "c786218eabea81cc6f678e47eed6acac7aa818fbe40b9ee5f955660d645006ee"
     },
     "launcher/src/lib/api.ts": {
-      "bytes": 3306,
-      "sha256": "b31876e5c01d4111cf4c7835da605693399c417234ac8f94f667228a6dcd93e7"
+      "bytes": 3746,
+      "sha256": "96f08ff04b9b4c9f7db52a5fb8cc604531d0f5435cc895b034558ec3b81c5834"
     },
     "launcher/src/lib/links.ts": {
       "bytes": 163,
@@ -2336,16 +2448,16 @@
       "sha256": "8f3eaaedc2fbaaf8f130e768d232367b61732e2db410f40f10a41afb5aa6d81b"
     },
     "launcher/src/screens/Play.tsx": {
-      "bytes": 5766,
-      "sha256": "ee6e7cc98939986027883208b876ec53ffb97fd19012448fb9db62d5b5d336de"
+      "bytes": 7058,
+      "sha256": "e915d368bb03114a17197f0f3d6042560ce964023f06f254501e74a944a3a1cd"
     },
     "launcher/src/screens/Settings.tsx": {
       "bytes": 23620,
       "sha256": "61ad75f9f0b34461907989a77cb5858e35dcd6bab5597c889cd0ae5b22530243"
     },
     "launcher/src/styles.css": {
-      "bytes": 41770,
-      "sha256": "e55578a0bc3207f624d32595068c10a14f6777de854f6016479eb4af400ad0b0"
+      "bytes": 42293,
+      "sha256": "6bb0ff8e10c71b634e56d50e617ff342adbf2b0555baa239276ffde0fdc42832"
     },
     "launcher/tsconfig.json": {
       "bytes": 538,
@@ -2400,16 +2512,20 @@
       "sha256": "fd90009ba3b7fe22b524f5688dee4c2185116d9f9dcf39344cdef455cc19bf23"
     },
     "performance-provenance.json": {
-      "bytes": 4856,
-      "sha256": "496f68003bd9b9093ed7d12c8819c5d06b56b9ce37aa93fc2c5421c378d0552a"
+      "bytes": 5398,
+      "sha256": "a7c93ea42e81da049a307b98cfd04c20a2f2f3b7b4c8a61b7a9ac031df4ca8b7"
+    },
+    "scripts/build-auto-capture.ps1": {
+      "bytes": 2479,
+      "sha256": "7bf8b228b71efe2d0b946281078b058d50ecfd169bb44f5c034d829fb9447563"
     },
     "scripts/build-performance.ps1": {
       "bytes": 7468,
       "sha256": "0ded81f45272e055a5e421b568c0a968c36d57f272d5bcab8b31ca43b8f47e6f"
     },
     "scripts/build.ps1": {
-      "bytes": 4933,
-      "sha256": "ef309fef6b53a996e89166770d7656c119e1ed89afd928f7341638e943e0ed4d"
+      "bytes": 6230,
+      "sha256": "8f69a3fbd793a2afebb90489cae6c4a04fa96f10198aaea76499909cee764f99"
     },
     "shader-performance-audit.md": {
       "bytes": 10347,
