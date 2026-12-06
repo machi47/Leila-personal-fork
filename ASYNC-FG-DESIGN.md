@@ -1,6 +1,36 @@
 # FidelityFX asynchronous frame generation: implementation design
 
-**Status: design only; not implemented or performance-validated.** Audit date: 2026-12-05. Target: Ryzen 7 7800X3D, RX 7900 XT 20 GB, 64 GB RAM, Windows 11; 2560×1440 rendering upscaled to 3840×2160, with one generated frame per real frame. This document does not establish that the game reaches 60 real FPS.
+> **Historical design, preserved 6 December 2026.** The baseline audit below was
+> written on 5 December. Its statements that async flags, retained input owners
+> and an FSR-specific fixture are absent describe that earlier source, not the
+> current candidate. `LEILA_FSR_ASYNC=1` now supplies both creation and per-frame
+> permission, keyed into context identity, with bounded frame-associated
+> resources and API serialization. Synchronous mode remains the default.
+>
+> Integrated follow-ups protect actual depth/motion/HUD/color owners, quarantine
+> failed presents, reject erased inputs, and require checked provider retirement.
+> Explicit native SR outcomes reject stale FG inputs and preserve history resets;
+> only pre-provider failure has a defined owned spatial fallback. Arbitrary
+> post-provider partial-state recovery remains unproven. Correctness and overlap
+> fixture modes exist, but have not established native image parity, overlap or
+> physical display cadence on the user's Radeon.
+>
+> Current scope and gates are in [phase2-fg.md](engineering/phase2-fg.md),
+> [the 109-item crosswalk](engineering/SPACE-CHECKLIST-CROSSWALK.md),
+> [VALIDATION.md](VALIDATION.md), and the manifest-resolved engine's
+> `docs/phase3-settings-and-upscale.md`. The
+> [32 next proposals](engineering/NEXT-OPTIMIZATIONS.md) include additional FSR
+> resource/presentation work. `performance-provenance.json` is authoritative for
+> the current source. This historical design is not a measured performance result.
+
+Target: Ryzen 7 7800X3D, RX 7900 XT 20 GB, 64 GB RAM, Windows 11;
+3840×2160 output with FSR Quality and one generated frame per real frame.
+Verify actual rendering dimensions and provider; the design's 2560×1440 input
+was a target assumption. No 60-real/120-displayed result is established.
+
+**The remaining sections retain the original baseline observations and proposed
+contracts for reference. Use the current reports above to decide what still
+needs implementation.**
 
 ## 1. Scope and verified sources
 

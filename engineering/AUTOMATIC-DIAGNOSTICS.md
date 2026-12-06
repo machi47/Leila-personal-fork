@@ -15,8 +15,18 @@ automatically. A final archive
 is not exposed while its writer is still active.
 
 This is implemented capture infrastructure. It does not establish a game FPS
-gain or that the cutscene-skip crash is fixed. Native Windows execution and the
-capture overhead on the user's Radeon machine still require validation.
+gain or that the cutscene-skip crash is fixed. The current Windows engine/GPU/HLE
+and launcher test targets compile, and the frontend production build passes.
+Native Windows lifecycle execution and capture overhead on the user's Radeon
+machine still require validation. Use [../VALIDATION.md](../VALIDATION.md) for
+the current release workflow, rather than transferring the earlier successful
+26-patch build to later source. The 42-patch workflow failed in a CPU fixture;
+the corrected fixture still needs the new native workflow result.
+
+The [109-item crosswalk](SPACE-CHECKLIST-CROSSWALK.md) keeps the original capture
+and performance requests visible. [NEXT-OPTIMIZATIONS.md](NEXT-OPTIMIZATIONS.md)
+contains 32 additional proposals, including escalation from a persistent phase
+to bounded native stack evidence.
 
 ## Build the version that contains the feature
 
@@ -42,12 +52,15 @@ baseline/candidate comparisons, but does not build this launcher UI.
 | Exact runtime/launcher binary hashes, engine/translator identity and build manifest | Identify which implementation was actually run. No title asset archive is hashed or copied. |
 | Requested settings and explicit launch arguments/switches | Preserve the Series X/4K/RT/FG workload identity without dumping inherited environment variables. |
 | Hardware, OS and display-driver metadata | Identify machine/driver context; registry-reported adapters remain labelled as reported adapters. |
-| Frame interval CSV and session summary | Capture host-present cadence, stalls, draw/dispatch counts, shader/PSO work, copy/readback/queue timing, local/non-local budgets and process/system memory. |
+| 119-column frame CSV and session summary | Capture host-present cadence, stalls, draw/dispatch counts, shader/PSO work, copy/readback/queue timing, local/non-local budgets and process/system memory. Release Close failures and recovered-empty recordings are explicit. |
 | First 64 and worst 64 frame rows | Keep startup behavior and the largest observed intervals after old ring data is overwritten. These samples are not an unbiased frame-time distribution. |
 | Independent process samples | Periodic cumulative CPU time, resident/private memory and I/O counters continue even if no new frames arrive. They are not GPU utilization or a sampled call stack. |
+| Independent `phase-state.json` | Retain bounded active phases, thread/frame/detail identities and inclusive CPU durations even when no new frame completes. Includes native SR dispatch and separate FSR disable/drain/destruction phases; it is not a native stack or GPU duration. |
+| Sampled completed GPU queries in normal logs | Approximately one in 256 eligible pipeline bindings, capped at 32 per host present. Actual producer queue/fence completion governs reading and reuse. Samples locate observed hot hashes, not every pass's exclusive cost. |
 | Runtime/preload stdout and stderr | Preserve bounded recent logs and explicit ring order; preload retries identify the retained attempt. |
 | Lifecycle events, process identity and termination | Separate successful exit, Stop, process-query uncertainty, launch failure, abnormal exit and recovered incomplete sessions. |
 | New title-specific `crashes.log`, when available | Keep a bounded excerpt of the crash log generated during this session. Missing crash evidence is explicit. |
+| Optional bounded `modifications.toml` | Preserve declared modification identity and contracts, not referenced game assets, DLLs or shader payloads. Missing or truncated evidence is explicit. |
 
 Not every CSV field is present at every sample. Empty/unknown measurements stay
 unknown. The report does not invent zeroes for failed process queries or infer
@@ -69,6 +82,13 @@ current upload limit. Inputs have a separate 14 MiB budget, leaving space for
 the manifest, ZIP overhead and compression expansion. Summary, crash and frame
 evidence has priority over bulk logs. The writer rejects output beyond the hard
 limit; it never labels an unfinished ZIP as ready.
+
+The current allowlist permits at most **39 archive entries**, including generated
+README/manifest/metadata, within a **40-entry safety cap**. `phase-state.json` is
+capped at **64 KiB** and `modifications.toml` at **16 KiB**. These share the total
+payload budget; an allowed file can still be missing, truncated or omitted by
+priority. The collector does not follow paths named inside the modification
+manifest to include their contents.
 
 The engine retains four 1 MiB recent-frame segments. First/worst sample files
 are capped at 256 KiB each, and the summary is capped at 256 KiB. Segment
@@ -94,10 +114,13 @@ identify ordering, discarded bytes, errors and completion. Oversized lines do
 not grow an unbounded progress parser. Completed reports have eight-session
 retention; live/uncertain captures are preserved for recovery.
 
-Normal Play does not enable full per-pipeline/pixel query floods, an ETW trace,
-GPU frame capture or a memory dump. Existing card-meter list totals and logs are
-retained. More intrusive profiling can be added as a targeted capture after a
-report identifies the subsystem; this default is not a complete execution trace.
+Normal Play enables bounded pipeline sampling alongside existing card-meter
+list totals. It does not enable full per-pipeline/pixel query floods, an ETW
+trace, GPU frame capture or a memory dump. Query ownership follows actual
+recording/reset/execute/signal events and producer-fence retirement; a later
+unrelated fence does not certify the sample. Formatting/logging runs outside
+submission and shader-name locks. More intrusive profiling remains a targeted
+follow-up; this default is not a complete execution trace.
 
 ## How to interpret the measurements
 
@@ -114,11 +137,26 @@ their declared gauge/delta kind. CSV formatting converts durations to millisecon
 and memory to decimal megabytes. Deltas are formed before enqueueing; lost rows
 can therefore omit intervals from totals. No extrapolation fills those gaps.
 
-The overlay's GPU BUSY is a queue-empty estimate. Existing card-meter list/sync/
-check columns use delayed GPU timestamp queries and are a different measurement.
-CPU waits overlap GPU work, so summing them overstates independent cost. Shared
-GPU allocation does not measure PCIe transfer rate or prove eviction. No separate
+The older overlay's GPU BUSY was a queue-empty estimate, now labeled **GPU QUEUE
+EST**. Card-meter list/sync/check columns and sampled pipeline queries use
+completed GPU timestamps and are a different measurement. Producer-fence
+retirement fixes ownership, not cross-queue clock calibration. CPU waits overlap
+GPU work, so summing these values overstates independent cost. Shared GPU
+allocation does not measure PCIe transfer rate or prove eviction. No complete
 ray-tracing pass cost is claimed by this default capture.
+
+Native SR logs distinguish queued, recorded, spatial fallback, failed and
+discarded work. The panel reports an observed successful provider/render sample
+or an explicit missing/failure state; the mini HUD reports FSR **target 2x**.
+These are recording/presentation observations, not proof of generated frames
+reaching the monitor. A provider error after it may have changed recording state
+is retained as failure, not hidden by an unproven recovery draw.
+
+Ordinary-release `close_failures` and `empty_recoveries` identify erased command
+recordings even when per-draw drops stay zero. The analysis kit keeps the timing
+intervals but invalidates an equivalent-work improvement when that happens.
+A complete ZIP containing those intervals is still not a valid equal-rendering
+speedup. Unknown coverage, lost rows and missing measurements remain unknown.
 
 See [SCREENSHOT-PRIORITIES.md](SCREENSHOT-PRIORITIES.md) for the source-backed
 priority order from the user's screenshots: dependency/readback handling,
@@ -147,9 +185,12 @@ folders.
 
 ## Implementation map
 
-- `engine/patches/0026-bounded-automatic-diagnostics.patch`: resolved
-  `leila-gpu/src/bench.rs` plus `bench/diagnostics.rs`, using the existing frame
-  sampling and nonblocking producer.
+- `performance-provenance.json`: current ordered patch hashes and resolved tree.
+  Patch 0026 introduced capture; later patches extend the schema, independent
+  phases, query ownership and runtime outcomes. Do not build that patch alone.
+- Resolved `crates/leila-gpu/src/bench.rs`, `bench/diagnostics.rs`,
+  `bench/phases.rs` and `cardmeter.rs`: frame schema, bounded recorder, independent
+  phases and producer-fence GPU sampling.
 - `launcher/src-tauri/src/diagnostics.rs`: session records, bounded extraction,
   metadata, archive cap, structured JSON redaction, recovery, safe sources and retention.
 - `launcher/src-tauri/src/launch.rs`: Play/Stop/process lifecycle integration,

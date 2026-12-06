@@ -1,82 +1,107 @@
 # Leila 4K performance branch
 
-This branch contains implemented source changes and a concrete continuation
-plan for a Ryzen 7 7800X3D / RX 7900 XT 20 GB / 64 GB Windows PC. The target is
-Series X, 3840 × 2160 output, FSR Quality and Software RT, with 60 rendered FPS
-and separately verified 2× frame generation toward 120 displayed FPS.
+This branch contains implemented changes for a Ryzen 7 7800X3D / RX 7900 XT
+20 GB / 64 GB Windows PC. The target remains Series X, **3840 × 2160 output,
+FSR Quality and Software RT**, with 60 rendered FPS and separately verified
+2× frame generation toward 120 displayed FPS. No target-game FPS gain or
+cutscene-crash repair has been measured yet.
 
-**Start an implementation session with [CODEX-START-HERE.md](CODEX-START-HERE.md).**
-The complete source map, commands and 22 engineering tickets are in
-[WINDOWS-PERFORMANCE-HANDOFF.md](WINDOWS-PERFORMANCE-HANDOFF.md).
+**Start a development session with [CODEX-START-HERE.md](CODEX-START-HERE.md).**
+The [complete 109-item checklist](engineering/SPACE-CHECKLIST-CROSSWALK.md)
+accounts for the earlier requests without dropping open work. The
+[implementation matrix](engineering/IMPLEMENTATION-ROUND-2.md) tracks the formal
+tickets; [32 further source-grounded proposals](engineering/NEXT-OPTIMIZATIONS.md)
+define the next opportunities. The detailed source contracts and commands remain
+in [WINDOWS-PERFORMANCE-HANDOFF.md](WINDOWS-PERFORMANCE-HANDOFF.md).
 
 ## What is implemented
 
-The engine patch series includes immutable XOR copy-plan reuse, exact integer
-simplification/native high multiply, native bitfield extraction, packed-i16
-arithmetic simplification, optional dirty-mip CPU refresh, FSR transition/history
-and retirement fixes, and checked GPU fence waits. The launcher changes correct
-preload completion, process identity/ownership, abnormal exits and Stop handling.
-The capture and crash tools preserve build/settings identity and failure evidence.
+The candidate includes exact integer and software-BVH address lowering,
+complete-key shader/PSO work sharing, bounded compilation admission, immutable
+XOR copy-plan reuse, and an optional texture bundle that selects dirty parts,
+source spans and eligible CPU-prelude uploads. Local mapping history, CPU-only
+prelude parallelism, adjacent readback-copy joining, exact placed-view overlap
+queries and DirectStorage scratch reuse/accounting remove specific repeated work.
+The late direct-SRV descriptor repair retains the correct owner and refreshes it
+before submission preparation; broader descriptor cases remain separate work.
 
-The full Windows-target engine, launcher and Windows shader-test code **type-check**.
-Portable suites and fault tests pass. The texture benchmark demonstrates less
-CPU work for partial writes; it does not establish game FPS. See
-[VALIDATION.md](VALIDATION.md) for exact results and execution boundaries.
+FSR changes protect input contents and callback owners, distinguish native SR
+recording outcomes from queued work, reset invalid history and expose actual
+provider/dimension samples. Async FG is implemented as a default-off startup
+option with a bounded ownership protocol and a native fixture. Failed native
+provider calls, actual cutscene transitions and generated images still need
+target validation. Exact-build modification manifests, guarded shader payloads
+and read-only outer-file overlays exist; they do not supply a game-specific
+optimized shader or arbitrary executable hooks.
+
+The integrated Windows engine/GPU/HLE and launcher test targets compile, the
+frontend production build passes, and focused portable suites pass. The older
+26-patch release succeeded; a later 42-patch workflow failed in CPU fixtures
+that accidentally initialized the GPU backend. Those fixtures are corrected in
+source. **Use [VALIDATION.md](VALIDATION.md) for the latest native workflow and
+release status**, and `performance-provenance.json` for the authoritative current
+patch list and tree. A prior release's success does not certify the latest code.
 
 ## Normal Play with automatic diagnostics
 
-The updated full launcher records a bounded session automatically. After exit,
-crash or Stop, **Show diagnostics** selects one ZIP capped at 16 MiB for attaching
-to chat. Recovery on the next launcher start preserves incomplete sessions.
-No GitHub token or manual profiling hotkey is needed. Build it on Windows with:
+The full launcher records a bounded session automatically. After exit, crash or
+Stop, **Show diagnostics** selects one ZIP capped at 16 MiB. Recovery on the next
+launcher start preserves incomplete sessions and uncertain process identities.
+No account token, manual profiling hotkey or automatic upload is required.
+
+The report contains the 119-column frame stream, bounded logs and process
+samples, an independent phase snapshot, exact build/settings identity and
+available crash evidence. Sampled GPU queries retire against their producer
+fences. Archive completeness, trace coverage and a valid performance comparison
+are separate judgments; erased command lists invalidate equivalent-work gains.
+
+Build the full launcher on Windows:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-capture.ps1
 ```
 
-Run `target/launcher/release/leila.exe`. This builds both the updated GUI and its
-embedded candidate engine. The upstream EXE already downloaded is a separate
+Run `target/launcher/release/leila.exe`. This builds the GUI and embeds the
+manifest's candidate engine. The upstream EXE already downloaded is a separate
 binary. See [automatic diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md) for
-capture contents, bounds, interpretation and native-validation limits.
+contents, limits, interpretation and Windows lifecycle acceptance.
 
 ## Build both engines on Windows
 
 Install Git, Rust/rustup and Visual Studio C++ Build Tools with a Windows SDK.
-From this repository's root, run:
+From this repository's root:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-performance.ps1 -Variant Both
 ```
 
-The script verifies the ordered patch hashes, builds matching baseline/candidate
-CLI engines and retains resolved sources, logs and binary manifests under
-`performance-build/<build-id>/`. Baseline applies the original 20 patches;
-candidate adds six patches, 0021 through 0026. Node is needed for the separate
-GUI launcher build, not this engine-only build.
-
-Do not build only `engine/base-d`: it is the vendored input to the patch series.
-`performance-provenance.json` identifies the source, patches and final engine
-tree. The upstream revision is `82424d15e4933df258169c953ff1a9598ddd549a`.
+The script verifies ordered patch hashes and builds matching baseline/candidate
+CLI engines. It retains resolved sources, logs and executable manifests under
+`performance-build/<build-id>/`. Baseline uses the original 20 patches; candidate
+uses every additional entry in `performance-provenance.json`. Node is needed for
+the GUI launcher build. `engine/base-d` is only the vendored input to patch
+application, not the complete candidate.
 
 ## Exercise the prepared changes
 
-Open `performance-kit/Run-Leila-Performance.cmd`, select the built **CLI runtime**,
-the game directory, source save/data directory and AMD SDK directory. Preserve
-Software RT for the primary comparison. Choose the explicit experimental
-dirty-mip checkbox to exercise that new path; it is off by default.
+Open `performance-kit/Run-Leila-Performance.cmd` and select the built **CLI
+runtime**, game directory, source save/data directory and AMD SDK directory.
+The kit isolates save/settings copies and caches. Keep Software RT for the
+primary comparison. Its texture, readback-join and async-FG checkboxes are
+independent and off by default. The main launcher's Engine controls additionally
+expose the separate experimental DirectStorage reservation and decode-replay
+paths. Preserve each requested/effective setting in the report.
 
-The kit isolates save/settings copies and persistent caches. Start with matched
-`DiagnosticUncapped` and `DiagnosticUncappedFG` runs, then use capped `Baseline60`
-and `Target120` modes for pacing. See [performance-kit/README.md](performance-kit/README.md)
-for commands, paths and off/on comparison. Logs measure host presents; displayed
-120 FPS requires presentation evidence rather than multiplying a configuration.
+Use matched `DiagnosticUncapped` and `DiagnosticUncappedFG` runs, then capped
+`Baseline60` and `Target120` for pacing. See
+[performance-kit/README.md](performance-kit/README.md) for commands and isolation.
+Logs measure host presents; displayed 120 FPS needs independent presentation
+evidence. The separate `Collect-Leila-Stall.cmd` remains available for specialized
+collection during a stall or after exit.
 
-The separate `performance-kit/Collect-Leila-Stall.cmd` collects bounded logs and
-runtime identity during a stall or after a crash. It includes title-specific
-`crashes.log` and can identify the installed engine after its process exits.
-
-The code is ready for native build/validation and continued implementation.
-Windows game execution, target-GPU parity/performance and the reported cutscene
-skip crash remain to be validated. No fixed FPS improvement is promised.
+The earlier dirty-mip CPU benchmark and shader IR reductions remain useful
+historical evidence. They predate later source/upload changes and are not
+measurements of current game performance. Native parity, target-GPU execution,
+capture overhead and the reported cutscene skip crash remain open gates.
 
 Original upstream notices, README content and licenses are retained.

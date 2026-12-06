@@ -109,7 +109,7 @@ durations and unknown cross-queue relationships until calibration is available.
 
 ### N07 — Rank bounded traversal-recognition refusal shapes
 
-**Status:** Proposed. **Source:** `SH/rayquery.rs::{analyze_bvh32_structure,
+**Status:** Proposed. **Source:** `SH/emit/rayquery.rs::{analyze_bvh32_structure,
 analyze_bvh64_structure,finalize_candidate,classify_live_outs}`.
 **Implementation:** aggregate a bounded reason/shape/live-out classification with
 full shader identity, then join it to observed hot samples before extending one

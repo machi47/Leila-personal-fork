@@ -16,12 +16,12 @@
       "sha256": "e44749e975c9c0da08871eff10c0b3b7f931b29d02a9efc8f8deebcdddf43387"
     },
     "ASYNC-FG-DESIGN.md": {
-      "bytes": 12765,
-      "sha256": "b98e51083e904bec7ea04b5e95e91ea9c739025beac7e3f131399aa69b9fbd91"
+      "bytes": 14435,
+      "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 10235,
-      "sha256": "ed1930b9f13e50167d90057367fb94ebdddd89d137ce4fe9a576fbfdf68cc820"
+      "bytes": 10201,
+      "sha256": "0d29ab05346b10ad64a389507f6306f9a68beacd7fd49d0cab41f50f222e49fc"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -36,16 +36,16 @@
       "sha256": "fcb04f78793518c48e0fd0068b4d9b7e3332f576e953dc9f295df63377917dc3"
     },
     "START-HERE.md": {
-      "bytes": 4304,
-      "sha256": "a2d3e0f454d8cb57a85e9b51f314425c996dae95507b6a08fc904f94f0fe4776"
+      "bytes": 5948,
+      "sha256": "f0ccc5d8e996f25f51fe0540288e635c5c9190bbcf3d1f3429fa979032e31fb2"
     },
     "VALIDATION.md": {
       "bytes": 9355,
       "sha256": "001bb6d6264c74d02145d840ab745118f4748124d869bb3ad68e67301c086a94"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
-      "bytes": 40681,
-      "sha256": "93aa0564ca9c560817d69bbb42df2da668b700a70d066d57b432c8d440422759"
+      "bytes": 49687,
+      "sha256": "cd73e8587ddba5d87a9180edc592395800d6d6a3de11c770457d648890e04242"
     },
     "engine/base-d/.gitattributes": {
       "bytes": 85,
@@ -2080,24 +2080,24 @@
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
     },
     "engineering/AUTOMATIC-DIAGNOSTICS.md": {
-      "bytes": 10477,
-      "sha256": "3d4621c859636ce2010b357b1867d75e58e8d0638f55bc0260b4eeee3adc7a44"
+      "bytes": 13826,
+      "sha256": "1bf75d090c19b78430cbafbcfb77d23d60669367a7d67e6ef1323ddaaed2b06f"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
       "sha256": "3efcb37efccc85cd0ad6cbd65d177b7efaea0c8a101be3af83455cb31fb0f909"
     },
     "engineering/NEXT-OPTIMIZATIONS.md": {
-      "bytes": 30217,
-      "sha256": "8c9c42cb17f62687b0e63af6f68db8332f3421053dc55a479e21957179e2120d"
+      "bytes": 30222,
+      "sha256": "08bec991ae43bb6f6e8c3ba6703c4ccb1ef7b6dc5c33120af5e05da18f56cee0"
     },
     "engineering/SCREENSHOT-PRIORITIES.md": {
       "bytes": 6641,
       "sha256": "69ce10ee7eedb3ad5d93995e108fc4c14fa9d8ed9719313d2e6fb45604752305"
     },
     "engineering/SPACE-CHECKLIST-CROSSWALK.md": {
-      "bytes": 56070,
-      "sha256": "9785083c21f498420fde80132f6f8080d5293a6d1ba7e579a7f4b885b326a904"
+      "bytes": 56115,
+      "sha256": "85cc2615b87abb93568feda7db7313c8f06deeeec352c0ef21c79d4596c15b82"
     },
     "engineering/frame-csv-schema.md": {
       "bytes": 8822,
