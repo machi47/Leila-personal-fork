@@ -1,0 +1,11 @@
+
+running 6 tests
+test tests::exhausted_play_attempts_are_deferred_and_can_be_retried_next_launch ... ok
+test tests::launcher_and_unrelated_same_name_do_not_keep_engine_running ... ok
+test tests::cancellation_or_resource_failure_never_enters_game ... ok
+test tests::prepare_only_never_reports_ready_after_exhaustion ... ok
+test tests::failed_attempts_then_success_are_complete_only_after_success ... ok
+test tests::zero_budget_still_makes_one_real_attempt ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

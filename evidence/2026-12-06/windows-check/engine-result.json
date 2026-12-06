@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-06",
+  "command": "cargo check --locked -p leila --features bench-remote --target x86_64-pc-windows-msvc --jobs 2",
+  "exit_code": 0,
+  "rust": "1.98.1",
+  "clang": "19.1.7",
+  "sdk": "10.0.22621",
+  "engine_commit": "02690554a472b7313b2f0cea9e544351ba52e9f3",
+  "scope": "Full Windows target engine type-check including GPU, HLE, formats and shader crates; not linked or run on Windows or GPU"
+}

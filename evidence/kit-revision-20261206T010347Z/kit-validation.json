@@ -1,0 +1,22 @@
+{
+  "startedUtc": "2026-12-06T01:03:47.003818+00:00",
+  "command": [
+    "/workspace/scratch/26b3efab91b4/toolchain/powershell/pwsh",
+    "-NoLogo",
+    "-NoProfile",
+    "-File",
+    "performance-kit/Test-Analysis.ps1"
+  ],
+  "exitCode": 0,
+  "revision": "Add default uncapped FG-off diagnostic plus uncapped FG-on; preserve both 60-capped modes",
+  "scope": "PowerShell 7.7 syntax, four actual launch-mode argument fixtures, synthetic analysis fixtures, actual async process logging; not Windows GUI/game/GPU validation",
+  "filesSha256": {
+    "performance-kit/Analyze-LeilaRun.ps1": "b0fdcd1f89ce104256f299be9b2b469f7a1e4c47ad0771687034f74b4682789c",
+    "performance-kit/Leila.Performance.psm1": "5f09da0f7843e9413792895fa0b303cf3e479f1ef13c7d7ce11aadb0cacb1a83",
+    "performance-kit/ProcessHost.cs": "6bf3bf794b1a2189f340d195aec977b98ae139a72b99657c4accfb1298073f2d",
+    "performance-kit/README.md": "ef3069c96cfb70524c8b2965e39a9415f8b8131dca648561f96aa6ac36216987",
+    "performance-kit/Run-Leila-Performance.cmd": "bd3ceecbe36041cb93805ea38b254f0c1a103ad83df049dfa7d7d6861c304655",
+    "performance-kit/Start-Leila-Performance.ps1": "61cd04aa3e72eac3871af9f2bec86dbf4afa8e489856aac488237734fc660ca9",
+    "performance-kit/Test-Analysis.ps1": "4e421253d18ec93ee887ce631a46421d3f0157db879ce3df1262718b353c0373"
+  }
+}

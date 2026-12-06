@@ -1,0 +1,7 @@
+
+running 2 tests
+test dirty_mip_watch_tests::invalid_page_order_or_address_overflow_requires_full_refresh ... ok
+test dirty_mip_watch_tests::watched_pages_clip_and_merge_at_unaligned_resource_boundaries ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

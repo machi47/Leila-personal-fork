@@ -1,0 +1,3 @@
+   Compiling leila-formats v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-formats)
+    Finished `release` profile [optimized + debuginfo] target(s) in 6.31s
+     Running `/workspace/scratch/26b3efab91b4/toolchain/target-formats/release/examples/dirty_mip_bench`

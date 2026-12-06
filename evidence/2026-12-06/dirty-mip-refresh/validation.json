@@ -1,0 +1,129 @@
+{
+  "date": "2026-12-06",
+  "feature": "LEILA_TEXTURE_DIRTY_MIPS=1",
+  "default": "off pending Windows validation",
+  "formats_suite": {
+    "passed": 99,
+    "failed": 0,
+    "ignored_existing": 7
+  },
+  "exact_source_watched_span_harness": {
+    "passed": 2,
+    "failed": 0
+  },
+  "windows_typecheck_completed": false,
+  "target_gpu_validation_completed": false,
+  "cpu": "AMD EPYC 9V74 80-Core Processor, shared Linux host",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "benchmark": {
+    "scope": "isolated full CPU source copy plus detile; GPU upload and game execution excluded",
+    "source_bytes": 11272192,
+    "iterations_per_sample": 16,
+    "rounds": 7,
+    "cases": [
+      {
+        "case": "tail_write",
+        "full_ns": [
+          2139248,
+          2085211,
+          2364336,
+          2422993,
+          2333972,
+          1934611,
+          1773681
+        ],
+        "partial_ns": [
+          539098,
+          572932,
+          713507,
+          580288,
+          599715,
+          604232,
+          478828
+        ],
+        "full_median_ns": 2139248,
+        "partial_median_ns": 580288,
+        "speedup": 3.686528068820999,
+        "selected_subresources": 5,
+        "total_subresources": 10,
+        "checksum": "6e0268bb9c35c105"
+      },
+      {
+        "case": "first_mip_write",
+        "full_ns": [
+          2149508,
+          2046083,
+          1991290,
+          10128897,
+          2115010,
+          2018814,
+          1921484
+        ],
+        "partial_ns": [
+          1622140,
+          1438714,
+          1464320,
+          1488677,
+          1477403,
+          1450233,
+          1468330
+        ],
+        "full_median_ns": 2046083,
+        "partial_median_ns": 1468330,
+        "speedup": 1.3934762621481547,
+        "selected_subresources": 1,
+        "total_subresources": 10,
+        "checksum": "512a250d4b9ca606"
+      },
+      {
+        "case": "all_subresources_dirty",
+        "full_ns": [
+          2126102,
+          1860939,
+          1925718,
+          2553611,
+          2283750,
+          2080409,
+          2278102
+        ],
+        "partial_ns": [
+          1919685,
+          2110356,
+          1957835,
+          2511796,
+          2219039,
+          2262557,
+          2245872
+        ],
+        "full_median_ns": 2126102,
+        "partial_median_ns": 2219039,
+        "speedup": 0.9581183566399689,
+        "selected_subresources": 10,
+        "total_subresources": 10,
+        "checksum": "6e0268bb9c35c105"
+      }
+    ]
+  },
+  "sources": {
+    "crates/leila-formats/src/texture.rs": {
+      "bytes": 150215,
+      "sha256": "d2362a8d6a946fd33f06f8ed40ef27b10ff69e77eb0fd70798099fef68bf1a38"
+    },
+    "crates/leila-formats/src/texture/refresh_tests.rs": {
+      "bytes": 8777,
+      "sha256": "87cafa048fbabf65a876650ec04d4a84429bed9ec2e171b299afc56201ace6ee"
+    },
+    "crates/leila-formats/examples/dirty_mip_bench.rs": {
+      "bytes": 5059,
+      "sha256": "e012bbc7005fef97e4b08764862961218d6c0c62092ee4191d3f00afa0b7ab85"
+    },
+    "crates/leila-gpu/src/texture.rs": {
+      "bytes": 159528,
+      "sha256": "2d4e0ae3b3c68872cbaca51c5450c893d3d9c43273f4ee095a8795df57eb6da5"
+    },
+    "docs/texture-performance-next.md": {
+      "bytes": 14097,
+      "sha256": "4c4f330bf7a6a0dcdb83b89360250a4d5ba75d0c670a04839efc02d66ee2dbe4"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "command": [
+    "/workspace/scratch/26b3efab91b4/toolchain/python/bin/cargo-xwin",
+    "xwin",
+    "check",
+    "--locked",
+    "-p",
+    "leila",
+    "--features",
+    "bench-remote",
+    "--target",
+    "x86_64-pc-windows-msvc",
+    "--jobs",
+    "3"
+  ],
+  "exit_code": -15,
+  "elapsed_seconds": 300.2384985980001,
+  "maximum_aggregate_rss_bytes": 356315136,
+  "stopped_reason": "five-minute check budget expired",
+  "scope": "Windows target cargo check, not linked or executed"
+}

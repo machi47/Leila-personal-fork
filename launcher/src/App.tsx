@@ -181,7 +181,7 @@ export default function App() {
                       onPrerequisites={() => setPrereqs(true)}
                       onLaunch={() => void launch()}
                       onBuildShaders={() => void buildShaders()}
-                      onStop={() => void api.stop()}
+                      onStop={() => void api.stop().catch((e) => setNotice(String(e)))}
                     />
                   ) : screen === "library" ? (
                     <Library

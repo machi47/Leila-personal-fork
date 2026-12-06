@@ -1,0 +1,8 @@
+{
+  "upstreamCommit": "82424d15e4933df258169c953ff1a9598ddd549a",
+  "resolvedCandidateCommit": "465f94b7c1a46f336e5958e6a5863ae7059ea36e",
+  "patchesApplied": 22,
+  "trackedFilesCompared": 470,
+  "allBytesMatch": true,
+  "method": "Fresh vendored base; git am all twenty upstream plus two performance patches; byte comparison of every tracked file against tested resolved engine."
+}

@@ -1,0 +1,7 @@
+{
+  "patches": 25,
+  "matched_tracked_files": 481,
+  "matched_engine_tree": "daf807b415ab70e5667d3b04f9f12949d1b6cc0e",
+  "all_patch_sha256_verified": true,
+  "method": "Fresh vendored base, ordered git am of every patch; complete tracked git tree equals the tested resolved engine"
+}

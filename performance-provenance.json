@@ -1,0 +1,126 @@
+{
+  "schema": 2,
+  "upstreamRepository": "https://github.com/tshadofr/Leila",
+  "upstreamCommit": "82424d15e4933df258169c953ff1a9598ddd549a",
+  "resolvedBaselineCommit": "edd8f129ee921079e616e1b0620a30a60203cb3e",
+  "performanceCommits": [
+    "cb74f175b001adcfc00636d79f0ce80f38030138",
+    "465f94b7c1a46f336e5958e6a5863ae7059ea36e",
+    "2c5d9aabc798a347102748b74344e5e4418dc8e8",
+    "d84b852cc2d2e000c778e6db3fa0d2057583ec96",
+    "d94629cacf8962ee5f7eb5602792048d8642eb8a"
+  ],
+  "baselinePatches": [
+    {
+      "path": "engine/patches/0001.patch",
+      "sha256": "6ef723c48970741418c028854d193e214162df9ba0dc0b511da1ef0be7ab0846"
+    },
+    {
+      "path": "engine/patches/0002.patch",
+      "sha256": "dd97fbcafa6cec614f033c441359d8a4de4eb652c04683caa3c04f596ec22cdc"
+    },
+    {
+      "path": "engine/patches/0003.patch",
+      "sha256": "78892b2eeeba12a381cd4b86acf9a9b722219d825d10a51c19419b1fae16dfcf"
+    },
+    {
+      "path": "engine/patches/0004.patch",
+      "sha256": "f2b4b714122a6973e585f22c50bdf333598b391a46336d856c78b300a9d0e4e9"
+    },
+    {
+      "path": "engine/patches/0005.patch",
+      "sha256": "ed0ae6eb26aac90fe73cbbb86e6c521e7dc2ad3035c46108af34ce5b004e4208"
+    },
+    {
+      "path": "engine/patches/0006.patch",
+      "sha256": "23c8c505ce1be49a05292383ce42ff63bd95b588a052a6764e076932a58de629"
+    },
+    {
+      "path": "engine/patches/0007.patch",
+      "sha256": "6c20408ebc302479aa30252f0b2d228a3cf89b6ccae00738413179412980c75e"
+    },
+    {
+      "path": "engine/patches/0008.patch",
+      "sha256": "2adb98edf8e58a3f873a93662ed9fbfc70084e08e25bc5ecab098d37eb0cde1d"
+    },
+    {
+      "path": "engine/patches/0009.patch",
+      "sha256": "56592cc7144492381e62fbe9221b90d6f9b1a26aaec0ef3b604f8c518237f2f6"
+    },
+    {
+      "path": "engine/patches/0010.patch",
+      "sha256": "0e66e04d024064040ee7edcac18494ec23859b997c16f660d233e23ba001726c"
+    },
+    {
+      "path": "engine/patches/0011.patch",
+      "sha256": "b0881780b7988a7f6fc43390ee31afb3bb1929ce833293543a11ce7955b80575"
+    },
+    {
+      "path": "engine/patches/0012.patch",
+      "sha256": "42421518920d065b8a6e673ec028707a69c3af8d5cf3ae96d4e6f50baabe05f2"
+    },
+    {
+      "path": "engine/patches/0013.patch",
+      "sha256": "5256009017cf63ed1b2d3523f59f6ebad8fade3228ef6efbae44127c65249777"
+    },
+    {
+      "path": "engine/patches/0014.patch",
+      "sha256": "859a4b85638aa64821108f21a8f9e650d3d97b578451b7c3a9ad183a2a77fdf7"
+    },
+    {
+      "path": "engine/patches/0015.patch",
+      "sha256": "70720c7c2185cd93bfb7b99861d7c7d7730cd69be07f8aec5af6841f64bdc0a3"
+    },
+    {
+      "path": "engine/patches/0016.patch",
+      "sha256": "525594b4e342697b93bdc73e0dbc777ffcb463e243732a9c897c141964e1b338"
+    },
+    {
+      "path": "engine/patches/0017.patch",
+      "sha256": "b6b32d2244b8cffaa134ede424179e24a2c5aca9c6b3579bf9836a28b863d578"
+    },
+    {
+      "path": "engine/patches/0018.patch",
+      "sha256": "ef239c42db4670de23479f356bdeb08995f9384456ed1d161f4d0b411d40c000"
+    },
+    {
+      "path": "engine/patches/0019.patch",
+      "sha256": "d9b743da32964bf04914ebb4125db45ebd905c69b4d086bb03bae5228cfba3bf"
+    },
+    {
+      "path": "engine/patches/0020.patch",
+      "sha256": "55ab289de26813b4bdb8d1a73e3f1caa192bce4f2c3a9084232bac6584ab9ee9"
+    }
+  ],
+  "performancePatches": [
+    {
+      "path": "engine/patches/0021-cache-xor-copy-plans.patch",
+      "sha256": "b31ccefa8b94d163883d33f4609d46df60bbc8378942e5625c083fc10d241941"
+    },
+    {
+      "path": "engine/patches/0022-exact-integer-shader-lowering.patch",
+      "sha256": "12dde81759ab25542ee15a23cdab60e962c696e9f84ca0aa3dbe505f91eb58d0"
+    },
+    {
+      "path": "engine/patches/0023-dirty-mip-refresh.patch",
+      "sha256": "d9d6ff7002aeccd5784814f6c2e7f1260e2239a3b9025fd5e6a9a1c9cfa01145"
+    },
+    {
+      "path": "engine/patches/0024-native-integer-shader-lowering.patch",
+      "sha256": "4a1f20c55e327123ae33d97ea3c0e54b811cebd29765081e39e920c1cac57c08"
+    },
+    {
+      "path": "engine/patches/0025-fsr-lifecycle-and-fence-waits.patch",
+      "sha256": "f8eb2cb10c362815a9d4db5fb15d8660af879e3d6ec6a635b2193d93cc4ce4e0"
+    }
+  ],
+  "status": "Full Windows engine and Windows shader-test type-checks passed; no Windows link, GPU runtime validation or target-machine game benchmark",
+  "forkRepository": "https://github.com/machi47/Leila-personal-fork",
+  "forkBranch": "performance/7900xt-4k",
+  "reconstruction": {
+    "archiveSha256": "c3fdb9bedbd2e01f4c3ec1367de9583af16ffa910816437d31234cc521247bff",
+    "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
+    "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
+  },
+  "preparedEngineTree": "daf807b415ab70e5667d3b04f9f12949d1b6cc0e"
+}

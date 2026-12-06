@@ -5,3 +5,5 @@
 *.bin binary
 *.rgba binary
 *.patch -text
+evidence/** -text
+performance-kit/** -text

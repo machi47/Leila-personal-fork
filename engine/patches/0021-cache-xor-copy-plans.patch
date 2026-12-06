@@ -1,0 +1,710 @@
+From cb74f175b001adcfc00636d79f0ce80f38030138 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sat, 5 Dec 2026 17:46:23 -0700
+Subject: [PATCH] Cache immutable XOR swizzle copy plans with scalar parity
+ coverage
+
+---
+ .../leila-formats/examples/xor_copy_bench.rs  | 265 +++++++++++++
+ crates/leila-formats/src/texture.rs           | 347 ++++++++++++++++--
+ 2 files changed, 587 insertions(+), 25 deletions(-)
+ create mode 100644 crates/leila-formats/examples/xor_copy_bench.rs
+
+diff --git a/crates/leila-formats/examples/xor_copy_bench.rs b/crates/leila-formats/examples/xor_copy_bench.rs
+new file mode 100644
+index 0000000..4e4f834
+--- /dev/null
++++ b/crates/leila-formats/examples/xor_copy_bench.rs
+@@ -0,0 +1,265 @@
++//! Run this unchanged on the baseline and the candidate with an optimized build.
++//! It times complete CPU tile/detile calls, including preparation, for fixed work.
++//! Initialization, allocation, output checking, and checksums stay outside timing.
++
++use std::hint::black_box;
++use std::time::Instant;
++
++use leila_formats::texture::{Desc, Dimension, Layout, PipeConfig, Swizzle};
++
++const SAMPLES: usize = 7;
++
++#[derive(Clone, Copy)]
++struct Case {
++    name: &'static str,
++    desc: Desc,
++    first_mip: u32,
++    iterations: usize,
++}
++
++struct Subresource {
++    mip: u32,
++    slice: u32,
++    pitch: usize,
++    depth_pitch: usize,
++    linear: Vec<u8>,
++}
++
++struct Work {
++    layout: Layout,
++    tiled: Vec<u8>,
++    parts: Vec<Subresource>,
++    bytes: usize,
++}
++
++impl Work {
++    fn new(case: Case, config: PipeConfig) -> Self {
++        let mut layout = Layout::new(&case.desc).expect("valid benchmark layout");
++        layout.configure_xor(config);
++        let mut tiled = vec![0xa5; layout.size as usize];
++        let mut expected = tiled.clone();
++        let mut parts = Vec::new();
++        let mut bytes = 0;
++        let slices = if case.desc.dimension == Dimension::Tex3d {
++            1
++        } else {
++            case.desc.depth
++        };
++        for slice in 0..slices {
++            for mip in case.first_mip..case.desc.mips {
++                let m = &layout.mips[mip as usize];
++                let n = case.desc.element_bytes as usize;
++                let pitch = (m.width as usize * n).next_multiple_of(256);
++                let depth_pitch = pitch * m.height as usize;
++                let mut linear = vec![0x37; depth_pitch * m.depth as usize];
++                for z in 0..m.depth {
++                    for y in 0..m.height {
++                        for x in 0..m.width {
++                            let at = z as usize * depth_pitch + y as usize * pitch + x as usize * n;
++                            let offset =
++                                layout.offset(mip, x, y, slice + z).expect("valid texel") as usize;
++                            for byte in 0..n {
++                                let value = (x * 17
++                                    + y * 37
++                                    + z * 53
++                                    + mip * 71
++                                    + slice * 83
++                                    + byte as u32)
++                                    as u8;
++                                linear[at + byte] = value;
++                                expected[offset + byte] = value;
++                            }
++                        }
++                    }
++                }
++                bytes += m.width as usize * m.height as usize * m.depth as usize * n;
++                layout
++                    .tile(&mut tiled, mip, slice, &linear, pitch, depth_pitch)
++                    .expect("tile benchmark input");
++                parts.push(Subresource {
++                    mip,
++                    slice,
++                    pitch,
++                    depth_pitch,
++                    linear,
++                });
++            }
++        }
++        assert_eq!(
++            tiled, expected,
++            "benchmark tiling differs from scalar offsets"
++        );
++        for part in &parts {
++            let mut actual = vec![0x37; part.linear.len()];
++            layout
++                .detile(
++                    &tiled,
++                    part.mip,
++                    part.slice,
++                    &mut actual,
++                    part.pitch,
++                    part.depth_pitch,
++                )
++                .expect("detile benchmark input");
++            assert_eq!(
++                actual, part.linear,
++                "benchmark detiling differs from its input"
++            );
++        }
++        Self {
++            layout,
++            tiled,
++            parts,
++            bytes,
++        }
++    }
++
++    fn copy(&mut self, detile: bool) {
++        let layout = black_box(&self.layout);
++        for part in &mut self.parts {
++            if detile {
++                layout
++                    .detile(
++                        black_box(&self.tiled),
++                        part.mip,
++                        part.slice,
++                        black_box(&mut part.linear),
++                        part.pitch,
++                        part.depth_pitch,
++                    )
++                    .expect("valid detile");
++            } else {
++                layout
++                    .tile(
++                        black_box(&mut self.tiled),
++                        part.mip,
++                        part.slice,
++                        black_box(&part.linear),
++                        part.pitch,
++                        part.depth_pitch,
++                    )
++                    .expect("valid tile");
++            }
++        }
++    }
++
++    fn checksum(&self, detile: bool) -> u64 {
++        let hash = |bytes: &[u8]| {
++            bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| {
++                (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
++            })
++        };
++        if detile {
++            self.parts
++                .iter()
++                .fold(0u64, |sum, part| sum.wrapping_add(hash(&part.linear)))
++        } else {
++            hash(&self.tiled)
++        }
++    }
++}
++
++fn main() {
++    let base = Desc {
++        dimension: Dimension::Tex2d,
++        width: 256,
++        height: 256,
++        depth: 1,
++        mips: 9,
++        element_bytes: 4,
++        block: 1,
++        samples: 1,
++        swizzle: Swizzle::SW_64KB_R_X,
++    };
++    let cases = [
++        Case {
++            name: "rgba8_tail_mips",
++            desc: base,
++            first_mip: 5,
++            iterations: 5_000,
++        },
++        Case {
++            name: "rgba8_full_chain",
++            desc: base,
++            first_mip: 0,
++            iterations: 200,
++        },
++        Case {
++            name: "bc7_full_chain",
++            desc: Desc {
++                width: 512,
++                height: 512,
++                mips: 10,
++                element_bytes: 16,
++                block: 4,
++                swizzle: Swizzle::SW_64KB_S_X,
++                ..base
++            },
++            first_mip: 0,
++            iterations: 200,
++        },
++        Case {
++            name: "rgba8_volume",
++            desc: Desc {
++                dimension: Dimension::Tex3d,
++                width: 32,
++                height: 24,
++                depth: 12,
++                mips: 6,
++                swizzle: Swizzle::SW_4KB_S_X,
++                ..base
++            },
++            first_mip: 0,
++            iterations: 400,
++        },
++        Case {
++            name: "standard_control",
++            desc: Desc {
++                swizzle: Swizzle::SW_64KB_D,
++                ..base
++            },
++            first_mip: 0,
++            iterations: 200,
++        },
++    ];
++    println!(
++        "case,pipe,direction,iterations,subresources,bytes_per_chain,sample,ns_per_chain,checksum"
++    );
++    for case in cases {
++        for (pipe, config) in [
++            ("8x4", PipeConfig::Pipes8Packers4),
++            ("32x8", PipeConfig::Pipes32Packers8),
++        ] {
++            let mut work = Work::new(case, config);
++            for detile in [false, true] {
++                let direction = if detile { "detile" } else { "tile" };
++                let expected = work.checksum(detile);
++                for _ in 0..8 {
++                    work.copy(detile);
++                }
++                let mut elapsed = [0.0; SAMPLES];
++                for sample in &mut elapsed {
++                    let began = Instant::now();
++                    for _ in 0..case.iterations {
++                        work.copy(detile);
++                    }
++                    *sample = began.elapsed().as_secs_f64() * 1e9 / case.iterations as f64;
++                    assert_eq!(
++                        work.checksum(detile),
++                        expected,
++                        "timed copying changed the output"
++                    );
++                }
++                for (sample, ns) in elapsed.into_iter().enumerate() {
++                    println!(
++                        "{},{pipe},{direction},{},{},{},{sample},{ns:.3},{expected:016x}",
++                        case.name,
++                        case.iterations,
++                        work.parts.len(),
++                        work.bytes
++                    );
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/leila-formats/src/texture.rs b/crates/leila-formats/src/texture.rs
+index 9e53794..ad36227 100644
+--- a/crates/leila-formats/src/texture.rs
++++ b/crates/leila-formats/src/texture.rs
+@@ -136,7 +136,7 @@ pub struct Layout {
+     pub first_tail_mip: u32,
+     pub mips: Vec<Mip>,
+     pattern: &'static SwizzlePattern,
+-    xor: Option<&'static XorPattern>,
++    xor: Option<&'static XorCopyPlan>,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -387,6 +387,75 @@ struct XorAxes {
+     x_hi: [u64; 256],
+ }
+ 
++struct XorCopyPlan {
++    pattern: &'static XorPattern,
++    bits: u32,
++    element_log2: u32,
++    run: u32,
++    axes: XorAxes,
++}
++
++impl XorCopyPlan {
++    fn new(pattern: &'static XorPattern, bits: u32, element_log2: u32) -> Self {
++        let plain = |i: u32| {
++            let at = (element_log2 + i) as usize;
++            at < bits as usize
++                && pattern[..bits as usize]
++                    .iter()
++                    .enumerate()
++                    .all(|(b, &[px, py, pz])| {
++                        let mine = (px >> i) & 1 != 0;
++                        if b == at {
++                            mine && px == 1 << i && py == 0 && pz == 0
++                        } else {
++                            !mine
++                        }
++                    })
++        };
++        Self {
++            pattern,
++            bits,
++            element_log2,
++            run: 1u32 << (0..16).take_while(|&i| plain(i)).count(),
++            axes: XorAxes::new(pattern, bits),
++        }
++    }
++
++    fn fits(&self, bits: u32, element_log2: u32) -> bool {
++        self.bits == bits && self.element_log2 == element_log2
++    }
++}
++
++impl std::fmt::Debug for XorCopyPlan {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        self.pattern.fmt(f)
++    }
++}
++
++impl PartialEq for XorCopyPlan {
++    fn eq(&self, other: &Self) -> bool {
++        // Layout equality has always compared the configured pattern. The
++        // prepared copy data is derived from it, not additional texture state.
++        self.pattern == other.pattern
++    }
++}
++
++impl Eq for XorCopyPlan {}
++
++fn shared_xor_plan(console: usize, family: usize, element_log2: usize) -> &'static XorCopyPlan {
++    static PLANS: [[[OnceLock<XorCopyPlan>; 5]; 12]; 2] =
++        [const { [const { [const { OnceLock::new() }; 5] }; 12] }; 2];
++    // Each family fixes its block size, including the separate volume families.
++    const BLOCK_BITS: [u32; 12] = [12, 12, 16, 16, 16, 16, 16, 16, 12, 16, 16, 16];
++    PLANS[console][family][element_log2].get_or_init(|| {
++        XorCopyPlan::new(
++            &XOR_PATTERNS[console][family][element_log2],
++            BLOCK_BITS[family],
++            element_log2 as u32,
++        )
++    })
++}
++
+ impl XorAxes {
+     fn new(pattern: &XorPattern, bits: u32) -> XorAxes {
+         let mut columns = [[0u64; 16]; 3];
+@@ -757,7 +826,7 @@ impl Layout {
+             PipeConfig::Pipes32Packers8 => 1,
+         };
+         let element_log2 = d.element_bytes.trailing_zeros() as usize;
+-        self.xor = Some(&XOR_PATTERNS[console][family][element_log2]);
++        self.xor = Some(shared_xor_plan(console, family, element_log2));
+     }
+ 
+     pub fn addressable(&self) -> bool {
+@@ -787,8 +856,8 @@ impl Layout {
+                 Error::Invalid
+             });
+         }
+-        if let Some(pattern) = self.xor {
+-            return Ok(self.xor_address(pattern, m, x, y, z));
++        if let Some(plan) = self.xor {
++            return Ok(self.xor_address(plan.pattern, m, x, y, z));
+         }
+         let (slice, z) = self.split(z);
+         let base = u64::from(slice) * self.slice_size + m.offset;
+@@ -899,8 +968,9 @@ impl Layout {
+             let within = (at & (self.alignment - 1)) as u32 & !(self.desc.element_bytes - 1);
+             let x_base = (block % per_row) as u32 * bw;
+             let y_base = (block / per_row) as u32 * bh;
+-            if let Some(pattern) = self.xor {
+-                let [x, y, z] = xor_coordinate(pattern, self.block, [x_base, y_base, z_of(0)], within)?;
++            if let Some(plan) = self.xor {
++                let [x, y, z] =
++                    xor_coordinate(plan.pattern, self.block, [x_base, y_base, z_of(0)], within)?;
+                 return holds(i, x, y, z);
+             }
+             let part = |axis: usize| -> Option<u32> {
+@@ -1029,8 +1099,8 @@ impl Layout {
+         if tiled_len < tiled_need as usize || linear_len < need || row_pitch < bytes {
+             return Err(Error::TooSmall);
+         }
+-        if let Some(pattern) = self.xor {
+-            self.walk_xor::<DETILE>(pattern, src, dst, m, first, row_pitch, depth_pitch);
++        if let Some(plan) = self.xor {
++            self.walk_xor::<DETILE>(plan, src, dst, m, first, row_pitch, depth_pitch);
+             return Ok(());
+         }
+         let linear = self.desc.swizzle == Swizzle::LINEAR;
+@@ -1086,7 +1156,7 @@ impl Layout {
+     #[allow(clippy::too_many_arguments)]
+     fn walk_xor<const DETILE: bool>(
+         &self,
+-        pattern: &XorPattern,
++        configured: &XorCopyPlan,
+         src: &[u8],
+         dst: &mut [u8],
+         m: &Mip,
+@@ -1096,24 +1166,21 @@ impl Layout {
+     ) {
+         let n = self.desc.element_bytes as usize;
+         let element_log2 = n.trailing_zeros();
+-        let bits = self.alignment.trailing_zeros() as usize;
+-        let plain = |i: u32| {
+-            let at = (element_log2 + i) as usize;
+-            at < bits
+-                && pattern[..bits].iter().enumerate().all(|(b, &[px, py, pz])| {
+-                    let mine = (px >> i) & 1 != 0;
+-                    if b == at {
+-                        mine && px == 1 << i && py == 0 && pz == 0
+-                    } else {
+-                        !mine
+-                    }
+-                })
++        let bits = self.alignment.trailing_zeros();
++        // Layout's sizing fields are public. Preserve the previous calculation
++        // if a caller changes them after configuring the console's pattern.
++        let fallback;
++        let plan = if configured.fits(bits, element_log2) {
++            configured
++        } else {
++            fallback = XorCopyPlan::new(configured.pattern, bits, element_log2);
++            &fallback
+         };
+-        let run = 1u32 << (0..16).take_while(|&i| plain(i)).count();
++        let run = plan.run;
+         let (tail_x, tail_y) = m.tail.map_or((0, 0), |t| (t.x, t.y));
+-        let axis = XorAxes::new(pattern, bits as u32);
++        let axis = &plan.axes;
+         let [bw, bh, _] = self.block;
+-        let log2 = bits as u32;
++        let log2 = bits;
+         let columns = u64::from(m.pitch / bw);
+         debug_assert!(bw.is_power_of_two() && run.is_power_of_two());
+         let bw_log2 = bw.trailing_zeros();
+@@ -1372,6 +1439,236 @@ impl Texture {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn every_prepared_xor_plan_matches_the_scalar_address_equations() {
++        let coordinates = [
++            0u32,
++            1,
++            7,
++            15,
++            63,
++            255,
++            256,
++            511,
++            1023,
++            4095,
++            16_383,
++            65_535,
++            u32::MAX,
++        ];
++        for console in 0..2 {
++            for family in 0..12 {
++                for element in 0..5 {
++                    let plan = shared_xor_plan(console, family, element);
++                    assert!(std::ptr::eq(
++                        plan.pattern,
++                        &XOR_PATTERNS[console][family][element]
++                    ));
++                    assert!(std::ptr::eq(
++                        plan,
++                        shared_xor_plan(console, family, element)
++                    ));
++                    for (i, &x) in coordinates.iter().enumerate() {
++                        let y = coordinates[(i + 3) % coordinates.len()];
++                        let z = coordinates[(i + 7) % coordinates.len()];
++                        let at = plan.axes.x(x) ^ plan.axes.part(1, y) ^ plan.axes.part(2, z);
++                        assert_eq!(at, xor_offset(plan.pattern, plan.bits, x, y, z));
++                        let first = x & !(plan.run - 1);
++                        let at = xor_offset(plan.pattern, plan.bits, first, y, z);
++                        for offset in 0..plan.run {
++                            assert_eq!(
++                                xor_offset(plan.pattern, plan.bits, first + offset, y, z),
++                                at + (u64::from(offset) << element),
++                                "console {console}, family {family}, element {element}, run {}",
++                                plan.run,
++                            );
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn xor_plans_are_shared_across_concurrent_configurations() {
++        const THREADS: usize = 8;
++        let start = std::sync::Barrier::new(THREADS);
++        let pointers = std::thread::scope(|scope| {
++            let threads: Vec<_> = (0..THREADS)
++                .map(|thread| {
++                    let start = &start;
++                    scope.spawn(move || {
++                        start.wait();
++                        let mut pointers = [0usize; 120];
++                        for i in 0..120 {
++                            let key = (i + thread * 17) % 120;
++                            let (console, family, element) = (key / 60, key / 5 % 12, key % 5);
++                            let plan = shared_xor_plan(console, family, element);
++                            pointers[key] = std::ptr::from_ref(plan) as usize;
++                            assert_eq!(
++                                plan.axes.x(257) ^ plan.axes.part(1, 511) ^ plan.axes.part(2, 33),
++                                xor_offset(plan.pattern, plan.bits, 257, 511, 33),
++                            );
++                        }
++                        pointers
++                    })
++                })
++                .collect();
++            threads
++                .into_iter()
++                .map(|thread| thread.join().unwrap())
++                .collect::<Vec<_>>()
++        });
++        assert!(pointers.iter().all(|p| p == &pointers[0]));
++        // There are no entries per texture, mip, slice, or thread.
++        assert!(120 * size_of::<OnceLock<XorCopyPlan>>() < 1024 * 1024);
++    }
++
++    #[test]
++    fn prepared_xor_copies_match_scalar_bytes_for_every_family() {
++        use Dimension::{Tex2d, Tex3d};
++        let families = [
++            (Tex2d, 21),
++            (Tex2d, 22),
++            (Tex2d, 17),
++            (Tex2d, 18),
++            (Tex2d, 24),
++            (Tex2d, 25),
++            (Tex2d, 26),
++            (Tex2d, 27),
++            (Tex3d, 21),
++            (Tex3d, 17),
++            (Tex3d, 25),
++            (Tex3d, 26),
++        ];
++        for (console, config) in [PipeConfig::Pipes8Packers4, PipeConfig::Pipes32Packers8]
++            .into_iter()
++            .enumerate()
++        {
++            for (family, (dimension, mode)) in families.into_iter().enumerate() {
++                for element in 0..5 {
++                    for block in [1, 4] {
++                        let desc = Desc {
++                            dimension,
++                            width: 19,
++                            height: 13,
++                            depth: if dimension == Tex3d { 5 } else { 2 },
++                            mips: 5,
++                            element_bytes: 1 << element,
++                            block,
++                            samples: 1,
++                            swizzle: Swizzle(mode),
++                        };
++                        let mut layout = Layout::new(&desc).unwrap();
++                        layout.configure_xor(config);
++                        let plan = layout.xor.unwrap();
++                        assert!(std::ptr::eq(
++                            plan,
++                            shared_xor_plan(console, family, element as usize)
++                        ));
++                        assert!(plan.fits(layout.alignment.trailing_zeros(), element));
++                        let mut tiled = vec![0xa5; layout.size as usize];
++                        let mut expected = tiled.clone();
++                        let slices = if dimension == Tex3d { 1 } else { desc.depth };
++                        for slice in 0..slices {
++                            for (mip, m) in layout.mips.iter().enumerate() {
++                                let n = desc.element_bytes as usize;
++                                let pitch = m.width as usize * n + 3;
++                                let depth_pitch = m.height as usize * pitch + 5;
++                                let mut linear = vec![0x5a; depth_pitch * m.depth as usize + 11];
++                                let mut expected_linear = vec![0x37; linear.len()];
++                                for z in 0..m.depth {
++                                    for y in 0..m.height {
++                                        for x in 0..m.width {
++                                            let at = z as usize * depth_pitch
++                                                + y as usize * pitch
++                                                + x as usize * n;
++                                            let offset =
++                                                layout.offset(mip as u32, x, y, slice + z).unwrap()
++                                                    as usize;
++                                            for byte in 0..n {
++                                                let value = (x * 17
++                                                    + y * 37
++                                                    + z * 53
++                                                    + mip as u32 * 71
++                                                    + slice * 83
++                                                    + byte as u32)
++                                                    as u8;
++                                                linear[at + byte] = value;
++                                                expected_linear[at + byte] = value;
++                                                expected[offset + byte] = value;
++                                            }
++                                        }
++                                    }
++                                }
++                                layout
++                                    .tile(
++                                        &mut tiled,
++                                        mip as u32,
++                                        slice,
++                                        &linear,
++                                        pitch,
++                                        depth_pitch,
++                                    )
++                                    .unwrap();
++                                assert_eq!(
++                                    tiled, expected,
++                                    "tile {desc:?}, console {console}, mip {mip}, slice {slice}"
++                                );
++                                let mut actual_linear = vec![0x37; linear.len()];
++                                layout
++                                    .detile(
++                                        &tiled,
++                                        mip as u32,
++                                        slice,
++                                        &mut actual_linear,
++                                        pitch,
++                                        depth_pitch,
++                                    )
++                                    .unwrap();
++                                assert_eq!(
++                                    actual_linear, expected_linear,
++                                    "detile {desc:?}, console {console}, mip {mip}, slice {slice}"
++                                );
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn a_copy_rebuilds_the_plan_when_public_layout_fields_no_longer_match() {
++        let mut layout = Layout::new(&desc(19, 13, 1, 4, Swizzle::SW_64KB_R_X)).unwrap();
++        layout.configure_xor(PipeConfig::Pipes32Packers8);
++        let plan = layout.xor.unwrap();
++        let m = &layout.mips[0];
++        let pitch = m.width as usize * 4 + 7;
++        let depth_pitch = pitch * m.height as usize;
++        let linear: Vec<_> = (0..depth_pitch).map(|i| i as u8).collect();
++        let mut expected = vec![0xa5; layout.size as usize];
++        layout.walk_xor::<false>(plan, &linear, &mut expected, m, 0, pitch, depth_pitch);
++        // The configured pattern stays the same; only its cached preparation is
++        // stale, as it would be after changing the public alignment/element size.
++        for stale in [
++            XorCopyPlan::new(plan.pattern, 12, plan.element_log2),
++            XorCopyPlan::new(plan.pattern, plan.bits, 0),
++        ] {
++            let mut actual = vec![0xa5; expected.len()];
++            layout.walk_xor::<false>(&stale, &linear, &mut actual, m, 0, pitch, depth_pitch);
++            assert_eq!(actual, expected);
++        }
++        let before = layout.clone();
++        layout.configure_xor(PipeConfig::Pipes8Packers4);
++        assert!(!std::ptr::eq(layout.xor.unwrap(), plan));
++        assert_eq!(
++            before.xor.unwrap().pattern,
++            plan.pattern,
++            "reconfiguring a clone does not change its original"
++        );
++    }
++
+     #[test]
+     fn xor_modes_tile_where_offset_points() {
+         let cases = [
+@@ -1534,7 +1831,7 @@ mod tests {
+                             }
+                         }
+                         let m = &layout.mips[0];
+-                        let padding = layout.xor_address(layout.xor.unwrap(), m, m.width, 0, 0);
++                        let padding = layout.xor_address(layout.xor.unwrap().pattern, m, m.width, 0, 0);
+                         assert_eq!(layout.coordinate(padding), None);
+                     }
+                 }
+-- 
+2.56.1
+

@@ -1,0 +1,8 @@
+{
+  "outcome": "Stopped during SDK extraction before full engine cargo check began",
+  "completed": false,
+  "compilerInvoked": false,
+  "executableProduced": false,
+  "infrastructureCause": "The bounded 300-second attempt expired while cargo-xwin extracted the official SDK/CRT. Downloads succeeded. The Windows shader-test type check recorded separately did pass with blake3/pure.",
+  "sourceChangesForCrossBuild": false
+}

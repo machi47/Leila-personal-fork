@@ -1,0 +1,1125 @@
+From d94629cacf8962ee5f7eb5602792048d8642eb8a Mon Sep 17 00:00:00 2001
+From: Leila Performance <leila-performance@localhost>
+Date: Sun, 6 Dec 2026 09:31:41 -0700
+Subject: [PATCH] Retain FSR contexts on failed retirement and validate GPU
+ fence waits
+
+---
+ crates/leila-gpu/src/host.rs                  | 123 ++++++---
+ crates/leila-gpu/src/host/fence_wait.rs       | 159 +++++++++++
+ crates/leila-gpu/src/streamline.rs            |   4 +-
+ crates/leila-gpu/src/streamline/fsr.rs        | 110 +++++---
+ .../leila-gpu/src/streamline/fsr/lifecycle.rs | 258 ++++++++++++++++++
+ docs/fsr-transition-fixes.md                  | 114 ++++++++
+ docs/gpu-fence-wait-fixes.md                  |  67 +++++
+ docs/texture-performance-next.md              |   6 +-
+ tests/fixtures/fence-wait.rs                  |   3 +
+ tests/fixtures/fsr-lifecycle.rs               |   6 +
+ 10 files changed, 769 insertions(+), 81 deletions(-)
+ create mode 100644 crates/leila-gpu/src/host/fence_wait.rs
+ create mode 100644 crates/leila-gpu/src/streamline/fsr/lifecycle.rs
+ create mode 100644 docs/fsr-transition-fixes.md
+ create mode 100644 docs/gpu-fence-wait-fixes.md
+ create mode 100644 tests/fixtures/fence-wait.rs
+ create mode 100644 tests/fixtures/fsr-lifecycle.rs
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 73b7557..7dd9a38 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -13,6 +13,8 @@ use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObj
+ use windows::Win32::UI::WindowsAndMessaging::*;
+ use windows::core::{Interface, PCWSTR, w};
+ 
++mod fence_wait;
++
+ pub(crate) fn pc_state(state: u32) -> u32 {
+     state & 0x01ff_ffff
+ }
+@@ -560,20 +562,23 @@ fn wait_asked(asked: u64) {
+         return;
+     }
+     unsafe {
+-        if fence.GetCompletedValue() < asked {
++        let completed = fence.GetCompletedValue();
++        if completed == u64::MAX {
++            fail(format_args!("{}", fence_short("residency", completed, asked)));
++        }
++        if !fence_reached(completed, asked) {
+             if event.is_none() {
+-                *event = CreateEventW(None, false, false, None).ok().map(|e| e.0 as usize);
+-            }
+-            match event.map(|e| HANDLE(e as *mut _)) {
+-                Some(e) if fence.SetEventOnCompletion(asked, e).is_ok() => {
+-                    WaitForSingleObject(e, INFINITE);
+-                }
+-                _ => {
+-                    while fence.GetCompletedValue() < asked {
+-                        std::thread::yield_now();
++                match CreateEventW(None, false, false, None) {
++                    Ok(made) => *event = Some(made.0 as usize),
++                    Err(error) => {
++                        static SAID: std::sync::Once = std::sync::Once::new();
++                        SAID.call_once(|| tracing::warn!(%error,
++                            "no residency event; using D3D12's synchronous fence wait"));
+                     }
+                 }
+             }
++            let event = event.map_or(HANDLE::default(), |e| HANDLE(e as *mut _));
++            wait_host_fence(fence, asked, event, "residency");
+         }
+     }
+     if let Ok(device) = asker.cast::<ID3D12Device>()
+@@ -606,8 +611,14 @@ pub(crate) fn before_send(queue: &ID3D12CommandQueue) {
+     }
+     let Some(Some((_, fence))) = LATER.get() else { return };
+     unsafe {
+-        if fence.GetCompletedValue() < asked {
+-            let _ = queue.Wait(fence, asked);
++        let completed = fence.GetCompletedValue();
++        if completed == u64::MAX {
++            fail(format_args!("{}", fence_short("queued residency", completed, asked)));
++        }
++        if !fence_reached(completed, asked) {
++            if let Err(error) = queue.Wait(fence, asked) {
++                fail(format_args!("queued residency: queue Wait({asked}) failed: {error}"));
++            }
+             LATER_STATS[5].fetch_add(1, Ordering::Relaxed);
+         }
+     }
+@@ -5578,7 +5589,7 @@ fn a_lost_device_is_named_not_its_fence_value() {
+ }
+ 
+ fn fence_reached(completed: u64, target: u64) -> bool {
+-    completed != u64::MAX && completed >= target
++    fence_wait::reached(completed, target)
+ }
+ 
+ fn fence_short(context: &str, completed: u64, target: u64) -> String {
+@@ -5590,18 +5601,40 @@ fn fence_short(context: &str, completed: u64, target: u64) -> String {
+ }
+ 
+ unsafe fn wait_host_fence(fence: &ID3D12Fence, target: u64, event: HANDLE, context: &str) {
+-    if let Err(e) = unsafe { fence.SetEventOnCompletion(target, event) } {
+-        fail(format_args!(
+-            "{context}: SetEventOnCompletion({target}) failed: {e}"
+-        ));
+-    }
+-    let status = unsafe { WaitForSingleObject(event, INFINITE) };
+-    if status != WAIT_OBJECT_0 {
+-        fail(format_args!("{context}: fence wait failed: {status:?}"));
++    if let Err(error) = unsafe { wait_host_fence_result(fence, target, event) } {
++        fail(format_args!("{}", fence_wait_error(context, target, error)));
+     }
+-    let completed = unsafe { fence.GetCompletedValue() };
+-    if !fence_reached(completed, target) {
+-        fail(format_args!("{}", fence_short(context, completed, target)));
++}
++
++unsafe fn wait_host_fence_result(
++    fence: &ID3D12Fence,
++    target: u64,
++    event: HANDLE,
++) -> Result<(), fence_wait::Failure<windows::core::Error>> {
++    fence_wait::wait(
++        target,
++        || unsafe { fence.GetCompletedValue() },
++        || unsafe { fence.SetEventOnCompletion(target, event) },
++        || {
++            if event.0.is_null() {
++                // D3D12 documents a null event as a synchronous fence wait.
++                // Registration has already waited; only its fence needs checking.
++                WAIT_OBJECT_0.0
++            } else {
++                unsafe { WaitForSingleObject(event, INFINITE) }.0
++            }
++        },
++    )
++}
++
++fn fence_wait_error(context: &str, target: u64, error: fence_wait::Failure<windows::core::Error>) -> String {
++    match error {
++        fence_wait::Failure::Registration(e) => format!(
++            "{context}: SetEventOnCompletion({target}) failed: {e}"
++        ),
++        fence_wait::Failure::Wait(status) => format!("{context}: fence wait failed: {status:#x}"),
++        fence_wait::Failure::DeviceRemoved => fence_short(context, u64::MAX, target),
++        fence_wait::Failure::Incomplete(completed) => fence_short(context, completed, target),
+     }
+ }
+ 
+@@ -7896,7 +7929,7 @@ impl Host {
+         };
+         let wait_for_fetch = || {
+             let waiting = fetch_fence_time.is_some().then(Instant::now);
+-            unsafe { WaitForSingleObject(event, INFINITE) };
++            unsafe { wait_host_fence(&fence, sent, event, "relay readback") };
+             if let (Some(waiting), Some(elapsed)) = (waiting, fetch_fence_time) {
+                 *elapsed = waiting.elapsed();
+             }
+@@ -7916,7 +7949,6 @@ impl Host {
+                     queue.ExecuteCommandLists(&lists);
+                     queue.Signal(&fence, sent)?;
+                     meanwhile();
+-                    fence.SetEventOnCompletion(sent, event)?;
+                     #[cfg(feature = "diagnostics")]
+                     let _card = crate::timeline::card_wait(None);
+                     wait_for_fetch();
+@@ -7930,7 +7962,6 @@ impl Host {
+                 self.card_sent();
+                 self.queue.Signal(&fence, sent)?;
+                 meanwhile();
+-                fence.SetEventOnCompletion(sent, event)?;
+                 #[cfg(feature = "diagnostics")]
+                 let _card = crate::timeline::card_wait(None);
+                 wait_for_fetch();
+@@ -8270,9 +8301,8 @@ impl Host {
+                     self.card_sent();
+                     *submitted += 1;
+                     self.queue.Signal(&self.fence, *submitted)?;
+-                    self.fence.SetEventOnCompletion(*submitted, self.event)?;
+                     let was_working = working(false);
+-                    WaitForSingleObject(self.event, INFINITE);
++                    wait_host_fence(&self.fence, *submitted, self.event, "GPU readback");
+                     stood(waiting);
+                     working(was_working);
+                     Ok(())
+@@ -8635,19 +8665,14 @@ impl Host {
+             if flights > 0 {
+                 submitting(2, flights);
+                 let waiting = std::time::Instant::now();
+-                unsafe {
+-                    match self.fence.SetEventOnCompletion(*submitted, self.event) {
+-                        Ok(()) => {
+-                            working(false);
+-                            #[cfg(feature = "diagnostics")]
+-                            let _card = crate::timeline::card_wait(Some(*submitted));
+-                            WaitForSingleObject(self.event, INFINITE);
+-                            stood(waiting);
+-                            working(true);
+-                        }
+-                        Err(e) => tracing::warn!(error = %e, "submissions sent ahead not waited for"),
+-                    }
+-                }
++                working(false);
++                let fence_result = {
++                    #[cfg(feature = "diagnostics")]
++                    let _card = crate::timeline::card_wait(Some(*submitted));
++                    unsafe { wait_host_fence_result(&self.fence, *submitted, self.event) }
++                };
++                stood(waiting);
++                working(true);
+                 let gpu = waiting.elapsed();
+                 LATE_STATS[12].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+                 LATE_WAITED[why.min(10)].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+@@ -8672,6 +8697,9 @@ impl Host {
+                         last_notes(&runs)
+                     ));
+                 }
++                if let Err(error) = fence_result {
++                    fail(format_args!("{}", fence_wait_error("late settlement", *submitted, error)));
++                }
+                 submitting(3, flights);
+                 let copying = std::time::Instant::now();
+                 let mut seen = std::collections::HashSet::new();
+@@ -15360,10 +15388,15 @@ impl Host {
+         }
+         let buffers = swap_buffers_for(swap_buffers_switch(), crate::streamline::fsr::live_swap_chain(), crate::streamline::framegen_asked());
+         if (p.width, p.height, p.format, p.buffers) != (width, height, format, buffers) {
+-            settle_now(WHY_SYNC);
+-            crate::streamline::resizing();
+-            crate::streamline::fsr::resizing();
+             let resized = retry.attempt(Instant::now(), || {
++                settle_now(WHY_SYNC);
++                crate::streamline::resizing();
++                if !crate::streamline::fsr::resizing() {
++                    return Err(windows::core::Error::new(
++                        windows::Win32::Foundation::E_FAIL,
++                        "FidelityFX still owns the swap-chain buffers; resize deferred",
++                    ));
++                }
+                 unsafe {
+                     p.swap_chain
+                         .ResizeBuffers(buffers, width, height, format, chain_flags(p.tearing))
+diff --git a/crates/leila-gpu/src/host/fence_wait.rs b/crates/leila-gpu/src/host/fence_wait.rs
+new file mode 100644
+index 0000000..737c0f4
+--- /dev/null
++++ b/crates/leila-gpu/src/host/fence_wait.rs
+@@ -0,0 +1,159 @@
++//! Fence wait protocol, independent of the Windows bindings for fault tests.
++
++#[derive(Debug, PartialEq, Eq)]
++pub(super) enum Failure<E> {
++    DeviceRemoved,
++    Registration(E),
++    Wait(u32),
++    Incomplete(u64),
++}
++
++pub(super) fn reached(completed: u64, target: u64) -> bool {
++    completed != u64::MAX && completed >= target
++}
++
++/// A signaled event is only a wake-up; verify the fence before accessing data or
++/// recycling resources. UINT64_MAX is D3D12's device-removal sentinel.
++pub(super) fn wait<E>(
++    target: u64,
++    mut completed: impl FnMut() -> u64,
++    register: impl FnOnce() -> Result<(), E>,
++    wake: impl FnOnce() -> u32,
++) -> Result<(), Failure<E>> {
++    let before = completed();
++    if before == u64::MAX {
++        return Err(Failure::DeviceRemoved);
++    }
++    if reached(before, target) {
++        return Ok(());
++    }
++    register().map_err(Failure::Registration)?;
++    // WAIT_OBJECT_0 is zero. Every other status must stop the consumer.
++    let status = wake();
++    if status != 0 {
++        return Err(Failure::Wait(status));
++    }
++    let after = completed();
++    if after == u64::MAX {
++        Err(Failure::DeviceRemoved)
++    } else if !reached(after, target) {
++        Err(Failure::Incomplete(after))
++    } else {
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::cell::Cell;
++
++    #[test]
++    fn an_already_completed_fence_needs_no_registration_or_wait() {
++        for completed in [7, 8] {
++            assert_eq!(
++                wait::<()>(
++                    7,
++                    || completed,
++                    || panic!("completed fence registered again"),
++                    || panic!("completed fence waited again")
++                ),
++                Ok(())
++            );
++        }
++    }
++
++    #[test]
++    fn a_removed_device_is_not_a_completed_fence_even_for_the_maximum_target() {
++        for target in [0, 7, u64::MAX] {
++            assert_eq!(
++                wait::<()>(
++                    target,
++                    || u64::MAX,
++                    || panic!("lost device registered"),
++                    || panic!("lost device waited")
++                ),
++                Err(Failure::DeviceRemoved)
++            );
++        }
++    }
++
++    #[test]
++    fn failed_registration_never_enters_an_unsignaled_wait() {
++        assert_eq!(
++            wait(
++                7,
++                || 6,
++                || Err(0x8007000eu32),
++                || panic!("unregistered event waited")
++            ),
++            Err(Failure::Registration(0x8007000e))
++        );
++    }
++
++    #[test]
++    fn failed_timed_out_and_abandoned_waits_never_authorize_a_consumer() {
++        for status in [u32::MAX, 0x102, 0x80] {
++            let reads = Cell::new(0);
++            assert_eq!(
++                wait::<()>(
++                    7,
++                    || {
++                        reads.set(reads.get() + 1);
++                        6
++                    },
++                    || Ok(()),
++                    || status
++                ),
++                Err(Failure::Wait(status))
++            );
++            assert_eq!(
++                reads.get(),
++                1,
++                "failure must not proceed to the post-wait read"
++            );
++        }
++    }
++
++    #[test]
++    fn a_stale_event_or_device_loss_after_wake_does_not_release_gpu_resources() {
++        for (after, expected) in [
++            (6, Failure::Incomplete(6)),
++            (u64::MAX, Failure::DeviceRemoved),
++        ] {
++            let value = Cell::new(5);
++            let result = wait::<()>(
++                7,
++                || value.get(),
++                || Ok(()),
++                || {
++                    value.set(after);
++                    0
++                },
++            );
++            assert_eq!(result, Err(expected));
++        }
++    }
++
++    #[test]
++    fn completed_gpu_work_is_published_only_after_the_registered_wait() {
++        let value = Cell::new(6);
++        let registered = Cell::new(false);
++        assert_eq!(
++            wait::<()>(
++                7,
++                || value.get(),
++                || {
++                    registered.set(true);
++                    Ok(())
++                },
++                || {
++                    assert!(registered.get());
++                    value.set(7);
++                    0
++                }
++            ),
++            Ok(())
++        );
++    }
++}
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index fd8d545..95cf1f1 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2565,7 +2565,9 @@ fn shut_down() -> Option<String> {
+     if CHECK_DEVICE.load(Relaxed) && let Some(host) = crate::host::host() {
+         resizing();
+         crate::host::settle_for_fence();
+-        fsr::drop_swap_chain();
++        if !fsr::drop_swap_chain() {
++            return Some("Streamline shutdown deferred: FidelityFX could not release its swap chain; presenter and callback storage retained".to_owned());
++        }
+         host.drop_presenter();
+     }
+     for ready in [&FG_READY, &DLSS_READY, &SWAP_CHAIN_PROXIED, &HUDLESS_WANTED] {
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index 53fb2b5..3bb6973 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -12,6 +12,7 @@ use windows::core::Interface;
+ use super::{Library, plan};
+ 
+ pub(crate) mod camera;
++mod lifecycle;
+ 
+ const GET_VERSIONS: u64 = 4;
+ const OVERRIDE_VERSION: u64 = 5;
+@@ -290,7 +291,7 @@ struct Live {
+     refused: Option<([u32; 2], [u32; 2])>,
+     ml: Option<MlProviders>,
+     missing_camera: camera::MissingCameraWarning,
+-    reset_history: bool,
++    history: lifecycle::History,
+     first_present_count: Option<u32>,
+     generated_start: u64,
+     prepare_start: u64,
+@@ -544,7 +545,7 @@ fn make_swap_chain(
+     }
+     *live() = Some(Live {
+         swap_chain_context: context, swap_chain: swap_chain.as_raw(), framegen: None,
+-        frame_id: 0, refused: None, ml, missing_camera: Default::default(), reset_history: true,
++        frame_id: 0, refused: None, ml, missing_camera: Default::default(), history: Default::default(),
+         first_present_count: None, generated_start: 0, prepare_start: 0, reported_presents: false,
+         bars: super::fg_rect::Bars::new(),
+     });
+@@ -561,31 +562,51 @@ fn make_swap_chain(
+     Some(swap_chain)
+ }
+ 
+-pub(crate) fn resizing() {
++/// The caller may resize buffers only when no generation context still owns
++/// them. Retiring nothing is successful; a failed disable/drain is not.
++pub(crate) fn resizing() -> bool {
+     camera::clear();
+-    let Some(ffx) = FFX.get() else { return };
++    let Some(ffx) = FFX.get() else { return true };
+     let mut live = live();
+-    if let Some(live) = live.as_mut()
+-        && retire(ffx, live)
+-    {
++    let Some(live) = live.as_mut() else { return true };
++    let had_context = live.framegen.is_some();
++    if !retire(ffx, live) {
++        return false;
++    }
++    if had_context {
+         tracing::info!("FSR 3 frame generation: its context goes with the swap chain's buffers");
+     }
++    true
+ }
+ 
+-pub(crate) fn drop_swap_chain() {
+-    let Some(ffx) = FFX.get() else { return };
+-    let Some(mut live) = live().take() else { return };
+-    retire(ffx, &mut live);
++pub(crate) fn drop_swap_chain() -> bool {
++    let Some(ffx) = FFX.get() else { return true };
++    let mut guard = live();
++    let Some(live) = guard.as_mut() else { return true };
++    if !retire(ffx, live) {
++        return false;
++    }
+     let code = unsafe { (ffx.destroy)(&mut *live.swap_chain_context, std::ptr::null()) };
++    if code != OK {
++        tracing::warn!(code, "FidelityFX could not destroy its swap chain; retaining the presenter and callback storage");
++        return false;
++    }
+     tracing::info!(code, "FSR 3 frame generation: destroyed the diagnostic's swap chain context");
++    *guard = None;
+     SWAP_CHAIN.store(false, Release);
++    ML_ACTIVE.store(false, Release);
++    LAST_VIDEO.store(false, Relaxed);
++    true
+ }
+ 
+ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+-    live.reset_history = true;
++    use lifecycle::RetireStep;
++
++    live.history.invalidate();
+     live.first_present_count = None;
+-    let Some((context, ..)) = live.framegen.as_mut() else { return false };
+-    live.frame_id += 1;
++    if live.framegen.is_some() {
++        live.frame_id += 1;
++    }
+     let off = ConfigureFrameGeneration {
+         header: Header::new(CONFIGURE_FRAMEGENERATION),
+         swap_chain: live.swap_chain,
+@@ -602,16 +623,28 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+         frame_id: live.frame_id,
+     };
+     let mut wait = Header::new(DISPATCH_WAIT_FOR_PRESENTS_DX12);
+-    let (disabled, drained) = unsafe {
+-        ((ffx.configure)(&mut **context, &off.header),
+-         (ffx.dispatch)(&mut *live.swap_chain_context, &raw mut wait))
+-    };
+-    if disabled != OK || drained != OK {
+-        tracing::warn!(disabled, drained, "FidelityFX could not drain generation; keeping its context alive");
++    let swap_chain_context = &mut live.swap_chain_context;
++    let result = lifecycle::retire_context(&mut live.framegen, |(context, ..), step| {
++        let code = unsafe {
++            match step {
++                RetireStep::Disable => (ffx.configure)(&mut **context, &off.header),
++                RetireStep::Drain => (ffx.dispatch)(&mut **swap_chain_context, &raw mut wait),
++                RetireStep::Destroy => (ffx.destroy)(&mut **context, std::ptr::null()),
++            }
++        };
++        if code != OK {
++            return Err(code);
++        }
++        if step == RetireStep::Disable {
++            ON.store(false, Relaxed);
++        }
++        Ok(())
++    });
++    if let Err(failure) = result {
++        tracing::warn!(step = ?failure.step, code = failure.error, frame_id = live.frame_id,
++            "FidelityFX context retirement failed; keeping its callback storage and buffers alive");
+         return false;
+     }
+-    unsafe { (ffx.destroy)(&mut **context, std::ptr::null()) };
+-    live.framegen = None;
+     live.refused = None;
+     ON.store(false, Relaxed);
+     true
+@@ -635,9 +668,8 @@ pub(crate) fn before_present(
+     format: DXGI_FORMAT,
+     base: (&ID3D12Resource, u32),
+     two_planes: bool,
+-    _video: bool,
++    video: bool,
+ ) {
+-    let video = false;
+     if !SWAP_CHAIN.load(Acquire) {
+         return;
+     }
+@@ -660,14 +692,28 @@ pub(crate) fn before_present(
+     let hudless_format = hudless.as_ref().map_or(DXGI_FORMAT_UNKNOWN, |(t, _)| {
+         unsafe { t.GetDesc() }.Format
+     });
+-    let was_video = LAST_VIDEO.swap(video, Relaxed);
++    let was_video = LAST_VIDEO.load(Relaxed);
++    let entering_movie = video && !was_video;
++    // Settling can wait for submission/presentation workers. Do not hold the
++    // FSR state mutex across that wait; a worker may need it to finish a present.
++    let movie_needs_drain = entering_movie && live().as_ref().is_some_and(|live| live.framegen.is_some());
++    if movie_needs_drain {
++        crate::host::settle_now(crate::host::WHY_SYNC);
++    }
+     let mut guard = live();
+     let Some(live) = guard.as_mut() else { return };
+-    if video && !was_video && live.framegen.is_some() {
+-        crate::host::settle_now(crate::host::WHY_SYNC);
+-        if retire(ffx, live) {
+-            tracing::info!(frame_id = live.frame_id, "FSR 3 frame generation: its context was retired for a movie present");
++    if entering_movie && live.framegen.is_some() {
++        if !retire(ffx, live) {
++            // Leave LAST_VIDEO unchanged so a following movie frame retries
++            // retirement instead of assuming the failed transition completed.
++            return;
+         }
++        tracing::info!(frame_id = live.frame_id, "FSR 3 frame generation: its context was retired for a movie present");
++    }
++    LAST_VIDEO.store(video, Relaxed);
++    if video != was_video {
++        tracing::info!(video, frame_id = live.frame_id, ml = live.ml.is_some(),
++            "FidelityFX movie-present state changed");
+     }
+     let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
+     if !line {
+@@ -691,7 +737,7 @@ pub(crate) fn before_present(
+         fresh = fresh.filter(|inputs| inputs.pose.is_some());
+         if fresh.is_none() {
+             camera::clear();
+-            live.reset_history = true;
++            live.history.invalidate();
+             live.first_present_count = None;
+         }
+     }
+@@ -756,7 +802,7 @@ pub(crate) fn before_present(
+             jitter_offset: Floats { x: camera.jitter[0], y: camera.jitter[1] },
+             motion_vector_scale: Floats { x: camera.motion_scale[0], y: camera.motion_scale[1] },
+             frame_time_delta: inputs.frame_ms,
+-            reset: camera.reset || (live.ml.is_some() && live.reset_history),
++            reset: live.history.needs_reset(camera.reset),
+             camera_near: camera.near,
+             camera_far: camera.far,
+             camera_fov_angle_vertical: camera.fov_y,
+@@ -821,8 +867,8 @@ pub(crate) fn before_present(
+         once!(warn, code, "FSR 3 frame generation: the configuration failed");
+     }
+     let on = on && code == OK;
++    live.history.configured(on);
+     if live.ml.is_some() {
+-        live.reset_history = !on;
+         if on && live.first_present_count.is_none() && !live.reported_presents {
+             live.first_present_count = unsafe { swap_chain.GetLastPresentCount() }.ok();
+             live.generated_start = GENERATED_DISPATCHES.load(Relaxed);
+diff --git a/crates/leila-gpu/src/streamline/fsr/lifecycle.rs b/crates/leila-gpu/src/streamline/fsr/lifecycle.rs
+new file mode 100644
+index 0000000..12fca65
+--- /dev/null
++++ b/crates/leila-gpu/src/streamline/fsr/lifecycle.rs
+@@ -0,0 +1,258 @@
++//! Provider-independent lifetime rules for FidelityFX frame generation.
++//!
++//! Keep this module free of D3D12/FFX types so the failure paths can be exercised
++//! without a GPU. The production adapter supplies the real API operations.
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum RetireStep {
++    Disable,
++    Drain,
++    Destroy,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(super) struct RetireFailure<E> {
++    pub step: RetireStep,
++    pub error: E,
++}
++
++/// Do not destroy a callback context until both disabling it and draining its
++/// consumers succeeded. A failed step leaves ownership with the caller.
++fn retire_in_order<E>(
++    mut operation: impl FnMut(RetireStep) -> Result<(), E>,
++) -> Result<(), RetireFailure<E>> {
++    for step in [RetireStep::Disable, RetireStep::Drain, RetireStep::Destroy] {
++        operation(step).map_err(|error| RetireFailure { step, error })?;
++    }
++    Ok(())
++}
++
++/// Retain the actual owner, including callback-user storage, on every failure.
++/// `Ok(false)` means there was no context; it is safe to continue resizing or
++/// tearing down the containing swap chain in that case.
++pub(super) fn retire_context<T, E>(
++    context: &mut Option<T>,
++    mut operation: impl FnMut(&mut T, RetireStep) -> Result<(), E>,
++) -> Result<bool, RetireFailure<E>> {
++    let Some(active) = context.as_mut() else {
++        return Ok(false);
++    };
++    retire_in_order(|step| operation(active, step))?;
++    *context = None;
++    Ok(true)
++}
++
++/// A successful generated frame consumes the pending reset. A disabled frame,
++/// absent input, or failed prepare/configure makes the next frame discontinuous.
++/// This contract applies to every provider using PrepareV2, not only ML FG.
++#[derive(Clone, Copy, Debug)]
++pub(super) struct History {
++    reset_pending: bool,
++}
++
++impl Default for History {
++    fn default() -> Self {
++        Self {
++            reset_pending: true,
++        }
++    }
++}
++
++impl History {
++    pub fn invalidate(&mut self) {
++        self.reset_pending = true;
++    }
++
++    pub fn needs_reset(self, camera_reset: bool) -> bool {
++        camera_reset || self.reset_pending
++    }
++
++    pub fn configured(&mut self, generation_enabled: bool) {
++        self.reset_pending = !generation_enabled;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn an_absent_context_allows_resize_without_calling_the_provider() {
++        let mut context: Option<u64> = None;
++        let retired = retire_context::<_, ()>(&mut context, |_, _| panic!("no context to retire"));
++        assert_eq!(retired, Ok(false));
++    }
++
++    #[test]
++    fn failed_retirement_keeps_the_callback_owner_until_a_successful_retry() {
++        use std::cell::Cell;
++        use std::rc::Rc;
++
++        struct CallbackOwner(Rc<Cell<bool>>);
++        impl Drop for CallbackOwner {
++            fn drop(&mut self) {
++                self.0.set(true);
++            }
++        }
++
++        for failure in [RetireStep::Disable, RetireStep::Drain, RetireStep::Destroy] {
++            let dropped = Rc::new(Cell::new(false));
++            let mut context = Some(CallbackOwner(dropped.clone()));
++            let original_address = context.as_ref().unwrap() as *const CallbackOwner;
++            let failed =
++                retire_context(
++                    &mut context,
++                    |_, step| {
++                        if step == failure { Err(19) } else { Ok(()) }
++                    },
++                );
++            assert_eq!(failed.unwrap_err().step, failure);
++            assert!(!dropped.get());
++            assert_eq!(
++                context.as_ref().unwrap() as *const CallbackOwner,
++                original_address
++            );
++            let mut called = Vec::new();
++            assert_eq!(
++                retire_context::<_, ()>(&mut context, |_, step| {
++                    assert!(!dropped.get(), "callback storage released before {step:?}");
++                    called.push(step);
++                    Ok(())
++                }),
++                Ok(true)
++            );
++            assert_eq!(
++                called,
++                [RetireStep::Disable, RetireStep::Drain, RetireStep::Destroy]
++            );
++            assert!(dropped.get());
++            assert!(context.is_none());
++        }
++    }
++
++    #[test]
++    fn context_is_destroyed_only_after_its_consumers_are_disabled_and_drained() {
++        let mut callbacks_enabled = true;
++        let mut gpu_references = 2;
++        let mut context_alive = true;
++        let mut sequence = Vec::new();
++        retire_in_order::<()>(|step| {
++            sequence.push(step);
++            match step {
++                RetireStep::Disable => callbacks_enabled = false,
++                RetireStep::Drain => {
++                    assert!(!callbacks_enabled);
++                    gpu_references = 0;
++                }
++                RetireStep::Destroy => {
++                    assert!(!callbacks_enabled);
++                    assert_eq!(gpu_references, 0);
++                    context_alive = false;
++                }
++            }
++            Ok(())
++        })
++        .unwrap();
++        assert_eq!(
++            sequence,
++            [RetireStep::Disable, RetireStep::Drain, RetireStep::Destroy]
++        );
++        assert!(!context_alive);
++    }
++
++    #[test]
++    fn every_failed_operation_preserves_ownership_and_stops_later_operations() {
++        for failure in [RetireStep::Disable, RetireStep::Drain, RetireStep::Destroy] {
++            let mut context_alive = true;
++            let mut sequence = Vec::new();
++            let result = retire_in_order(|step| {
++                sequence.push(step);
++                if step == failure {
++                    return Err(73);
++                }
++                if step == RetireStep::Destroy {
++                    context_alive = false;
++                }
++                Ok(())
++            });
++            assert_eq!(
++                result,
++                Err(RetireFailure {
++                    step: failure,
++                    error: 73
++                })
++            );
++            assert!(
++                context_alive,
++                "{failure:?} must not discard the callback context"
++            );
++            assert_eq!(sequence.last(), Some(&failure));
++            assert_eq!(
++                sequence.len(),
++                match failure {
++                    RetireStep::Disable => 1,
++                    RetireStep::Drain => 2,
++                    RetireStep::Destroy => 3,
++                }
++            );
++        }
++    }
++
++    #[test]
++    fn a_retry_can_drain_before_destroying_the_retained_context() {
++        let mut context_alive = true;
++        let first = retire_in_order(|step| {
++            if step == RetireStep::Drain {
++                return Err("busy");
++            }
++            if step == RetireStep::Destroy {
++                context_alive = false;
++            }
++            Ok(())
++        });
++        assert_eq!(first.unwrap_err().step, RetireStep::Drain);
++        assert!(context_alive);
++        retire_in_order::<()>(|step| {
++            if step == RetireStep::Destroy {
++                context_alive = false;
++            }
++            Ok(())
++        })
++        .unwrap();
++        assert!(!context_alive);
++    }
++
++    #[test]
++    fn first_frame_and_first_frame_after_each_gap_reset_history() {
++        let mut history = History::default();
++        assert!(history.needs_reset(false));
++        history.configured(true);
++        assert!(!history.needs_reset(false));
++        // Disabled generation, missing input, failed Prepare, and failed
++        // Configure all end with generation_enabled=false in the adapter.
++        for gap in [
++            "disabled",
++            "missing input",
++            "prepare failed",
++            "configure failed",
++        ] {
++            history.configured(false);
++            assert!(history.needs_reset(false), "{gap}");
++            history.configured(true);
++            assert!(!history.needs_reset(false), "reset must not stay on: {gap}");
++        }
++    }
++
++    #[test]
++    fn camera_cut_and_context_retirement_invalidate_an_active_history() {
++        let mut history = History::default();
++        history.configured(true);
++        assert!(history.needs_reset(true));
++        history.configured(true);
++        assert!(!history.needs_reset(false));
++        history.invalidate();
++        assert!(history.needs_reset(false));
++        history.configured(false);
++        assert!(history.needs_reset(false));
++    }
++}
+diff --git a/docs/fsr-transition-fixes.md b/docs/fsr-transition-fixes.md
+new file mode 100644
+index 0000000..beb9bde
+--- /dev/null
++++ b/docs/fsr-transition-fixes.md
+@@ -0,0 +1,114 @@
++# FSR transition and retirement changes
++
++Status: implemented source changes with seven GPU-independent regression tests.
++Windows compilation, actual FidelityFX DLL execution and target-game validation
++remain required. No measured FPS gain or confirmed cutscene-crash cure is claimed.
++
++## Changed behavior
++
++1. `before_present` uses the movie flag supplied by the host instead of replacing
++   it with `false`. This restores the existing movie-entry retirement and ordinary
++   presentation path. The upstream `LEILA_MOVIE_GATE` control and its detection
++   heuristics are unchanged. A game-rendered cutscene is not necessarily a movie
++   plane, so this is not a general detector for every cinematic camera cut.
++2. An entering-movie host submission wait is performed before taking the FSR
++   state mutex. The movie transition is marked complete only after successful
++   retirement, allowing a returned failure to be retried on a subsequent frame.
++   A transition log records the movie flag, frame identity and provider class.
++3. Integration-side history resets apply to both the legacy and ML providers.
++   The first frame, a context retirement, and frames following absent input,
++   disabled generation, failed preparation or failed configuration request a
++   reset. The game's camera-reset flag remains effective too.
++4. Retirement runs disable, drain and destroy in order. Any returned API failure
++   stops subsequent operations and retains the actual callback owner. Destruction
++   errors are now checked. An absent generation context is a successful no-op.
++5. Normal `ResizeBuffers` is reached only after successful FSR retirement. A
++   retirement failure uses the host's existing one-second swap-chain retry
++   backoff. Settling and retirement are inside that backoff too, avoiding repeated
++   expensive attempts on every incoming frame while a returned failure persists.
++6. Diagnostic shutdown retains the swap-chain/presenter and callback storage
++   when retirement or swap-chain destruction fails. It does not continue to
++   drop the presenter or shut down Streamline underneath retained callbacks.
++
++## API contract
++
++The packaged provider is pinned by the launcher build to FidelityFX SDK 2.4.0.
++The integration already uses `ffxDispatchDescFrameGenerationPrepareV2` and its
++version structures. AMD documents that `PrepareV2.reset` is used by the frame
++generation implementations; the older `unused_reset` field was ignored. Thus the
++existing ML-only restriction is not required for this API.
++
++AMD also requires disabling generation/UI composition and draining consumers
++before destroying the generator. Its documentation identifies unsynchronized
++context calls as a source of access violations, artifacts and destructor waits.
++
++- [Frame Generation API: reset, shutdown, thread safety and lifetime](https://gpuopen.com/manuals/fsr_sdk/techniques/frame-interpolation-api/)
++- [Frame Generation proxy swap chain](https://gpuopen.com/manuals/fsr_sdk/techniques/frame-interpolation-swap-chain/)
++
++The patch preserves `allow_async_workloads = false`. Enabling optical-flow and
++interpolation overlap requires a separate, proved resource-content lifetime
++contract and matched context-creation flags. Object retention alone does not
++prevent overwriting or aliasing the depth, motion and HUD-less color inputs.
++
++## Portable regression fixture
++
++The fixture includes the same `fsr/lifecycle.rs` module used by the production
++adapter. It requires Rust, but no GPU, Windows libraries or third-party packages.
++
++```sh
++rustc --edition=2024 --test tests/fixtures/fsr-lifecycle.rs -o fsr-lifecycle-tests
++./fsr-lifecycle-tests
++```
++
++Seven tests pass. They cover ordered disable/drain/destroy, failure at each API
++stage, retained callback-owner identity and drop timing, a successful retry, an
++absent context, initial and resumed history, camera cuts and explicit retirement.
++
++These tests exercise returned failures. They cannot bound a foreign provider call
++that never returns. The one-second backoff is between returned failures; it is
++not a timeout for `ffxConfigure` or `ffxDispatch`. No cross-thread cancellation of
++a running provider call has been introduced.
++
++## Required Windows acceptance run
++
++Use matching baseline and candidate builds, game build, save, shader cache,
++graphics configuration and driver. Keep the ordinary game rendering unchanged.
++
++1. Check the engine with the normal and diagnostics/bench-remote features, then
++   build against the pinned provider DLLs. Run the existing swap-chain retry test
++   and the new lifecycle tests on Windows as well.
++2. Exercise ordinary gameplay, a detected movie plane, movie exit/skip, a missing
++   input frame, resumed gameplay, FG off/on, camera cuts and swap-chain
++   size/format changes. Record FFX prepare/configure return codes and context /
++   input frame identities. Check legacy FSR as well as the ML path where available.
++3. Confirm a failed disable/drain/destroy does not permit `ResizeBuffers`, drop the
++   presenter or release callback storage. The portable helper covers ownership
++   and ordering; a Windows fault-injection boundary must also cover the host
++   call sites and real API bindings.
++4. Verify reset is asserted on the first eligible frame after a discontinuity,
++   then clears after successful enabled configuration. Compare captured images
++   through the transition and confirm matching depth/motion/color frame identity.
++5. Collect the real crash report and DRED/device-removal evidence if the reported
++   skip still fails. Record render-cutscene versus detected movie-plane state;
++   the former may follow a different path.
++
++## Follow-on work
++
++- Verify and, if needed, unify external context synchronization across all direct,
++  published and worker presentation paths. A mutex must not be held while waiting
++  for a worker that needs that same mutex.
++- Audit the pre-existing stale-context path, which still settles host work while
++  holding the FSR state mutex. This patch moves the newly restored movie wait
++  outside that mutex, but does not claim to complete every lock-order audit.
++- Capture actual resource-content ownership: the FSR input path may retain an
++  object whose aliased contents can be overwritten before Prepare consumes it.
++  Compare preparing at input production against correctly fenced snapshots.
++- Extend failure reporting to preserve the actual error/phase, provider version,
++  shader/input identities, child exit status and GPU removal details. A generic
++  host failure exit code is not sufficient to infer device removal.
++- Build an FSR-specific transition/performance probe. The existing DLSS-focused
++  probe with a settle on every frame does not measure async FSR overlap.
++
++These corrections target lifetime safety and temporal continuity. Any improvement
++in real-frame time, displayed pacing or cutscene stability must be measured on
++the Windows/Radeon system before being presented as a performance result.
+diff --git a/docs/gpu-fence-wait-fixes.md b/docs/gpu-fence-wait-fixes.md
+new file mode 100644
+index 0000000..af0d949
+--- /dev/null
++++ b/docs/gpu-fence-wait-fixes.md
+@@ -0,0 +1,67 @@
++# Checked host fence waits
++
++Status: implemented source changes; six GPU-independent protocol tests pass.
++Windows compilation and actual GPU execution remain required. These changes
++prevent failed waits from being treated as completed GPU work; they are not a
++claim to repair a hung driver or to explain the reported cutscene crash.
++
++## Corrected paths
++
++| Path | Previous failure behavior | New behavior |
++|---|---|---|
++| Deferred residency, `wait_asked` | An unchecked wake could mark residency settled; `UINT64_MAX` looked complete; event failure fell back to a CPU yield loop. | Check the device-loss sentinel, registration, wake and final fence. If event creation fails, use D3D12's documented synchronous null-event wait and validate its result. |
++| Queued residency, `before_send` | Ignored `queue.Wait` errors and treated a removed-device fence as complete. | Reject both conditions before submitting dependent work. |
++| Relay readback | An unchecked event wake was followed by merging readback memory. | Consume readback data only after checked fence completion. |
++| `card_back` | An unchecked event wake was followed by merging readback memory. | Use the same checked fence protocol before merging. |
++| Late settlement | A failed event registration merely warned, then continued toward readback and retirement. | Preserve per-flight device-removal reporting and stop on registration, wait or incomplete-fence errors before consuming/recycling resources. |
++
++The common helper first checks whether the target is already complete. Successful
++already-complete waits avoid an unnecessary event registration and kernel wait.
++This is a source-level reduction in work; its frame-time contribution has not
++been measured. When a wait is needed, the same synchronization dependency is
++preserved.
++
++## Protocol and tests
++
++`host/fence_wait.rs` contains the production protocol independently of the Windows
++bindings. It accepts injected fence-read, registration and wake operations. The
++Windows adapter supplies `GetCompletedValue`, `SetEventOnCompletion` and
++`WaitForSingleObject`.
++
++```sh
++rustc --edition=2024 --test tests/fixtures/fence-wait.rs -o fence-wait-tests
++./fence-wait-tests
++```
++
++Six tests pass, covering already-complete targets; device loss before waiting;
++failed registration; failed/timed-out/abandoned wakes; stale events and device
++loss after wake; and correct registration/wait/completion ordering. No GPU or
++external dependency is needed for this fixture.
++
++Microsoft defines `UINT64_MAX` from `ID3D12Fence::GetCompletedValue` as device
++removal. `WAIT_OBJECT_0` is a signaled event, but the fence is still rechecked to
++reject a stale or unrelated signal. A null handle to `SetEventOnCompletion`
++requests a synchronous wait; it must not be passed to `WaitForSingleObject`.
++
++- [GetCompletedValue](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12fence-getcompletedvalue)
++- [SetEventOnCompletion](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12fence-seteventoncompletion)
++- [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)
++
++The helper continues to use an infinite GPU wait when necessary. No arbitrary
++timeout, command cancellation, or skipped dependency has been introduced. A
++foreign API or driver that never returns still needs a separate watchdog and
++diagnostic/recovery design; these returned-error checks do not solve that case.
++
++## Windows acceptance and remaining audit
++
++Run the normal, diagnostics and bench-remote builds against the fixed baseline.
++Fault-inject failed registration, failed wake and removed-device completion at
++the native boundary and verify that no readback merge, allocator reuse or
++resource retirement occurs after failure. Repeat ordinary capture/readback and
++residency stress with the D3D12 debug layer, including the copy-queue relay path.
++Check that per-flight DRED data is still emitted on device removal.
++
++Other pre-existing paths still merit a separate audit: the mapping-barrier copy
++queue, the callback copy-queue helper, diagnostic defragmentation readback, and
++provider-specific waits. This change deliberately does not rewrite scheduling,
++add cross-thread cancellation, or claim that every wait in the engine is fixed.
+diff --git a/docs/texture-performance-next.md b/docs/texture-performance-next.md
+index 621b75b..8593b58 100644
+--- a/docs/texture-performance-next.md
++++ b/docs/texture-performance-next.md
+@@ -81,9 +81,9 @@ Use `benchmark.json` for exact samples and final medians.
+ 
+ | Changed portion of the example texture | Full copy + full detile median | Full copy + selected detile median | Affected CPU-work speedup |
+ |---|---:|---:|---:|
+-| One tail page, selecting 5 of 10 mips | 1.722 ms | 0.401 ms | 4.29× |
+-| First mip, selecting 1 of 10 mips | 1.671 ms | 1.341 ms | 1.25× |
+-| All subresources dirty | 1.736 ms | 1.740 ms | 1.00× |
++| One tail page, selecting 5 of 10 mips | 2.139 ms | 0.580 ms | 3.69× |
++| First mip, selecting 1 of 10 mips | 2.046 ms | 1.468 ms | 1.39× |
++| All subresources dirty | 2.126 ms | 2.219 ms | 0.96× |
+ 
+ The source allocation is 11,272,192 bytes for 2048×1024 RGBA8 with ten mip
+ levels. Seven samples per case each perform sixteen refreshes, alternating
+diff --git a/tests/fixtures/fence-wait.rs b/tests/fixtures/fence-wait.rs
+new file mode 100644
+index 0000000..de214f5
+--- /dev/null
++++ b/tests/fixtures/fence-wait.rs
+@@ -0,0 +1,3 @@
++// rustc --edition=2024 --test tests/fixtures/fence-wait.rs -o fence-wait-tests
++#[path = "../../crates/leila-gpu/src/host/fence_wait.rs"]
++mod fence_wait;
+diff --git a/tests/fixtures/fsr-lifecycle.rs b/tests/fixtures/fsr-lifecycle.rs
+new file mode 100644
+index 0000000..7fc62c4
+--- /dev/null
++++ b/tests/fixtures/fsr-lifecycle.rs
+@@ -0,0 +1,6 @@
++// GPU-independent regression fixture for the production FSR lifecycle helper.
++// From the engine root:
++// rustc --edition=2024 --test tests/fixtures/fsr-lifecycle.rs -o fsr-lifecycle-tests
++// ./fsr-lifecycle-tests
++#[path = "../../crates/leila-gpu/src/streamline/fsr/lifecycle.rs"]
++mod lifecycle;
+-- 
+2.56.1
+

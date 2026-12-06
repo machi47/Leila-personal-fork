@@ -1,0 +1,41 @@
+    Checking serde v1.0.229
+   Compiling libmimalloc-sys v0.1.49
+    Checking leila-core v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-core)
+    Checking windows-collections v0.3.2
+    Checking windows-numerics v0.3.1
+    Checking once_cell_polyfill v1.70.2
+   Compiling leila-shader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-shader)
+    Checking anstyle v1.0.14
+    Checking zlib-rs v0.6.8
+    Checking utf8parse v0.2.2
+    Checking anstyle-parse v1.0.0
+    Checking anstyle-wincon v3.0.11
+    Checking windows v0.62.2
+   Compiling leila-gpu v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-gpu)
+    Checking leila-pe v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-pe)
+    Checking getrandom v0.4.3
+    Checking anstyle-query v1.1.5
+    Checking colorchoice v1.0.5
+    Checking fastrand v2.5.0
+    Checking is_terminal_polyfill v1.70.2
+    Checking leila-formats v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-formats)
+    Checking anstream v1.0.0
+    Checking tempfile v3.27.0
+    Checking leila-loader v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-loader)
+    Checking mimalloc v0.1.52
+    Checking leila-pipeline v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-pipeline)
+    Checking leila-simd v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-simd)
+    Checking winapi-util v0.1.11
+   Compiling heck v0.5.0
+    Checking strsim v0.11.1
+    Checking opus-pure v0.2.4
+    Checking clap_lex v1.1.2
+    Checking clap_builder v4.6.7
+   Compiling clap_derive v4.6.9
+    Checking same-file v1.0.6
+   Compiling leila v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/apps/leila)
+    Checking walkdir v2.5.1
+    Checking clap v4.6.9
+    Checking leila-game v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-game)
+    Checking leila-hle v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine/crates/leila-hle)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 50.37s

@@ -1,0 +1,11 @@
+
+running 6 tests
+test fence_wait::tests::a_stale_event_or_device_loss_after_wake_does_not_release_gpu_resources ... ok
+test fence_wait::tests::completed_gpu_work_is_published_only_after_the_registered_wait ... ok
+test fence_wait::tests::an_already_completed_fence_needs_no_registration_or_wait ... ok
+test fence_wait::tests::a_removed_device_is_not_a_completed_fence_even_for_the_maximum_target ... ok
+test fence_wait::tests::failed_registration_never_enters_an_unsignaled_wait ... ok
+test fence_wait::tests::failed_timed_out_and_abandoned_waits_never_authorize_a_consumer ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

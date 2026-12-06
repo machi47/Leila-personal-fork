@@ -1,0 +1,892 @@
+From 2c5d9aabc798a347102748b74344e5e4418dc8e8 Mon Sep 17 00:00:00 2001
+From: Leila Performance <leila-performance@localhost>
+Date: Sun, 6 Dec 2026 09:31:41 -0700
+Subject: [PATCH] Reuse unchanged CPU texture mip and slice contents after
+ tracked writes
+
+---
+ .../leila-formats/examples/dirty_mip_bench.rs | 115 +++++++++
+ crates/leila-formats/src/texture.rs           |  75 ++++++
+ .../src/texture/refresh_tests.rs              | 193 +++++++++++++++
+ crates/leila-gpu/src/texture.rs               | 153 +++++++++++-
+ docs/texture-performance-next.md              | 233 ++++++++++++++++++
+ 5 files changed, 764 insertions(+), 5 deletions(-)
+ create mode 100644 crates/leila-formats/examples/dirty_mip_bench.rs
+ create mode 100644 crates/leila-formats/src/texture/refresh_tests.rs
+ create mode 100644 docs/texture-performance-next.md
+
+diff --git a/crates/leila-formats/examples/dirty_mip_bench.rs b/crates/leila-formats/examples/dirty_mip_bench.rs
+new file mode 100644
+index 0000000..668be56
+--- /dev/null
++++ b/crates/leila-formats/examples/dirty_mip_bench.rs
+@@ -0,0 +1,115 @@
++//! Isolated CPU benchmark. Includes the same full source copy in both paths;
++//! does not measure title execution, Windows write tracking, or GPU uploads.
++use leila_formats::texture::{Desc, Dimension, Layout, Swizzle};
++use std::hint::black_box;
++use std::time::Instant;
++
++#[derive(Clone)]
++struct Output {
++    mip: u32,
++    slice: u32,
++    pitch: usize,
++    bytes: Vec<u8>,
++}
++
++fn outputs(layout: &Layout) -> Vec<Output> {
++    (0..layout.slices).flat_map(|slice| {
++        (0..layout.desc.mips).map(move |mip| {
++            let m = layout.mips[mip as usize];
++            let pitch = (m.width as usize * layout.desc.element_bytes as usize).next_multiple_of(256);
++            Output { mip, slice, pitch, bytes: vec![0; pitch * m.height as usize] }
++        })
++    }).collect()
++}
++
++fn render(layout: &Layout, source: &[u8], output: &mut [Output], selected: Option<&[usize]>) {
++    for (i, out) in output.iter_mut().enumerate() {
++        if selected.is_some_and(|which| which.binary_search(&i).is_err()) {
++            continue;
++        }
++        let rows = layout.mips[out.mip as usize].height as usize;
++        layout.detile(source, out.mip, out.slice, &mut out.bytes, out.pitch, out.pitch * rows).unwrap();
++    }
++}
++
++fn sample(layout: &Layout, initial: &[u8], target_mip: Option<u32>, partial: bool, iterations: usize) -> (u64, u64, usize) {
++    let mut source = initial.to_vec();
++    let mut copied = source.clone();
++    let mut output = outputs(layout);
++    render(layout, &source, &mut output, None);
++    let dirty = match target_mip {
++        Some(mip) => {
++            let span = layout.subresource_source_span(mip, 0).unwrap();
++            let start = span.start / 65536 * 65536;
++            start..(span.start + 257).div_ceil(65536) * 65536
++        }
++        None => 0..layout.size,
++    };
++    let mutate = target_mip.map_or(0, |mip| layout.subresource_source_span(mip, 0).unwrap().start as usize);
++    let parts: Vec<_> = output.iter().map(|p| (p.mip, p.slice)).collect();
++    let mut selected_count = output.len();
++    let started = Instant::now();
++    for step in 0..iterations {
++        source[mutate..mutate + 257].fill(step as u8);
++        copied.copy_from_slice(black_box(&source));
++        let selected = partial.then(|| layout.affected_subresources(parts.iter().copied(), std::slice::from_ref(&dirty)).unwrap());
++        selected_count = selected.as_ref().map_or(output.len(), Vec::len);
++        let selected = selected.as_deref().filter(|which| which.len() < output.len());
++        render(layout, black_box(&copied), &mut output, selected);
++        black_box(&output);
++    }
++    let elapsed = started.elapsed().as_nanos() as u64 / iterations as u64;
++    let checksum = output.iter().flat_map(|o| &o.bytes).fold(0xcbf2_9ce4_8422_2325u64, |h, &b| h.wrapping_mul(0x100_0000_01b3) ^ u64::from(b));
++    (elapsed, checksum, selected_count)
++}
++
++fn median(samples: &[u64]) -> u64 {
++    let mut sorted = samples.to_vec();
++    sorted.sort_unstable();
++    sorted[sorted.len() / 2]
++}
++
++fn main() {
++    let layout = Layout::new(&Desc {
++        dimension: Dimension::Tex2d,
++        width: 2048,
++        height: 1024,
++        depth: 1,
++        mips: 10,
++        element_bytes: 4,
++        block: 1,
++        samples: 1,
++        swizzle: Swizzle::SW_64KB_S,
++    }).unwrap();
++    let initial: Vec<u8> = (0..layout.size as usize).map(|i| (i.wrapping_mul(131) ^ (i >> 7)) as u8).collect();
++    let iterations = 16;
++    let rounds = 7;
++    println!("{{\"scope\":\"isolated full CPU source copy plus detile; GPU upload and game execution excluded\",\"source_bytes\":{},\"iterations_per_sample\":{iterations},\"rounds\":{rounds},\"cases\":[", layout.size);
++    for (case, (name, mip)) in [
++        ("tail_write", Some(layout.first_tail_mip)),
++        ("first_mip_write", Some(0)),
++        ("all_subresources_dirty", None),
++    ].into_iter().enumerate() {
++        let mut full = Vec::new();
++        let mut partial = Vec::new();
++        let mut selected = 0;
++        let mut checksum = 0;
++        for round in 0..rounds {
++            let (a, b) = if round % 2 == 0 {
++                (sample(&layout, &initial, mip, false, iterations), sample(&layout, &initial, mip, true, iterations))
++            } else {
++                let b = sample(&layout, &initial, mip, true, iterations);
++                (sample(&layout, &initial, mip, false, iterations), b)
++            };
++            assert_eq!(a.1, b.1, "full and partial outputs differ in {name}");
++            full.push(a.0);
++            partial.push(b.0);
++            selected = b.2;
++            checksum = b.1;
++        }
++        let (full_median, partial_median) = (median(&full), median(&partial));
++        let comma = if case == 0 { "" } else { "," };
++        println!("{comma}{{\"case\":\"{name}\",\"full_ns\":{full:?},\"partial_ns\":{partial:?},\"full_median_ns\":{full_median},\"partial_median_ns\":{partial_median},\"speedup\":{},\"selected_subresources\":{selected},\"total_subresources\":{},\"checksum\":\"{checksum:016x}\"}}", full_median as f64 / partial_median as f64, layout.desc.mips);
++    }
++    println!("]}}");
++}
+diff --git a/crates/leila-formats/src/texture.rs b/crates/leila-formats/src/texture.rs
+index ad36227..4332684 100644
+--- a/crates/leila-formats/src/texture.rs
++++ b/crates/leila-formats/src/texture.rs
+@@ -1,5 +1,9 @@
+ use std::sync::OnceLock;
+ 
++#[cfg(test)]
++#[path = "texture/refresh_tests.rs"]
++mod refresh_tests;
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub struct Swizzle(pub u32);
+ 
+@@ -1025,6 +1029,77 @@ impl Layout {
+             .min(self.size)
+     }
+ 
++    /// A conservative source-byte span for one non-volume subresource.
++    ///
++    /// The span includes pitch padding. Packed mip-tail levels deliberately share
++    /// their entire allocation block: a write to that block must invalidate all
++    /// of them. Unsupported or inconsistent layouts return `None`, requiring a
++    /// full refresh rather than risking an unchanged-but-stale subresource.
++    pub fn subresource_source_span(&self, mip: u32, slice: u32) -> Option<std::ops::Range<u64>> {
++        if self.desc.dimension == Dimension::Tex3d
++            || self.desc.samples != 1
++            || self.desc.swizzle.xor()
++            || !self.addressable()
++            || slice >= self.slices
++        {
++            return None;
++        }
++        let m = self.mips.get(mip as usize)?;
++        if self.thick
++            || self.block[2] != 1
++            || m.depth != 1
++            || m.width == 0
++            || m.height == 0
++            || m.width > m.pitch
++            || m.height > m.rows
++        {
++            return None;
++        }
++        let bytes = if let Some(tail) = m.tail {
++            if tail.x.checked_add(m.width)? > self.block[0]
++                || tail.y.checked_add(m.height)? > self.block[1]
++            {
++                return None;
++            }
++            self.alignment
++        } else {
++            u64::from(m.pitch)
++                .checked_mul(u64::from(m.rows))?
++                .checked_mul(u64::from(self.desc.element_bytes))?
++        };
++        let end_in_slice = m.offset.checked_add(bytes)?;
++        if bytes == 0 || end_in_slice > self.slice_size {
++            return None;
++        }
++        let base = u64::from(slice).checked_mul(self.slice_size)?;
++        let start = base.checked_add(m.offset)?;
++        let end = base.checked_add(end_in_slice)?;
++        (end <= self.size).then_some(start..end)
++    }
++
++    /// Select subresources whose conservative source spans intersect any write.
++    ///
++    /// Indices refer to the supplied subresource order, so the caller can retain
++    /// every unselected destination unchanged. `None` means the selection could
++    /// not be proved complete and the caller must refresh all subresources.
++    pub fn affected_subresources(
++        &self,
++        subresources: impl IntoIterator<Item = (u32, u32)>,
++        written: &[std::ops::Range<u64>],
++    ) -> Option<Vec<usize>> {
++        if written.iter().any(|r| r.start > r.end) {
++            return None;
++        }
++        let mut selected = Vec::new();
++        for (i, (mip, slice)) in subresources.into_iter().enumerate() {
++            let source = self.subresource_source_span(mip, slice)?;
++            if written.iter().any(|r| r.start < r.end && r.start < source.end && source.start < r.end) {
++                selected.push(i);
++            }
++        }
++        Some(selected)
++    }
++
+     pub fn detile(
+         &self,
+         tiled: &[u8],
+diff --git a/crates/leila-formats/src/texture/refresh_tests.rs b/crates/leila-formats/src/texture/refresh_tests.rs
+new file mode 100644
+index 0000000..e478525
+--- /dev/null
++++ b/crates/leila-formats/src/texture/refresh_tests.rs
+@@ -0,0 +1,193 @@
++use super::{Desc, Dimension, Layout, PipeConfig, Swizzle};
++use std::ops::Range;
++
++fn layout(swizzle: u32, element_bytes: u32, block: u32, depth: u32, width: u32, height: u32) -> Layout {
++    Layout::new(&Desc {
++        dimension: Dimension::Tex2d,
++        width,
++        height,
++        depth,
++        mips: 7,
++        element_bytes,
++        block,
++        samples: 1,
++        swizzle: Swizzle(swizzle),
++    }).unwrap()
++}
++
++fn parts(layout: &Layout, first: u32) -> Vec<(u32, u32)> {
++    (0..layout.slices).flat_map(|slice| (first..layout.desc.mips).map(move |mip| (mip, slice))).collect()
++}
++
++fn outputs(layout: &Layout, parts: &[(u32, u32)]) -> Vec<Vec<u8>> {
++    parts.iter().map(|&(mip, _)| {
++        let m = layout.mips[mip as usize];
++        let pitch = (m.width as usize * layout.desc.element_bytes as usize + 37).next_multiple_of(16);
++        vec![0xa5; pitch * m.height as usize + 32]
++    }).collect()
++}
++
++fn detile(layout: &Layout, source: &[u8], parts: &[(u32, u32)], selected: &[usize], output: &mut [Vec<u8>]) {
++    for &i in selected {
++        let (mip, slice) = parts[i];
++        let m = layout.mips[mip as usize];
++        let pitch = (m.width as usize * layout.desc.element_bytes as usize + 37).next_multiple_of(16);
++        layout.detile(source, mip, slice, &mut output[i], pitch, pitch * m.height as usize).unwrap();
++    }
++}
++
++fn exercise(layout: &Layout, first: u32) {
++    let parts = parts(layout, first);
++    let all: Vec<usize> = (0..parts.len()).collect();
++    let mut source: Vec<u8> = (0..layout.size as usize).map(|i| (i.wrapping_mul(131) ^ (i >> 7)) as u8).collect();
++    let mut reference = outputs(layout, &parts);
++    detile(layout, &source, &parts, &all, &mut reference);
++    let mut incremental = reference.clone();
++    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
++    for turn in 0..24 {
++        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++        let start = (seed as usize) % source.len();
++        let length = 1 + ((seed >> 32) as usize % 257);
++        let end = start.saturating_add(length).min(source.len());
++        for byte in &mut source[start..end] {
++            *byte = byte.wrapping_add(1 + turn);
++        }
++        // Exercise an exact write, 4 KiB tracking, and the runtime's coarser
++        // 64 KiB tracking. Coarse intervals may conservatively select extra mips.
++        let granularity = [1, 4096, 65536][turn as usize % 3];
++        let dirty = [(start / granularity * granularity) as u64..end.div_ceil(granularity).min(source.len().div_ceil(granularity)) as u64 * granularity as u64];
++        let selected = layout.affected_subresources(parts.iter().copied(), &dirty).unwrap();
++        detile(layout, &source, &parts, &selected, &mut incremental);
++        detile(layout, &source, &parts, &all, &mut reference);
++        assert_eq!(incremental, reference, "{layout:?}, first {first}, turn {turn}, dirty {dirty:?}, selected {selected:?}");
++    }
++}
++
++#[test]
++fn source_spans_cover_every_address_read_by_supported_layouts() {
++    for swizzle in [0, 1, 2, 5, 6, 9, 10] {
++        for element_bytes in [1, 2, 4, 8, 16] {
++            for block in [1, 4] {
++                let layout = layout(swizzle, element_bytes, block, 3, 129, 65);
++                for (mip, slice) in parts(&layout, 0) {
++                    let span = layout.subresource_source_span(mip, slice).unwrap();
++                    let m = layout.mips[mip as usize];
++                    for y in 0..m.height {
++                        for x in 0..m.width {
++                            let at = layout.offset(mip, x, y, slice).unwrap();
++                            assert!(span.start <= at && at + u64::from(element_bytes) <= span.end,
++                                "mode {swizzle}, bpe {element_bytes}, block {block}, mip {mip}, slice {slice}, ({x}, {y}): {at} outside {span:?}");
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn incremental_detile_matches_full_after_repeated_writes() {
++    for swizzle in [0, 1, 2, 5, 6, 9, 10] {
++        for element_bytes in [1, 4, 16] {
++            for block in [1, 4] {
++                exercise(&layout(swizzle, element_bytes, block, 2, 65, 33), 0);
++            }
++        }
++    }
++}
++
++#[test]
++fn retained_mips_and_array_slices_match_full_with_rebased_destination_order() {
++    for swizzle in [0, 5, 9] {
++        exercise(&layout(swizzle, 8, 4, 3, 257, 129), 2);
++    }
++}
++
++#[test]
++fn a_tail_write_selects_all_tail_levels_in_that_slice_only() {
++    let layout = layout(9, 4, 1, 2, 1024, 512);
++    let tail = layout.first_tail_mip;
++    assert!(tail > 0 && tail + 1 < layout.desc.mips);
++    let source = layout.subresource_source_span(tail, 1).unwrap();
++    let selected = layout.affected_subresources(parts(&layout, 0), &[source.start..source.start + 1]).unwrap();
++    assert_eq!(selected, (layout.desc.mips + tail..2 * layout.desc.mips).map(|i| i as usize).collect::<Vec<_>>());
++}
++
++#[test]
++fn a_late_mip_change_keeps_the_large_first_mip_untouched() {
++    let layout = layout(9, 4, 1, 1, 2048, 1024);
++    let changed = layout.subresource_source_span(layout.first_tail_mip, 0).unwrap();
++    let selected = layout.affected_subresources(parts(&layout, 0), &[changed]).unwrap();
++    assert!(!selected.contains(&0));
++    assert!(!selected.is_empty());
++    let source: Vec<u8> = (0..layout.size as usize).map(|i| i as u8).collect();
++    let all_parts = parts(&layout, 0);
++    let all: Vec<usize> = (0..all_parts.len()).collect();
++    let mut before = outputs(&layout, &all_parts);
++    detile(&layout, &source, &all_parts, &all, &mut before);
++    let first = before[0].clone();
++    let mut after_source = source;
++    let changed = layout.subresource_source_span(layout.first_tail_mip, 0).unwrap();
++    after_source[changed.start as usize..changed.end as usize].fill(0x7d);
++    let mut reference = before.clone();
++    detile(&layout, &after_source, &all_parts, &selected, &mut before);
++    detile(&layout, &after_source, &all_parts, &all, &mut reference);
++    assert_eq!(before, reference);
++    assert_eq!(before[0], first);
++}
++
++#[test]
++fn writes_crossing_subresource_boundaries_select_both_sides() {
++    let layout = layout(0, 4, 1, 2, 257, 65);
++    let boundary = layout.slice_size;
++    let selected = layout.affected_subresources(parts(&layout, 0), &[boundary - 1..boundary + 1]).unwrap();
++    assert!(selected.iter().any(|&i| i < layout.desc.mips as usize));
++    assert!(selected.iter().any(|&i| i >= layout.desc.mips as usize));
++}
++
++#[test]
++fn empty_outside_overlapping_and_unordered_ranges_are_conservative() {
++    let layout = layout(5, 4, 1, 1, 129, 65);
++    let parts = parts(&layout, 0);
++    assert_eq!(layout.affected_subresources(parts.iter().copied(), &[]), Some(Vec::new()));
++    assert_eq!(layout.affected_subresources(parts.iter().copied(), &[layout.size..u64::MAX, 7..7]), Some(Vec::new()));
++    let one = layout.subresource_source_span(0, 0).unwrap();
++    let two = layout.subresource_source_span(1, 0).unwrap();
++    let selected = layout.affected_subresources(parts.iter().copied(), &[two.clone(), one.clone(), two]).unwrap();
++    assert!(selected.contains(&0) && selected.contains(&1));
++    let invalid = Range { start: 10, end: 9 };
++    assert_eq!(layout.affected_subresources(parts, &[invalid]), None);
++}
++
++#[test]
++fn unsupported_or_overflowing_metadata_requires_full_refresh() {
++    let original = layout(9, 4, 1, 2, 129, 65);
++    assert_eq!(original.subresource_source_span(original.desc.mips, 0), None);
++    assert_eq!(original.subresource_source_span(0, original.slices), None);
++    let mut volume = original.clone();
++    volume.desc.dimension = Dimension::Tex3d;
++    assert_eq!(volume.affected_subresources([(0, 0)], &[0..1]), None);
++    let mut msaa = original.clone();
++    msaa.desc.samples = 2;
++    assert_eq!(msaa.subresource_source_span(0, 0), None);
++    let mut xor = layout(25, 4, 1, 1, 129, 65);
++    xor.configure_xor(PipeConfig::Pipes8Packers4);
++    assert!(xor.addressable());
++    assert_eq!(xor.subresource_source_span(0, 0), None);
++    let mut beyond = original.clone();
++    beyond.mips[0].offset = u64::MAX - 1;
++    assert_eq!(beyond.subresource_source_span(0, 0), None);
++    let mut slice_overflow = original.clone();
++    slice_overflow.slice_size = u64::MAX;
++    assert_eq!(slice_overflow.subresource_source_span(0, 1), None);
++    let mut truncated = original;
++    truncated.size = 1;
++    assert_eq!(truncated.subresource_source_span(0, 0), None);
++    let mut pitch = layout(5, 4, 1, 1, 257, 129);
++    pitch.mips[0].pitch = 1;
++    assert_eq!(pitch.subresource_source_span(0, 0), None);
++    let mut tail = layout(9, 4, 1, 1, 1024, 512);
++    let first_tail = tail.first_tail_mip;
++    tail.mips[first_tail as usize].tail.as_mut().unwrap().x = u32::MAX;
++    assert_eq!(tail.subresource_source_span(first_tail, 0), None);
++}
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index fbfdb08..4703532 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -112,6 +112,9 @@ pub(crate) static BY_MODE: [std::sync::atomic::AtomicU64; 28] = [const { std::sy
+ struct Last {
+     hash: Option<Digest>,
+     asked: u64,
++    // A partial CPU detile may retain old mip/slice destinations only after a
++    // complete refresh at this mapping generation. Remaps invalidate the proof.
++    watched_generation: Option<u64>,
+     partial: Option<u64>,
+     hot_until: u64,
+     plane: Option<Digest>,
+@@ -174,6 +177,68 @@ fn hot_textures() -> bool {
+     *ON.get_or_init(|| std::env::var_os("LEILA_TEXTURE_HOT").is_none_or(|v| v != "0"))
+ }
+ 
++fn dirty_mips() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_TEXTURE_DIRTY_MIPS").is_some_and(|v| v == "1"))
++}
++
++// Partial refreshes, refreshed subresources, retained subresources, retained
++// linear destination bytes. Source reads and GPU uploads remain whole-resource.
++pub(crate) static DIRTY_MIPS: [std::sync::atomic::AtomicU64; 4] =
++    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
++
++fn watched_spans(start: usize, size: usize, pages: &[(usize, u64)]) -> Option<Vec<std::ops::Range<u64>>> {
++    let end = start.checked_add(size)?;
++    let mut spans: Vec<std::ops::Range<u64>> = Vec::new();
++    let mut previous = None;
++    for &(page, _) in pages {
++        if previous.is_some_and(|p| page < p) {
++            return None;
++        }
++        previous = Some(page);
++        let from = page.checked_mul(crate::watch::PAGE)?;
++        let to = from.checked_add(crate::watch::PAGE)?;
++        let (from, to) = (from.max(start), to.min(end));
++        if from >= to {
++            continue;
++        }
++        let span = (from - start) as u64..(to - start) as u64;
++        if let Some(last) = spans.last_mut()
++            && span.start <= last.end
++        {
++            last.end = last.end.max(span.end);
++        } else {
++            spans.push(span);
++        }
++    }
++    Some(spans)
++}
++
++#[cfg(test)]
++mod dirty_mip_watch_tests {
++    use super::watched_spans;
++    use crate::watch::PAGE;
++
++    #[test]
++    fn watched_pages_clip_and_merge_at_unaligned_resource_boundaries() {
++        let start = PAGE - 7;
++        let size = PAGE + 19;
++        assert_eq!(watched_spans(start, size, &[(0, 3), (1, 5), (2, 7)]), Some(vec![0..size as u64]));
++        assert_eq!(watched_spans(start, size, &[(1, 5)]), Some(vec![7..(7 + PAGE) as u64]));
++        assert_eq!(watched_spans(start, size, &[(0, 3), (2, 7)]), Some(vec![0..7, (7 + PAGE) as u64..size as u64]));
++        assert_eq!(watched_spans(start, size, &[(3, 8)]), Some(Vec::new()));
++        assert_eq!(watched_spans(start, size, &[(1, 4), (1, 5)]), Some(vec![7..(7 + PAGE) as u64]));
++    }
++
++    #[test]
++    fn invalid_page_order_or_address_overflow_requires_full_refresh() {
++        assert_eq!(watched_spans(0, 3 * PAGE, &[(2, 1), (0, 2)]), None);
++        assert_eq!(watched_spans(usize::MAX - 1, 3, &[]), None);
++        assert_eq!(watched_spans(0, PAGE, &[(usize::MAX / PAGE + 1, 1)]), None);
++        assert_eq!(watched_spans(0, PAGE, &[(usize::MAX / PAGE, 1)]), None);
++    }
++}
++
+ fn turn_phase(start: usize) -> u64 {
+     static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     if *SPREAD.get_or_init(|| std::env::var_os("LEILA_TEXTURE_TURN_SPREAD").is_some_and(|v| v == "1")) {
+@@ -2102,19 +2167,65 @@ impl Staging {
+         if alone && !exact && last.hash.is_some() {
+             return 0;
+         }
+-        if !alone && let Some((now, changed)) = waited(1, || crate::watch::writes_since(start, start + size, false, last.asked)) {
+-            if !exact && last.asked != 0 && !changed {
++        let incremental_on = dirty_mips();
++        let generation = if incremental_on { crate::watch::changes() } else { 0 };
++        let mapped_same = generation.is_multiple_of(2) && last.watched_generation == Some(generation);
++        let incremental = incremental_on
++            && !exact
++            && mapped_same
++            && size > crate::watch::PAGE
++            && self.footprints.len() > 1
++            && self.gpu.is_none()
++            && !self.on_demand
++            && self.layout.desc.dimension != leila_formats::texture::Dimension::Tex3d;
++        let watched = if alone {
++            None
++        } else {
++            waited(1, || {
++                if incremental {
++                    crate::watch::writes_after(start, start + size, false, last.asked)
++                        .map(|(now, pages)| (now, !pages.is_empty(), Some(pages)))
++                } else {
++                    crate::watch::writes_since(start, start + size, false, last.asked)
++                        .map(|(now, changed)| (now, changed, None))
++                }
++            })
++        };
++        if let Some((now, changed, pages)) = watched {
++            // A remap can replace the bytes behind the same resource address.
++            // Force a full detile even if its write journal has no new entry.
++            let remapped = incremental_on && last.watched_generation.is_some() && !mapped_same;
++            if !exact && !remapped && last.asked != 0 && !changed {
+                 return 0;
+             }
++            let selected = pages.as_deref()
++                .and_then(|pages| watched_spans(start, size, pages))
++                .and_then(|spans| self.layout.affected_subresources(
++                    (0..self.footprints.len()).map(|i| self.part(i)), &spans,
++                ))
++                .filter(|selected| selected.len() < self.footprints.len());
+             last.asked = now;
++            // The watched path does not compute a content digest. Do not retain
++            // an older hash that could incorrectly suppress a later full read.
++            last.hash = None;
+             with_read(size, |read| {
+                 crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
+-                self.detile(read);
++                let after = if incremental_on { crate::watch::changes() } else { generation };
++                let stable = generation == after && after.is_multiple_of(2);
++                let selected = stable.then_some(selected.as_deref()).flatten();
++                let complete = self.detile_selected(read, selected);
++                last.watched_generation = (complete && stable && incremental_on).then_some(after);
++                if !complete || !stable {
++                    last.asked = 0;
++                }
+             });
+             #[cfg(feature = "diagnostics")]
+             crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
+             return size;
+         }
++        // Guarded, sparse, and hash-only paths retain their existing behavior.
++        // None establishes the watched baseline needed to retain untouched mips.
++        last.watched_generation = None;
+         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         let mut blind = false;
+         let mut seen = false;
+@@ -2361,6 +2472,14 @@ impl Staging {
+     }
+ 
+     fn detile(&self, tiled: &[u8]) {
++        let _ = self.detile_selected(tiled, None);
++    }
++
++    fn detile_selected(&self, tiled: &[u8], selected: Option<&[usize]>) -> bool {
++        debug_assert!(selected.is_none() || self.gpu.is_none() && !self.on_demand);
++        if selected.is_some_and(|selected| selected.is_empty()) {
++            return true;
++        }
+         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+         let held = if self.on_demand {
+             use std::sync::atomic::Ordering::Relaxed;
+@@ -2394,17 +2513,22 @@ impl Staging {
+             }
+             crate::gpudetile::STATS[2].fetch_add(size as u64, Relaxed);
+             crate::gpudetile::STATS[3].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+-            return;
++            return true;
+         }
+         DETILED[1].fetch_add(size as u64, Relaxed);
+         DETILED[2].fetch_add(1, Relaxed);
+         let _timed = DetileTimed(started);
++        let mut retained_bytes = 0u64;
+         for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
+             let (mip, slice) = self.part(i);
+             let f = footprint.Footprint;
+             let pitch = f.RowPitch as usize;
+             let len = (pitch * rows as usize * f.Depth as usize)
+                 .min(self.bytes.saturating_sub(footprint.Offset) as usize);
++            if selected.is_some_and(|selected| selected.binary_search(&i).is_err()) {
++                retained_bytes += len as u64;
++                continue;
++            }
+             let linear = unsafe {
+                 std::slice::from_raw_parts_mut(self.data.add(footprint.Offset as usize), len)
+             };
+@@ -2417,9 +2541,28 @@ impl Staging {
+                     .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
+             {
+                 tracing::warn!(?e, mip, slice, "texture not detiled");
+-                return;
++                return false;
+             }
+         }
++        if let Some(selected) = selected {
++            let retained = self.footprints.len().saturating_sub(selected.len());
++            if retained != 0 {
++                let partial = DIRTY_MIPS[0].fetch_add(1, Relaxed) + 1;
++                DIRTY_MIPS[1].fetch_add(selected.len() as u64, Relaxed);
++                DIRTY_MIPS[2].fetch_add(retained as u64, Relaxed);
++                DIRTY_MIPS[3].fetch_add(retained_bytes, Relaxed);
++                if partial == 1 || partial.is_multiple_of(2048) {
++                    tracing::info!(
++                        partial,
++                        refreshed = DIRTY_MIPS[1].load(Relaxed),
++                        retained = DIRTY_MIPS[2].load(Relaxed),
++                        retained_mb = DIRTY_MIPS[3].load(Relaxed) >> 20,
++                        "CPU texture refresh retained unchanged mip/slice contents (source reads and GPU uploads remain whole-resource)"
++                    );
++                }
++            }
++        }
++        true
+     }
+ }
+ 
+diff --git a/docs/texture-performance-next.md b/docs/texture-performance-next.md
+new file mode 100644
+index 0000000..621b75b
+--- /dev/null
++++ b/docs/texture-performance-next.md
+@@ -0,0 +1,233 @@
++# Texture dataflow: implemented change and Windows implementation queue
++
++Date: December 6, 2026. Target: Ryzen 7 7800X3D, RX 7900 XT 20 GB, 64 GB RAM,
++Series X game profile and 3840×2160 output. This document covers source work;
++it does not establish a measured game-frame improvement on that PC.
++
++## Implemented in this change
++
++The optional `LEILA_TEXTURE_DIRTY_MIPS=1` path uses the existing write journal
++to retain CPU-detiled mip/slice destinations whose source allocation spans did
++not change. The original refresh path copied the whole watched allocation and
++detiled every retained subresource after any dirty-page notification.
++
++The implementation still copies the **whole source allocation** and still
++records the **same whole-subresource GPU uploads**. It reduces CPU detile work;
++it does not yet claim reduced title-memory reads, GPU copy traffic, VRAM usage,
++or a particular FPS improvement.
++
++### Source anchors
++
++| Location | Responsibility |
++|---|---|
++| `crates/leila-gpu/src/texture.rs::Staging::refresh_timed` | Chooses the existing whole path or the new dirty-page query, validates the mapping generation and clears stale cached content hashes. |
++| `texture.rs::watched_spans` | Converts sorted absolute watched pages to clipped, merged relative byte spans; overflow or invalid ordering requests the whole path. |
++| `texture.rs::Staging::detile_selected` | Updates selected CPU destinations and retains all others; reports success so failed refreshes are retried in full. |
++| `crates/leila-formats/src/texture.rs::Layout::subresource_source_span` | Conservative allocation bounds for supported non-volume subresources. |
++| `texture.rs::Layout::affected_subresources` in `leila-formats` | Maps dirty spans to destination indices in the caller's mip/slice order. |
++| `crates/leila-formats/src/texture/refresh_tests.rs` | Differential comparison with full detile and independent address coverage. |
++| `crates/leila-formats/examples/dirty_mip_bench.rs` | Alternating-order CPU benchmark including an identical whole source copy in both paths. |
++
++### Correctness boundary
++
++- The first refresh, an exact refresh, a mapping-generation change, failed
++  refresh, unknown layout, GPU detile, on-demand/tiled-resource texture, volume
++  texture, and unavailable watch coverage take the existing full path. The
++  guarded/hash-only fallback branches remain unchanged.
++- The fast path requires a successful full refresh for the same mapping
++  generation. It checks the generation again after copying the source. A
++  concurrent remap forces a full detile and prevents retention on the next run.
++- A new host texture serial creates new staging state; no initialization proof
++  is carried between distinct resource instances.
++- Packed-tail mip levels share their full tail allocation block. A write to
++  that block refreshes every retained tail level. Padding and coarsely tracked
++  writes may select extra work; they cannot exclude a potentially changed mip.
++- Existing `watch::writes_after` owns the read/reset behavior. Each texture has
++  its own last-seen epoch. This change does not reset the operating-system write
++  watch independently or consume another texture's notifications.
++- Clearing `Last.hash` in the watched path prevents a pre-write digest from
++  suppressing a later full hashed refresh. Otherwise, a sequence A → watched B
++  → hashed A could retain B because the stale cached digest still described A.
++- `DIRTY_MIPS` counters report partial refreshes, selected subresources,
++  retained subresources, and retained linear destination bytes. Periodic log
++  records explicitly state that source reads and GPU uploads remain whole.
++
++The feature is off by default until the Windows validation below passes. Enable
++it in the Windows agent's controlled launch with `--set LEILA_TEXTURE_DIRTY_MIPS=1`.
++An inherited shell variable is insufficient when the GUI launcher strips
++`LEILA_` variables. Verify the effective runtime argument/configuration in the log.
++
++### Completed validation and limits
++
++The complete portable `leila-formats` suite passed: **99 passed, 0 failed,
++7 existing ignored**. The eight new tests cover non-XOR linear/standard/display
++layouts, 1/2/4/8/16-byte elements, BC-sized blocks, arrays, packed tails,
++nonzero first-mip destination ordering, repeated exact/4 KiB/64 KiB writes,
++boundary overlaps and overflow fallback. They compare complete incremental
++destinations—including untouched bytes and row padding—with full detile.
++
++Two Windows-module tests additionally cover absolute watched-page clipping,
++coalescing, shared boundary pages, invalid order and address overflow. Both
++passed in a portable harness that extracts the exact helper and test source
++and supplies the existing watch page-size constant. They were not executed on
++Windows in this session. The modified Windows source parsed successfully; that
++is not a Windows type-check or GPU validation.
++
++Benchmark output and command transcripts are under
++`leila-performance-evidence/dirty-mip-refresh/`. The benchmark runs on a shared
++Linux AMD EPYC 9V74 host; it excludes Windows tracking, D3D12 submission and GPU
++upload. Its speedup applies only to the measured copy-plus-detile workload.
++Use `benchmark.json` for exact samples and final medians.
++
++| Changed portion of the example texture | Full copy + full detile median | Full copy + selected detile median | Affected CPU-work speedup |
++|---|---:|---:|---:|
++| One tail page, selecting 5 of 10 mips | 1.722 ms | 0.401 ms | 4.29× |
++| First mip, selecting 1 of 10 mips | 1.671 ms | 1.341 ms | 1.25× |
++| All subresources dirty | 1.736 ms | 1.740 ms | 1.00× |
++
++The source allocation is 11,272,192 bytes for 2048×1024 RGBA8 with ten mip
++levels. Seven samples per case each perform sixteen refreshes, alternating
++baseline/candidate execution order. All output checksums matched. Other work
++shared the host, so treat these as isolated implementation evidence, not a
++precise prediction for the target PC or a whole-frame speedup.
++
++## Ordered implementation tasks
++
++### TEX-01 — Validate and measure the implemented path on Windows
++
++1. Build a baseline and candidate from the same restored source, compiler and
++   driver. Keep the game, save and image-quality parameters identical.
++2. Run the portable differential suite and the two Windows clipping tests.
++3. Capture a repeatable stream-in route plus a stationary loaded scene with the
++   flag off/on. Include a camera transition and alias/remap-heavy scene.
++4. Record refresh CPU time, real-frame interval percentiles, `DIRTY_MIPS`,
++   source-read bytes, upload bytes, per-frame mapping-generation changes and
++   fallback reason counts. Compare screenshots and texture completeness.
++5. If no partial cases occur, identify the actual branch taken before proposing
++   a larger change. The optional GPU-detile and on-demand paths are excluded.
++
++Acceptance: identical texture content, no new crashes or missing levels,
++meaningful saved critical-path time and no material regression when most
++subresources are dirty. Promote the default only after this evidence exists.
++
++### TEX-02 — Use the journal's existing 4 KiB part information
++
++`watch.rs::Journal::parts_since`, `parts_written`, and `part_runs` already retain
++kernel-page portions within a 64 KiB page. Add an atomic journal projection that
++returns changed parts relative to the texture's prior epoch, alongside the new
++epoch, rather than issuing a second operating-system write-watch reset.
++
++Fallback to all 16 parts when the journal lacks fine information. Convert the
++part runs to byte spans through the same clipped-range planner. Test interleaved
++askers, writes arriving after the observation cutoff, unknown/whole-page
++notifications, partial buffers and mapping changes. Measure whether this selects
++fewer subresources; packed tails intentionally remain conservative.
++
++### TEX-03 — Copy only source spans needed by selected subresources
++
++For an eligible partial refresh, obtain the conservative source span of every
++selected subresource, sort/merge the spans and copy those intervals into the
++same offset positions of the existing scratch buffer. The detiler must only
++read selected subresources in that call; untouched scratch bytes are not a
++persistent truth and must never be consumed accidentally.
++
++This does not require retaining another whole tiled copy per texture. Before a
++full fallback after a mapping change, re-copy the entire source; a partial
++scratch snapshot cannot be passed to an unrestricted detile. Use checked offsets
++and lengths, retain `copy_mapped`'s CPU-accessibility handling, and fall back when
++coverage is too high or fragmentation makes individual reads slower.
++
++Add counters for requested source bytes, copied source bytes, merged runs and
++full-copy fallback reasons. Test full output parity with poisoned scratch bytes
++outside selected intervals, mixed tails, overlapping aliases, unmapped pages,
++and remapping between planning and copying.
++
++### TEX-04 — Carry a refresh plan through to GPU upload recording
++
++`texture.rs::record_upload` and `PreludeUpload::record` currently iterate all
++footprints. Normal command recording may precede deferred texture refresh, so
++reading a mutable "latest dirty mask" while recording is unsafe. Existing
++prelude refresh/claim infrastructure is the useful starting point.
++
++Introduce an immutable refresh result associated with resource serial, mapping
++generation and submission identity. It must say whether the host destination
++was initialized and exactly which mip/slice outputs changed. Carry that result
++to the command recording that consumes it. First use, resource aliasing,
++replacement storage and uncertain ownership require full initialization.
++
++Retain required barriers and submission lifetime. Do not confuse a skipped CPU
++detile with permission to omit a GPU copy when the host texture was newly
++allocated or overwritten. Preserve correct D3D12 subresource numbering; current
++`resource::read_from`/`base_level` deliberately avoid nonzero reduced-mip bases
++for array resources. Test arrays and first-mip rebasing before expanding that
++supported set.
++
++Acceptance: read back the complete destination after interleaved partial
++updates and compare with a full-upload reference, including untouched levels.
++Report actual upload bytes and GPU copy timestamps, not only copy-call counts.
++
++### TEX-05 — Extend selection to GPU detile only with explicit versioning
++
++`gpudetile.rs::record` receives a job list and `Staging::record_detile` deduplicates
++recording by submission. The current GPU path is intentionally excluded.
++
++Retain a generation-associated raw source and filter GPU jobs using the same
++complete subresource selection. Protect raw uploads and output storage until
++the command lists consuming them finish. A recorded-submission integer alone
++does not establish that a raw allocation can be overwritten for another frame.
++Validate partial raw copies, mask updates, repeated/discarded submissions and
++GPU consumers of prior contents before measuring overlap or bandwidth savings.
++
++### TEX-06 — Replace global mapping invalidation with range generations
++
++The current optimization conservatively falls back when **any** title mapping
++generation changes. This can limit its benefit during streaming. Investigate a
++per-allocation or interval generation inside the existing mapping/alias registry
++instead of removing that guard.
++
++Update generations on allocation, free, remap, alias reassignment and soft-page
++materialization. Retain both backing identity and view identity; reusing an
++address must not revive old staging validity. Query the same generation before
++and after a source snapshot. Stress unrelated mappings concurrently with a
++stable texture, and verify that only relevant mappings invalidate retention.
++
++### TEX-07 — Preserve GPU ownership across texture aliases and consumers
++
++Use existing `HOST_WRITTEN_AT`, `HOST_WRITTEN_PLACED`, `SEEDS`, host-copy serials,
++and `gpu_owned` information. First instrument why an existing GPU result is
++discarded or made CPU-visible. Do not build a second ownership registry without
++reconciling these existing sources of truth.
++
++A useful retained version identifies backing allocation, byte/subresource
++coverage, producer queue and completion value, resource interpretation, and
++CPU/GPU version. GPU consumers may reuse it only when their view is compatible;
++CPU consumers still need visibility. Test overlapping placed resources, format
++reinterpretation, a partial GPU write followed by a CPU read, read-modify-write,
++and destruction while queued work still retains references.
++
++The performance gate is fewer critical-path round trips and copies, measured
++against the exact consumer dependency. Eliminating a wait is valid only after
++the dependency is satisfied elsewhere.
++
++### TEX-08 — Add a measured crossover policy and persistent-asset path
++
++After the first seven tasks establish reliable costs, compare whole refresh,
++selected-subresource refresh and GPU conversion by dirty coverage, selected
++subresource count and run count. Store coarse measured thresholds per relevant
++hardware/provider configuration; avoid benchmarking or hashing whole resources
++on every frame to decide whether to save work.
++
++For proven immutable assets, investigate a versioned host-ready cache keyed by
++content and layout/conversion identity. Keep dynamic and aliased resources out
++of that cache. Existing immutable XOR copy plans already eliminate address-plan
++rebuilding and must not be presented as a new optimization. A cache may remove
++repeated conversion only where its actual call count shows repeated work.
++
++## Rules for the combined candidate
++
++Keep each change separately selectable in the development build while shipping
++one combined candidate for matched comparisons. Record equivalent image/gameplay
++behavior separately from any intentional quality/workload changes. Do not sum
++isolated speedup factors or convert retained byte counters directly into FPS.
++The relevant result is critical-path milliseconds removed from the actual
++7800X3D/7900 XT frame, together with stable long-frame behavior and correctness.
+-- 
+2.56.1
+

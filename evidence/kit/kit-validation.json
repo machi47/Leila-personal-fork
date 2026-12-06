@@ -1,0 +1,21 @@
+{
+  "startedUtc": "2026-12-06T00:44:10.787179+00:00",
+  "command": [
+    "/workspace/scratch/26b3efab91b4/toolchain/powershell/pwsh",
+    "-NoLogo",
+    "-NoProfile",
+    "-File",
+    "performance-kit/Test-Analysis.ps1"
+  ],
+  "exitCode": 0,
+  "scope": "PowerShell 7.7 syntax, synthetic analysis fixtures, actual async process logging fixture; not Windows GUI/game/GPU validation",
+  "filesSha256": {
+    "performance-kit/Analyze-LeilaRun.ps1": "b0fdcd1f89ce104256f299be9b2b469f7a1e4c47ad0771687034f74b4682789c",
+    "performance-kit/Leila.Performance.psm1": "dc2dedd384c42caddd10cdf40142768222478241cd2e30960ba1002aecfb45d5",
+    "performance-kit/ProcessHost.cs": "6bf3bf794b1a2189f340d195aec977b98ae139a72b99657c4accfb1298073f2d",
+    "performance-kit/README.md": "b0f3c88a14af6ad0ab3b68c6727cbab99e8918d36cf373839835aacb11dd2134",
+    "performance-kit/Run-Leila-Performance.cmd": "bd3ceecbe36041cb93805ea38b254f0c1a103ad83df049dfa7d7d6861c304655",
+    "performance-kit/Start-Leila-Performance.ps1": "ccd00202fdcda23e1c784a2439efa992d66deb71e6b1b8228a5e269ad10f4020",
+    "performance-kit/Test-Analysis.ps1": "057a9134efd0035b80f448cc917dd731693aaac99cf7d2fcfbe6515b0a32bbc8"
+  }
+}

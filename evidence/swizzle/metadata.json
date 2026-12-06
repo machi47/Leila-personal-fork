@@ -1,0 +1,47 @@
+{
+  "started_utc": "2026-12-06T00:38:17.625434+00:00",
+  "baseline_commit": "edd8f129ee921079e616e1b0620a30a60203cb3e",
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "allowed_cpus": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "pinned_cpu": 8,
+  "compiler": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "profile": "release, fat LTO, codegen-units=1, no target-cpu override",
+  "benchmark_sha256": "034c0b8c405a3e9b3565c6312cd656cfa793fc6a21dfb57a6009737e2b3c155a",
+  "candidate_texture_sha256": "1cbedbf1575274f2a78aa32135f7090d57bd1c2feec973b66617ccb25b7ee8f4",
+  "binaries": {
+    "baseline": {
+      "path": "/workspace/scratch/26b3efab91b4/target-swizzle-baseline/release/examples/xor_copy_bench",
+      "sha256": "ce9dcf685dae853e407b93711cf164781ec22db5d88214ddce1966348fe9c6fb"
+    },
+    "candidate": {
+      "path": "/workspace/scratch/26b3efab91b4/target-swizzle-candidate/release/examples/xor_copy_bench",
+      "sha256": "620dba0290bb9eea37e82086e0e2b56a57d0ed95fb48f6c05fb63c048ac51507"
+    }
+  },
+  "order": [
+    "baseline-1",
+    "candidate-1",
+    "candidate-2",
+    "baseline-2"
+  ],
+  "scope": "Synthetic CPU tile/detile only. No Windows, game, or GPU measurement.",
+  "finished_utc": "2026-12-06T00:38:26.138539+00:00",
+  "cache_warm": true,
+  "timing_scope": "One complete tile/detile pass over the listed subresources. Layout/cache initialization, allocation, scalar-oracle validation and checksums are outside the timed region.",
+  "limitations": [
+    "Linux Xeon CPU only, not the target Windows system or GPU.",
+    "No game frame-time or FPS measurements.",
+    "Seven samples per execution, two executions per revision. Same-thread shared host noise remains; unchanged non-XOR controls show -7.3% to +4.2% median reduction.",
+    "Outputs match a scalar address oracle and cross-revision checksums; real game captures still required for visual validation and impact."
+  ]
+}

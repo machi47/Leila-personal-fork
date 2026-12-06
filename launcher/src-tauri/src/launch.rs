@@ -1,5 +1,5 @@
 use crate::config::{Config, GAME_EXE};
-use crate::{download, engine, game_settings, prereqs, system};
+use crate::{download, engine, game_settings, prereqs, runtime_control, system};
 use regex::Regex;
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
@@ -260,7 +260,7 @@ fn log_file(cfg: &Config, kind: &str) -> Result<(std::path::PathBuf, std::fs::Fi
     Ok((path, file))
 }
 
-fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path) -> Result<(), String> {
+fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path) -> Result<bool, String> {
     let exe = engine::exe(&cfg.install_dir);
     let (path, mut log) = log_file(cfg, "preload")?;
     let errors = std::fs::File::create(path.with_extension("err.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
@@ -308,12 +308,26 @@ fn preload(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs
             emit_progress(app, "preload", "Storing loading pipelines", format!("{n} of {t}"), n, t);
         }
     }
-    let status = shared.child.lock().unwrap().take().map(|mut c| c.wait());
-    match status {
-        Some(Ok(s)) if s.success() => Ok(()),
-        Some(Ok(s)) => Err(format!("the shader preload stopped ({s})")),
-        Some(Err(e)) => Err(e.to_string()),
-        None => Err(STOPPED.into()),
+    // stdout can close before the process exits. Keep the child registered so
+    // Stop can terminate it, and do not turn a failed status query into a retry.
+    let mut query_warned = false;
+    loop {
+        let poll = runtime_control::poll_child(&mut shared.child.lock().unwrap(), Child::try_wait);
+        match poll {
+            runtime_control::ChildPoll::Exited(status) if status.success() => return Ok(use_starter),
+            runtime_control::ChildPoll::Exited(status) => return Err(format!("the shader preload stopped ({status})")),
+            runtime_control::ChildPoll::Absent => return Err(STOPPED.into()),
+            runtime_control::ChildPoll::Failed(error) => {
+                if !query_warned {
+                    let message = format!("could not read shader preload status: {error}; still monitoring the owned process. Stop remains available.");
+                    let _ = writeln!(log, "launcher: {message}");
+                    emit_status(app, "preparing", message);
+                    query_warned = true;
+                }
+            }
+            runtime_control::ChildPoll::Running => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
 
@@ -336,15 +350,6 @@ impl Drop for Hidden<'_> {
             let _ = w.set_focus();
         }
     }
-}
-
-fn engine_running() -> bool {
-    Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq leila.exe", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("leila.exe"))
-        .unwrap_or(false)
 }
 
 const OURS: [&str; 6] = ["LEILA_MENU_CONSOLE", "LEILA_MENU_DLSS", "LEILA_MENU_FG_TYPE", "LEILA_MENU_FPS", "LEILA_MENU_FRAMEGEN", "LEILA_MENU_RES"];
@@ -371,27 +376,46 @@ fn leave_ours_to_us(cfg: &Config) {
 fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path) -> Result<(), String> {
     let exe = engine::exe(&cfg.install_dir);
     leave_ours_to_us(cfg);
-    let (_, log) = log_file(cfg, "game")?;
+    let (log_path, log) = log_file(cfg, "game")?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = command(cfg, specs, &exe);
     cmd.args(play_args(cfg, specs, &game_dir.join(GAME_EXE))).stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(err));
     let child = cmd.spawn().map_err(|e| format!("could not start the game: {e}"))?;
     *shared.child.lock().unwrap() = Some(child);
-    let _hidden = Hidden::new(app);
+    let mut hidden = Some(Hidden::new(app));
+    let mut query_warned = false;
     emit_status(app, "running", "Playing");
-    loop {
+    let status = loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let mut slot = shared.child.lock().unwrap();
-        match slot.as_mut().map(|c| c.try_wait()) {
-            Some(Ok(Some(_))) | Some(Err(_)) => {
-                *slot = None;
-                break;
+        let poll = runtime_control::poll_child(&mut shared.child.lock().unwrap(), Child::try_wait);
+        match poll {
+            runtime_control::ChildPoll::Exited(status) => break status,
+            runtime_control::ChildPoll::Failed(error) => {
+                if !query_warned {
+                    let message = format!("could not read the game process status: {error}. Still monitoring; use Stop to close it. Log: {}", log_path.display());
+                    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(&log_path) {
+                        let _ = writeln!(log, "launcher: {message}");
+                    }
+                    // Make Stop reachable while preserving the live child and busy
+                    // state. A failed query must never allow a second engine launch.
+                    drop(hidden.take());
+                    emit_status(app, "running", message);
+                    query_warned = true;
+                }
             }
-            Some(Ok(None)) => continue,
-            None => return Ok(()),
+            runtime_control::ChildPoll::Running => {}
+            runtime_control::ChildPoll::Absent => return Ok(()),
         }
+    };
+    if !status.success() {
+        let code = status.code().map(|code| format!("0x{:08X}", code as u32)).unwrap_or_else(|| status.to_string());
+        let message = format!("The game stopped unexpectedly ({code}). Log: {}", log_path.display());
+        if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(&log_path) {
+            let _ = writeln!(log, "\nlauncher: engine exit {status}; code={code}");
+        }
+        return Err(message);
     }
-    while engine_running() {
+    while runtime_control::engine_running(&exe)? {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     Ok(())
@@ -415,6 +439,9 @@ pub fn run(app: AppHandle, shared: Arc<Shared>, start_game: bool) {
 
 fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), String> {
     let mut cfg = Config::load();
+    if shared.child.lock().unwrap().is_some() || runtime_control::engine_running(&engine::exe(&cfg.install_dir))? {
+        return Err("The engine is still running. Stop it before starting another run.".into());
+    }
     let game_dir = cfg.game_dir.clone().ok_or("Add your build first.")?;
     if !game_dir.join(GAME_EXE).is_file() {
         return Err(format!("{GAME_EXE} is no longer in the build folder."));
@@ -475,30 +502,33 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), Strin
     let done = cfg.preloaded.as_deref().is_some_and(|p| p == translator || p == version) && !starter_wanted;
     if !done {
         emit_status(app, "preparing", "Preloading shaders. The first time takes a while.");
-        let mut tries = 0;
-        while let Err(e) = preload(app, shared, &cfg, &specs, &game_dir) {
-            tries += 1;
-            let stopped = e == STOPPED;
-            let room = prereqs::free_space_mb(&cfg.cache_dir()).is_none_or(|mb| mb >= PRELOAD_ROOM_MB);
-            if stopped || !room {
-                return Err(preload_failed(&cfg, e));
-            }
-            if tries < PRELOAD_TRIES {
-                emit_status(app, "preparing", &format!("Preloading shaders, picking up where it stopped (try {} of {PRELOAD_TRIES}).", tries + 1));
-                continue;
-            }
-            if !start_game {
-                return Err(preload_failed(&cfg, e));
-            }
-            emit_status(app, "preparing", "Shaders will be prepared while you play.");
-            break;
+        let outcome = runtime_control::preload_with_retries(
+            PRELOAD_TRIES,
+            start_game,
+            || preload(app, shared, &cfg, &specs, &game_dir),
+            |error| error != STOPPED && prereqs::free_space_mb(&cfg.cache_dir()).is_none_or(|mb| mb >= PRELOAD_ROOM_MB),
+            |next, total, _| emit_status(app, "preparing", &format!("Preloading shaders, picking up where it stopped (try {next} of {total}).")),
+        ).map_err(|error| preload_failed(&cfg, error))?;
+        let reloaded = Config::load();
+        if reloaded.install_dir != cfg.install_dir || reloaded.game_dir != cfg.game_dir {
+            return Err("The engine or game folder changed during shader preparation. Start again using the new folder.".into());
         }
-        cfg = Config::load();
-        if cfg.options.starter_pipelines == Some(true) {
-            cfg.starter_done = Some(starter_mark);
+        cfg = reloaded;
+        match outcome {
+            runtime_control::PreloadOutcome::Complete(starter_used) => {
+                // The receipt describes the successful process, even if the UI
+                // changed the starter option while that process was running.
+                if starter_used {
+                    cfg.starter_done = Some(starter_mark);
+                }
+                cfg.preloaded = Some(translator);
+                cfg.save()?;
+            }
+            runtime_control::PreloadOutcome::Deferred(error) => {
+                eprintln!("shader preload incomplete after {PRELOAD_TRIES} attempts: {error}");
+                emit_status(app, "preparing", "Shader preparation is incomplete. Continuing with the saved cache; unfinished shaders will compile during play and be retried next launch.");
+            }
         }
-        cfg.preloaded = Some(translator);
-        cfg.save()?;
     } else if cfg.preloaded.as_deref() != Some(translator.as_str()) {
         cfg.preloaded = Some(translator);
         cfg.save()?;
@@ -513,16 +543,38 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool) -> Result<(), Strin
     Ok(())
 }
 
-pub fn stop(shared: &Shared) {
-    if let Some(child) = shared.child.lock().unwrap().take() {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
+pub fn stop(shared: &Shared) -> Result<(), String> {
+    // Prevent a new run/folder change while terminating this installation.
+    let _busy = shared.busy.lock().unwrap();
+    let terminate = |pid: u32| -> Result<(), String> {
+        let status = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
-            .status();
+            .status()
+            .map_err(|error| format!("could not stop engine process {pid}: {error}"))?;
+        if status.success() { Ok(()) } else { Err(format!("could not stop engine process {pid} ({status})")) }
+    };
+    {
+        let mut slot = shared.child.lock().unwrap();
+        if let Some(child) = slot.as_mut() {
+            if child.try_wait().ok().flatten().is_none() {
+                if let Err(error) = terminate(child.id()) {
+                    // It may have exited between the query and taskkill. Otherwise
+                    // keep its handle registered; failed Stop must not lose ownership.
+                    if child.try_wait().ok().flatten().is_none() {
+                        return Err(error);
+                    }
+                }
+            }
+            child.wait().map_err(|error| format!("could not confirm the stopped engine exited: {error}"))?;
+            *slot = None;
+        }
     }
-    if engine_running() {
-        let _ = Command::new("taskkill").args(["/F", "/IM", "leila.exe"]).creation_flags(CREATE_NO_WINDOW).status();
+    let cfg = Config::load();
+    for pid in runtime_control::engine_processes(&engine::exe(&cfg.install_dir))? {
+        terminate(pid)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

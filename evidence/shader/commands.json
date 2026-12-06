@@ -1,0 +1,105 @@
+[
+  {
+    "name": "candidate-optimizer-tests",
+    "cwd": "/workspace/scratch/26b3efab91b4/leila-engine",
+    "command": [
+      "cargo",
+      "+1.98.1",
+      "test",
+      "-p",
+      "leila-shader",
+      "--lib",
+      "emit::bitcode::opt::tests",
+      "--",
+      "--nocapture"
+    ],
+    "exit_code": 0,
+    "log": "/workspace/scratch/26b3efab91b4/leila-performance-evidence/shader/candidate-optimizer-tests.log"
+  },
+  {
+    "name": "candidate-lowering-tests",
+    "cwd": "/workspace/scratch/26b3efab91b4/leila-engine",
+    "command": [
+      "cargo",
+      "+1.98.1",
+      "test",
+      "-p",
+      "leila-shader",
+      "--lib",
+      "emit::lower::tests",
+      "--",
+      "--nocapture"
+    ],
+    "exit_code": 0,
+    "log": "/workspace/scratch/26b3efab91b4/leila-performance-evidence/shader/candidate-lowering-tests.log"
+  },
+  {
+    "name": "windows-test-typecheck-pure-blake3",
+    "cwd": "/workspace/scratch/26b3efab91b4/leila-engine",
+    "command": [
+      "cargo",
+      "+1.98.1",
+      "check",
+      "-p",
+      "leila-shader",
+      "--tests",
+      "--target",
+      "x86_64-pc-windows-msvc",
+      "--features",
+      "blake3/pure"
+    ],
+    "exit_code": 0,
+    "log": "/workspace/scratch/26b3efab91b4/leila-performance-evidence/shader/windows-test-typecheck-pure-blake3.log"
+  },
+  {
+    "name": "baseline-bitfield-metrics",
+    "cwd": "/workspace/scratch/26b3efab91b4/leila-shader-baseline",
+    "command": [
+      "cargo",
+      "+1.98.1",
+      "test",
+      "-p",
+      "leila-shader",
+      "--lib",
+      "known_bits_pack_extract_differential",
+      "--",
+      "--nocapture"
+    ],
+    "exit_code": 0,
+    "log": "/workspace/scratch/26b3efab91b4/leila-performance-evidence/shader/baseline-bitfield-metrics.log"
+  },
+  {
+    "name": "baseline-mul-hi-metrics",
+    "cwd": "/workspace/scratch/26b3efab91b4/leila-shader-baseline",
+    "command": [
+      "cargo",
+      "+1.98.1",
+      "test",
+      "-p",
+      "leila-shader",
+      "--lib",
+      "mul_hi_uses_exact_32_bit_dxil_intrinsics",
+      "--",
+      "--nocapture"
+    ],
+    "exit_code": 0,
+    "log": "/workspace/scratch/26b3efab91b4/leila-performance-evidence/shader/baseline-mul-hi-metrics.log"
+  },
+  {
+    "name": "known-bits-only-mul-hi-metrics",
+    "cwd": "/workspace/scratch/26b3efab91b4/leila-shader-baseline",
+    "command": [
+      "cargo",
+      "+1.98.1",
+      "test",
+      "-p",
+      "leila-shader",
+      "--lib",
+      "mul_hi_uses_exact_32_bit_dxil_intrinsics",
+      "--",
+      "--nocapture"
+    ],
+    "exit_code": 0,
+    "log": "/workspace/scratch/26b3efab91b4/leila-performance-evidence/shader/known-bits-only-mul-hi-metrics.log"
+  }
+]

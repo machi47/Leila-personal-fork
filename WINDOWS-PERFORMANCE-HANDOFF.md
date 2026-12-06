@@ -1,0 +1,613 @@
+# Windows performance implementation handoff
+
+## Goal and working agreement
+
+Continue implementing and validating improvements in the user's
+`machi47/Leila-personal-fork`, branch `performance/7900xt-4k`. Target hardware is a
+Ryzen 7 7800X3D, RX 7900 XT **20 GB**, 64 GB RAM and
+Windows 11. Preserve the requested Series X profile, **3840x2160 output with FSR
+Quality**, and work toward **60 rendered frames/s with one generated frame between
+each rendered frame**. Quality normally requests about 2560x1440 rendering at this
+output size; verify actual render/output dimensions and active provider in the
+runtime logs. An option named `fsr4` is not proof that a particular ML provider is
+active on this GPU.
+
+The user has authorized source inspection, reversible implementation, tests and
+preparation of a combined candidate. Continue that work. Measurements determine
+which changes matter most; they are not a reason to stop all source work. Keep
+individual changes independently selectable so a combined build can be diagnosed.
+Do not replace this task with a settings guide, a hardware upgrade proposal or a
+promise of a fixed FPS gain. Game-file modification is an additional route, not a
+prerequisite for improving the translator.
+
+The reported cutscene skip crash is a separate acceptance problem alongside
+throughput. Preserve the failing scene, exact build, logs and exit status. A
+successful launch or a faster menu does not establish a repaired transition.
+
+## Repository and build identity
+
+Original upstream is `tshadofr/Leila` at
+`82424d15e4933df258169c953ff1a9598ddd549a`. The restored workpack contained the 20
+upstream engine patches plus `0021-cache-xor-copy-plans.patch` and
+`0022-exact-integer-shader-lowering.patch`. The restored resolved-engine checkpoint
+is `89e5b4b037f255ac3e7ea5215cec8ef66eef7627`. This checkpoint precedes the additional
+texture, shader, FSR, fence and launcher work described below.
+
+**Use `performance-provenance.json` as the authoritative ordered patch list and
+hash inventory after integration.** The current stack contains 25 patches: 20
+baseline patches and five candidate patches. Additions are
+`0023-dirty-mip-refresh.patch`, `0024-native-integer-shader-lowering.patch` and
+`0025-fsr-lifecycle-and-fence-waits.patch`; restored 0021/0022 remain included.
+Final commit/hash identities are recorded by integration rather than inferred
+from a patch filename. Root launcher changes live in `launcher/src-tauri`; engine
+changes are reconstructed by the manifest-driven build script.
+
+Source anchors in this document are relative to the **resolved candidate engine**
+unless prefixed with `launcher/`, `performance-kit/` or `scripts/`. The vendored
+`engine/base-d` is an input to patch application, not the complete tested engine.
+Do not accidentally implement against an unpatched copy and lose upstream fixes.
+
+The detailed engine reports remain in its `docs/` directory and are copied to
+the root `engineering/` folder for direct review:
+
+- [Texture work](engineering/texture-performance-next.md)
+- [Shader audit](shader-performance-audit.md) and [next shader tasks](engineering/shader-performance-next.md)
+- [FSR lifecycle fixes](engineering/fsr-transition-fixes.md)
+- [Fence wait fixes](engineering/gpu-fence-wait-fixes.md)
+
+The root `PERFORMANCE-AUDIT.md` and `ASYNC-FG-DESIGN.md` preserve earlier findings;
+`VALIDATION.md` contains the current integrated results. Some statements about uncorrected retirement behavior
+or previous test counts are historical; use the newer implementation reports and
+integration evidence to determine current status. The full asynchronous FG design
+remains unimplemented even though several prerequisite lifetime fixes now exist.
+
+## Implemented work and evidence boundary
+
+| Work | Current behavior | Validation or limitation |
+|---|---|---|
+| Immutable XOR copy plans | Reuses bounded immutable address preparation rather than rebuilding it for each texture conversion. | Restored patch 0021 includes scalar-oracle, key-coverage, sharing tests and isolated measurements. It does not eliminate texture refresh copies. |
+| Known-bit integer simplification and native high multiply | Removes proven redundant masks/shifts and lowers high-word multiplication through standard DXIL operations. | Restored patch 0022 includes differential tests and Windows GPU gates; synthetic representation reductions are not FPS measurements. |
+| Native BFE and packed signed-i16 arithmetic | Native IBFE/UBFE retains scalar/vector width differences; packed add/sub/MAD omit unobservable sign extensions. | Shader suite: **350 passed, 0 failed, 6 ignored, 1 filtered**. The filtered unchanged float oracle performs complete u32-domain sweeps. Windows hardware/WARP gates are still required. |
+| Dirty mip CPU detile | `LEILA_TEXTURE_DIRTY_MIPS=1` retains unaffected CPU mip/slice destinations using the existing write journal and mapping generation. | **99 formats tests passed**, 7 existing ignored; two extracted watched-span helper tests passed. Off by default. Source copying and GPU uploads remain whole. |
+| FSR transition/retirement | Uses the supplied movie flag, resets resumed history for legacy and ML paths, retains callback ownership after failure, and gates resize/shutdown on successful retirement. | Seven production-helper lifecycle tests passed. Foreign calls that never return and all presentation interleavings still need native validation. No confirmed cutscene-crash cure. |
+| Checked GPU fence waits | Validates removed-device sentinel, registration, wake and final completion before readback/retirement; completed targets avoid needless waiting. | Six production-helper protocol tests passed. Correct dependencies remain; no arbitrary GPU timeout or cancelled work was introduced. |
+| Launcher control flow | Incomplete preload remains incomplete, process detection uses the engine image path rather than only `leila.exe`, and abnormal child exits preserve the status/log path. | Nine portable helper tests passed. Full Windows launcher type-check passed; native linking and GUI execution remain open. These are error/state fixes, not measured gameplay speedups. |
+| Capture kit and stall collector | Isolated data/settings, explicit build/provider/RT identity, bounded logs, complete host-present intervals and failure status. | 162 capture-kit checks passed after the Software RT correction and explicit dirty-mip selection. Portable fixtures establish tool logic only; Windows UI/CIM/live-game execution requires target validation. |
+
+The new shader kernels shrink as follows: scalar BFE unsigned **41→38** and signed
+**48→38**; vector BFE unsigned **38→34** and signed **44→34** IR instructions. Packed
+i16 MAD shrinks **55→46**, add/sub **47→41**. Signed min/max/shift controls remain
+unchanged. An intrinsic declaration can increase DXIL bytes in a small shader;
+driver ISA and GPU duration determine the actual benefit.
+
+The dirty-mip benchmark includes the **same full source copy in both paths**. On a
+shared Linux AMD EPYC 9V74 host, a 2048x1024 RGBA8 texture with ten mips and one
+changed tail page measured **2.139248→0.580288 ms** for copy plus detile, selecting
+five mips (3.69x). First-mip-only measured **2.046083→1.468330 ms** (1.39x);
+all-dirty measured **2.126102→2.219039 ms**, approximately 4.4% slower in this noisy
+shared-host run. Checksums matched. These final measurements follow the layout
+guard changes and supersede the earlier 1.722→0.401 ms tail sample. They exclude
+Windows tracking, D3D12 upload and gameplay; they do not predict 7900 XT FPS.
+Do not add isolated speedup factors together.
+
+## Build, identify and run the existing candidate
+
+Windows prerequisites are Git, Rust/rustup, Visual Studio C++ Build Tools and a
+Windows SDK. Node is needed for the GUI launcher build, not the paired CLI engine
+build. From the fork root:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-performance.ps1 -Variant Both
+```
+
+The script uses Rust 1.98.1, verifies patch hashes, builds matching release
+variants and writes `performance-build/<build-id>/{baseline,candidate}/engine/`.
+It retains resolved source, logs, exact patches and executable SHA-256 manifests.
+`-SkipSdk` uses an already installed SDK selected in the capture UI. Default SDK
+downloads use upstream's pinned, hash-checked FidelityFX 2.4.0 DLLs.
+
+Check that the candidate manifest lists every integrated performance patch before
+testing it. Record the engine SHA-256 and provider DLL hashes. A successful Windows
+cross-target `cargo check` is a compilation gate; it does not prove linking, game
+startup, DXIL validation or Radeon execution. The final evidence report must say
+which of these actually completed.
+
+The full Windows target engine type-check **passed** on this integration:
+`cargo check --locked -p leila --features bench-remote --target x86_64-pc-windows-msvc --jobs 2`,
+using Rust 1.98.1, clang 19.1.7 and Windows SDK 10.0.22621 with the normal blake3
+and mimalloc native dependencies. Evidence is
+`evidence/2026-12-06/windows-check/engine-result.json`. This is not a successful
+release link or game/GPU run. The separate Windows shader-test and full Tauri launcher type-checks also passed;
+shader and GUI execution remain target-machine gates.
+
+Run `performance-kit/Run-Leila-Performance.cmd`; choose the **CLI runtime** from
+the desired build, game folder, source data snapshot and SDK directory. The GUI
+launcher and CLI can both be named `leila.exe`; the kit checks executable type and
+CLI help. It launches a separate process and does not attach to a running game.
+Keep its window alive until normal game exit so asynchronous log readers finish.
+
+| Capture mode | Title FPS request | FG request | Purpose |
+|---|---:|---:|---|
+| DiagnosticUncapped | 1000, engine's unlocked convention | Off | Expose rendered-frame headroom and the limiting work. |
+| DiagnosticUncappedFG | 1000 | 2x | Measure the cost of FG at the same rendering profile. |
+| Baseline60 | 60 | Off | Verify the intended rendered-frame pacing. |
+| Target120 | 60 | 2x | Verify real-frame headroom and displayed pacing together. |
+
+All modes request the same Series X/4K/Quality profile. Keep **Software RT** for
+the primary baseline/candidate comparison, explicitly `-RayTracing Software` in
+scripted launches. It requests `LEILA_BVH_BUILDER=1`, `LEILA_HW_RT=0` and
+`LEILA_RT_HARDWARE=0`; the kit records the complete switch/menu identity. `Off` is
+an explicitly labeled diagnostic with different scene work. Earlier kit runs
+that set all three switches to zero selected the miss shortcut and must be labeled
+**RT Off**, even if an old description did not say so. Their timings cannot be
+used as a Software RT speedup. Hardware RT remains a separate fidelity project.
+
+An explicit non-GUI invocation is documented in `performance-kit/README.md`; its
+primary mode arguments are `-Mode DiagnosticUncapped -RayTracing Software`.
+Use the exact runtime/game/data/SDK paths chosen on this computer. A timed capture
+cannot know that loading has finished, so review its markers and scene before
+accepting the interval.
+
+For a hang/crash, use `performance-kit/Collect-Leila-Stall.cmd` while stalled or
+after exit. It gathers process/build metadata and bounded head/tail copies of
+known logs, including the newest title crash logs at
+`data/<eight-hex-digit-title-id>/crashes.log`. It does not modify saves or collect
+game assets. Logs can carry local paths; retain the complete private evidence.
+
+## Fixed benchmark and transition protocol
+
+Create one immutable source save/settings snapshot. Record executable and title
+build identity, exact save, route, camera start, traffic/weather/time, driver,
+monitor refresh, output/internal dimensions, provider, caps and effective switches.
+Use a busy-street/driving route plus a repeatable stream-in transition. Add a
+separate startup/cutscene/skip/resize sequence for crash regression. The precise
+first save point is not established by the source or supplied screenshots; do not
+invent a mission/save location.
+
+Warm each executable/switch cache independently. Capture 120 seconds after warmup
+with Ctrl+Alt+F8. Compare A-B-B-A in the same mode and repeat important routes.
+Preserve cold-start measurements separately. Manual route repetition is useful
+but is not deterministic simulation; record that limitation. Do not trim slow
+frames or low-draw intervals to improve a report.
+
+The kit reports **host/application-present intervals** from `frame_ms`, including
+stalls and failed/status presents. It calculates rate as intervals divided by
+their elapsed time and reports p50/p95/p99/p99.9 plus the fraction within 16.667 ms.
+It checks lost rows/events, compilation, dropped work, capture coverage, exit
+status and memory pressure. Missing telemetry stays unknown. It does not establish
+unique simulation frames, generated frames actually displayed, input latency or
+image quality. `displayedFps` intentionally remains null.
+
+Use an independent PresentMon/display trace only after verifying its version and
+available columns. Distinguish application presents, generated frames, repeated
+frames, dropped events and frames actually displayed. A counter called
+`PresentedFrames`, a requested 2x multiplier or `fsr::shown_per_frame()` must not
+be relabeled as measured display rate without its documented event semantics.
+Sixty host presents per second alone does not establish sixty unique simulation
+updates. Keep the raw trace alongside the host report and visual recordings.
+
+## Work queue
+
+Work within each ownership area can proceed in parallel. Land small reviewed
+changes with discriminating tests; retain one combined candidate and independent
+fallback switches. Each task below has a concrete entry point and acceptance
+condition. A missing capture blocks a performance claim or a specific irreversible
+design choice, not implementation of known safe prerequisites.
+
+### P0-01 — Finish native validation of the implemented fixes
+
+**Entry points:** the reports listed above; `launcher/src-tauri/src/runtime_control.rs`,
+`launch.rs::steps` and `play`; `host/fence_wait.rs`; `streamline/fsr/lifecycle.rs`.
+
+**Work:** run the normal and diagnostics/bench-remote Windows checks, release link,
+new GPU parity tests and launch. Fault-inject returned wait/FFX failures at native
+adapters; verify that failed completion never permits readback merge, allocator
+reuse, callback release or resize. Test incomplete preload retries and abnormal
+child exit. Correlate cutscene skip failures with movie-plane detection, input
+frame identity, provider return codes and device-removal/DRED evidence.
+
+**Accept/fallback:** all relevant tests pass and the exact failing transition is
+reproduced/retested. Preserve the previous executable and logs. Do not disable
+waits or release a retained provider merely to make shutdown finish. A foreign
+call that never returns needs separate diagnosis; a retry backoff is not a timeout.
+
+### P0-02 — Attribute stalls to actual stages and errors
+
+**Entry points:** `host.rs::settle_now`, `relay_wait`, `card_back`, `before_send`,
+`wait_asked`; `pipeline/make.rs::Pending::make_with`; `cardmeter.rs::begin_named`;
+`streamline/fsr.rs::before_present` and retirement paths.
+
+**Work:** add bounded phase/frame/submission IDs and durations around remaining
+opaque waits; keep error codes, child exit code and driver-removal status distinct.
+Use the existing telemetry/recording infrastructure rather than synchronous
+per-draw file writes. Include counters for dropped diagnostics and unresolved
+work. Collect a thread stack/ETW or GPU timeline when a call stops returning.
+
+**Accept/fallback:** one stalled transition can be localized to a phase and owning
+thread/queue without materially changing the steady-state frame. Diagnostic mode
+can be disabled. A large process CPU percentage or GPU utilization percentage
+alone does not identify serialization, deadlock or shader cost.
+
+### TEX-01 — Validate dirty mip selection, then consume the existing 4 KiB journal
+
+**Entry points:** `texture.rs::Staging::refresh_timed`, `watched_spans`,
+`Staging::detile_selected`; `watch.rs::Journal::parts_since`, `parts_written`,
+`part_runs`; `leila-formats::texture::Layout::affected_subresources`.
+
+**Work:** validate the existing opt-in on Windows first. Then expose one atomic
+journal projection of changed 4 KiB parts plus its new epoch; preserve separate
+last-seen epochs for each texture. Unknown precision means all parts of the
+64 KiB page. Reuse clipped spans and conservative packed-tail coverage.
+
+**Counters:** `DIRTY_MIPS`, selected/retained subresources, read/upload bytes,
+mapping-change/full-fallback reasons and `tex_refresh_ms`.
+
+**Accept/fallback:** complete texture parity with full detile under interleaved
+observers, aliases, tails, remaps and concurrent writes. No independent OS
+write-watch reset that consumes another observer's notification. Keep full refresh
+for first use, unknown layout, volume/on-demand/GPU-detile paths and uncertainty.
+
+### TEX-02 — Copy only source spans needed by selected subresources
+
+**Entry points:** `Staging::refresh_timed`, `Layout::subresource_source_span`,
+`Staging::detile_selected`, the existing `copy_mapped` handling.
+
+**Work:** merge conservative spans of selected subresources; copy those intervals
+to the same offsets in scratch. Only selected detilers may read that snapshot.
+Check the mapping generation before and after copying. If it changes, re-copy
+the entire source before full fallback. Do not add a second whole texture cache.
+
+**Counters:** source bytes requested/copied, merged-run count, coverage and fallback
+reason. **Tests:** poison all untouched scratch bytes, compare complete destination
+contents with a full reference, cover overlapping aliases/tails/unmapped ranges.
+**Accept/fallback:** actual read bytes and critical-path CPU time decrease without
+content changes; whole copy remains preferable for dense/fragmented coverage.
+
+### TEX-03 — Carry an immutable refresh result to selective GPU uploads
+
+**Entry points:** `texture.rs::record_upload`, `PreludeUpload::record`, prelude
+refresh/claim infrastructure and staging serials.
+
+**Work:** return a plan tied to resource serial, mapping generation and submission
+identity. Carry exact changed mip/slice outputs and host-initialization proof to
+the command list that consumes them. Recording can precede deferred refresh;
+reading a mutable latest dirty mask at recording time is incorrect. Preserve
+barriers and D3D12 subresource numbering, including array/rebased-mip restrictions.
+
+**Accept/fallback:** GPU readback of the complete destination matches a full-upload
+reference after alternating partial writes, aliasing and replacement storage.
+Report bytes and GPU copy duration, not just fewer copy calls. New/reused storage
+or uncertain ownership requires a full upload even if CPU detile was skipped.
+
+### TEX-04 — Extend incremental work to GPU detile with versioned input storage
+
+**Entry points:** `gpudetile.rs::record`, `Staging::record_detile` and submission
+deduplication. **Work:** filter jobs by proven subresource selection, associate raw
+source contents with generation and fence, and prevent upload/storage reuse while
+prior command lists still consume it. A submission number alone is not a lifetime
+proof. **Tests:** repeated/discarded submissions, partial raw copies, remaps and
+consumers of prior versions. **Fallback:** existing full GPU detile until all input
+coverage and completion conditions are known.
+
+### MEM-01 — Make mapping/alias validity local to backing ranges
+
+**Entry points:** existing mapping/alias registry; `modules/xmem.rs::remapping_and_views`,
+`XMemAllocatePhysicalPages`, `XMemFreePhysicalPages`; texture generation checks.
+
+**Work:** replace conservative global invalidation with per-allocation/interval
+generations where profitable. Update on free/remap/alias reassignment/materialized
+pages. Keep backing identity and view identity distinct; recycled addresses cannot
+revive validity. Reconcile `HOST_WRITTEN_AT`, `HOST_WRITTEN_PLACED`, `SEEDS`, host
+serials and `gpu_owned` rather than inventing a competing registry.
+
+**Accept/fallback:** unrelated streaming mappings stop invalidating a stable
+texture, while overlapping format views and recycled addresses still invalidate.
+Stress CPU writes, GPU writes and free/reuse during queued work. Retain the global
+generation as conservative fallback for unclassified operations.
+
+### MEM-02 — Preserve GPU-produced versions through GPU consumers
+
+**Entry points:** `host.rs::card_back`, `Host::settle`, `relay_card_back`,
+`relay_land`, `stale_under_flights`, `blocked_by`, `card_steps`, `beside` and
+`relay_exact` paths. The existing reason codes include `WHY_READ` and `WHY_STALE`.
+
+**Work:** identify the first actual CPU consumer. Forward compatible GPU versions
+to later GPU consumers; defer necessary readbacks until their dependency point.
+Represent byte/subresource coverage, producer queue/completion, interpretation
+and CPU/GPU version. Coalesce compatible readback ranges. Investigate combining
+difference detection and gathering only when the consuming contract permits it.
+
+**Counters:** reason-specific waits, `card_sync_ms`, `copyback_ms`, `waited_card_ms`,
+bytes and GPU idle gaps. **Accept/fallback:** fewer critical-path GPU→CPU→GPU round
+trips with identical CPU-visible results, atomics and read-modify-write ordering.
+CPU consumers retain a checked wait when required. Deleting a wait without a
+replacement dependency is not this optimization.
+
+### PSO-01 — Share remaining identical in-flight compilation work
+
+**Entry points:** `pipeline/make.rs::adopt`, `Pending::new_with`, `make_with`,
+`made_or_start`, `ready`; `shader_cache.rs::shader_variant_as`, `variant_key`,
+`cached`; `pipeline/library.rs::pipeline`, `same_name`, `name`, `save_preload`.
+
+**Existing behavior:** prefetch-known PSOs already share `Arc<Pending>` in `adopt`;
+library loading has same-name locking and shader cache variants already include
+translation/link/mask identity. Do not claim all compilation is uncached or serial.
+
+**Work:** count duplicate requests outside that shared path and concurrent cold
+misses. If demonstrated, add bounded per-complete-key single-flight work sharing
+and let waiters receive the same success/error. Do not hold a global map mutex
+during translation/driver creation. Key graphics state, root layout, linked shader
+variants, device/driver identity and source switches. Bound retention and define
+retry after transient failure, cancellation or device recreation.
+
+**Accept/fallback:** injected concurrent identical requests perform one compile;
+different variants remain distinct; errors do not deadlock waiters; no missed draw
+is relabeled ready. Record queue depth/age, duplicate count, driver/translation
+duration and draw drops. Preserve compile-memory permits and cache persistence.
+Launcher completion markers must still require complete preload/save success.
+
+### PSO-02 — Schedule observed first-use work without starving gameplay
+
+**Entry points:** `make.rs::early_start`, `prefetch`, `warm_siblings`, `first_use`,
+`compute_room`; `compilemem.rs`; launcher `runtime_control::preload_with_retries`.
+
+**Work:** use observed upcoming PSO demand and bounded worker/memory permits, not
+unbounded compilation of every speculative sibling. Preserve critical screen and
+compute dependencies. Preload known route demand off the frame path and save
+completed entries even when preparation defers. **Accept:** lower first-use tail
+latency without increased missing work, RAM pressure or background contention;
+warm-cache results and cold results stay separate. Existing scheduling is fallback.
+
+### SHADER-01 — Validate native integer changes and rank hot shader expansions
+
+**Entry points:** `emit/lower.rs::bfe`, `bfe_expanded`, `packed16`, `mul_hi`,
+`emit/bitcode/opt.rs`; `cardmeter.rs::begin_named`, `end_pipeline`, `pixels`;
+`pipeline.rs::Shader::translated`; `emit/bitcode/census.rs::note`.
+
+**Work:** execute new Windows gates, then use `LEILA_SHADER_SAVE`,
+`LEILA_SHADER_CENSUS`, `LEILA_CARD_METER_PIPELINES=1` and optional
+`LEILA_CARD_METER_PIXELS=1` in a controlled diagnostic launch. Preserve original
+`.cdxil`, translated `.dxil`, pipeline layout, dispatch dimensions and constants
+for expensive hashes. Compare Radeon driver ISA, registers/spills/LDS and GPU
+time. Avoid summing overlapping queue spans as recoverable frame time.
+
+**Fallbacks:** `LEILA_NATIVE_BITFIELD_EXTRACT=0` and `LEILA_PACKED_INTEGER_WRAP=0`.
+Warm variants independently. Require identical outputs and repeatable timing
+beyond run variation; a smaller IR census alone is not acceptance of an FPS claim.
+
+### SHADER-02 — Add native-half types, then preserve eligible half chains
+
+**Entry points:** `emit/bitcode.rs::TypeDef`/serialization, `emit/shader.rs` type
+and feature metadata, `Lower::packed16`, `round_half`, `f16_nearest`,
+`f16_toward_zero`, `lower/round16.rs::block_entries`.
+
+**Work:** first validate minimal native-half DXIL with correct feature declarations
+and host capability. Define per-operation rounding, denormal, NaN, signed-zero,
+selection, negation, clamp and FMA contracts against AMD ISA and DXIL. Unknown
+rounding-state joins retain fallback. `packed16` currently directly invokes legacy
+conversion; do not assume `round_half` already controls it. Retain half values
+through proven chains to avoid recreating conversion overhead at each operation.
+
+**Accept:** exhaustive unary half encodings, binary boundary/stratified inputs,
+mode joins and GPU readback match the required contract. Native FMA must not
+change required intermediate rounding. Actual hot shaders show useful ISA/register
+or timing improvement with matching temporal images. Keep f32-expanded fallback.
+See `docs/shader-performance-next.md` for primary precision specifications.
+
+### RT-01 — Complete faithful hardware traversal coverage
+
+**Entry points:** `rayquery.rs::analyze`, `analyze_bvh32_structure`,
+`analyze_bvh64_structure`, `finalize_candidate`, `classify_live_outs`,
+`Lower::emit_ray_query`; `hwrt.rs::lift_class`, `requested`; `intersect.rs::bvh_miss`.
+
+**Work:** capture hot unlifted shapes and `LEILA_HW_RT_WHY=2` refusal reasons;
+extend proven traversal recognition one shape at a time. Current hardware mode
+suppresses the console BVH builder; unlifted operations can synthesize misses or
+an occluder. Removing that shortcut alone does not supply valid fallback data.
+Either prove complete coverage for the workload or maintain synchronized native
+and software acceleration structures until valid fallback is unnecessary.
+
+**Accept:** hit/miss, distance, primitive/instance IDs, barycentrics, transforms,
+masks, culling, non-opaque/alpha callbacks, dynamic updates and refits match; BLAS,
+TLAS and geometry lifetimes remain ordered. Retain full/partial/unlifted dispatch
+and missing-TLAS counts beside timings. Missing shadows/geometry or fewer rays
+cannot be presented as equal-quality speedup. Software traversal is fallback only
+when its structures actually exist and are current.
+
+### FG-01 — Close remaining synchronization and input-content lifetime gaps
+
+**Entry points:** `streamline/fsr.rs::before_present`, `retire`, `generate`,
+`drop_swap_chain`; `streamline.rs` input association, `hudless_texture`,
+`hudless_for`, snapshot pool; `Presenter::show`, `show_published`, `present_aside`.
+
+**Work:** audit all direct/published/worker paths under one documented context
+serialization rule. The stale-context path still deserves lock-order review.
+Never wait for a worker while holding a mutex the worker needs. Associate color,
+depth, motion, jitter, reset, dimensions and time with one input/presentation frame.
+Object/COM retention does not prevent aliased contents being overwritten.
+
+**Accept:** failure injection, movie entry/exit, rendered camera cuts, missing
+inputs, repeated/skipped presents, resize, toggle and teardown preserve both
+object lifetime and pixel contents. Missing/mismatched input presents normally
+with history reset. No false claim that every cutscene is a detected movie plane.
+
+### FG-02 — Enable provider async work with a completed reuse protocol
+
+**Prerequisite:** FG-01. **Entry points:** `fsr.rs::create_flags`, `create_context`,
+`before_present`, `generate` and provider proxy presentation. Add both matching
+creation support and configuration permission, include mode in context identity,
+and initially expose a startup opt-in. Keep the existing provider-owned queues.
+
+Replace bare modulo-two HUD-less reuse with frame-associated slots and verified
+completion conditions. Protect the direct two-plane scene source too. Keep depth
+and motion unchanged until Prepare's GPU reads finish. A direct queue fence is
+not automatically proof that the interpolation queue finished. Slot exhaustion
+must wait or fall back safely; never overwrite a busy slot.
+
+**Accept:** correct bounded lifetimes through all transitions, observed queue
+overlap and improved rendered/display pacing after subtracting added snapshots,
+waits and contention. Measure synchronous versus asynchronous FG with equal
+provider and scene work. Synchronous FG remains default if overlap loses. The
+existing `allow_async_workloads=false` is specific to FG scheduling, not proof
+that all engine asynchronous work is disabled.
+
+### FG-03 — Build an FSR-specific execution and display-accounting fixture
+
+**Entry points:** `streamline/probe/fg.rs`, provider selection, existing host
+dispatch/presentation fixtures. The current DLSS-oriented probe disables FSR and
+settles each frame, so it cannot establish async FSR overlap.
+
+**Work:** deterministic moving geometry plus valid depth/motion, sharp HUD,
+disocclusion and controlled cuts; provider/version/hash logging; transitions,
+slot exhaustion and error injection. Keep correctness/readback mode separate from
+overlap mode, which removes unconditional steady-state drains. Reconcile real
+frames, interpolation dispatches and actual presentation observations.
+
+**Accept:** unsupported providers report unavailable; successful API dispatch
+is not substituted for correct generated images or displayed cadence. Capture
+both ordinary and generated-frame evidence where the API/tool permits it.
+
+### HLE-01 — Replace measured hot API/shim work through existing imports
+
+**Entry points:** `leila-hle/src/registry.rs::HleModule::serves`, `lookup`,
+`modules::all`; `modules/files.rs::translate`, `CreateFileW`, file read paths;
+`modules/dstorage.rs`, `modules/xmem.rs`; FidelityFX's existing `Interpose::resolve`
+and `wrap` as a concrete example of an import-bound replacement.
+
+**Work:** use sampled call counts and self/wait time to select one genuinely hot
+export or API sequence. Implement an optimized native shim at the existing
+resolution boundary or a versioned DLL with the exact ABI. Batch only operations
+whose ordering/visibility permits it; use existing asynchronous I/O/decompression
+facilities where compatible. Cache immutable lookups, not stateful results.
+
+**Contract/tests:** calling convention, struct sizes/alignment, pointer lifetime,
+thread safety, TLS/last-error, handles/refcounts, cancellation/completion ordering,
+exception behavior and error codes. Differential replay with malformed/boundary
+inputs and concurrent calls must match the required semantics. Keep the existing
+implementation as fallback for unknown variants. A large replacement DLL is not
+inherently faster; measure the removed work and new critical path.
+
+### MOD-01 — Establish a build-keyed patch and replacement manifest
+
+This infrastructure is **not established** by the inspected source. Create it
+before modifying arbitrary title code, shaders or assets. The same x86-64 CPU ISA
+does not erase console ABI, graphics, memory, synchronization or OS differences.
+
+**Work:** record title executable/module hashes, section identities and exact
+expected bytes or shader/container digests. A patch declares purpose, preconditions,
+replacement, dependencies, reversible original and verification. Refuse mismatched
+builds and ambiguous sites. RAGE prior art generates hypotheses; it does not prove
+this build's object layouts, job graph or ownership rules.
+
+For a binary hook, verify disassembly boundaries, relocation/trampoline reach,
+register/stack ABI, unwind/exception behavior, concurrency and instruction-cache
+visibility. For a parameter/data edit, prove type, bounds, lifetime and actual
+consumer. Do not scan and patch every superficially matching byte pattern.
+
+**Accept:** unknown builds fail closed, rollback restores exact bytes and targeted
+tests demonstrate equivalent behavior or explicitly declared intentional changes.
+Keep canonical game files intact and stage overrides separately. Continue generic
+translator improvements while this build-specific layer is being established.
+
+### MOD-02 — Replace captured expensive shaders under complete contracts
+
+**Entry points:** `pipeline.rs::Shader::translated`, `emit::translate`,
+`emit_program_plain` and translated pipeline resource metadata.
+
+**Work:** a registry keyed by full shader digest, stage, specialization and
+replacement version. Preserve root bindings, resource formats, thread dimensions,
+outputs, atomics/barriers, wave assumptions and precision. Begin with a pure
+compute kernel whose input/output buffers can be captured. Compare full buffers
+and guard regions before replacing temporal/derivative/blend-heavy passes.
+
+**Accept:** matched output and side effects plus faster driver execution on hot
+captured cases. Cache replacement identity. Unknown hashes/contracts use the
+general translator. This can replace an inefficient algorithm without rebuilding
+the whole engine, but its interface cannot be inferred from the game title alone.
+
+### MOD-03 — Add read-only asset overlays and host-ready immutable caches
+
+**Entry points:** existing file mounts/translation in `modules/files.rs` and
+actual captured archive/resource consumers; texture conversion identities.
+
+**Work:** establish versioned overlay precedence and original fallback without
+rewriting canonical archives. Key cached host-ready assets by content, layout,
+conversion version and relevant host capabilities. Exclude dynamic/aliased data
+until ownership is proven. Distinguish format-preserving conversion from intentional
+LOD, texture, crowd or lighting quality changes in the manifest and benchmark.
+
+**Accept:** identical resource content for equivalent conversion, bounded cache,
+correct invalidation on asset/build change and no repeated full-content hashing
+on the frame path. Asset and RAGE-specific layout support is a task to implement,
+not a capability to claim from this source audit.
+
+### SHADER-03 — Prove wave32 eligibility and choose measured crossovers
+
+**Entry points:** `emit/mod.rs::emit_strict`, `shares_lanes`,
+`safe_single_wave_widen`, `loops_wave`; `lower.rs::wave_wide`, `exchange_storage`.
+The translator already leaves wave size unspecified where allowed. Do not force
+the wave32-only-host emulation path on RDNA3 and assume it is cheaper.
+
+**Work:** prove no necessary cross-half ballot/mask/shuffle/reduction/LDS dependency;
+test negative cases with divergence and lane masks used as ordinary data. Compare
+ISA, VGPR/LDS, spills and timings. Extend measured whole/partial/GPU-detile crossover
+policies only after their dataflow contracts hold. **Fallback:** original wave and
+full conversion paths for unproven or slower cases.
+
+## Commands for focused correctness gates
+
+Run engine commands from the resolved candidate source, with Rust 1.98.1. They do
+not require a game dump; the GPU tests require Windows and a supported device.
+
+```powershell
+cargo test --locked -p leila-formats --lib
+cargo test --locked -p leila-shader --lib -- --skip oracle64::legacy_mul_forms_are_exact
+cargo test --locked -p leila-shader --lib emit::lower::tests -- --nocapture --test-threads=1
+cargo test --locked -p leila-shader --lib native_bitfield_intrinsics_match_boundary_cases -- --nocapture --test-threads=1
+cargo test --locked -p leila-shader --lib packed_integer_wrapping_matches_signed_reference -- --nocapture --test-threads=1
+cargo test --locked -p leila-shader --lib mul_hi_intrinsics_match_integer_products -- --nocapture --test-threads=1
+rustc --edition=2024 --test tests/fixtures/fsr-lifecycle.rs -o fsr-lifecycle-tests.exe
+.\fsr-lifecycle-tests.exe
+rustc --edition=2024 --test tests/fixtures/fence-wait.rs -o fence-wait-tests.exe
+.\fence-wait-tests.exe
+```
+
+A WARP-only pass is not Radeon validation. Require hardware completion in the
+test output; Linux compiles those GPU modules out. The intentionally filtered
+legacy floating-point oracle is unchanged by the integer patch and is not counted
+as passed. Existing ignored tests remain explicitly reported.
+
+From the repository root, check the supplied tools without the game:
+
+```powershell
+pwsh -NoProfile -File .\performance-kit\Test-Analysis.ps1
+pwsh -NoProfile -File .\performance-kit\Collect-Leila-Stall.ps1 -SelfTest
+cargo test --manifest-path .\launcher\src-tauri\Cargo.toml runtime_control::tests -- --nocapture
+```
+
+The launcher Cargo command requires the launcher's normal Tauri/build dependencies;
+use the repository's launcher build prerequisites. Its portable helper was tested
+standalone on Linux, where the Windows process-enumeration adapter is compiled
+out. Do not run that same dependency-free rustc invocation on Windows and assume
+it supplies the external Windows crate. Windows library/API integration must
+compile through the normal project build. State-machine tests do not establish
+every production call site or all Windows API behavior.
+
+## Completion report for each implementation batch
+
+Deliver the actual code and a runnable candidate, the ordered patch manifest,
+source/binary/provider identities, meaningful test results and raw evidence.
+Record each task as implemented, locally validated, Windows validated, measured
+on target, or blocked with the exact missing input. Do not combine those states.
+
+Report rendered-frame intervals, long-frame tails, compilation/dropped-work
+counts, memory and GPU/CPU critical-path changes with the same scene and effects.
+Report physical display/FG results separately. Verify texture/lighting/geometry,
+HUD, animation, input responsiveness and the reported crash transition. A result
+that meets a timing target by dropping necessary work is not accepted as equivalent.
+
+The defensible estimate for a new change is measured limiting milliseconds
+removed, including its added costs. No source-only audit establishes an extra
+30 FPS, and no amount of unrelated optimization removes a remaining critical
+dependency. Continue implementing the concrete tasks above while progressively
+replacing hypotheses with target-machine evidence.

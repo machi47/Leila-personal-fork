@@ -1,0 +1,139 @@
+{
+  "units": "synthetic emitted IR instruction counts and serialized bytes; no GPU timing or game FPS",
+  "packed_integer": {
+    "baseline": {
+      "8": {
+        "instructions": 81,
+        "bitcode_bytes": 1400
+      },
+      "16": {
+        "instructions": 81,
+        "bitcode_bytes": 1404
+      },
+      "32": {
+        "instructions": 79,
+        "bitcode_bytes": 1388
+      },
+      "64": {
+        "instructions": 89,
+        "bitcode_bytes": 1472
+      }
+    },
+    "candidate": {
+      "8": {
+        "instructions": 45,
+        "bitcode_bytes": 1216
+      },
+      "16": {
+        "instructions": 45,
+        "bitcode_bytes": 1220
+      },
+      "32": {
+        "instructions": 43,
+        "bitcode_bytes": 1200
+      },
+      "64": {
+        "instructions": 49,
+        "bitcode_bytes": 1268
+      }
+    }
+  },
+  "mul_hi": {
+    "baseline": {
+      "s_mul_hi_u32": {
+        "instructions": 39,
+        "dxil_bytes": 2532,
+        "int64_ops": true
+      },
+      "s_mul_hi_i32": {
+        "instructions": 39,
+        "dxil_bytes": 2532,
+        "int64_ops": true
+      },
+      "v_mul_hi_u32": {
+        "instructions": 39,
+        "dxil_bytes": 2532,
+        "int64_ops": true
+      },
+      "v_mul_hi_i32": {
+        "instructions": 39,
+        "dxil_bytes": 2532,
+        "int64_ops": true
+      },
+      "v_mul_hi_u32_u24": {
+        "instructions": 43,
+        "dxil_bytes": 2556,
+        "int64_ops": true
+      },
+      "v_mul_hi_i32_i24": {
+        "instructions": 43,
+        "dxil_bytes": 2556,
+        "int64_ops": true
+      }
+    },
+    "known_bits_only": {
+      "s_mul_hi_u32": {
+        "instructions": 36,
+        "dxil_bytes": 2520,
+        "int64_ops": true
+      },
+      "s_mul_hi_i32": {
+        "instructions": 36,
+        "dxil_bytes": 2520,
+        "int64_ops": true
+      },
+      "v_mul_hi_u32": {
+        "instructions": 36,
+        "dxil_bytes": 2520,
+        "int64_ops": true
+      },
+      "v_mul_hi_i32": {
+        "instructions": 36,
+        "dxil_bytes": 2520,
+        "int64_ops": true
+      },
+      "v_mul_hi_u32_u24": {
+        "instructions": 38,
+        "dxil_bytes": 2540,
+        "int64_ops": true
+      },
+      "v_mul_hi_i32_i24": {
+        "instructions": 40,
+        "dxil_bytes": 2540,
+        "int64_ops": true
+      }
+    },
+    "candidate": {
+      "s_mul_hi_u32": {
+        "instructions": 33,
+        "dxil_bytes": 2608,
+        "int64_ops": false
+      },
+      "s_mul_hi_i32": {
+        "instructions": 33,
+        "dxil_bytes": 2608,
+        "int64_ops": false
+      },
+      "v_mul_hi_u32": {
+        "instructions": 33,
+        "dxil_bytes": 2608,
+        "int64_ops": false
+      },
+      "v_mul_hi_i32": {
+        "instructions": 33,
+        "dxil_bytes": 2608,
+        "int64_ops": false
+      },
+      "v_mul_hi_u32_u24": {
+        "instructions": 35,
+        "dxil_bytes": 2628,
+        "int64_ops": false
+      },
+      "v_mul_hi_i32_i24": {
+        "instructions": 37,
+        "dxil_bytes": 2632,
+        "int64_ops": false
+      }
+    }
+  }
+}

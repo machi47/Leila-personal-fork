@@ -1,0 +1,2419 @@
+{
+  "schema": 2,
+  "date": "2026-12-06",
+  "upstreamCommit": "82424d15e4933df258169c953ff1a9598ddd549a",
+  "files": {
+    ".gitattributes": {
+      "bytes": 136,
+      "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
+    },
+    ".gitignore": {
+      "bytes": 164,
+      "sha256": "e44749e975c9c0da08871eff10c0b3b7f931b29d02a9efc8f8deebcdddf43387"
+    },
+    "ASYNC-FG-DESIGN.md": {
+      "bytes": 12765,
+      "sha256": "b98e51083e904bec7ea04b5e95e91ea9c739025beac7e3f131399aa69b9fbd91"
+    },
+    "CODEX-START-HERE.md": {
+      "bytes": 9052,
+      "sha256": "195b09252a610f38143b6845e5f4e954876eaf276ddb281abeb83807be1fa70d"
+    },
+    "LICENSE": {
+      "bytes": 35149,
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "PERFORMANCE-AUDIT.md": {
+      "bytes": 22613,
+      "sha256": "6efbf22883d0b9bcec4346ef7ffef4ff4ca396bab180ebb7bf00aad0b8c7aa2d"
+    },
+    "README.md": {
+      "bytes": 6079,
+      "sha256": "9333e61b6c976165270e95dc26667a2e08a673031d9a7f7570b7cd667cec0ca3"
+    },
+    "START-HERE.md": {
+      "bytes": 3534,
+      "sha256": "220f6f291356a2643e35b583757aec439aaa9c5b50bd2352032ffa395eb1dcf5"
+    },
+    "VALIDATION.md": {
+      "bytes": 5719,
+      "sha256": "751693eef6d6a698bbef3ecc51d4ffe589c8b24f9af95203ee625f9b71966f15"
+    },
+    "WINDOWS-PERFORMANCE-HANDOFF.md": {
+      "bytes": 38828,
+      "sha256": "4b118b6421e4875f7f67ee27836bd64c620e2ff7518aa20ac04d977a4ed20c5a"
+    },
+    "engine/base-d/.gitattributes": {
+      "bytes": 85,
+      "sha256": "1135317ab5454c1144010605fde54e76ea229485e3dd139b37fc9a9e98065589"
+    },
+    "engine/base-d/.gitignore": {
+      "bytes": 513,
+      "sha256": "7a45827c65042f2a1379230d96e0896831c617c70d350d61a56680ecafa30fec"
+    },
+    "engine/base-d/.leila-root": {
+      "bytes": 255,
+      "sha256": "f7483103d20714f20e3dd9b15b3313f67b60408758510cdc0737ced621dd129d"
+    },
+    "engine/base-d/Cargo.lock": {
+      "bytes": 22877,
+      "sha256": "141e830a26a225fcd0c13eeeb1af1fe2e41bad6bb79bc21c245fcff9d7671604"
+    },
+    "engine/base-d/Cargo.toml": {
+      "bytes": 1882,
+      "sha256": "0c3a693ddca5395c4e3cdeee8d24067c9192c61858fb1458aca14d002041676e"
+    },
+    "engine/base-d/LICENSE": {
+      "bytes": 35149,
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "engine/base-d/README.md": {
+      "bytes": 127,
+      "sha256": "016be664b9d8fa46f41144f1b046bd8c704ec15e7bbfbe8cc59526438613ea91"
+    },
+    "engine/base-d/THIRD-PARTY-NOTICES.txt": {
+      "bytes": 5331,
+      "sha256": "0673b4cd4ae6b2badcbc3e6576201c039487fe41d7757df2d1b30405113da9ce"
+    },
+    "engine/base-d/apps/leila/Cargo.toml": {
+      "bytes": 1280,
+      "sha256": "b678441d8c9bb8b4f2e4d217ab2649842127434b5e76306b91f181f14d7b5682"
+    },
+    "engine/base-d/apps/leila/build.rs": {
+      "bytes": 2848,
+      "sha256": "00d0b95ec9f1436e8420874a69b0ff550190efbf4163eb3e8b889e9f928a76a2"
+    },
+    "engine/base-d/apps/leila/leila.ico": {
+      "bytes": 126820,
+      "sha256": "e89bde37de9da879230946a6df94fee323ac2088b2c25a46bf7cd0772083fa54"
+    },
+    "engine/base-d/apps/leila/src/census.rs": {
+      "bytes": 10846,
+      "sha256": "4b25b0c2cae8ae9a8db9c24b665987e50585376a584edf32e1ac248a3832a7c0"
+    },
+    "engine/base-d/apps/leila/src/heap_budget.rs": {
+      "bytes": 11092,
+      "sha256": "1a09413eb6b2099ed9fffccd691fd2fbb8dabd83282429b753bf387dc9f7f99a"
+    },
+    "engine/base-d/apps/leila/src/inspect.rs": {
+      "bytes": 4665,
+      "sha256": "c0d6a482ffea4367f8864d4968711cb7da4131ff1c57ea1587ad98f80e6024aa"
+    },
+    "engine/base-d/apps/leila/src/main.rs": {
+      "bytes": 32725,
+      "sha256": "debcf502ccc81d437626795be4040721fbca9544846f8712f3dfffcc44fee19c"
+    },
+    "engine/base-d/apps/leila/src/native_1440p.rs": {
+      "bytes": 18598,
+      "sha256": "2b8c90ad41e19b7a99bfba27b37ed99503c81a4db96981c71ac99958d073dd74"
+    },
+    "engine/base-d/apps/leila/src/play.rs": {
+      "bytes": 112938,
+      "sha256": "5bdf39823b4e24481ba4ac98e6d69f1790d09f790a1b3833cc414939d0c0f23d"
+    },
+    "engine/base-d/apps/leila/src/preload_ui.rs": {
+      "bytes": 18752,
+      "sha256": "3a3dc34b89ab813c85ce73e572911fb50f6961d4af913fc68fe068feab9791d7"
+    },
+    "engine/base-d/apps/leila/src/replay.rs": {
+      "bytes": 14473,
+      "sha256": "badd80ebea0f12059ebd8b57d47caab4ec6fc9838c833c9f492c9bc13ef2e34f"
+    },
+    "engine/base-d/apps/leila/src/run.rs": {
+      "bytes": 80978,
+      "sha256": "8d81f680ec12966e1cf048df46b7aea340cd40ef1aead55e4f36981af979e8a4"
+    },
+    "engine/base-d/apps/leila/src/shader.rs": {
+      "bytes": 10429,
+      "sha256": "8ac89689aff4d21b613b77f235e94191840f8578d60e275abf30e60568ef47a2"
+    },
+    "engine/base-d/apps/leila/src/translate.rs": {
+      "bytes": 42078,
+      "sha256": "c53de507a782d931b314d5022e57b1d9603a4f46a7f904f692da983648875c70"
+    },
+    "engine/base-d/apps/leila/src/warm.rs": {
+      "bytes": 29551,
+      "sha256": "c2d0f72979ede2bf3b581cf1de2d1393457703a875de7fbaea6cb2ebf3ef5dac"
+    },
+    "engine/base-d/apps/leila/tests/cache_paths.rs": {
+      "bytes": 2164,
+      "sha256": "d2b9f2b8cfcf2cf4c62786f1f7948d717e1f80e70dbc4ea672b89a6c70d47a32"
+    },
+    "engine/base-d/apps/leila/tests/census.rs": {
+      "bytes": 1126,
+      "sha256": "985e4a4b78380a66e37ecf20bc6c5c672171ca02952e7b8d2519deda03c0f0b0"
+    },
+    "engine/base-d/apps/leila/tests/picked_folders.rs": {
+      "bytes": 7646,
+      "sha256": "1e60e43e0b573f6fa0df16d937d8477c175cafe3853bf2db577642f5606cb2cf"
+    },
+    "engine/base-d/bindings.ini": {
+      "bytes": 265,
+      "sha256": "ebcc1385fe89bcedd1659275018aafab4539d2ccc3d19deff6859c6b2eda8b66"
+    },
+    "engine/base-d/crates/leila-core/Cargo.toml": {
+      "bytes": 497,
+      "sha256": "41b0e235bf13cab5bd972658c5e71325736565c8c07d7af7c6b76b3e483bc1ad"
+    },
+    "engine/base-d/crates/leila-core/src/config.rs": {
+      "bytes": 15985,
+      "sha256": "0926db07f4f60b0f517eb6d3841cc3b3ab2b1c57b101a67f9cd608755bcb0021"
+    },
+    "engine/base-d/crates/leila-core/src/folders.rs": {
+      "bytes": 10591,
+      "sha256": "a426c848b2c70af379c0e5d2ad54ad8ccc9dd43c5b37602866b54dcdea80a52a"
+    },
+    "engine/base-d/crates/leila-core/src/lib.rs": {
+      "bytes": 173,
+      "sha256": "4186777c39afe274cc125ee5abf942c4f66a07cda7438ea90ca8a1eabe96dd31"
+    },
+    "engine/base-d/crates/leila-core/src/logging.rs": {
+      "bytes": 5560,
+      "sha256": "405a336824144f9ac8b3517e71251e082dec7fdb9e90cd586b5982592871b666"
+    },
+    "engine/base-d/crates/leila-core/src/pad.rs": {
+      "bytes": 3886,
+      "sha256": "ed271fa01f4a61b4a6f5d70fe7912da6050dbea1c73ef2b5f1e8294ad8e18c3d"
+    },
+    "engine/base-d/crates/leila-core/src/policy.rs": {
+      "bytes": 4645,
+      "sha256": "d67b2662813b5000ee06c7395208ec43cf8da6df7ade4140d657d414c1df8d50"
+    },
+    "engine/base-d/crates/leila-core/src/renamed.rs": {
+      "bytes": 4276,
+      "sha256": "8e8c521b948a8866f6b353bd5e5147192fce0af3c355b174e348bba070642bd3"
+    },
+    "engine/base-d/crates/leila-formats/Cargo.toml": {
+      "bytes": 286,
+      "sha256": "722e9caca8678011544116f6b6d2619ddc407e8616ae2f1256e18d7f57429922"
+    },
+    "engine/base-d/crates/leila-formats/examples/texture_layout_bench.rs": {
+      "bytes": 2416,
+      "sha256": "27cfd3ca3094f589dd6290dc84768daa8a92c807ed0d94fd901128e53e59bc7b"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack-tables.bin": {
+      "bytes": 77982,
+      "sha256": "1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack.rs": {
+      "bytes": 130909,
+      "sha256": "f6c679324f3ba16ed2f9e63e9c5413f472d328df0d4153dad554c24e14f2e24d"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_bc2_tables.rs": {
+      "bytes": 38263,
+      "sha256": "dbf5732b1368bdda472a115662bec1c925529411dbad16f544aeff6da0ed3da4"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens.rs": {
+      "bytes": 2123,
+      "sha256": "840cecb4337ec561ebe4c310f501213913d64a97c8b112661137dd99565c5d8c"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc1.rs": {
+      "bytes": 87150,
+      "sha256": "950936aa701c7827b0559c4a8bce0df4567468c93988f2555052022faee272f9"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc2.rs": {
+      "bytes": 115786,
+      "sha256": "645f18f86ae2974c4d82eae509fc62a74c67f65cb11988849439c171efbbdb21"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc3.rs": {
+      "bytes": 161090,
+      "sha256": "4df485ca6972b07a174c153887eaf1efb904689300f538f8c4f417081eeec7f7"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc4.rs": {
+      "bytes": 110268,
+      "sha256": "e9f93fd88019a4699128f6126b40bb6b0cb633c6802bf8b6eae8a8929ee34404"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc5.rs": {
+      "bytes": 193472,
+      "sha256": "3cf7a3b876c66e97ef1467459e7b65d8a4e59a4d066e6b8ef594d5f83c3d0e79"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc6.rs": {
+      "bytes": 316608,
+      "sha256": "c251a587e6cf6b2a558d0ab69c3bf5234ac35840e8d34150c315ce820c5e5d89"
+    },
+    "engine/base-d/crates/leila-formats/src/bcpack_goldens/bc7.rs": {
+      "bytes": 262602,
+      "sha256": "83d7b8cbe5cade1d64439265781d2da15d797b3f5332d71697b9eb09cc4716dd"
+    },
+    "engine/base-d/crates/leila-formats/src/gfx.rs": {
+      "bytes": 28118,
+      "sha256": "9af7ab9d3edeae8a4e967e4775dd45bfab0366dc923306eba1381d284481442d"
+    },
+    "engine/base-d/crates/leila-formats/src/lib.rs": {
+      "bytes": 59,
+      "sha256": "943e95bdc82fa6224313bc5ed8d5f787b6371c2672980e5548f137d445a76e9b"
+    },
+    "engine/base-d/crates/leila-formats/src/texture.rs": {
+      "bytes": 134653,
+      "sha256": "eafb7ae7c5dd7930ac01378aa41f70b447554d589c88d0199810ddfb0e916a27"
+    },
+    "engine/base-d/crates/leila-formats/src/xma.rs": {
+      "bytes": 73120,
+      "sha256": "e4709d9c593d71ee2515e2645e667d62b38ad64af1678ef59113681e5dee0ed4"
+    },
+    "engine/base-d/crates/leila-formats/src/xma/tables.rs": {
+      "bytes": 18321,
+      "sha256": "4595c1a86ae391ed5ca75ed1448dc4887e3adfd78f6838a71d67d5003cad323e"
+    },
+    "engine/base-d/crates/leila-game/Cargo.toml": {
+      "bytes": 613,
+      "sha256": "fe4a4e15b849024c39a129f3126bfc6230e3750d43a61bfecf08e93ea482d283"
+    },
+    "engine/base-d/crates/leila-game/src/lib.rs": {
+      "bytes": 10203,
+      "sha256": "ab421c25bd78f8b82388d9ace8001a0ec9366b420381de84504251640d145b61"
+    },
+    "engine/base-d/crates/leila-game/src/prompts.rs": {
+      "bytes": 31757,
+      "sha256": "f65f6a2692a90d64f18f015a025534208de815e8d19113305d3e442292ce26b6"
+    },
+    "engine/base-d/crates/leila-game/src/prompts/font.rs": {
+      "bytes": 9485,
+      "sha256": "5a75230e33e3b58fd9fa20cc8a1b77a485426008f891e270080299107255b7b4"
+    },
+    "engine/base-d/crates/leila-game/src/prompts/hook.rs": {
+      "bytes": 16409,
+      "sha256": "b8b1f052d0b2b10433c440faea9c9824fcfb7f772dd142499538f7d8527c0221"
+    },
+    "engine/base-d/crates/leila-game/src/prompts/playstation.rs": {
+      "bytes": 44438,
+      "sha256": "f14e1f2d7bb457fdb527b1f107cc9896e90408012906262a1bda353ff3fbc8cc"
+    },
+    "engine/base-d/crates/leila-game/src/sgd5.rs": {
+      "bytes": 7037,
+      "sha256": "b990c84d0af242e8d899fd1297de4a8181622abdba62bab921359c9df81e470e"
+    },
+    "engine/base-d/crates/leila-gpu/Cargo.toml": {
+      "bytes": 1716,
+      "sha256": "ccf54555ad3b6083f37e061c55a019bd0e8ed9a16f02e7f88cd81fa366127b1d"
+    },
+    "engine/base-d/crates/leila-gpu/build.rs": {
+      "bytes": 10120,
+      "sha256": "29a46649ec2867ee478eda99f8160fc2730231cb03e65391698c01e0f107d823"
+    },
+    "engine/base-d/crates/leila-gpu/examples/capture_probe.rs": {
+      "bytes": 13550,
+      "sha256": "a83f4937545fedc876c37c89f371a1bc385fafb988545e26b5a0abbedcf1214a"
+    },
+    "engine/base-d/crates/leila-gpu/examples/cast_probe.rs": {
+      "bytes": 16741,
+      "sha256": "2d71bef2abcb59962698a751c92c60bfdb357a6877edd6f6f5a5b9493fce64cc"
+    },
+    "engine/base-d/crates/leila-gpu/examples/list_memory.rs": {
+      "bytes": 10515,
+      "sha256": "a90601e0a7960ec6fcacaaeb467f6a0e73ce325bb53d2fc3500902cd9bb6bc62"
+    },
+    "engine/base-d/crates/leila-gpu/examples/lut3d_probe.rs": {
+      "bytes": 28938,
+      "sha256": "b6c6a1bf056289ae7fe23698e746f8f2310f3a9ce0292dff608e6ba524f33505"
+    },
+    "engine/base-d/crates/leila-gpu/examples/resource_retention.rs": {
+      "bytes": 9863,
+      "sha256": "545a8f0e92cd385926fbd0a8b6dc77c9c3d871018d4266c1be0053a369e79ada"
+    },
+    "engine/base-d/crates/leila-gpu/src/ab.rs": {
+      "bytes": 4290,
+      "sha256": "5c37313cb61b10bca1e79a3223cf82edec2b06a83a332d9088f594cb6c69c192"
+    },
+    "engine/base-d/crates/leila-gpu/src/ahead.rs": {
+      "bytes": 14029,
+      "sha256": "2ded7d141c255747b937c03f0c68b7cbd50dc184b52a76b1a68e8864036cf85b"
+    },
+    "engine/base-d/crates/leila-gpu/src/alias_rt.rs": {
+      "bytes": 138014,
+      "sha256": "48c31e8d473236d26af0e3c365abc29d42908dd63195a22425a382d4fc607ca7"
+    },
+    "engine/base-d/crates/leila-gpu/src/ambient.rs": {
+      "bytes": 64978,
+      "sha256": "64d67248ea689a56795093c5b220f930a0e04c6c8e4763465b4a0152c1bc44ab"
+    },
+    "engine/base-d/crates/leila-gpu/src/askcost.rs": {
+      "bytes": 6221,
+      "sha256": "a90eb883eb391702087da47469d45b2a005ee2b3163b457a6ae0475ea4371527"
+    },
+    "engine/base-d/crates/leila-gpu/src/askfast.rs": {
+      "bytes": 13727,
+      "sha256": "2bfded346c038ece5fc9ff90ee9cf836b42f6f67c2e02db7ecfb9c40541a3d57"
+    },
+    "engine/base-d/crates/leila-gpu/src/askline.rs": {
+      "bytes": 15605,
+      "sha256": "d27abda3928477ac4c8fba8a952d6060d579985636fbfd4d1b4558a79a6baa03"
+    },
+    "engine/base-d/crates/leila-gpu/src/backing.rs": {
+      "bytes": 14887,
+      "sha256": "68af8f363dff7a7d68a3e27197bb9ff86783401bf423cdba5fb6c70615ab0545"
+    },
+    "engine/base-d/crates/leila-gpu/src/barstat.rs": {
+      "bytes": 9101,
+      "sha256": "4a5242216c34608bccd7e278ef3ed2438c5146d82f2c429f18e94a9f4bbdfe0c"
+    },
+    "engine/base-d/crates/leila-gpu/src/bench.rs": {
+      "bytes": 24900,
+      "sha256": "7d1d4fdf83f0d240f1bbbb3337ee1306075938c98d8977524a924fa67815f8f4"
+    },
+    "engine/base-d/crates/leila-gpu/src/book.rs": {
+      "bytes": 25031,
+      "sha256": "5cc2af6cbe4fa06ccdf1e3c73e720ed88e1056c7dca4bb65b35d40db146aa51f"
+    },
+    "engine/base-d/crates/leila-gpu/src/capture.rs": {
+      "bytes": 35939,
+      "sha256": "9ba7c334c745903f372b1604099c70108ccb5186990875c877f500081e66f0e0"
+    },
+    "engine/base-d/crates/leila-gpu/src/cardledger.rs": {
+      "bytes": 59141,
+      "sha256": "54c3cc9e2ad93ac814c897192bdea8e5d0ed055a259ffd32e57474bd6a571d3b"
+    },
+    "engine/base-d/crates/leila-gpu/src/cardmeter.rs": {
+      "bytes": 29787,
+      "sha256": "c0a93959ddb69d47a603740ade6b75f410468c322d93587ad74d9ffa76447223"
+    },
+    "engine/base-d/crates/leila-gpu/src/chain.rs": {
+      "bytes": 11006,
+      "sha256": "b1e953bc8ccea6d8cb6b71358ac791bb4d9df19156d4a2f5a2d1bcb753f11a02"
+    },
+    "engine/base-d/crates/leila-gpu/src/clobber.rs": {
+      "bytes": 12688,
+      "sha256": "76a1d21481884590f44d02a56a7ec087858d5c4f64bf854182f94dec56fddac5"
+    },
+    "engine/base-d/crates/leila-gpu/src/compilemem.rs": {
+      "bytes": 17961,
+      "sha256": "4402a860e1757df7fdc7ec07c6aadeedabf54a1eac9fab40200181b85cb00373"
+    },
+    "engine/base-d/crates/leila-gpu/src/compose.rs": {
+      "bytes": 31921,
+      "sha256": "0993761ee096a3bb5ca6b824ac1db4ed43a0dfda416bfdf9ff1e400f54b77bd2"
+    },
+    "engine/base-d/crates/leila-gpu/src/console.rs": {
+      "bytes": 1164,
+      "sha256": "64ed96bbceb552b05a8feceb1dbc9dfaffc8342436a52ce42fbed2f8c6581d06"
+    },
+    "engine/base-d/crates/leila-gpu/src/copystat.rs": {
+      "bytes": 71247,
+      "sha256": "abc0ff79df3dc4ed896dbd3dad6f2f8e5e29e1e68beaf40acb5d9e83e31a4a55"
+    },
+    "engine/base-d/crates/leila-gpu/src/cores.rs": {
+      "bytes": 30796,
+      "sha256": "8c0058f6dfb617058de5c69400804ccac066ba24d3ad3a6a613b50123231ee90"
+    },
+    "engine/base-d/crates/leila-gpu/src/descriptor.rs": {
+      "bytes": 123858,
+      "sha256": "56992f38b42b1b33c00599330be96950e1c0f818ed7250b5d4b92a894d65f03b"
+    },
+    "engine/base-d/crates/leila-gpu/src/descriptor/host.rs": {
+      "bytes": 440203,
+      "sha256": "087282ee08a4e7f4611f6cba3e85f2e43a9810325b65f45695237ae79bffd2cf"
+    },
+    "engine/base-d/crates/leila-gpu/src/descriptor/host/viewstart.rs": {
+      "bytes": 7310,
+      "sha256": "54106e5d89facbe4011668a2cf7efdf203af9170c5392d97a906fda6a29cd532"
+    },
+    "engine/base-d/crates/leila-gpu/src/descriptor/noneutral.rs": {
+      "bytes": 63877,
+      "sha256": "1fc441b23c4bd2b5aa40f41be7293f0d88a2030b14c04ad327e117c40d4c0fdc"
+    },
+    "engine/base-d/crates/leila-gpu/src/descriptor/slots.rs": {
+      "bytes": 34459,
+      "sha256": "1b70f179a29b15500a5489e30a09d6add36cc5feecaf3e8ca493b4903f6218fc"
+    },
+    "engine/base-d/crates/leila-gpu/src/device.rs": {
+      "bytes": 40750,
+      "sha256": "e4defce4f19d74dc00946c469db1918c8d0ec2d4d4651c27f38890e0bf54c739"
+    },
+    "engine/base-d/crates/leila-gpu/src/draw.rs": {
+      "bytes": 351899,
+      "sha256": "390942984e611e16ac3cc237191eb8a808a9ce1ac51759b48afd8d671221ea9e"
+    },
+    "engine/base-d/crates/leila-gpu/src/dxgi.rs": {
+      "bytes": 11342,
+      "sha256": "2accd766dbfa447151b32e489d87f7537f2d31b60ff157cea0ba61529f1dd8d2"
+    },
+    "engine/base-d/crates/leila-gpu/src/dxr.rs": {
+      "bytes": 22088,
+      "sha256": "46be1b721b3aac3eee4b964dd128a448f03d02b883db15ef9c461f6cfdc062fe"
+    },
+    "engine/base-d/crates/leila-gpu/src/external.rs": {
+      "bytes": 1080,
+      "sha256": "b2c4fb610f513e03ccaed896da3c0b0cd059c3fa86d4d7da4a1d914897947508"
+    },
+    "engine/base-d/crates/leila-gpu/src/facewatch.rs": {
+      "bytes": 9606,
+      "sha256": "610d5310c9fbec141a98d180f73df9d42e2d2215242913cd1e8681d5ef3f23e0"
+    },
+    "engine/base-d/crates/leila-gpu/src/faultbook.rs": {
+      "bytes": 2812,
+      "sha256": "0d2240ffa92faf22ad6b18a31743dee3c6c143857a862d66bb10b7c91d604dbe"
+    },
+    "engine/base-d/crates/leila-gpu/src/fence.rs": {
+      "bytes": 14408,
+      "sha256": "04df469727c8401f840c9183c20e7ef70adaf17890d25c924bcdb5c5d66669e0"
+    },
+    "engine/base-d/crates/leila-gpu/src/fetchmem.rs": {
+      "bytes": 4621,
+      "sha256": "4790542b6391b8b6257f44c06c3492e44b0ffbe8ad3f7394525abe9cef24545b"
+    },
+    "engine/base-d/crates/leila-gpu/src/fileback.rs": {
+      "bytes": 2598,
+      "sha256": "00029ac7e2e4516b21647b4375d184fffe3164c6054a8886b47a4a9a085c9dae"
+    },
+    "engine/base-d/crates/leila-gpu/src/frame.rs": {
+      "bytes": 24926,
+      "sha256": "02c6c2e57acd23d26f83ec2ade06a9ec0a173a7490fd25ce81ade8ec27156c9e"
+    },
+    "engine/base-d/crates/leila-gpu/src/gpu_owned.rs": {
+      "bytes": 28817,
+      "sha256": "3f140f458bec62304b99037040cfafd7c215b8cdc644b85b17b7cd76fe42591e"
+    },
+    "engine/base-d/crates/leila-gpu/src/gpu_owned/lazy_back.rs": {
+      "bytes": 7931,
+      "sha256": "b37dbe7c3005cb27149218d4fa8751e0f8419a2b7c9b7427ac23e446986a952d"
+    },
+    "engine/base-d/crates/leila-gpu/src/gpudetile.rs": {
+      "bytes": 24166,
+      "sha256": "7b8ec93d5e46e637d43ee7cfc5de233f46e009413634d361dd0ae37eeee49d6c"
+    },
+    "engine/base-d/crates/leila-gpu/src/heap_hooks.rs": {
+      "bytes": 31733,
+      "sha256": "dd7d5b2082eb1b840aa236c824e5b81855c056416fc91c8478ffb0f1c4d2b568"
+    },
+    "engine/base-d/crates/leila-gpu/src/heap_marks.rs": {
+      "bytes": 3865,
+      "sha256": "0a3c073f08f27c5f3afc37fd02012f4b03ee348c7088e52f10ddcb3cd382eefc"
+    },
+    "engine/base-d/crates/leila-gpu/src/heap_twin.rs": {
+      "bytes": 19114,
+      "sha256": "92e0d03725cbb18e03a0ccc6ed3e54823ee5ef1b3043bdff7e29366600827e9e"
+    },
+    "engine/base-d/crates/leila-gpu/src/hlsl.rs": {
+      "bytes": 10262,
+      "sha256": "fd569f591d782863e3f22b7760fe4f2b5b2bccd7677fedc4e311465ecfb20b4f"
+    },
+    "engine/base-d/crates/leila-gpu/src/host.rs": {
+      "bytes": 785970,
+      "sha256": "6aefbc8bbb319b0aed792fc5eddd53ef1642ef130bb7bba01e1585f4cbaf6348"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/aside.rs": {
+      "bytes": 3074,
+      "sha256": "fd9f372dab834c5418cb78852c872def273d917de76c0c77d42d2f3d60acd703"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/awake.rs": {
+      "bytes": 11429,
+      "sha256": "01c874617b92e4311326be97c1879277e0774e694c8c23103b460b193de12ee0"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/bus.rs": {
+      "bytes": 10713,
+      "sha256": "ca14e632718baddddd7a18c7817120e21bee1b7a53aa57560e027bd4ff6c9a73"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/card_copy.rs": {
+      "bytes": 9619,
+      "sha256": "b67962527287e1523a60c6ab53ccb042be0d05bcff94e93de7ddf29a16486de8"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/card_steps.rs": {
+      "bytes": 127061,
+      "sha256": "863288ca1b45b31784efc196f434f1fc20a415d301da4bfd6cb111f239513b6a"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/fill_wait.rs": {
+      "bytes": 2362,
+      "sha256": "d999343298b811fa451579b4b43d28879fac0c949655bb64ea188a992f8532a1"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/flicker.rs": {
+      "bytes": 31512,
+      "sha256": "18a8678db2c15c00bdc3ed86e1d8eccf782c8603f1277ab4ae0d06bb0f5596ce"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/font.rs": {
+      "bytes": 23414,
+      "sha256": "bb16e388b88dc62215a2dbfe1c3823bd89c7396946f21ebc8ca51e6d56577811"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/frame_log.rs": {
+      "bytes": 13188,
+      "sha256": "cde38d77fc630b0369541dc2b51621adc7ea094795ef3263a16cbc2ab6601e28"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/gaps.rs": {
+      "bytes": 4774,
+      "sha256": "54d860721fc0a5da49872603dd4f672274d21741a6116121d53884ce43af60be"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/hdr.rs": {
+      "bytes": 13437,
+      "sha256": "e657336888bb4a7f0201bb3dca0877b553a88f0691b3a7f51e8f7a7ba09f2138"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/heap_order.rs": {
+      "bytes": 2970,
+      "sha256": "8d359572a3e8a3f877a0797f33cf057727733eb8f18d667fbee044ee869ae8a3"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/indirects.rs": {
+      "bytes": 4473,
+      "sha256": "42f6a31a19e91370273d03e854e3cfa02637ea07770a5308027cc038a8f21769"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/lazy.rs": {
+      "bytes": 8268,
+      "sha256": "a998ca7dad8372ecda0b3c899a2776804738683269dc1d86bc5be43c6eb3c1ea"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/low_commit.rs": {
+      "bytes": 2599,
+      "sha256": "928300770c42e06f34b6896e7283161297abfb2b596adb2695af6b87708c486f"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/membench.rs": {
+      "bytes": 26516,
+      "sha256": "8a607cc8f806d7155a6812731a83111b56333a9f5aab8e56295623eb2f84b699"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/menu.rs": {
+      "bytes": 189543,
+      "sha256": "1207bbf91c7eb7e25bbbdf7f16617f3ddf1d6dbe00a64dadb9bfeb3600f7cf5d"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/overlay.rs": {
+      "bytes": 7673,
+      "sha256": "65cd6ee7c929e9dc1391802271ad1771c0852f6737dc0e53670ff3e0a0b05aac"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/pace.rs": {
+      "bytes": 5665,
+      "sha256": "38fb79b89faac78e4c3592e69407078f5be2eb30422e1218c121b71c8a34eebc"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/pacing.rs": {
+      "bytes": 2334,
+      "sha256": "4e8a31ac832e7440d29d7aafe17da0e0f7f8441993fdea7551619fda18d070a7"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/panel.rs": {
+      "bytes": 90931,
+      "sha256": "733b62a31a6e22426183d10ae924ee3e54672bf870216cbc1dd5ee86f763c4d7"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/place.rs": {
+      "bytes": 35896,
+      "sha256": "e08a6457e1ee588ab24faad5a3f717afd24bf179e3bc1fac5d9fceb6f7fbb6ab"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/recycle.rs": {
+      "bytes": 3584,
+      "sha256": "6aae403c7432d7a56f66839c424f44a6507bbfa17cb4b8920e1733e9062fc5c2"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/reserve.rs": {
+      "bytes": 16591,
+      "sha256": "2184011ca52de6376ae131ca3dcef5a475e97e46756ea678dbb3da3246724e5d"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/send.rs": {
+      "bytes": 61203,
+      "sha256": "cce06d1ecd3c0dc7cd180f5a97d62c8096abc8eb4412ec3d74796d503de49803"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/send/onepass.rs": {
+      "bytes": 21557,
+      "sha256": "6fcbc65e73e621037f6e3dab96d4b5ae9f3baba62e9b3984a9518ddca3a954e1"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/smooth.rs": {
+      "bytes": 10575,
+      "sha256": "2cfcc3784a4ee5660da7580d51434e85644d815039a6140ccd6c89884f549586"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/spans.rs": {
+      "bytes": 8613,
+      "sha256": "380acc579f2513ddb7c0d3a398f7ad68bf3485cc2ff723c7b5a712bcd6f4a1e5"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/specs.rs": {
+      "bytes": 8409,
+      "sha256": "ce26c38b4598199e61e63984022d05dbc01b439be88123ff1868cc97d7c91be4"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/split2.rs": {
+      "bytes": 13452,
+      "sha256": "d1c8df61eb661ca42d998dc7b5718f72dd7228415681c6213434e9dad0f52bfe"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/stamps.rs": {
+      "bytes": 5366,
+      "sha256": "c2954b24ef349f6d2c5a80c65c75c63711429a05a3e41dc75a9cdb219b996b2b"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/sweeper.rs": {
+      "bytes": 12642,
+      "sha256": "81ac11eda0ce208624b00c51def5f31f15f1cd99e0e6502b1cad22e6f2d11720"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/torn.rs": {
+      "bytes": 8828,
+      "sha256": "e054da967c23267fec1ebcbeec9e1f37bb86a8d6e5d2d44a8c2421ba49922e6f"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/traffic.rs": {
+      "bytes": 2486,
+      "sha256": "2f07fca51c0630297da44c9c3d43d4b0576c443f1482c073ea17693847536c44"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/two_queues.rs": {
+      "bytes": 15945,
+      "sha256": "1cb6b7cbd814250e8b92e345805bf96e6bd9123cfc48da1abe298905a63bded2"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/uav_pool.rs": {
+      "bytes": 25283,
+      "sha256": "a6743a3718e1236547c8190eab5f5adba5d7f6f6b69e85961bfa99fc2e34e887"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/upcheck.rs": {
+      "bytes": 49182,
+      "sha256": "9dcdccf90ce89335314d904db860f0aa6ce460ac608d3ec29fbcc6d0272046db"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/upq.rs": {
+      "bytes": 11397,
+      "sha256": "68eb76657640a55e7cd3bbe33819565023756d7c634688b44ba10dfad4ea91ad"
+    },
+    "engine/base-d/crates/leila-gpu/src/host/watch_pipe.rs": {
+      "bytes": 40900,
+      "sha256": "5a86b987dc75628be5dd8e217190c6f9cb972604ef7bbfd5d187c813354f5ccf"
+    },
+    "engine/base-d/crates/leila-gpu/src/hot.rs": {
+      "bytes": 7093,
+      "sha256": "49b0fb77e3eba869b275a3af5157788ec92b09224aaf781f93ba6dbc4fdb0c09"
+    },
+    "engine/base-d/crates/leila-gpu/src/hotpages.rs": {
+      "bytes": 11444,
+      "sha256": "c9f58f0c58d347674634e3205d91775863a96acfca9c2d622e33553b848603a5"
+    },
+    "engine/base-d/crates/leila-gpu/src/hwrt.rs": {
+      "bytes": 171038,
+      "sha256": "e960186aa8e001fc643067bb529acb9aa1718af60e5c5b7ac5635117d8858f0a"
+    },
+    "engine/base-d/crates/leila-gpu/src/indirect.rs": {
+      "bytes": 178149,
+      "sha256": "016b2499f636c26296451ddf1a36fd2c1e7ed2a46bc24eba073f99b9bc2d6fca"
+    },
+    "engine/base-d/crates/leila-gpu/src/indirect/batch.rs": {
+      "bytes": 10430,
+      "sha256": "9e3fee7e770f25d8980fabc6df8a7445c6c06144fdb914127a994d4319ae4e6d"
+    },
+    "engine/base-d/crates/leila-gpu/src/indirect/bench.rs": {
+      "bytes": 17167,
+      "sha256": "1854ea0b34cc47ca2948773316fd4823a55f926ee9beb230be16cd85aef72f97"
+    },
+    "engine/base-d/crates/leila-gpu/src/indirect/merge.rs": {
+      "bytes": 9401,
+      "sha256": "de5b3bd142ad4db6ed2605789427137796c507c2f5309d5cb4505d52b337b997"
+    },
+    "engine/base-d/crates/leila-gpu/src/inplace.rs": {
+      "bytes": 92393,
+      "sha256": "bf16a5a8c8d7ca1cab903098d1632738925c655601833df903fd5951c0b90f9c"
+    },
+    "engine/base-d/crates/leila-gpu/src/land.rs": {
+      "bytes": 20628,
+      "sha256": "d2a242e3d883092d22f7703b7647e180b984e8335d022f92f0c97b26236f5e72"
+    },
+    "engine/base-d/crates/leila-gpu/src/land/leave.rs": {
+      "bytes": 2739,
+      "sha256": "3c4ab488abc126d46dc3809d926ff2be905623e83dc20433b5d13ee607806f2f"
+    },
+    "engine/base-d/crates/leila-gpu/src/land/reads.rs": {
+      "bytes": 10389,
+      "sha256": "c9aaacce6d74257a80343c9a616a932964eaadeb6658375c09201f0bb617a21f"
+    },
+    "engine/base-d/crates/leila-gpu/src/land/tests.rs": {
+      "bytes": 18106,
+      "sha256": "45b23fb6a72fe91c629d120a290d1a53838f31e7f8c721b7c0a26810a1020d3b"
+    },
+    "engine/base-d/crates/leila-gpu/src/lib.rs": {
+      "bytes": 10339,
+      "sha256": "92d82392511de4671c46cb6028c64ba740b6c62190c4c0d101aeba728c3a656b"
+    },
+    "engine/base-d/crates/leila-gpu/src/list.rs": {
+      "bytes": 176655,
+      "sha256": "9f0e4b5cf10b226c1866df752636a283f291da6bdcfb85cd3fead14507187ba3"
+    },
+    "engine/base-d/crates/leila-gpu/src/list/thin.rs": {
+      "bytes": 52508,
+      "sha256": "45a310f7cb6154f483939b83d11ab319daf2a7e57c08d70e3e2ee28966b83a85"
+    },
+    "engine/base-d/crates/leila-gpu/src/marks.rs": {
+      "bytes": 1165,
+      "sha256": "c6d9df330a602617d32a2bde7fc26bd1e7d0b0b768196720a757c665f840ae82"
+    },
+    "engine/base-d/crates/leila-gpu/src/memcalls.rs": {
+      "bytes": 36417,
+      "sha256": "c3dd845ab09bac1193d769b097fd9fa713712db83e0fdf3974c168ed13238f5c"
+    },
+    "engine/base-d/crates/leila-gpu/src/memguard.rs": {
+      "bytes": 6612,
+      "sha256": "0763a5ace279b99d093a4bbdce1997c4fe5dffd2e57e76bcc0271fb5c1603163"
+    },
+    "engine/base-d/crates/leila-gpu/src/memory.rs": {
+      "bytes": 51854,
+      "sha256": "46ac234793923d048bdc0a30cb5d94c5b445a9ed78f98f4ff8666bdf7092c017"
+    },
+    "engine/base-d/crates/leila-gpu/src/memprobe.rs": {
+      "bytes": 2666,
+      "sha256": "ad1cf784feb884d3f4c5a0eec171d436bf469bf5b646958df7839ac62cbd5f6c"
+    },
+    "engine/base-d/crates/leila-gpu/src/mesh_rest.rs": {
+      "bytes": 5633,
+      "sha256": "06b4e3eeee1da000ee23e58f7144d83d5a07f3a7a9ac40c93b5ba06c003ba20e"
+    },
+    "engine/base-d/crates/leila-gpu/src/mirror.rs": {
+      "bytes": 11954,
+      "sha256": "1588d40c358987e5e23501454ffe8cd14395cc6f165ee5c7b6cf9e9df934eedd"
+    },
+    "engine/base-d/crates/leila-gpu/src/object.rs": {
+      "bytes": 19864,
+      "sha256": "01eb2c83f71f9332b64581a1f91ff6d43bb5b77fa69854043ed7e21e7eecc3b3"
+    },
+    "engine/base-d/crates/leila-gpu/src/pack.rs": {
+      "bytes": 10399,
+      "sha256": "b5188fcf998c17e0be0448482fb07c6ab6573e7f061c827a4342985c51166043"
+    },
+    "engine/base-d/crates/leila-gpu/src/pagebuf.rs": {
+      "bytes": 110317,
+      "sha256": "eafc692b1022570df01c7c15397b6f5f4d3265d93325cc69e5d3355b60f665f8"
+    },
+    "engine/base-d/crates/leila-gpu/src/pagemap.rs": {
+      "bytes": 24839,
+      "sha256": "38ebf092449eb6f96c45bec4553d94ca5e9ac99760c7f87165307ae2a5e8e263"
+    },
+    "engine/base-d/crates/leila-gpu/src/pairmiss.rs": {
+      "bytes": 2926,
+      "sha256": "2394b5b42fb08589e0857b76c9102bfc83d6b2ef4ecc2d3bc5fb9e210389f21a"
+    },
+    "engine/base-d/crates/leila-gpu/src/picked.rs": {
+      "bytes": 10525,
+      "sha256": "9c1ecfcf5aa685de2be657622d6e7be78b571163812258b44e685db7fcdd0a9a"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline.rs": {
+      "bytes": 49972,
+      "sha256": "7b167451367dba235adbee49d60a0376ee01d8fb4cb6809ef6bac0377c686f1f"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/host.rs": {
+      "bytes": 129447,
+      "sha256": "9ab0326d14a80398cb41cbcbbc1b644a0d09a023bf3d079db5695918981e133f"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/known.rs": {
+      "bytes": 41541,
+      "sha256": "7a53dc520956cbad95f0aec40f285f512efa4130062b3449b4e9b8d179ca4ece"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/library.rs": {
+      "bytes": 73790,
+      "sha256": "12c86be605f6a373fad2af7effbb97f0ae81d5b3dea4a5dfe5c18d3e8054e688"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/loose_trace.rs": {
+      "bytes": 11408,
+      "sha256": "3da4bb2903897c83487755c680003de6a8ed29f1e4abd8c87882e052eac8a7b9"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/make.rs": {
+      "bytes": 114467,
+      "sha256": "2784eadb2a25e1a9be65e212d939d62c35edb30fc4a4e3118e45f11830390d1c"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/refused.rs": {
+      "bytes": 15793,
+      "sha256": "aab9c1d078e2f234f46f1651d5268a0f17e2d0c657ab612c6895ea7dbf853c13"
+    },
+    "engine/base-d/crates/leila-gpu/src/pipeline/samplers.rs": {
+      "bytes": 9013,
+      "sha256": "3241e7a1f8849db120154f4f831d0f2ab36ed678357a50195e5508777a8ade8f"
+    },
+    "engine/base-d/crates/leila-gpu/src/pool.rs": {
+      "bytes": 133356,
+      "sha256": "82b704b493b22b2020f76649565b53d195d69553e23fe1cc14a8482e5d9885c3"
+    },
+    "engine/base-d/crates/leila-gpu/src/popwatch.rs": {
+      "bytes": 14740,
+      "sha256": "09961f5aced2730cc55b78ca66221571f121e6c58fa18ac38fa90e0c6b1fc735"
+    },
+    "engine/base-d/crates/leila-gpu/src/port.rs": {
+      "bytes": 16838,
+      "sha256": "19ff9db43cbc86a350c491d30e9f68528c6ac383988d32ed7d80f05a18b766ee"
+    },
+    "engine/base-d/crates/leila-gpu/src/port_cbv.rs": {
+      "bytes": 1472,
+      "sha256": "5581a8b80f97adc93b5941525b85449db02203d49a0db87fc82bb46c33ddfd9c"
+    },
+    "engine/base-d/crates/leila-gpu/src/primitive.rs": {
+      "bytes": 13428,
+      "sha256": "953f7db1359c10797c9637045459ad3da4c90ff99e52406c5f350750805289e4"
+    },
+    "engine/base-d/crates/leila-gpu/src/procmem.rs": {
+      "bytes": 18631,
+      "sha256": "84d43ed4bdbda09dc1b3dfecf981aeeff92c6b0d5e9fdb1200e92b9dcfebf0fd"
+    },
+    "engine/base-d/crates/leila-gpu/src/query.rs": {
+      "bytes": 13030,
+      "sha256": "d7b8626d70fadf9afb4c33697572cc9ae400838716c03b116c7c1e9011d14969"
+    },
+    "engine/base-d/crates/leila-gpu/src/queue.rs": {
+      "bytes": 67161,
+      "sha256": "7294899656ee8246f07b9282262936b4b7d0215faf894e386f2be3320408d65a"
+    },
+    "engine/base-d/crates/leila-gpu/src/queue/behind.rs": {
+      "bytes": 48935,
+      "sha256": "e16e8fea7d1a80eee082a578e8be9c555f4e59a8c996b0b94fe228c5d776d26a"
+    },
+    "engine/base-d/crates/leila-gpu/src/ramtrim.rs": {
+      "bytes": 29286,
+      "sha256": "0b714558ab27c232c8575d350990e88eb21ef6b7d6bf749b6549f4f12c1c028a"
+    },
+    "engine/base-d/crates/leila-gpu/src/rangelock.rs": {
+      "bytes": 11013,
+      "sha256": "602fdbaec28baa810d81af2e467a0ca9972aed60f6638bc91ad79a70abaca2fc"
+    },
+    "engine/base-d/crates/leila-gpu/src/readwatch.rs": {
+      "bytes": 16827,
+      "sha256": "ae6712dc46fe8ebd349900dd56f7f20a26cc1cb997a66e459aef6b6919f26a59"
+    },
+    "engine/base-d/crates/leila-gpu/src/remote.rs": {
+      "bytes": 58747,
+      "sha256": "d857c337ccb426c0ff1b5cef3d8943a6746ea1be9e7433c467298f4d5f09f04c"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/edit.rs": {
+      "bytes": 27592,
+      "sha256": "26bf3b5709bf624cd98d6468daf21676a9b7b3202bcbf288d7912693583f34b2"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/gpu.rs": {
+      "bytes": 15867,
+      "sha256": "92e0b4e1427da9491e3d69428d1e04aa7d3647de406fe05125e102467d05ccce"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/hook.rs": {
+      "bytes": 7795,
+      "sha256": "03b0f1cdc4a939df656ea423316f783c616d06a62c90250d6df276754ce9b652"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/mod.rs": {
+      "bytes": 164,
+      "sha256": "db5e5702bd5595a31d5ece66740df7a22f5ea978f479a85458aced1d079a3b30"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/play.rs": {
+      "bytes": 139372,
+      "sha256": "35332151cdd59b3a59cb32c9baa3ea376ff1f6583acb0ec3df92470a7f0aafcc"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/play/diverge.rs": {
+      "bytes": 49935,
+      "sha256": "525340cb00322c4f7a726def75b4a051177f128fd0dc5a41c45a9d78ef84314a"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/play/look.rs": {
+      "bytes": 18132,
+      "sha256": "2690443b7f91298cb2a381a3d3ddaa3f35aaec17af8b940dfcc783ff19d48aef"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/play/merge.rs": {
+      "bytes": 10360,
+      "sha256": "5cfd950099bbf1b18ffe23d4455e385a9d91921802f921853035bd6fb0858a1d"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/play/pixel.rs": {
+      "bytes": 30713,
+      "sha256": "94f353e3533157d5c83239c27802afa5a5f726886c9e755ec138e1f2bd2a3166"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/play/upcopies.rs": {
+      "bytes": 13940,
+      "sha256": "3d0f5be655feb214a8269cd2d7a47d3e5cef573b969e86ebf5e6b71c66aec8e8"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/pso.rs": {
+      "bytes": 16321,
+      "sha256": "8ac87d00e6be71603046eb9d116560e909e8ea306df0c954a82889ffc3068e43"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/record.rs": {
+      "bytes": 79196,
+      "sha256": "83ed697563fcac4a587e72e041c5ddcd1ebd90abd939d27d37328febf76fc92a"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/snap.rs": {
+      "bytes": 46508,
+      "sha256": "77201759ba9b4604d8911021905933431c5badf48dc10031a146303f66ba22b5"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/states.rs": {
+      "bytes": 6601,
+      "sha256": "fc1d55eb38ccfd535ef0288787f076b8e705230feb76ee146d7a11495652f7fd"
+    },
+    "engine/base-d/crates/leila-gpu/src/replay/wire.rs": {
+      "bytes": 26434,
+      "sha256": "a6afa568651ba5f3b1d7ee682837a204c8bcb01ef6dba55300224942ca4093b6"
+    },
+    "engine/base-d/crates/leila-gpu/src/residency.rs": {
+      "bytes": 31416,
+      "sha256": "f84d0a324e95cb9303163e3622baf9bd4a6e9cd247fd7b13bbf446d3fd4c7dfa"
+    },
+    "engine/base-d/crates/leila-gpu/src/resource.rs": {
+      "bytes": 336008,
+      "sha256": "a907c77283449f1e948cf0474daf87cc85dfab3c39179bf0b7a5ffe64ed9a3d9"
+    },
+    "engine/base-d/crates/leila-gpu/src/resource/demote.rs": {
+      "bytes": 15671,
+      "sha256": "0d25295f7748279b5976fc32112bd18a2c1795084bc5c7ac51876ba003b799ae"
+    },
+    "engine/base-d/crates/leila-gpu/src/resource/park.rs": {
+      "bytes": 12751,
+      "sha256": "82d4b0e69a1f11a13139bf18e1871cc1703343dedf969f0a2b2ca8c52259fccf"
+    },
+    "engine/base-d/crates/leila-gpu/src/resource/quality.rs": {
+      "bytes": 16853,
+      "sha256": "067893afe9ef3ab88cf8f8be5dfed8850ab3e82090551a62bb44f307bf63339d"
+    },
+    "engine/base-d/crates/leila-gpu/src/resource/texres.rs": {
+      "bytes": 59177,
+      "sha256": "9f0097d3e25fc3bf27915efd58d32504730d83170eb8b6a3569b8f6e51c50524"
+    },
+    "engine/base-d/crates/leila-gpu/src/resource/texres/three.rs": {
+      "bytes": 32096,
+      "sha256": "bfc56c85bdc85fc7d9b8a11d746d8d1cc1071ba4c863c9173447664196b94fad"
+    },
+    "engine/base-d/crates/leila-gpu/src/root.rs": {
+      "bytes": 20519,
+      "sha256": "f2f26edae5ef0c323cd4930f167f41eecbf458bdf587fbe6118918fe28215f78"
+    },
+    "engine/base-d/crates/leila-gpu/src/root_args.rs": {
+      "bytes": 4395,
+      "sha256": "532181b5f1034b42d259f989f534f3e5d27cfc210789e15d4c39462801497762"
+    },
+    "engine/base-d/crates/leila-gpu/src/safecopy.rs": {
+      "bytes": 26391,
+      "sha256": "53b17b63eaa389bb4142e61875cc25cedf99eee4e22c09c0d6bb81de5d02bdc8"
+    },
+    "engine/base-d/crates/leila-gpu/src/sampled.rs": {
+      "bytes": 17149,
+      "sha256": "d4449109c0903aff8f4abf96b989d9f58111d8e039c7e807179dfaf93a212e6b"
+    },
+    "engine/base-d/crates/leila-gpu/src/sampler.rs": {
+      "bytes": 10083,
+      "sha256": "2511b0373cab20b94d716c2591949d197a6efe6a80fe2e7a7ffe110fb43d6fdb"
+    },
+    "engine/base-d/crates/leila-gpu/src/save_share.rs": {
+      "bytes": 32265,
+      "sha256": "689d800e4db74c5a96261708a74876ca168ae0b77438b224192b2f9b22a1cbaf"
+    },
+    "engine/base-d/crates/leila-gpu/src/screenshot.rs": {
+      "bytes": 7891,
+      "sha256": "f824ef35a7e89549d52a13c38f32a14532caedc6700317a0947b4ac19e1aa5e3"
+    },
+    "engine/base-d/crates/leila-gpu/src/shader_cache.rs": {
+      "bytes": 37032,
+      "sha256": "6022ea437ab5db4684c95564d12489f410dd794fffd8d47f9274c927fa6faa3f"
+    },
+    "engine/base-d/crates/leila-gpu/src/shadow.rs": {
+      "bytes": 447103,
+      "sha256": "75fd469c8bc763340d296814349717b6a5d1516f2959ceb8f1b624c970509298"
+    },
+    "engine/base-d/crates/leila-gpu/src/shadow/file_backing_tests.rs": {
+      "bytes": 7212,
+      "sha256": "d341bdded83f3f0d644931730a42d01d512ccad201dd3cc86a642fa0738ecaf8"
+    },
+    "engine/base-d/crates/leila-gpu/src/shadow/onepass.rs": {
+      "bytes": 26735,
+      "sha256": "221a2f23212dbba90262cc7a6157d8fa753e539224c17efc4b851a6878ca6c46"
+    },
+    "engine/base-d/crates/leila-gpu/src/shadow/page_buffer_tests.rs": {
+      "bytes": 24552,
+      "sha256": "22485645daa64973ca5d92dfa412549d7408933bd663d5f33a1789737993afc7"
+    },
+    "engine/base-d/crates/leila-gpu/src/sharpen.rs": {
+      "bytes": 35959,
+      "sha256": "f9a5fdb027af9ca16edfeaf19cfd6e8476db4cddfdfdafdbf76f5d566d72e5bd"
+    },
+    "engine/base-d/crates/leila-gpu/src/sharpen/LICENSE": {
+      "bytes": 1653,
+      "sha256": "26c35a6ce9bd1bc506eeeaa12ee6d7a84b905e0cb65412f9fb1b3e7e2e94b35e"
+    },
+    "engine/base-d/crates/leila-gpu/src/sharpen/NIS_Main.hlsl": {
+      "bytes": 3333,
+      "sha256": "46402103801007b402aeeb8481d60b1bda37799bf68b543b32daea65f255f301"
+    },
+    "engine/base-d/crates/leila-gpu/src/sharpen/NIS_Scaler.hlsli": {
+      "bytes": 37643,
+      "sha256": "2d3bd5b45d6a0c4169fe36dfe349e7ff5a099dff6fb6876f8a3286489f74d3bf"
+    },
+    "engine/base-d/crates/leila-gpu/src/sharpen/cas.hlsl": {
+      "bytes": 2773,
+      "sha256": "729d5be0d05c16eae24ed19f975482ec3fd144b0e303704885b1e6ecb3a395f7"
+    },
+    "engine/base-d/crates/leila-gpu/src/signature.rs": {
+      "bytes": 7931,
+      "sha256": "fa063044a8c833ce1c017f90f4491a5f0b17b3868cb28dffe228c532647f8e06"
+    },
+    "engine/base-d/crates/leila-gpu/src/stall.rs": {
+      "bytes": 5878,
+      "sha256": "cde2217b1fabf329d42fd2266b3398f18bf2ee90db8a0a294f57fa868017f2ae"
+    },
+    "engine/base-d/crates/leila-gpu/src/start_notice.rs": {
+      "bytes": 359,
+      "sha256": "68f227f01c239dfef3c5a456968a76daaea2ecfb2bf89b60b72dd6ca7f3ed724"
+    },
+    "engine/base-d/crates/leila-gpu/src/stream_retire.rs": {
+      "bytes": 10060,
+      "sha256": "8b34180adf6c45fb9535270729e44187204d0562d70629abea808d03b16787c1"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline.rs": {
+      "bytes": 134179,
+      "sha256": "8c5b0dee96aad323bb6091897b62235367b7b016be65f795f413f72fc2557b3f"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/abi.rs": {
+      "bytes": 21839,
+      "sha256": "e003da0709ed06d0cff6ca3977ccbfe7156d3c0c02d631be2887a7549cbaa297"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/fg_rect.rs": {
+      "bytes": 28195,
+      "sha256": "45b00b6e421f49d12ee147b5d79777302680242858936da9d52be55b165ea3e5"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/fsr.rs": {
+      "bytes": 46318,
+      "sha256": "aaa12ba4d6dcbf5264e81c91eda429a76604e05c4c047e5a064bd12bc0001003"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/fsr/camera.rs": {
+      "bytes": 8293,
+      "sha256": "e4b7a11e2efb2fc86dc3bb552ba00890b5f9405365dd2920368e96cd04fd8c71"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/plan.rs": {
+      "bytes": 24243,
+      "sha256": "4983d90433b2cf602147560b6bf3920a1db6d79287f517cf49392d0e8dc3ed6f"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/probe.rs": {
+      "bytes": 10718,
+      "sha256": "087b2d809918051f860cb36175ed1ef64c12eb256e7aa220de3ac8f74f543e15"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/probe/combined.rs": {
+      "bytes": 12301,
+      "sha256": "f2a5008574fd4668d76930db5b184525382ce0b720846bfb861a2d555da272a2"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/probe/fg.rs": {
+      "bytes": 19468,
+      "sha256": "9a76edacebeb753f0c9a4dd545d854a9667522f1c2bebd9057bb92623a0842bb"
+    },
+    "engine/base-d/crates/leila-gpu/src/streamline/probe/io.rs": {
+      "bytes": 6018,
+      "sha256": "e89e0df8c77b078a5e37bd8131efb33405e64e352e712e69af88269a9848080b"
+    },
+    "engine/base-d/crates/leila-gpu/src/switch.rs": {
+      "bytes": 2346,
+      "sha256": "6df5c3040ac8f5e97e0172cab98fc8fcb39839cf1cc215753ca31ee78ecbc84e"
+    },
+    "engine/base-d/crates/leila-gpu/src/tdr.rs": {
+      "bytes": 3406,
+      "sha256": "0571e2ea3a3652483722e99a37bfd7c279561f329790cf3bfe5a4cb22583911a"
+    },
+    "engine/base-d/crates/leila-gpu/src/texback.rs": {
+      "bytes": 41998,
+      "sha256": "d33334e26215a008deea112d758a106eb0f91f9e7d77b414c1ea74b5d4693c6d"
+    },
+    "engine/base-d/crates/leila-gpu/src/texture.rs": {
+      "bytes": 149533,
+      "sha256": "8fbdc39a5952a0ab351dcfb16124f37a690fe99a98a85acae56e632359bf8e7b"
+    },
+    "engine/base-d/crates/leila-gpu/src/texture/ahead.rs": {
+      "bytes": 24755,
+      "sha256": "39a69542e8dd611c833ab52dc09f73c47dc8e7b681ebfcb347d543ff638a4663"
+    },
+    "engine/base-d/crates/leila-gpu/src/texture/claim.rs": {
+      "bytes": 3293,
+      "sha256": "40a25505d48273697ab18f9bcb9f92af2e15f3fb11745d9adcc70fb7fe698079"
+    },
+    "engine/base-d/crates/leila-gpu/src/texture/hoist.rs": {
+      "bytes": 9788,
+      "sha256": "ef5dd700573f254932944494ce8e1bc24eb61c1eea43cb6f8ef70411db09541c"
+    },
+    "engine/base-d/crates/leila-gpu/src/tiles.rs": {
+      "bytes": 53083,
+      "sha256": "17f106a88e3c81d1f4044ce11cfd904102213d0385e3042a4a45f50c6c776c07"
+    },
+    "engine/base-d/crates/leila-gpu/src/timeline.rs": {
+      "bytes": 1103,
+      "sha256": "e312a65b7dbe709c15b1bf40c0529e983d77ac839cfb3851c04b5b114321f7f5"
+    },
+    "engine/base-d/crates/leila-gpu/src/timeline/hooks.rs": {
+      "bytes": 12222,
+      "sha256": "6d2c3b58bd5b83624cb035870c5e43e63a87828220e7b2b82ca9636af8043b8c"
+    },
+    "engine/base-d/crates/leila-gpu/src/timeline/record.rs": {
+      "bytes": 18385,
+      "sha256": "0e928a69d301246e5a60e150dc3218cef6a45d3f164c96917e753f8a0299ae20"
+    },
+    "engine/base-d/crates/leila-gpu/src/timeline/report.rs": {
+      "bytes": 41709,
+      "sha256": "3fdef801c979a5c6aff872c2e8ea031d761516d005648b713ffed415dd5f5966"
+    },
+    "engine/base-d/crates/leila-gpu/src/title_window.rs": {
+      "bytes": 4388,
+      "sha256": "4a48d9202cf1cb200d06948dc044cdb71f98d2f7bd8d7d6b1c61ba97f75ccd3e"
+    },
+    "engine/base-d/crates/leila-gpu/src/titlewrite.rs": {
+      "bytes": 10851,
+      "sha256": "8a975ec63235a17446cf5a97cdfa0fffa847a25b94cf8cd84289cbd95aaff6c6"
+    },
+    "engine/base-d/crates/leila-gpu/src/titlewrite/decode.rs": {
+      "bytes": 23109,
+      "sha256": "3e862fa2a89402231a4691f39a5a57359e2f03a998b481cb5ad80b7bed53814a"
+    },
+    "engine/base-d/crates/leila-gpu/src/upload.rs": {
+      "bytes": 13949,
+      "sha256": "7df00eca78b2fd9173a815ae11343890545b35fe9c399e66dab7720206b01cbf"
+    },
+    "engine/base-d/crates/leila-gpu/src/upscale_fallback.rs": {
+      "bytes": 12296,
+      "sha256": "7e00ccd3b428c5c131eae561d9fe5545835b3cc78e4d8bdd186cd9615a79c515"
+    },
+    "engine/base-d/crates/leila-gpu/src/watch.rs": {
+      "bytes": 293936,
+      "sha256": "a1ece30e8c5b4e950eabcae6b4fdb0e4e0eb2ec6448b1672447e4cfe5791c3f7"
+    },
+    "engine/base-d/crates/leila-gpu/src/winreads.rs": {
+      "bytes": 13123,
+      "sha256": "bef037b6f402ed0900ae743c65905c2266e7fed1cfc766f69f3ac797c646d1c0"
+    },
+    "engine/base-d/crates/leila-gpu/tests/replay.rs": {
+      "bytes": 69483,
+      "sha256": "c65bb1f5196a2240c3a37250e062a6f9f79d8c83de8c2ae59d369804d65c67de"
+    },
+    "engine/base-d/crates/leila-gpu/tests/replay_big.rs": {
+      "bytes": 13549,
+      "sha256": "4d8b294c32006f29735929012d97b4aefc95686e50a92fcc30072992135b092b"
+    },
+    "engine/base-d/crates/leila-hle/Cargo.toml": {
+      "bytes": 2068,
+      "sha256": "7539c78a55531935967ee9e97be3bb632e1f247292a95f1c17cfa5baa3651e3e"
+    },
+    "engine/base-d/crates/leila-hle/src/awake.rs": {
+      "bytes": 2815,
+      "sha256": "355a26b17164ebde8ef881cfa32d4307f4b936640f215e0b8e6d28d728d62c17"
+    },
+    "engine/base-d/crates/leila-hle/src/host.rs": {
+      "bytes": 7595,
+      "sha256": "ee46b7c832014b68a84c00e4b2ce1693fbf7110ea201fd0dd9e34120942a0484"
+    },
+    "engine/base-d/crates/leila-hle/src/image_watch.rs": {
+      "bytes": 5583,
+      "sha256": "8f014436268ca8d76eab12f5f6190e5730b5c3a7cc9a70b75def0c8186e965c1"
+    },
+    "engine/base-d/crates/leila-hle/src/lib.rs": {
+      "bytes": 4961,
+      "sha256": "6ef512cf3641ede9c83230027ecbff9f06fdf0e1893f68aa77919c2c90b02e2a"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/apu.rs": {
+      "bytes": 37179,
+      "sha256": "45c1ca4fe6c42f09040a80f73d4dac7f5e218929f6e1fc8ab73e1b01926afca8"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/audio.rs": {
+      "bytes": 50900,
+      "sha256": "029359ca52d43ceab127badba3e4c34f2026a2b27c0874b61f83656b8d1f589a"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/audio/capture.rs": {
+      "bytes": 11165,
+      "sha256": "6f454a22ce4d3549bbc93c152767df12cacf1af4060cf855c7514ec668096c0f"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/audio/output.rs": {
+      "bytes": 1707,
+      "sha256": "881500e4528845a9e2def1b4358eed4365930cf51cbe82130e0435668c26d6f7"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/bink.rs": {
+      "bytes": 13820,
+      "sha256": "7e7db5b50c035414f458f3c89a891717ed1e0b7fbf21a32ee441a0ae99e108b7"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/d3d12x.rs": {
+      "bytes": 11838,
+      "sha256": "6c07eef3e26162189f7810060f580b0104728462a661594a4ba459d3d0f2d23c"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/display.rs": {
+      "bytes": 10175,
+      "sha256": "7b0a60156515b4a95fe3d438f98bf2350abc23c200a2e5a232788d584e790090"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/dsp.rs": {
+      "bytes": 22691,
+      "sha256": "e0cb4adfb99099d629a9827b5a56e53d7cda0a5d02bcde547c1efda9e2536956"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/dsp/convolve.rs": {
+      "bytes": 11369,
+      "sha256": "9318fe5e2b7f063eefb13d03b3022b1ff364aba9a9be6ff5bbfc7f7d5dc8a084"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/dstorage.rs": {
+      "bytes": 150856,
+      "sha256": "fa0a213dbd705f1421e0c1c78544a663c8c81403c06c9881bdab2280c2705e5e"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/dstorage/native_dstorage.rs": {
+      "bytes": 4371,
+      "sha256": "7e784719e07ee6f9b2f916981afb73e8ed070ded75cfc27497c2178c41255ef8"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/fidelityfx.rs": {
+      "bytes": 18569,
+      "sha256": "0a3a41a331e0e1f584386739324a2da7133945a095bb102dcaed84daedf74a68"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/fidelityfx/pc.rs": {
+      "bytes": 9140,
+      "sha256": "15ea9ed0fee433b432fa41da2b7f2603c3037d35f6a903653eac31d2239de8f0"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/files.rs": {
+      "bytes": 61518,
+      "sha256": "352052956cddef1cb822d469d9d593282d41c807792a62441fc1a118927c48ad"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput.rs": {
+      "bytes": 181532,
+      "sha256": "1d5805ee950e090cd724ec2b14c2ebd33e2246d9179eed653d21d377b320b67f"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput/generic.rs": {
+      "bytes": 33101,
+      "sha256": "a64989915345d036da8b5cf07742876bfccc09a8c00554d25a828252ef01c35b"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput/menu_pad.rs": {
+      "bytes": 2919,
+      "sha256": "1c2212616fec4fea5b92c06a70f73739fbdfb1bb9df8f3c55534950a6b643d06"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput/menu_pad/tests.rs": {
+      "bytes": 7391,
+      "sha256": "4c5ba27d727c8c440a76628f328d24c52e3d1967cc4501aa59daac17abe1b158"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput/playstation.rs": {
+      "bytes": 35835,
+      "sha256": "6876c5cb1000ff80d5f58e2abf486d993897008b77582482e65c75b2cadce86d"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput/stadia.rs": {
+      "bytes": 15290,
+      "sha256": "63e4bd919e06203888c57e827a058f649e5a30fbb646873c5e8998219276c494"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/gameinput/xinput_route.rs": {
+      "bytes": 1109,
+      "sha256": "6a449ab70c2ca8fe9b5efd77ad4548ee8084581ee6c4b78cd2baff5250806409"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/icon.rs": {
+      "bytes": 13748,
+      "sha256": "5027ad63d282b20a9bb2eca58d91f0c0934cddcdb4c449a2b301908d7408aedd"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/kernel.rs": {
+      "bytes": 64665,
+      "sha256": "8a1ddd1a5089b245d1d16c61f092293789cfbfc5bdd48f4514156fa540c53809"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/lifecycle.rs": {
+      "bytes": 58454,
+      "sha256": "ce23405bda7299f1d2da1c289cffa50d81dcf30787580adb1759b0d678849a17"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/media.rs": {
+      "bytes": 29755,
+      "sha256": "a34cd5e3060f1e8795e00f018a98a852515962d0c4da5224c2d2666c3ef3d9ed"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/mnk.rs": {
+      "bytes": 18099,
+      "sha256": "0897501bb7561481a0945b496dd2af5ea91f2233feaab0d22c71ee0f1f2fe1ba"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/mod.rs": {
+      "bytes": 1905,
+      "sha256": "1f7e781f21d72575b3ad8a2dd1a4c6b322f9bd902b5edc6f1961dac1b5530cdb"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/net.rs": {
+      "bytes": 39972,
+      "sha256": "1c0bd36d3dbf33887b301eb7cebf33fc0c58977bf99b1ac5c7fc29332a2c5c1c"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/rpcrt4.rs": {
+      "bytes": 11048,
+      "sha256": "fdc0694bd508ab75e88c0a9767e707e3cd18a191d3bc957280f4d70253dcafb5"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/speech.rs": {
+      "bytes": 4325,
+      "sha256": "4f3ac1d6772b47661953f16ef928464ef0e6319fee67a5e66a34de014dfbec88"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/storage.rs": {
+      "bytes": 9296,
+      "sha256": "30b0dead197595f5685cf195ffa059201635599aa8ccf8517f3905e3fce7e835"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/theme.rs": {
+      "bytes": 4341,
+      "sha256": "07e7d250d2ff5e490522c60ca86efce07feadb66371342b872e4130bb923f6ce"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xasync.rs": {
+      "bytes": 104557,
+      "sha256": "07c2da6bee1e3503d028d3b2646eb0961b6e4fb1964a6234baffd13fb49c9ac1"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xaudio2.rs": {
+      "bytes": 19363,
+      "sha256": "3d543c70375d62489b7b490038d62fb99c947215291d15e53606abe74f791180"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xboxbvh.rs": {
+      "bytes": 5721,
+      "sha256": "1b5c6557bb9befab0ef86bd7b005b4a6656ac419bc2a6f2fcee277ca6ee882f8"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xcurl.rs": {
+      "bytes": 28746,
+      "sha256": "3b56b519d90bea697c40f756c83e35fe2065081d5d4fd9a8b128ee48f395e662"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xg.rs": {
+      "bytes": 55689,
+      "sha256": "830ce576f8d1478b9819701c6fb1b679edc80007f0ad582b8e634878185af10b"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xgame.rs": {
+      "bytes": 10647,
+      "sha256": "ebeede88b43780e867ff9167e9a2b0ae275da869a6df52fa7e00f690aee89e75"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xgameruntime.rs": {
+      "bytes": 17633,
+      "sha256": "1ad8ee4e71b7a330247895d24cba26b5edb0e54d7d45785a314afeb22322bb3b"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xgamesave.rs": {
+      "bytes": 61498,
+      "sha256": "f257d06a2917785a66d7a66fb824eacb4279d8aa8d0aed57d348d12547de742a"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xgameui.rs": {
+      "bytes": 31404,
+      "sha256": "bfa0c3294027a9e1c40eed3a51b8ed42b1844d0d967de055c04b755bde1d81fe"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xmem.rs": {
+      "bytes": 205175,
+      "sha256": "35ed0d269db0e2f063429bcbb9f215ff12eab8cf4883b3deaefa837ad05b61e2"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xnetworking.rs": {
+      "bytes": 10378,
+      "sha256": "5ed8ee27b9c8cd333a2acd0a0511da38defc0226e768e26976fd8813363df676"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xpackage.rs": {
+      "bytes": 19028,
+      "sha256": "deca241e634b564c7d9337611cdd27b187822ab022cd9339ff654859587798f3"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xstore.rs": {
+      "bytes": 29464,
+      "sha256": "267c8312f7cd525e26f7c446bde1221e8eee8984b437ccee737da610461f3f36"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xsystem.rs": {
+      "bytes": 12370,
+      "sha256": "59eeb118e428c2f113dcd8a0a9c5a93ef5510d44f9787f6f6c898f076343f64f"
+    },
+    "engine/base-d/crates/leila-hle/src/modules/xuser.rs": {
+      "bytes": 18220,
+      "sha256": "a49019d0b085e968b9f310791c14d0814a30d0ee9ec8d8ae98d452e230ab5200"
+    },
+    "engine/base-d/crates/leila-hle/src/mousehook.rs": {
+      "bytes": 90435,
+      "sha256": "f806d55389ccf71bc27adaae875911c17ca0f6b0bb81e9a48135d856c40a3f43"
+    },
+    "engine/base-d/crates/leila-hle/src/registry.rs": {
+      "bytes": 2120,
+      "sha256": "6e723d7aa49814ade9016af5e31f1e5f12dae74b7219d6d290596ae2f6315cf5"
+    },
+    "engine/base-d/crates/leila-hle/src/runtime.rs": {
+      "bytes": 13624,
+      "sha256": "128371c5db0a45744388ddc1c820b039a3b75104f95439445e705d8f1a7a587e"
+    },
+    "engine/base-d/crates/leila-hle/tests/no_dll_planting.rs": {
+      "bytes": 4019,
+      "sha256": "d4b54a84d3a3a4d4315a3f6496a1255c316c0d76d64038e110f31f37f2150e5a"
+    },
+    "engine/base-d/crates/leila-loader/Cargo.toml": {
+      "bytes": 891,
+      "sha256": "c4103cb21ff980a01dc94709cf6a3b1112f5097af8adceb509d8d0b97d8686e5"
+    },
+    "engine/base-d/crates/leila-loader/src/callhook.rs": {
+      "bytes": 9950,
+      "sha256": "faebfaead75f30bbd4eb66322d96aa2dead1ed24630fad1de94d18e3a443f531"
+    },
+    "engine/base-d/crates/leila-loader/src/cbv_align.rs": {
+      "bytes": 8472,
+      "sha256": "860590fbefc2cc8552219b75ece043219988f283f2cb8e250f84be6b080ab67f"
+    },
+    "engine/base-d/crates/leila-loader/src/console_insn.rs": {
+      "bytes": 40467,
+      "sha256": "28135c238a6b6ce215bd7abd83c9b99231940de025131723c550fe54d64159c8"
+    },
+    "engine/base-d/crates/leila-loader/src/console_insn_decode.rs": {
+      "bytes": 8368,
+      "sha256": "401386a2bd0e4c877debc0197466713cfcce93b9ade4da01b2007604df044358"
+    },
+    "engine/base-d/crates/leila-loader/src/crash.rs": {
+      "bytes": 54253,
+      "sha256": "aba028dde092516cc8e45821d134b98f2c50e7633ca9b7200d78ed6bf592edc5"
+    },
+    "engine/base-d/crates/leila-loader/src/descriptor_sites.rs": {
+      "bytes": 861,
+      "sha256": "e37e2a6370446349a72010ba62064f15f31b9d805daee5ff470be69b90dc83b0"
+    },
+    "engine/base-d/crates/leila-loader/src/frame_rate.rs": {
+      "bytes": 12336,
+      "sha256": "9fc11571227be90cfd81baa257780f230aab029bef75f3ff8e8ad6607c27c466"
+    },
+    "engine/base-d/crates/leila-loader/src/heap_sites.rs": {
+      "bytes": 81187,
+      "sha256": "d8a636dc8e14efa09ecddde1957245b503a87f92ff8a5d73cb659820a4d3a7d1"
+    },
+    "engine/base-d/crates/leila-loader/src/heap_sites/frame_users.rs": {
+      "bytes": 44813,
+      "sha256": "79351dcc068eb83e78a60fdb361fa0644b95d0c0cb0322f5cddffe6a00fa770f"
+    },
+    "engine/base-d/crates/leila-loader/src/heap_sites/pool_users.rs": {
+      "bytes": 5521,
+      "sha256": "c028d39d5b58c85e279c1581b8ec7ef3f6dd1c8ce4b44722e7551860d4037dfa"
+    },
+    "engine/base-d/crates/leila-loader/src/lib.rs": {
+      "bytes": 1726,
+      "sha256": "7a21a6c122821aaeac168f6d8fe0593206e82faa9354fdf61f139a6774d8dec3"
+    },
+    "engine/base-d/crates/leila-loader/src/prepare.rs": {
+      "bytes": 15495,
+      "sha256": "1c101e6800da7f898717e001978b9d42c6fc99c58982a7b6942e845ffd5548a1"
+    },
+    "engine/base-d/crates/leila-loader/src/profile.rs": {
+      "bytes": 5873,
+      "sha256": "15225a19ca92c835272189a12c14b143a3b53c7909a526e28074f1c0b9674713"
+    },
+    "engine/base-d/crates/leila-loader/src/publish.rs": {
+      "bytes": 4970,
+      "sha256": "093c253ff956c9c28360ec7ceec340b19a1c79237c9a27303199255e5b19f9f8"
+    },
+    "engine/base-d/crates/leila-loader/src/resolve.rs": {
+      "bytes": 393,
+      "sha256": "e1e6c79a6d272873f11d7ba7bd82d166a59fb58eb496dd320c67381dc69b5cbf"
+    },
+    "engine/base-d/crates/leila-loader/src/sampler.rs": {
+      "bytes": 33841,
+      "sha256": "87826f0b32f3c4b86e8f3233ab34b137cca6f6cd371d123f43060ca657295463"
+    },
+    "engine/base-d/crates/leila-loader/src/scenes.rs": {
+      "bytes": 1686,
+      "sha256": "9712f2d0480bc78d7ac79c88746cd9da1e1e607ca0538d8da60736e063c57413"
+    },
+    "engine/base-d/crates/leila-loader/src/stacks.rs": {
+      "bytes": 7606,
+      "sha256": "0444079dc55cdddf5a49776fc00a40f8b0ed10cef7e0170ea6cb4b1f61cdc625"
+    },
+    "engine/base-d/crates/leila-loader/src/threads.rs": {
+      "bytes": 11203,
+      "sha256": "4375020416078402ff38dfc223abbbcbf04d81704d43755baeff0315853aa335"
+    },
+    "engine/base-d/crates/leila-loader/src/thunks.rs": {
+      "bytes": 5011,
+      "sha256": "f3ba71bfe5bd81f29128738f8f9f30d77aefedebab8be283097d53735e7fd61f"
+    },
+    "engine/base-d/crates/leila-loader/src/tls.rs": {
+      "bytes": 6063,
+      "sha256": "5828634fdcac059d1f5576b78c64687be58fc8dca5ff50545a1dec6307cf8248"
+    },
+    "engine/base-d/crates/leila-loader/src/windows.rs": {
+      "bytes": 16257,
+      "sha256": "fd2bd820c5437ad24c0b241bb7200e86d118ba74d54582c52127b27d03745986"
+    },
+    "engine/base-d/crates/leila-loader/src/write_sites.rs": {
+      "bytes": 18678,
+      "sha256": "5e2d7aa98140af16e0fa9020b4d5efbae2939d6f4ae11cc5dc9f0dedaa6eec43"
+    },
+    "engine/base-d/crates/leila-loader/tests/load_probe.rs": {
+      "bytes": 8442,
+      "sha256": "2f96fbf76822585c3a145d69f6620bedee4236cdff063d6d7d67ef914c0849df"
+    },
+    "engine/base-d/crates/leila-loader/tests/title_dlls.rs": {
+      "bytes": 1831,
+      "sha256": "d76f7db23821d4af4de95096492d1ad365de7fa8ba9667ffbdf6dce3b31d654a"
+    },
+    "engine/base-d/crates/leila-pe/Cargo.toml": {
+      "bytes": 329,
+      "sha256": "537d4635a01ef646237200eb82917d93d9a30a2bf52693077a4d87a4b3dd423b"
+    },
+    "engine/base-d/crates/leila-pe/src/image.rs": {
+      "bytes": 21220,
+      "sha256": "a2a4119de10bcc0417f392d2c12318f0748feb2270cda8e78371e62bf89bcdc2"
+    },
+    "engine/base-d/crates/leila-pe/src/implib.rs": {
+      "bytes": 17878,
+      "sha256": "09dc709bddc3e04dba0609661f7f38a4bd359074925a085d8f446ad9d752aec5"
+    },
+    "engine/base-d/crates/leila-pe/src/layout.rs": {
+      "bytes": 8461,
+      "sha256": "9d4501c4ebb4e7bc653f2f6012c568c97fa18d78a7925b941c1a1d6229aab03b"
+    },
+    "engine/base-d/crates/leila-pe/src/lib.rs": {
+      "bytes": 535,
+      "sha256": "709b1c66158a25735882e5b3229e4adc49c1ae6f450cdba6f044d89b0e7101a8"
+    },
+    "engine/base-d/crates/leila-pipeline/Cargo.toml": {
+      "bytes": 466,
+      "sha256": "3d0695c513083619d2ba59f9f9f437a7d9b897cb44f6b4b1379cc2e856d8e55f"
+    },
+    "engine/base-d/crates/leila-pipeline/src/cache.rs": {
+      "bytes": 20611,
+      "sha256": "097406c684409b63b008252d56ef634f02ab902a4ac814c7df03c609f2238936"
+    },
+    "engine/base-d/crates/leila-pipeline/src/lib.rs": {
+      "bytes": 212,
+      "sha256": "b9622b1590f40219af950230a1b26c5c7678493c82a740478af7734b06c4b4c8"
+    },
+    "engine/base-d/crates/leila-shader/Cargo.toml": {
+      "bytes": 1034,
+      "sha256": "00f7ca2b30c59ebaae127d87160360c50c0d8855f42351369df0e7ef402ad846"
+    },
+    "engine/base-d/crates/leila-shader/benches/guard_runs.rs": {
+      "bytes": 1252,
+      "sha256": "6d61348cbea4874f4320b4a29cbca7ef96299661d2cd43bacfbc6560463c76cc"
+    },
+    "engine/base-d/crates/leila-shader/build.rs": {
+      "bytes": 2027,
+      "sha256": "94be3cefe64431cb41b9298b28b45e9ab0a5acbfd6e6f889712ab5198729b91f"
+    },
+    "engine/base-d/crates/leila-shader/src/bvh.rs": {
+      "bytes": 19716,
+      "sha256": "2e97f6a48dd2d38649725237382d0dd3abfa8c6300cbf7de5755c1e1c56bc8ee"
+    },
+    "engine/base-d/crates/leila-shader/src/dxbc.rs": {
+      "bytes": 7803,
+      "sha256": "5ff0ad23615836e9185911389466c023628ef4ad56235276928b1d65a15a92be"
+    },
+    "engine/base-d/crates/leila-shader/src/dxil.rs": {
+      "bytes": 5773,
+      "sha256": "257af4a2641fe9d97d6d95307f80a4c53270a90f84e9c375f43d7ff356af0335"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/bitcode.rs": {
+      "bytes": 50993,
+      "sha256": "81d69fb55427f784531e8d6cb350032b0bc5b42428595828a3c405aa9877df67"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/bitcode/census.rs": {
+      "bytes": 9941,
+      "sha256": "db2b97a7c0551dec3c2987889318af850c4ff535caa1e9c889b4e617aa27f3ff"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/bitcode/opt.rs": {
+      "bytes": 311057,
+      "sha256": "adf988cfad812aa91283f4f69b7c4a2b897ddee7ba206f7d93b5367a20d7e627"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/card_cost_tests.rs": {
+      "bytes": 3395,
+      "sha256": "1d0fa86c7f5cb15077e13daa1f2c8b3e5f73f9db894622f680ae63944628f1fb"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/census_tests.rs": {
+      "bytes": 5871,
+      "sha256": "30879a72dc70fcf8e6ce380fe0e23213b9ce12b77610cf7a165dea0753f75ec5"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/container.rs": {
+      "bytes": 19651,
+      "sha256": "235a2a0f478df960578cb8618d01420645df5cc127ae51d58d6bd5d80d06aec6"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/cost.rs": {
+      "bytes": 3877,
+      "sha256": "2a98695bc4e92919cc5437d6087bdaf2730af1741821c6f7a59bdfae67155470"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/crosslane_tests.rs": {
+      "bytes": 48759,
+      "sha256": "b5ec8387d58bdcef4cbe1cbdbaf8055543b74aff7ded6c55ae0d736f3cfa0545"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/cube_lod_tests.rs": {
+      "bytes": 4237,
+      "sha256": "d3e6456e56be04edcdc2c0c5575aa4b4f118e6078b880ef619d5c6212cc38a40"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/descriptor_data.rs": {
+      "bytes": 19514,
+      "sha256": "c4ecbb4a178dc2cfd415b8ee09bd81ac1867a0dcc1d6c322ccda1394498d5efd"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/diff_tests.rs": {
+      "bytes": 47239,
+      "sha256": "bcf8d44770212d32641d6ec60eb50d1bc96879f7eb4e35ab899c573d2660ecd7"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/ds_permute_tests.rs": {
+      "bytes": 19851,
+      "sha256": "d36e8118c53d09e9d81d04025c2fde8fb8b8c1363fe61434564fbfb4bc686eaa"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/filter3d_tests.rs": {
+      "bytes": 5046,
+      "sha256": "e69fbaa0e0cb6c50f2eca05793045613f5b43921cc53ee06f5586c96ced2b9f4"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/folded_join_tests.rs": {
+      "bytes": 6284,
+      "sha256": "4c02f81f09eb91a32a2c74a66f4b6db8c6cb3da68c45be6739e64892f59fe9f7"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/folded_tests.rs": {
+      "bytes": 40506,
+      "sha256": "db5989cf65f3b2b37212ccd43b3f4f56a3efea1fa8cdae9642eb499302bf67d7"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/host.rs": {
+      "bytes": 80009,
+      "sha256": "addc484f6c152739f52994a27bae17921b57ccb9547d583b0b984c5bdbe78402"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/intersect.rs": {
+      "bytes": 27065,
+      "sha256": "d902287110d9862cb8e1928ab2025db705b916f2435789ee2a78ae98daae37a7"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/intersect_tests.rs": {
+      "bytes": 35166,
+      "sha256": "9aa1d433f0a001ea2b9f2aa185f9395952b014a8175957ca847592353a983850"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/keep_old_tests.rs": {
+      "bytes": 19017,
+      "sha256": "9498a1bb43696237598fa3c22c809661c061ac85c08a57754a1551ae1397cd6a"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lds.rs": {
+      "bytes": 139049,
+      "sha256": "a54ce6fa4dd9217056e095392f4180f02af48222193debe102fd306911807bb2"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lds_loop_tests.rs": {
+      "bytes": 4620,
+      "sha256": "2283432c1f526ffb5f190811b6917466b29c029263142d978e5ec8015ce52fe8"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower.rs": {
+      "bytes": 531669,
+      "sha256": "d548d2a08908e3b803c8651927ed34b171c4e249770df0b41c96fdc6da1899e3"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/amd.rs": {
+      "bytes": 844,
+      "sha256": "dd13c33b8b3f75a5968bd84b9fb1538fb6f5919b392ff43b8e34807ef68dc57d"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/analysis.rs": {
+      "bytes": 60163,
+      "sha256": "3bb14b8658f61905c338981877da7752f0f3d78d3d0e66985351cc5c8c637be1"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/cube_array.rs": {
+      "bytes": 20190,
+      "sha256": "1b2043299815e6db179587ecc09510eedee3e64984b46a074df6a8364c723980"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/keep_old.rs": {
+      "bytes": 8139,
+      "sha256": "3ba01d05b1b40a15ea2d07b36318ce527e6c0175371b1749021e86489d7bf095"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/lds_batch.rs": {
+      "bytes": 3159,
+      "sha256": "ba68bffe5db7d5816336e3366e05bc2ca0f55dbead6b6ee57621a12c7bce6716"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/memory.rs": {
+      "bytes": 715,
+      "sha256": "b16a1676b1f7284af34ebc8a873571f79be6c43dcc169ce8cc8a439296fa991b"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/minmax.rs": {
+      "bytes": 3446,
+      "sha256": "72603c3c83308a41602fb9c4695172c970bd2ee3c764a082f3dab337b9e87364"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/pair.rs": {
+      "bytes": 10053,
+      "sha256": "ec01a04075747bb84c161ba2a32c1993e6d8a1f9f359df2637b91a7dff15d87d"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/round16.rs": {
+      "bytes": 2305,
+      "sha256": "28e15a5e7f98236f401f38d213da98a82e0912fc7868a32143ea883c88b6a65e"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/tests.rs": {
+      "bytes": 37355,
+      "sha256": "7fd11721129f1c2112f26a6d3d0c3743ad25a8ba1df1c1c6463ab5bc2173e4b6"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/trips.rs": {
+      "bytes": 6844,
+      "sha256": "fcdfa301ed2fffd19900b2c2fa3193bad796ae545d851d5dcb0a92efc685b989"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/lower/viewstart.rs": {
+      "bytes": 5914,
+      "sha256": "dc2fb0823b90c1e6b02689cb833ef61160a73b2033015d42ab6ecf67d8fe2243"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/mesh_link.rs": {
+      "bytes": 4917,
+      "sha256": "a5e725aafec1911942dd3ea2ad4a18eca16e6565adab08835448028f152fea86"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/mod.rs": {
+      "bytes": 177310,
+      "sha256": "c7ebebfb5caa1a6920ec890cfbd36d7d78f6e62f57501da95be53358e180ba06"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/own_bits.rs": {
+      "bytes": 29695,
+      "sha256": "12eafa00981478661ef9f337f844fb3cfb6be9103ba3d107f25364b834b1034c"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/permlane_tests.rs": {
+      "bytes": 10111,
+      "sha256": "aab613b6643412617486785e86ad387e4f73cb70db8f4045384ffeb8858d0ad7"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/probe_tests.rs": {
+      "bytes": 2652,
+      "sha256": "ff7cd0e2cf4c9eb0b402b607fd29fd71d674b90b292faf6b2cfb50ad7a096d05"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/rayquery.rs": {
+      "bytes": 258669,
+      "sha256": "614074370d8c538c48e4caa7021665041a6006ed932eaaf0a3cc35a792213f94"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/rayquery_tests.rs": {
+      "bytes": 13235,
+      "sha256": "33cf849fcb00c319aa104f5688b0e3133dba9c164a48d1b48ef84f7bae9eddbb"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/rect.rs": {
+      "bytes": 14362,
+      "sha256": "16206ca2e7ab9b3bb2b361cce228563828d5c6ea7117000a5e250502adacd758"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/sample_offsets_tests.rs": {
+      "bytes": 4774,
+      "sha256": "d83bb20ac0724cb08f5930e0d2febc0109ce1d31602741fd1d2b348331f99a9f"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/sampler.rs": {
+      "bytes": 6437,
+      "sha256": "442e5f227c659429578474e20c1c39ce90a4c18e8049f7957d1829c4e9ba44c1"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/shader.rs": {
+      "bytes": 40637,
+      "sha256": "958c1aed207a10902fe1ff6ce0e903613a0c8bcc7ee900cf867b33c3bffd3d08"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/size_tests.rs": {
+      "bytes": 13478,
+      "sha256": "95e76831b7b8d58bf99a3ac072c186694f22415c7e48f6b4bc5552e26f3fdb83"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/threading.rs": {
+      "bytes": 6452,
+      "sha256": "39b8fb89110edc5a0afc73edff3d6ce681a5e4bb17cdc64e0c8b30a5963b0b27"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/validator.rs": {
+      "bytes": 6462,
+      "sha256": "9ed9bc86c60be0f18fc3de0f6d21f2192a6e75062bc1e5efa17cc45e5a4cc2a0"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/valu_tests.rs": {
+      "bytes": 131196,
+      "sha256": "4abcf333bb8a44d2d133b58ac0c7d7461f22d3bb2f4577cd2ea4a20e670e6376"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/valu_tests/cost_checks.rs": {
+      "bytes": 8999,
+      "sha256": "2f042395a90bc7038d64ae404fbf6d69c0d92fc619f76d8b419f4b0c3522744e"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/water_tile_append.rs": {
+      "bytes": 1847,
+      "sha256": "f66bfe0371ba173d355a08b1f4017d5ab0eb85f837ec56b8931dd8671308c368"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/water_tiles_tests.rs": {
+      "bytes": 11173,
+      "sha256": "14eabb4f676bc594bba2424b05f63e72afff197d20bd26f7a5ae1e06679b909d"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/waterfall_tests.rs": {
+      "bytes": 42610,
+      "sha256": "6bc3754979bb3747caa9ea8ce94e9932483caf6faa71b1d32c9eb146ff4f00b0"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/wave.rs": {
+      "bytes": 49314,
+      "sha256": "c7b45101f6792780203bf939de2b524753716a100f9e2765c00ab55c9dccd67e"
+    },
+    "engine/base-d/crates/leila-shader/src/emit/wave64_tests.rs": {
+      "bytes": 131231,
+      "sha256": "1d7cf1c430ea26eed4fc33e144e830957d63a895c50b28933d6514ddb00c420d"
+    },
+    "engine/base-d/crates/leila-shader/src/fold.rs": {
+      "bytes": 56267,
+      "sha256": "0256214060ccb0f4e80052d104fe90ab7e51d0481c4ceb174ed08ea5121b7414"
+    },
+    "engine/base-d/crates/leila-shader/src/gfx10/fields.rs": {
+      "bytes": 28068,
+      "sha256": "462091bce982af4243616e3ab6a2802c41e60dc6bb0b5293e79590841a471675"
+    },
+    "engine/base-d/crates/leila-shader/src/gfx10/mod.rs": {
+      "bytes": 15869,
+      "sha256": "42e865e95ea1296e87785cdd2ff0600b4a1be50e84949faf67dc852be60a3681"
+    },
+    "engine/base-d/crates/leila-shader/src/gfx10/opcodes.rs": {
+      "bytes": 40518,
+      "sha256": "5434197a9c7c9a1c3b23b4219358783f7236f59eb48daa590a86c89f2182cb5a"
+    },
+    "engine/base-d/crates/leila-shader/src/gfx10/sp3.rs": {
+      "bytes": 28958,
+      "sha256": "f3b4435d774cf93b1c062075d5d3f35c617b61d14c1585f8adb8db470ec2cc69"
+    },
+    "engine/base-d/crates/leila-shader/src/io.rs": {
+      "bytes": 25492,
+      "sha256": "1def44f7ac592731bebe0cdc8f6217c8cfece76410f500e1ba95067919d5adc2"
+    },
+    "engine/base-d/crates/leila-shader/src/ir.rs": {
+      "bytes": 79143,
+      "sha256": "9588985df378ded94b3634cd539349d89da00a91015d8a2626eec0a5fd3d2bba"
+    },
+    "engine/base-d/crates/leila-shader/src/lib.rs": {
+      "bytes": 879,
+      "sha256": "1132d4fea337318b4f4af6da439589b95ee8e26695f8395e124ebb4077d9dacb"
+    },
+    "engine/base-d/crates/leila-shader/src/native.rs": {
+      "bytes": 58351,
+      "sha256": "cf546e9be6f22a6d71a771989b43380e3a8e54f65acadee2ef58a9ccd57835c6"
+    },
+    "engine/base-d/crates/leila-shader/src/oracle64.rs": {
+      "bytes": 74746,
+      "sha256": "7edeffe55d2908f23ab32898bcca71ee48ea75518bf8724cea7a384039a00b18"
+    },
+    "engine/base-d/crates/leila-shader/src/resource.rs": {
+      "bytes": 160906,
+      "sha256": "238fb4fdcd14664452db127e57d9d1705f28a557583548ca209345e18a0e2d40"
+    },
+    "engine/base-d/crates/leila-shader/src/spill.rs": {
+      "bytes": 11204,
+      "sha256": "82bb1f53d9d365b790b4294cf9eb53f61a8fe36b6157d03e24fd61c68018aa0d"
+    },
+    "engine/base-d/crates/leila-shader/src/structure.rs": {
+      "bytes": 58222,
+      "sha256": "a2a45eceb645667c05d2ec7ec47aa4bfe3043447bf06219158530084c13e1286"
+    },
+    "engine/base-d/crates/leila-simd/Cargo.toml": {
+      "bytes": 321,
+      "sha256": "8aaee5c02e0a4a633e5036c8dadc4cd36826f6dbcc10b81c2d825ca544ebbcb1"
+    },
+    "engine/base-d/crates/leila-simd/src/dispatch.rs": {
+      "bytes": 5667,
+      "sha256": "910e006eccd4c2531a3f80af33df81cfaea971fe8eb95b396283f010ed0a4319"
+    },
+    "engine/base-d/crates/leila-simd/src/features.rs": {
+      "bytes": 2021,
+      "sha256": "0470c9b3bd550d602066e2e997e880dafd09d50b0793b685bcd5d7f42568dacd"
+    },
+    "engine/base-d/crates/leila-simd/src/float.rs": {
+      "bytes": 10496,
+      "sha256": "96a8a91c2ec41e7a70ea5250f43f3139a774e9294450b69a9a1d00534d540d74"
+    },
+    "engine/base-d/crates/leila-simd/src/lib.rs": {
+      "bytes": 154,
+      "sha256": "c189cc3b4c10fec172ea96f18e578217f5e13f11ce404d19dc23c5a431c4bf11"
+    },
+    "engine/base-d/crates/leila-simd/src/memory.rs": {
+      "bytes": 4768,
+      "sha256": "44519172f42b8927cee48c34435f8a5bcf212cca4919a86ce6e3fbdf7be86123"
+    },
+    "engine/base-d/crates/leila-simd/tests/float.rs": {
+      "bytes": 3748,
+      "sha256": "e1fe76dcbd3a8cc8cd8fe73b445ab2136152ff16201605d5d79bb0861270623b"
+    },
+    "engine/base-d/crates/leila-simd/tests/memory.rs": {
+      "bytes": 4043,
+      "sha256": "01ba6976cedd87faec81ba2643b269e90307060c722745fa30cfc4887fb370c2"
+    },
+    "engine/base-d/leila.example.toml": {
+      "bytes": 58,
+      "sha256": "0ef63dd5e228ef40520df243dfde3d6bd96a38bd632912bc4821ddf19cea6ae0"
+    },
+    "engine/base-d/rust-toolchain.toml": {
+      "bytes": 123,
+      "sha256": "8acc19cc0cfc3ea88541de758d7f1a877c282d656174373c35d96dbd0dacd77c"
+    },
+    "engine/base-d/rustfmt.toml": {
+      "bytes": 48,
+      "sha256": "450b6d2991f1516233ff1d17723ef182920ba47b51b8c07713f648f9cdd047d2"
+    },
+    "engine/base-d/scripts/get-amd-fsr.ps1": {
+      "bytes": 2558,
+      "sha256": "6e2af71cc21171209027377102c11c26bf5b2f0a0cfa9b604c3dee8b002d1699"
+    },
+    "engine/base-d/scripts/get-d3d12.ps1": {
+      "bytes": 3049,
+      "sha256": "60e822d46265edfe7440a2d2811e16c0023f56bd8cf155690ff70c28b955265f"
+    },
+    "engine/base-d/scripts/get-mfg-unlocker.ps1": {
+      "bytes": 2842,
+      "sha256": "39afbfa6618bb86f755da6ae0189ca99d73652914a69e7e27f4e4d319fcf6bc4"
+    },
+    "engine/base-d/scripts/get-nvidia-sdks.ps1": {
+      "bytes": 7854,
+      "sha256": "cb6d484605fbf9b20d1e7fc8dd8e966c4415930af0ae33862dc4fa042d6de718"
+    },
+    "engine/base-d/scripts/play-nvidia.ps1": {
+      "bytes": 18354,
+      "sha256": "f5f5197f10ac8bcec003081c8f01e096a29ded21d7cf03f80960f762fbd44a40"
+    },
+    "engine/base-d/tests/fixtures/hle-probe/Cargo.lock": {
+      "bytes": 153,
+      "sha256": "2d87ca14929b3cf85f145055ba9b748eb4ca1ed433295496d8aeb5b79233b139"
+    },
+    "engine/base-d/tests/fixtures/hle-probe/Cargo.toml": {
+      "bytes": 184,
+      "sha256": "ff7740624d3d3eaf25819742e50a1c0b20ba4b9370d5ff9e974607f865cca57a"
+    },
+    "engine/base-d/tests/fixtures/hle-probe/build.rs": {
+      "bytes": 141,
+      "sha256": "090c8aaf12537593753644906818f735b36f757b5514264b2a86ff7ba263aa30"
+    },
+    "engine/base-d/tests/fixtures/hle-probe/src/lib.rs": {
+      "bytes": 2844,
+      "sha256": "eb522eae4a60ba4f7b9792776ac081c978113a9132196c1fc2e2282779041f23"
+    },
+    "engine/patches/0001.patch": {
+      "bytes": 91385,
+      "sha256": "6ef723c48970741418c028854d193e214162df9ba0dc0b511da1ef0be7ab0846"
+    },
+    "engine/patches/0002.patch": {
+      "bytes": 414326,
+      "sha256": "dd97fbcafa6cec614f033c441359d8a4de4eb652c04683caa3c04f596ec22cdc"
+    },
+    "engine/patches/0003.patch": {
+      "bytes": 11620,
+      "sha256": "78892b2eeeba12a381cd4b86acf9a9b722219d825d10a51c19419b1fae16dfcf"
+    },
+    "engine/patches/0004.patch": {
+      "bytes": 1596,
+      "sha256": "f2b4b714122a6973e585f22c50bdf333598b391a46336d856c78b300a9d0e4e9"
+    },
+    "engine/patches/0005.patch": {
+      "bytes": 3737,
+      "sha256": "ed0ae6eb26aac90fe73cbbb86e6c521e7dc2ad3035c46108af34ce5b004e4208"
+    },
+    "engine/patches/0006.patch": {
+      "bytes": 15129,
+      "sha256": "23c8c505ce1be49a05292383ce42ff63bd95b588a052a6764e076932a58de629"
+    },
+    "engine/patches/0007.patch": {
+      "bytes": 8539,
+      "sha256": "6c20408ebc302479aa30252f0b2d228a3cf89b6ccae00738413179412980c75e"
+    },
+    "engine/patches/0008.patch": {
+      "bytes": 55182,
+      "sha256": "2adb98edf8e58a3f873a93662ed9fbfc70084e08e25bc5ecab098d37eb0cde1d"
+    },
+    "engine/patches/0009.patch": {
+      "bytes": 11219,
+      "sha256": "56592cc7144492381e62fbe9221b90d6f9b1a26aaec0ef3b604f8c518237f2f6"
+    },
+    "engine/patches/0010.patch": {
+      "bytes": 3460,
+      "sha256": "0e66e04d024064040ee7edcac18494ec23859b997c16f660d233e23ba001726c"
+    },
+    "engine/patches/0011.patch": {
+      "bytes": 3608,
+      "sha256": "b0881780b7988a7f6fc43390ee31afb3bb1929ce833293543a11ce7955b80575"
+    },
+    "engine/patches/0012.patch": {
+      "bytes": 1239,
+      "sha256": "42421518920d065b8a6e673ec028707a69c3af8d5cf3ae96d4e6f50baabe05f2"
+    },
+    "engine/patches/0013.patch": {
+      "bytes": 981,
+      "sha256": "5256009017cf63ed1b2d3523f59f6ebad8fade3228ef6efbae44127c65249777"
+    },
+    "engine/patches/0014.patch": {
+      "bytes": 4648,
+      "sha256": "859a4b85638aa64821108f21a8f9e650d3d97b578451b7c3a9ad183a2a77fdf7"
+    },
+    "engine/patches/0015.patch": {
+      "bytes": 31164,
+      "sha256": "70720c7c2185cd93bfb7b99861d7c7d7730cd69be07f8aec5af6841f64bdc0a3"
+    },
+    "engine/patches/0016.patch": {
+      "bytes": 19255,
+      "sha256": "525594b4e342697b93bdc73e0dbc777ffcb463e243732a9c897c141964e1b338"
+    },
+    "engine/patches/0017.patch": {
+      "bytes": 2478,
+      "sha256": "b6b32d2244b8cffaa134ede424179e24a2c5aca9c6b3579bf9836a28b863d578"
+    },
+    "engine/patches/0018.patch": {
+      "bytes": 7250,
+      "sha256": "ef239c42db4670de23479f356bdeb08995f9384456ed1d161f4d0b411d40c000"
+    },
+    "engine/patches/0019.patch": {
+      "bytes": 2319,
+      "sha256": "d9b743da32964bf04914ebb4125db45ebd905c69b4d086bb03bae5228cfba3bf"
+    },
+    "engine/patches/0020.patch": {
+      "bytes": 4783,
+      "sha256": "55ab289de26813b4bdb8d1a73e3f1caa192bce4f2c3a9084232bac6584ab9ee9"
+    },
+    "engine/patches/0021-cache-xor-copy-plans.patch": {
+      "bytes": 27593,
+      "sha256": "b31ccefa8b94d163883d33f4609d46df60bbc8378942e5625c083fc10d241941"
+    },
+    "engine/patches/0022-exact-integer-shader-lowering.patch": {
+      "bytes": 40310,
+      "sha256": "12dde81759ab25542ee15a23cdab60e962c696e9f84ca0aa3dbe505f91eb58d0"
+    },
+    "engine/patches/0023-dirty-mip-refresh.patch": {
+      "bytes": 43656,
+      "sha256": "d9d6ff7002aeccd5784814f6c2e7f1260e2239a3b9025fd5e6a9a1c9cfa01145"
+    },
+    "engine/patches/0024-native-integer-shader-lowering.patch": {
+      "bytes": 151427,
+      "sha256": "4a1f20c55e327123ae33d97ea3c0e54b811cebd29765081e39e920c1cac57c08"
+    },
+    "engine/patches/0025-fsr-lifecycle-and-fence-waits.patch": {
+      "bytes": 47579,
+      "sha256": "f8eb2cb10c362815a9d4db5fb15d8660af879e3d6ec6a635b2193d93cc4ce4e0"
+    },
+    "engine/starter-pipelines.bin": {
+      "bytes": 1679670,
+      "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
+    },
+    "engineering/fsr-transition-fixes.md": {
+      "bytes": 7166,
+      "sha256": "da3dbbc888e08ea2a9c72bcee76f8811440dd4d8ca27a94bc6958e871d09e451"
+    },
+    "engineering/gpu-fence-wait-fixes.md": {
+      "bytes": 4544,
+      "sha256": "4d7535a4fc4929ae5b319f1db1b0a30a74d03f8b59f4c1b2c571f43c8270d12d"
+    },
+    "engineering/shader-performance-next.md": {
+      "bytes": 16598,
+      "sha256": "d32faa226763ad7fd4f94f360462bae1a81142b2f9712fd71ffa6c30e96cc344"
+    },
+    "engineering/texture-performance-next.md": {
+      "bytes": 14355,
+      "sha256": "5fb57153a0d9af65448179febfa7d2dddad483e29af0d5670c45dbaf037fa3f5"
+    },
+    "evidence/2026-12-06/capture-rt-profile/test-output.txt": {
+      "bytes": 281,
+      "sha256": "5cce8eb23941c0858f13a66b9e7b462c02ff52a819905dc919098df50754042b"
+    },
+    "evidence/2026-12-06/capture-rt-profile/validation.json": {
+      "bytes": 1469,
+      "sha256": "b94c7f0d89757ca6299cdc8d22022edac660c759221298fe81daa716738e2a37"
+    },
+    "evidence/2026-12-06/collector-tests.log": {
+      "bytes": 139,
+      "sha256": "859abc50dc6aa5fb881bb52269c0e23528b0c340bb5b3810515988905fbbf8e6"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/benchmark-build.log": {
+      "bytes": 281,
+      "sha256": "674615c418cb210e0e63843f3a728d2884f4ada7a13708292654475c1fe45a70"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/benchmark.json": {
+      "bytes": 1185,
+      "sha256": "090b6aaae992c34322249dd0be67950089c66fd53b77f4ee7f280c119ccd3a82"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/formats-tests.log": {
+      "bytes": 8043,
+      "sha256": "faf3c280f349edd9b38f8a4c518b4ac32d2a6154ce56b2b4642538acf6d777cc"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/rustc-version.txt": {
+      "bytes": 36,
+      "sha256": "2073de5abf149185c2f4d7473dc833bc921b99135560d24ae7b2293f33a9c376"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/syntax-check.txt": {
+      "bytes": 142,
+      "sha256": "e9fce515e8663e0f6fcef740d0ef187801d3c9eafb252638aba03cb04b9a43f4"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/validation.json": {
+      "bytes": 3331,
+      "sha256": "3fcce38467be5aa1ccd0201468183171161c56d3a0d08c9acb759c30430beed6"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/watched-spans-portable.rs": {
+      "bytes": 2078,
+      "sha256": "35977532e0d91408da61badd3f0107030d057ce974d40518c18e50c4deb21bfe"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/watched-spans-source.json": {
+      "bytes": 284,
+      "sha256": "c681e7b13124574267ecc97d228b5a6900a147d9e0d97886b3ace70d5dd3c69c"
+    },
+    "evidence/2026-12-06/dirty-mip-refresh/watched-spans-tests.log": {
+      "bytes": 306,
+      "sha256": "17366beb98518efadd1727f46afa0bd2901b65f5681d6017b21b15154a49e992"
+    },
+    "evidence/2026-12-06/launcher-control-tests.log": {
+      "bytes": 558,
+      "sha256": "ce3ffbf7b395e3fbfa0f0933a6fe1111bd416a54eae2a0d6ff22a58479800b45"
+    },
+    "evidence/2026-12-06/leila-fence-wait-tests.log": {
+      "bytes": 676,
+      "sha256": "1c9c420889c5aa61d453070a1101234c4bb06ea3613147ce12e389ea7d6bd9e2"
+    },
+    "evidence/2026-12-06/leila-fsr-lifecycle-tests.log": {
+      "bytes": 770,
+      "sha256": "079369f9458e7ba438952aba7670b5c2f7b7b5c842f96866e79b864fa4dc36c7"
+    },
+    "evidence/2026-12-06/leila-runtime-control-tests.log": {
+      "bytes": 785,
+      "sha256": "c59d57e069a124013f0700c1c78a66a388393d4b84f0572a23c09d9f7cb0a41a"
+    },
+    "evidence/2026-12-06/leila-runtime-control-windows-check.log": {
+      "bytes": 2334,
+      "sha256": "8ec5e2b367e35d052407ebe6d1ad1fe4825f8e600d60812690494601816626c3"
+    },
+    "evidence/2026-12-06/patch-reproduction.json": {
+      "bytes": 285,
+      "sha256": "993bc0dff2ffc778606a10ab577cd91b32fbf7429562f117281e1378d3995b8d"
+    },
+    "evidence/2026-12-06/windows-check/engine-check.log": {
+      "bytes": 2048,
+      "sha256": "d7c5409b09807fd05ad7be0b474875b177d0e6d4f858b5b98a94a735d7f1197e"
+    },
+    "evidence/2026-12-06/windows-check/engine-result.json": {
+      "bytes": 418,
+      "sha256": "4968f7b24ea9d17e7f3404f64755b67684f7e9854420e195cc00c45b3eb1c4a1"
+    },
+    "evidence/2026-12-06/windows-check/launcher-check-scope.md": {
+      "bytes": 1320,
+      "sha256": "2faaaacb6c68ba4ce41d15a88e352a3c6cfaefcf4902146c00ff851e73cb9e10"
+    },
+    "evidence/2026-12-06/windows-check/launcher-check.log": {
+      "bytes": 19674,
+      "sha256": "df05279852067e4205f276b837e6f5a54d19d7457a59193d91f26d0f8039b711"
+    },
+    "evidence/2026-12-06/windows-check/shader-tests-check.log": {
+      "bytes": 577,
+      "sha256": "c3002181acdda263dd4dc8351f3f243924425755e3764feb44a4847ad22bdc76"
+    },
+    "evidence/kit-revision-20261206T010347Z/kit-validation.json": {
+      "bytes": 1325,
+      "sha256": "d03c079907ee2f309819db4ae66d2c0bae836ee4867ca2fe08822ac83bd05fd0"
+    },
+    "evidence/kit/kit-validation.json": {
+      "bytes": 1183,
+      "sha256": "b75c4169b763625bc5b6c47f680d587108b75af1e614c7db4770d4a6fcd27290"
+    },
+    "evidence/packaging/patch-reproduction.json": {
+      "bytes": 383,
+      "sha256": "2e7365156499117772256372daf64f499cf8a2011eed8a2a6444b2a1f32101b3"
+    },
+    "evidence/shader/commands.json": {
+      "bytes": 2656,
+      "sha256": "029cd6fb18ecc1a8dba833d765a396a462d3eca5e1d07406c2ca0391c2033a76"
+    },
+    "evidence/shader/ir-measurements.json": {
+      "bytes": 3024,
+      "sha256": "c38a20bea3b748f998939a0fcd4c466847c5320125a4541e32844ce431ff542c"
+    },
+    "evidence/shader/measurement-notes.txt": {
+      "bytes": 757,
+      "sha256": "a7fc65e15acbf092a4188ce934898242d46d041144eb220e8c7f5d1c66e7621a"
+    },
+    "evidence/shader/source-manifest.json": {
+      "bytes": 855,
+      "sha256": "ff75d571b4c971f867b0152220109817f647d85b2bcd6156223ab1171c8cddef"
+    },
+    "evidence/swizzle/baseline-1.csv": {
+      "bytes": 9565,
+      "sha256": "450b81c638dfbf292a527322f89616153d98da480c993440495114f8d25416e5"
+    },
+    "evidence/swizzle/baseline-2.csv": {
+      "bytes": 9569,
+      "sha256": "da1760d6d1e9cb63fa37f80e08e63e75c12f6334a6043d1ea8e0846466f73219"
+    },
+    "evidence/swizzle/candidate-1.csv": {
+      "bytes": 9511,
+      "sha256": "77cfc873df3ac85f3b55725c3e8767d81225316d8bfa0d748d7eadd682117303"
+    },
+    "evidence/swizzle/candidate-2.csv": {
+      "bytes": 9513,
+      "sha256": "1ec5189d794a2c6e913320dc37319f92701771d95174ae5bc4e168e31fb9104a"
+    },
+    "evidence/swizzle/formats-tests.txt": {
+      "bytes": 7089,
+      "sha256": "c8bf65758ba41033ba664c10ea22e059362825fb4f60504ed035101a5c395a79"
+    },
+    "evidence/swizzle/metadata.json": {
+      "bytes": 1924,
+      "sha256": "440dd870746fad67d9be8f41efd2513ec0de14725548e3f139f5e45e3e779484"
+    },
+    "evidence/swizzle/summary.csv": {
+      "bytes": 2515,
+      "sha256": "80b811ef100c0335fbfa333bf416ac2a3af537a4523a4914fb14655e3e4047da"
+    },
+    "evidence/swizzle/summary.json": {
+      "bytes": 10450,
+      "sha256": "d3cd215c37100311818b51759600eec3da5fdb9c5dc58ef75ff9e1070a93a56a"
+    },
+    "evidence/windows-cross-check/outcome.json": {
+      "bytes": 425,
+      "sha256": "30b716193d33d390258765e7f1913ecb31dac48c029dbf1daef6c9fae44e7736"
+    },
+    "evidence/windows-cross-check/result.json": {
+      "bytes": 489,
+      "sha256": "6b78e7dcc9bd66d85f8cd7d2cddf38ce2ccafadc146051e5fc3ed574beb3d535"
+    },
+    "launcher/index.html": {
+      "bytes": 292,
+      "sha256": "3528eb1b0f24d81148e2384e40c8f7330d3ca27f57b8ff2cce46c0076407dd10"
+    },
+    "launcher/package-lock.json": {
+      "bytes": 94922,
+      "sha256": "61ec83388344628fa511fe8d653491188db9ec86458d53d7bb44b37252b39085"
+    },
+    "launcher/package.json": {
+      "bytes": 757,
+      "sha256": "9d7603515c8dd77281be5045d869b7d9427c4f2d4582445337459c94237ef75d"
+    },
+    "launcher/src-tauri/.cargo/config.toml": {
+      "bytes": 81,
+      "sha256": "53329a3ce3b81a3bcb1c083a46a8d47a09a459b457c8f2f5441fd13d9445d8b3"
+    },
+    "launcher/src-tauri/Cargo.lock": {
+      "bytes": 132032,
+      "sha256": "0fe894a1b5afbb123e81645abf07b2d8918df55843d29b38c66dcda11a60c037"
+    },
+    "launcher/src-tauri/Cargo.toml": {
+      "bytes": 968,
+      "sha256": "3a0619b5b8a27b7cfcf9ebf4baacb19c4824e5f2f3a19a775b28d340dd9258bf"
+    },
+    "launcher/src-tauri/build.rs": {
+      "bytes": 1301,
+      "sha256": "7c766b83504a38c929ec20b3b48da620e50dd0d060425b9bb07af65ffecf9000"
+    },
+    "launcher/src-tauri/capabilities/default.json": {
+      "bytes": 423,
+      "sha256": "f60bb07fc8830e84a1df26d82dd12f909bc1c22458b8a4532efb92188b7ff90d"
+    },
+    "launcher/src-tauri/icons/128x128.png": {
+      "bytes": 6788,
+      "sha256": "8dfe80941794eab80a6a0d642b9e2cc948756af3ee7f1eadf721d9898023ad23"
+    },
+    "launcher/src-tauri/icons/128x128@2x.png": {
+      "bytes": 33900,
+      "sha256": "0529630c1623f59659ce87b67b5f56e3c5d83f642e1eaba74dd4671c22ab6996"
+    },
+    "launcher/src-tauri/icons/32x32.png": {
+      "bytes": 699,
+      "sha256": "99b68d7205adb1fc53ccfe150a703363f45a86e77c126ff6342de84dda6f1b88"
+    },
+    "launcher/src-tauri/icons/game.ico": {
+      "bytes": 207445,
+      "sha256": "3bde7c61fa8d62416f5ca4e5b49505d2babf5e777505e24e7071f562361638ff"
+    },
+    "launcher/src-tauri/icons/icon.ico": {
+      "bytes": 39862,
+      "sha256": "c924a596d0a86d6828061fc7bf1caf01822e7e652e62e1cfd3eef4a978bd28ab"
+    },
+    "launcher/src-tauri/icons/icon.png": {
+      "bytes": 135527,
+      "sha256": "a89efdc2d117fcd346aa96902b1c0aede566f79cd6a67a6d8385bb848e551f1f"
+    },
+    "launcher/src-tauri/icons/source.png": {
+      "bytes": 455969,
+      "sha256": "c3ff456280e6bd88b876774b335de98d90ebbd6832ff241b95e23318494ad8c8"
+    },
+    "launcher/src-tauri/src/config.rs": {
+      "bytes": 6140,
+      "sha256": "0ae8bd053a80425c8898f430bab32e0e2e985b5f659ca96d068a340bec73a739"
+    },
+    "launcher/src-tauri/src/download.rs": {
+      "bytes": 9631,
+      "sha256": "4e521bb3b6c18c9ba78d15816cbcb70dea433a4169c1a9f9de9a78b8763a3fac"
+    },
+    "launcher/src-tauri/src/engine.rs": {
+      "bytes": 2952,
+      "sha256": "027aa4ada5fcb1bd702026c2eaabe3ae52103e37abba501bd9bcfbd4051ba6a0"
+    },
+    "launcher/src-tauri/src/game_settings.rs": {
+      "bytes": 5323,
+      "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
+    },
+    "launcher/src-tauri/src/launch.rs": {
+      "bytes": 29090,
+      "sha256": "01a283cd6b33a8f11937b2fbf0514eb5b116f65b2ae0166228fcfe25f324757c"
+    },
+    "launcher/src-tauri/src/lib.rs": {
+      "bytes": 6221,
+      "sha256": "6f94579d327cb0608fa528c57ec66e89ed79aa853641617c8376d30d29b4efbd"
+    },
+    "launcher/src-tauri/src/main.rs": {
+      "bytes": 103,
+      "sha256": "c65c5f36957f8d40704abf6c1f981a30696d0c7bcc308f62c155d32b576e8c51"
+    },
+    "launcher/src-tauri/src/prereqs.rs": {
+      "bytes": 7917,
+      "sha256": "1a53ddd593cdd6cc4d748dd985876dcff84033242b01d16d72d3651afe4fa8d1"
+    },
+    "launcher/src-tauri/src/runtime_control.rs": {
+      "bytes": 12373,
+      "sha256": "962ea6f2403ba7deff0a3a32c4518357b30585ef707c5e71c86f8487acf5a9f9"
+    },
+    "launcher/src-tauri/src/system.rs": {
+      "bytes": 11811,
+      "sha256": "43b4daf872f08fb610372b0696de049867a7f22c4816a4bf9f1754cab12337df"
+    },
+    "launcher/src-tauri/src/update.rs": {
+      "bytes": 704,
+      "sha256": "832ea5030efa9ba38329d477f01b04f694de7c773ae2a36b5757e5ffc08f9366"
+    },
+    "launcher/src-tauri/tauri.conf.json": {
+      "bytes": 958,
+      "sha256": "8be92316866e84858d4b3ed3f733a9e46ce8d849ef06194047900a8fbf5e750f"
+    },
+    "launcher/src/App.tsx": {
+      "bytes": 11429,
+      "sha256": "af716d67c8e9024f16c7bf70596cc6c3f70d43bbe46f6abe6acc33dff2e08e54"
+    },
+    "launcher/src/assets/logo.png": {
+      "bytes": 33679,
+      "sha256": "73b44c18d9856bb2bf3a06c2626f13b92de2539ca441923660d58d23059078c9"
+    },
+    "launcher/src/components/Backdrop.tsx": {
+      "bytes": 4858,
+      "sha256": "8ce5fcbc32b6dd2b992ddd0c59b97dfb1cfbc622ab2126f19f71740adf114920"
+    },
+    "launcher/src/components/Brands.tsx": {
+      "bytes": 2741,
+      "sha256": "589c04c2045f642360249745424cc1b3aeceeb6a9a077fa346ba9a97a0463d6a"
+    },
+    "launcher/src/components/ButtonEffects.tsx": {
+      "bytes": 1862,
+      "sha256": "080c5ea1f5290c0d23f355044f538e4b06b8f75edcc9a075b9ffee566da107de"
+    },
+    "launcher/src/components/Credits.tsx": {
+      "bytes": 1229,
+      "sha256": "c425d8c06c767401c97e0a1a5fc63e23d8626e57a453991c781f12dc9735705b"
+    },
+    "launcher/src/components/Dialog.tsx": {
+      "bytes": 1244,
+      "sha256": "821eef131f9da41b4cab0e5f3e9976d7cb23521806554005fdcf8a37fa84196a"
+    },
+    "launcher/src/components/GlowCard.tsx": {
+      "bytes": 1298,
+      "sha256": "730f6f180af4cb601d95f54e9f3a0c092d93e2fb86f62283be7d289cbad49b65"
+    },
+    "launcher/src/components/LaunchCard.tsx": {
+      "bytes": 2721,
+      "sha256": "4ef6db8f4ba972356f04c8c4c0ecfe52a20b51bb2d9fa2631c889bab5b754a34"
+    },
+    "launcher/src/components/Prerequisites.tsx": {
+      "bytes": 3104,
+      "sha256": "3bf0b6b7d7940f7e2ba9e36396db5a0e1a750d3042aade82bf4c6f78fd951c1d"
+    },
+    "launcher/src/components/QuickSettings.tsx": {
+      "bytes": 5586,
+      "sha256": "1b7ed485c06f2f816fc67300b30b02e0cbcb02c35b11318650ca3789630ce193"
+    },
+    "launcher/src/components/SideRail.tsx": {
+      "bytes": 1147,
+      "sha256": "eda666f23b7b858c2e08e0b8199a56b9a590edd0a5dd0aace872f436178b7749"
+    },
+    "launcher/src/components/SocialLinks.tsx": {
+      "bytes": 1370,
+      "sha256": "f94733a37192c728fb0ed9101ce3461357f5978fd734367c1f7ec752f8acb714"
+    },
+    "launcher/src/components/TitleBar.tsx": {
+      "bytes": 1397,
+      "sha256": "c786218eabea81cc6f678e47eed6acac7aa818fbe40b9ee5f955660d645006ee"
+    },
+    "launcher/src/lib/api.ts": {
+      "bytes": 3306,
+      "sha256": "b31876e5c01d4111cf4c7835da605693399c417234ac8f94f667228a6dcd93e7"
+    },
+    "launcher/src/lib/links.ts": {
+      "bytes": 163,
+      "sha256": "d0875e749d8162f52683c87f03c160f10b6d0a2534ea762ae820a143701d9987"
+    },
+    "launcher/src/main.tsx": {
+      "bytes": 252,
+      "sha256": "72e28955ac6cf272e9808c809f3ba082d1ff4908f0116b898a50987062f0f356"
+    },
+    "launcher/src/screens/Library.tsx": {
+      "bytes": 7032,
+      "sha256": "8f3eaaedc2fbaaf8f130e768d232367b61732e2db410f40f10a41afb5aa6d81b"
+    },
+    "launcher/src/screens/Play.tsx": {
+      "bytes": 5766,
+      "sha256": "ee6e7cc98939986027883208b876ec53ffb97fd19012448fb9db62d5b5d336de"
+    },
+    "launcher/src/screens/Settings.tsx": {
+      "bytes": 23620,
+      "sha256": "61ad75f9f0b34461907989a77cb5858e35dcd6bab5597c889cd0ae5b22530243"
+    },
+    "launcher/src/styles.css": {
+      "bytes": 41770,
+      "sha256": "e55578a0bc3207f624d32595068c10a14f6777de854f6016479eb4af400ad0b0"
+    },
+    "launcher/tsconfig.json": {
+      "bytes": 538,
+      "sha256": "21ddd88bf846ac5284d475dff4b02bd8d9d395c8dd8e7dbacb73e07951420c2b"
+    },
+    "launcher/vite.config.ts": {
+      "bytes": 318,
+      "sha256": "611f632ef2b4b222369e31d11f195f783e69479b695d871a2d2ebff03de91648"
+    },
+    "performance-kit/Analyze-LeilaRun.ps1": {
+      "bytes": 3817,
+      "sha256": "b0fdcd1f89ce104256f299be9b2b469f7a1e4c47ad0771687034f74b4682789c"
+    },
+    "performance-kit/Collect-Leila-Stall.cmd": {
+      "bytes": 138,
+      "sha256": "8d92f88a1b9aa0f4e9363adf4980d7da95a99701c3463ca1fedeae0415703214"
+    },
+    "performance-kit/Collect-Leila-Stall.ps1": {
+      "bytes": 29600,
+      "sha256": "f7b3b77ef8f230ea10a0a9361301b6707405ab1a91f85e9cfdb5b0e8528ccf52"
+    },
+    "performance-kit/Leila.Performance.psm1": {
+      "bytes": 22932,
+      "sha256": "b5f2d64d7b08ce70ad3ea8f24674507008674fec17f518b2388bd4df36761275"
+    },
+    "performance-kit/ProcessHost.cs": {
+      "bytes": 5598,
+      "sha256": "6bf3bf794b1a2189f340d195aec977b98ae139a72b99657c4accfb1298073f2d"
+    },
+    "performance-kit/README-Launcher-Control.md": {
+      "bytes": 4646,
+      "sha256": "fd1c12e0151b0588f062c729a9b369c4514e281e9ce77287ad32b8627f8d1877"
+    },
+    "performance-kit/README-Stall.md": {
+      "bytes": 3477,
+      "sha256": "900f9f5f4350615dbb97943b242fe1865b835380fb5f24ab6f4b0e2b28fa54cb"
+    },
+    "performance-kit/README.md": {
+      "bytes": 19025,
+      "sha256": "3f51d6486c81a5e556fa6de11d82a078e5d0adfa20c9d79867c03d1b705f9ca5"
+    },
+    "performance-kit/Run-Leila-Performance.cmd": {
+      "bytes": 157,
+      "sha256": "bd3ceecbe36041cb93805ea38b254f0c1a103ad83df049dfa7d7d6861c304655"
+    },
+    "performance-kit/Start-Leila-Performance.ps1": {
+      "bytes": 39267,
+      "sha256": "2a135917120558b20dd3f28d34b1046b2c8ea59431c6bf563586d1b7f35839fd"
+    },
+    "performance-kit/Test-Analysis.ps1": {
+      "bytes": 16811,
+      "sha256": "fd90009ba3b7fe22b524f5688dee4c2185116d9f9dcf39344cdef455cc19bf23"
+    },
+    "performance-provenance.json": {
+      "bytes": 4856,
+      "sha256": "496f68003bd9b9093ed7d12c8819c5d06b56b9ce37aa93fc2c5421c378d0552a"
+    },
+    "scripts/build-performance.ps1": {
+      "bytes": 7468,
+      "sha256": "0ded81f45272e055a5e421b568c0a968c36d57f272d5bcab8b31ca43b8f47e6f"
+    },
+    "scripts/build.ps1": {
+      "bytes": 4933,
+      "sha256": "ef309fef6b53a996e89166770d7656c119e1ed89afd928f7341638e943e0ed4d"
+    },
+    "shader-performance-audit.md": {
+      "bytes": 10347,
+      "sha256": "d5b8f89815c79843cd1b5f9955e7d7dc1d985a65a463a46ae299aa3b23bfc5a9"
+    }
+  }
+}

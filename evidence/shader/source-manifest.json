@@ -1,0 +1,12 @@
+{
+  "baseline_tag": "leila-v2-baseline",
+  "baseline_commit": "edd8f129ee921079e616e1b0620a30a60203cb3e",
+  "candidate_shader_files": {
+    "crates/leila-shader/src/emit/bitcode/opt.rs": "1d60b74afae3beb161b74b073e90c1bef6e805086de0823c0f03f362dc3ef6bd",
+    "crates/leila-shader/src/emit/bitcode/census.rs": "69f3b8f7ab49107d1325e4112254835ed1d31e274106ccb96ad851894bafd5b7",
+    "crates/leila-shader/src/emit/lower.rs": "4d5fcb4a147bd247ef9185a3f5ecb292144f1fefbd00e504594c7dcc598c92b2",
+    "crates/leila-shader/src/emit/lower/tests.rs": "080089cb777bc4acdeb324874fb8031fff41ac187548aa298d52bd0674bf2840",
+    "crates/leila-shader/src/emit/valu_tests.rs": "81d3713c139d0a9cbc9f03da212edbfa8cdb4a5b16a254f06ba023e1bb41e2a4",
+    "crates/leila-shader/src/emit/card_cost_tests.rs": "ac0930b2afa937c8a9a53ff9ae0a39a8e5e67343f0442e1ecc9d4922d1cd34b4"
+  }
+}

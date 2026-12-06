@@ -1,0 +1,53 @@
+    Checking leila-launcher-control-check v0.0.0 (/workspace/scratch/26b3efab91b4/toolchain/windows-control-check)
+warning: enum `PreloadOutcome` is never used
+ --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:4:17
+  |
+4 | pub(crate) enum PreloadOutcome<T = ()> {
+  |                 ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `preload_with_retries` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:12:15
+   |
+12 | pub(crate) fn preload_with_retries<T>(
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `normalized_image_path` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:41:4
+   |
+41 | fn normalized_image_path(path: &str) -> String {
+   |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `is_engine_image` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:50:4
+   |
+50 | fn is_engine_image(pid: u32, launcher_pid: u32, actual: &str, expected: &str) -> bool {
+   |    ^^^^^^^^^^^^^^^
+
+warning: enum `ChildPoll` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:57:17
+   |
+57 | pub(crate) enum ChildPoll<S, E> {
+   |                 ^^^^^^^^^
+
+warning: function `poll_child` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:64:15
+   |
+64 | pub(crate) fn poll_child<C, S, E>(
+   |               ^^^^^^^^^^
+
+warning: function `engine_running` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:82:15
+   |
+82 | pub(crate) fn engine_running(executable: &std::path::Path) -> Result<bool, String> {
+   |               ^^^^^^^^^^^^^^
+
+warning: function `engine_processes` is never used
+  --> /workspace/scratch/26b3efab91b4/leila-upstream/launcher/src-tauri/src/runtime_control.rs:89:15
+   |
+89 | pub(crate) fn engine_processes(executable: &std::path::Path) -> Result<Vec<u32>, String> {
+   |               ^^^^^^^^^^^^^^^^
+
+warning: `leila-launcher-control-check` (lib) generated 8 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s

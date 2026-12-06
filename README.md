@@ -1,3 +1,18 @@
+# RX 7900 XT performance work
+
+This branch contains prepared engine, shader, texture and stability changes for
+Series X / 4K output / FSR Quality on a 7800X3D and RX 7900 XT.
+
+- [Start here](START-HERE.md)
+- [Codex execution brief](CODEX-START-HERE.md)
+- [Implementation handoff and 21 engineering tasks](WINDOWS-PERFORMANCE-HANDOFF.md)
+- [Current validation and measured limits](VALIDATION.md)
+
+The full Windows-target engine and launcher type-checks pass. Native game/GPU
+validation and the requested 60-rendered/120-displayed result remain open.
+
+---
+
 <p align="center">
   <img src="launcher/src/assets/logo.png" width="140" alt="Leila">
 </p>

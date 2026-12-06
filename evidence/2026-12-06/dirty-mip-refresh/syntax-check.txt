@@ -1,0 +1,1 @@
+rustfmt --edition 2024 --config skip_children=true --emit stdout crates/leila-gpu/src/texture.rs: exit 0. Parse only; not Windows type-check.

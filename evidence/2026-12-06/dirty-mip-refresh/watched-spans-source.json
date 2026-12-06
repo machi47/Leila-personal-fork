@@ -1,0 +1,5 @@
+{
+  "source": "crates/leila-gpu/src/texture.rs",
+  "method": "Exact source slice fn watched_spans through before fn turn_phase, with existing watch::PAGE constant; no alternative implementation",
+  "helper_sha256": "5ee2db16def735b3353289aa7dfd606e1327cf4195f282de24fdbebf8f69f59b"
+}

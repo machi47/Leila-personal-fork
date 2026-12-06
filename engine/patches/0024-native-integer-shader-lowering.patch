@@ -1,0 +1,1987 @@
+From d84b852cc2d2e000c778e6db3fa0d2057583ec96 Mon Sep 17 00:00:00 2001
+From: Leila Performance <leila-performance@localhost>
+Date: Sun, 6 Dec 2026 09:31:41 -0700
+Subject: [PATCH] Lower exact bitfield extracts and packed integer operations
+ directly
+
+---
+ crates/leila-shader/src/emit/bitcode.rs     |   36 +
+ crates/leila-shader/src/emit/cost.rs        |    8 +-
+ crates/leila-shader/src/emit/lower.rs       |   61 +-
+ crates/leila-shader/src/emit/lower/tests.rs |  214 ++++
+ crates/leila-shader/src/emit/valu_tests.rs  |   95 ++
+ docs/shader-native-integer-validation.txt   | 1162 +++++++++++++++++++
+ docs/shader-performance-next.md             |  281 +++++
+ 7 files changed, 1850 insertions(+), 7 deletions(-)
+ create mode 100644 docs/shader-native-integer-validation.txt
+ create mode 100644 docs/shader-performance-next.md
+
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 532a8ea..70e881e 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -360,13 +360,30 @@ impl Module {
+                 let (a, b) = (eval(*a)?, eval(*b)?);
+                 Some(match op {
+                     Bin::Add => a.wrapping_add(b),
++                    Bin::Sub => a.wrapping_sub(b),
++                    Bin::Mul => a.wrapping_mul(b),
+                     Bin::Shl => a.wrapping_shl(b),
+                     Bin::LShr => a.wrapping_shr(b),
+                     Bin::AShr => (a as i32).wrapping_shr(b) as u32,
+                     Bin::And => a & b,
++                    Bin::Or => a | b,
+                     _ => return None,
+                 })
+             }
++            Op::Cmp(p, a, b) => {
++                let (a, b) = (eval(*a)?, eval(*b)?);
++                Some(u32::from(match *p {
++                    pred::EQ => a == b,
++                    pred::NE => a != b,
++                    pred::IUGE => a >= b,
++                    pred::IULT => a < b,
++                    pred::SGT => (a as i32) > (b as i32),
++                    pred::SLT => (a as i32) < (b as i32),
++                    _ => return None,
++                }))
++            }
++            Op::Select(c, a, b) => eval(if eval(*c)? != 0 { *a } else { *b }),
++            Op::Cast(Cast::Bitcast, x) => eval(*x),
+             Op::Extract(V::Inst(i), dword) => {
+                 let Op::Call(f, args) = &self.insts[*i as usize].op else {
+                     return None;
+@@ -383,6 +400,25 @@ impl Module {
+             {
+                 Some(eval(args[1])?.min(eval(args[2])?))
+             }
++            Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.tertiary.i32" => {
++                let opcode = self.int_value(args[0])?;
++                if !matches!(opcode, 51 | 52) {
++                    return None;
++                }
++                // Independent execution of the published DXIL IBFE/UBFE
++                // pseudocode, used by the decoder-to-IR differential tests.
++                let (width, offset, value) = (eval(args[1])? & 31, eval(args[2])? & 31, eval(args[3])?);
++                if width == 0 {
++                    Some(0)
++                } else {
++                    let (value, shift) = if width + offset < 32 {
++                        (value << (32 - width - offset), 32 - width)
++                    } else {
++                        (value, offset)
++                    };
++                    Some(if opcode == 51 { ((value as i32) >> shift) as u32 } else { value >> shift })
++                }
++            }
+             _ => None,
+         }
+     }
+diff --git a/crates/leila-shader/src/emit/cost.rs b/crates/leila-shader/src/emit/cost.rs
+index df39b88..46caa3f 100644
+--- a/crates/leila-shader/src/emit/cost.rs
++++ b/crates/leila-shader/src/emit/cost.rs
+@@ -5,15 +5,19 @@ pub(crate) enum Rewrite {
+     MinMaxNonzero = 1,
+     Med3Clamp = 2,
+     LegacyMulForms = 4,
++    BitfieldExtract = 8,
++    PackedIntegerWrap = 16,
+ }
+ 
+ #[cfg(test)]
+-pub(crate) const ALL: u32 = 7;
++pub(crate) const ALL: u32 = 31;
+ 
+-const SWITCHES: [(Rewrite, &str); 3] = [
++const SWITCHES: [(Rewrite, &str); 5] = [
+     (Rewrite::MinMaxNonzero, "LEILA_MINMAX_NONZERO"),
+     (Rewrite::Med3Clamp, "LEILA_MED3_CLAMP"),
+     (Rewrite::LegacyMulForms, "LEILA_LEGACY_MUL_FORMS"),
++    (Rewrite::BitfieldExtract, "LEILA_NATIVE_BITFIELD_EXTRACT"),
++    (Rewrite::PackedIntegerWrap, "LEILA_PACKED_INTEGER_WRAP"),
+ ];
+ 
+ const OFF_BY_DEFAULT: u32 = Rewrite::LegacyMulForms as u32;
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 3ee6a3d..47f95e8 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -3673,6 +3673,43 @@ impl<'a> Lower<'a> {
+     }
+ 
+     fn bfe(&mut self, a: V, off: V, width: V, signed: bool) -> V {
++        if !super::cost::on(super::cost::Rewrite::BitfieldExtract) {
++            return self.bfe_expanded(a, off, width, signed);
++        }
++        let c = self.cur;
++        let constant_width = self.s.m.int_value(width).map(|w| w as u32);
++        if constant_width == Some(0) {
++            return self.s.m.i32(0);
++        }
++        // DXIL IBFE/UBFE mask both width and offset to five bits. Vector
++        // instructions have that contract already. Scalar instructions use a
++        // seven-bit width and extract to the end of the word when width >= 32,
++        // so preserve that case explicitly instead of silently masking it.
++        let extracted = if constant_width.is_some_and(|w| w >= 32) {
++            None
++        } else {
++            Some(self.s.op(
++                c,
++                "tertiary.i32",
++                Attr::ReadNone,
++                self.s.t.i32,
++                if signed { 51 } else { 52 },
++                &[width, off, a],
++            ))
++        };
++        if constant_width.is_some_and(|w| w < 32) {
++            return extracted.expect("a nonzero sub-word width");
++        }
++        let k31 = self.s.m.i32(31);
++        let offset = self.s.m.bin(c, Bin::And, off, k31);
++        let full = self.s.m.bin(c, if signed { Bin::AShr } else { Bin::LShr }, a, offset);
++        let Some(extracted) = extracted else { return full };
++        let k32 = self.s.m.i32(32);
++        let is_full = self.s.m.cmp(c, pred::IUGE, width, k32);
++        self.s.m.select(c, is_full, full, extracted)
++    }
++
++    fn bfe_expanded(&mut self, a: V, off: V, width: V, signed: bool) -> V {
+         let c = self.cur;
+         let (k31, k32, zero, one, ones) = (
+             self.s.m.i32(31),
+@@ -6380,9 +6417,13 @@ impl<'a> Lower<'a> {
+             }
+             "s_bfe_u32" | "s_bfe_i32" => {
+                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+-                let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
+-                let w = self.s.m.bin(c, Bin::LShr, b, k16);
+-                let w = self.s.m.bin(c, Bin::And, w, k127);
++                let w = if let Some(fields) = self.s.m.int_value(b) {
++                    self.s.m.i32((fields as u32 >> 16) & 127)
++                } else {
++                    let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
++                    let w = self.s.m.bin(c, Bin::LShr, b, k16);
++                    self.s.m.bin(c, Bin::And, w, k127)
++                };
+                 (self.bfe(a, b, w, name == "s_bfe_i32"), None)
+             }
+             "s_and_b32" | "s_or_b32" | "s_xor_b32" | "s_andn2_b32" | "s_orn2_b32"
+@@ -9875,7 +9916,13 @@ impl<'a> Lower<'a> {
+                     let t = l.s.m.bin(c, Bin::Shl, x, k16);
+                     l.s.m.bin(c, Bin::AShr, t, k16)
+                 };
+-                if op.ends_with("_i16") {
++                // Addition, subtraction and MAD keep only the low 16 result
++                // bits. Sign-extending their operands cannot change those
++                // bits, even across overflow. Comparisons and arithmetic
++                // right shifts still need the signed values.
++                let wrapping = matches!(op, "add_i16" | "sub_i16" | "mad_i16")
++                    && super::cost::on(super::cost::Rewrite::PackedIntegerWrap);
++                if op.ends_with("_i16") && !wrapping {
+                     for x in &mut xs {
+                         *x = sext(self, *x);
+                     }
+@@ -10032,7 +10079,11 @@ impl<'a> Lower<'a> {
+             }
+             "v_bfe_u32" | "v_bfe_i32" => {
+                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
+-                let w = m31(self, w);
++                let w = if let Some(width) = self.s.m.int_value(w) {
++                    self.s.m.i32(width as u32 & 31)
++                } else {
++                    m31(self, w)
++                };
+                 self.bfe(a, off, w, name == "v_bfe_i32")
+             }
+             "v_bfi_b32" => {
+diff --git a/crates/leila-shader/src/emit/lower/tests.rs b/crates/leila-shader/src/emit/lower/tests.rs
+index 1fc3998..e479c72 100644
+--- a/crates/leila-shader/src/emit/lower/tests.rs
++++ b/crates/leila-shader/src/emit/lower/tests.rs
+@@ -681,6 +681,220 @@ fn mul_hi_uses_exact_32_bit_dxil_intrinsics() {
+     }
+ }
+ 
++fn bfe_reference(value: u32, offset: u32, width: u32, signed: bool) -> u32 {
++    // Extract bits individually, extending the source sign past bit 31. This
++    // deliberately does not use the DXIL shift-pair implementation.
++    let width = width.min(32);
++    if width == 0 {
++        return 0;
++    }
++    let offset = offset & 31;
++    let mut result = 0;
++    for bit in 0..width {
++        let source = offset + bit;
++        let set = if source < 32 { value >> source & 1 } else { u32::from(signed) & (value >> 31) };
++        result |= set << bit;
++    }
++    if signed && width < 32 && result >> (width - 1) != 0 {
++        result |= u32::MAX << width;
++    }
++    result
++}
++
++fn check_bfe_module(m: &super::super::bitcode::Module, scalar: bool, signed: bool) {
++    let output = m.call_args("dx.op.rawBufferStore.i32").last().expect("output store")[4];
++    let values = [0, 1, u32::MAX, 0x8000_0000, 0x7FFF_FFFF, 0xA5A5_5A5A, 0x0101_0101];
++    let check = |value: u32, offset: u32, width: u32| {
++        let input = if scalar {
++            [value, offset | width << 16 | 0xFF80_FFC0, 0, 0]
++        } else {
++            [value, offset, width, 0]
++        };
++        let expected = bfe_reference(value, offset, width & if scalar { 127 } else { 31 }, signed);
++        assert_eq!(m.address_value(output, &input), Some(expected), "scalar={scalar}, signed={signed}, input={input:x?}");
++    };
++    for width in 0..128 {
++        for offset in 0..64 {
++            for value in values {
++                check(value, offset, width);
++            }
++        }
++    }
++    let mut state = 0xD1B5_4A32_D192_ED03u64;
++    for _ in 0..4096 {
++        let mut next = || {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state ^ (state >> 32)) as u32
++        };
++        let (value, offset, width) = (next(), next(), next());
++        // The scalar encoding packs width above its five-bit offset.
++        check(value, if scalar { offset & 0xFFFF } else { offset }, if scalar { width & 127 } else { width });
++    }
++}
++
++#[test]
++fn native_bitfield_extract_preserves_decoded_scalar_and_vector_semantics() {
++    use super::super::{bitcode::census, cost};
++    let vector = |op: u32| vec![0x35 << 26 | op << 16, 0x101 | 0x102 << 9 | 0x103 << 18];
++    let scalar = |op: u32| vec![0x8000_0000 | op << 23 | 16 << 16 | 1 << 8, 0x7E00_0210];
++    let cases: [(&str, Vec<u32>, fn(&super::super::bitcode::Module)); 4] = [
++        ("s_bfe_u32", scalar(0x27), |m| check_bfe_module(m, true, false)),
++        ("s_bfe_i32", scalar(0x28), |m| check_bfe_module(m, true, true)),
++        ("v_bfe_u32", vector(0x148), |m| check_bfe_module(m, false, false)),
++        ("v_bfe_i32", vector(0x149), |m| check_bfe_module(m, false, true)),
++    ];
++    for (name, body, inspect) in cases {
++        let compile = |native| {
++            INSPECT_OFFSETS.set(Some(inspect));
++            let set = if native { cost::ALL } else { cost::ALL & !(cost::Rewrite::BitfieldExtract as u32) };
++            let lowered = cost::with(set, || census::counting(|| lower_valu(&body)))
++                .unwrap_or_else(|e| panic!("{name}, native={native}: {e}"));
++            assert!(INSPECT_OFFSETS.get().is_none());
++            let counts = census::take(&lowered.dxil).expect("instruction census");
++            (lowered, counts)
++        };
++        let (before, old_counts) = compile(false);
++        let (after, new_counts) = compile(true);
++        assert_eq!(new_counts.calls.iter().find(|(n, _)| n == "tertiary.i32").map(|(_, n)| *n), Some(1));
++        assert!(new_counts.counts[0] < old_counts.counts[0], "{name}: native BFE must remove the expanded arithmetic");
++        println!("{name}: {} -> {} instructions, {} -> {} DXIL bytes", old_counts.counts[0], new_counts.counts[0], before.dxil.len(), after.dxil.len());
++        #[cfg(windows)]
++        {
++            let mut validator = super::super::validator::Validator::load(
++                super::super::validator::Validator::default_path().as_deref(),
++            ).expect("DXIL validator is required for the native bitfield gate");
++            validator.validate(&mut after.dxil.clone()).expect("native bitfield DXIL validates");
++        }
++    }
++}
++
++#[test]
++fn native_bitfield_constant_widths_keep_zero_and_full_word_fast_paths() {
++    use super::super::{bitcode::census, cost};
++    thread_local! {
++        static CASE: std::cell::Cell<(bool, bool, u32)> = const { std::cell::Cell::new((false, false, 0)) };
++    }
++    for scalar in [false, true] {
++        for signed in [false, true] {
++            for width in [0u32, 1, 16, 31, 32, 33, 127] {
++                CASE.set((scalar, signed, width));
++                INSPECT_OFFSETS.set(Some(|m| {
++                    let (scalar, signed, width) = CASE.get();
++                    let output = m.call_args("dx.op.rawBufferStore.i32").last().expect("output store")[4];
++                    for value in [0, 1, u32::MAX, 0x8000_0000, 0x7FFF_FFFF, 0xA5A5_5A5A] {
++                        let expected = bfe_reference(value, 4, width & if scalar { 127 } else { 31 }, signed);
++                        assert_eq!(m.address_value(output, &[value, 4, 0, 0]), Some(expected));
++                    }
++                }));
++                let body = if scalar {
++                    vec![0x8000_0000 | (if signed { 0x28 } else { 0x27 }) << 23 | 16 << 16 | 0xFF << 8, 4 | width << 16, 0x7E00_0210]
++                } else {
++                    vec![0x35 << 26 | (if signed { 0x149 } else { 0x148 }) << 16, 0x101 | 0x102 << 9 | 0xFF << 18, width]
++                };
++                let lowered = cost::with(cost::ALL, || census::counting(|| lower_valu(&body))).expect("constant-width BFE");
++                let counts = census::take(&lowered.dxil).expect("instruction census");
++                let expected_calls = u32::from(if scalar { width > 0 && width < 32 } else { width & 31 != 0 });
++                assert_eq!(counts.calls.iter().find(|(n, _)| n == "tertiary.i32").map_or(0, |(_, n)| *n), expected_calls);
++            }
++        }
++    }
++}
++
++fn packed_integer_reference(op: u32, inputs: &[u32; 4], low: u8, high: u8) -> u32 {
++    let half = |select: u8| {
++        let x: [i64; 3] = std::array::from_fn(|k| {
++            i64::from((inputs[k] >> (16 * u32::from(select >> k & 1))) as i16)
++        });
++        let value = match op {
++            0 => x[0] * x[1] + x[2],
++            2 => x[0] + x[1],
++            3 => x[0] - x[1],
++            6 => x[1] >> (x[0] & 15),
++            7 => x[0].max(x[1]),
++            8 => x[0].min(x[1]),
++            _ => panic!("unexpected packed integer operation"),
++        };
++        u32::from(value as u16)
++    };
++    half(low) | half(high) << 16
++}
++
++#[test]
++fn packed_wrapping_arithmetic_preserves_half_selection_and_signed_controls() {
++    use super::super::{bitcode::census, cost};
++    thread_local! {
++        static CASE: std::cell::Cell<(u32, u8, u8)> = const { std::cell::Cell::new((0, 0, 7)) };
++    }
++    let inspect: fn(&super::super::bitcode::Module) = |m| {
++        let (op, low, high) = CASE.get();
++        let output = m.call_args("dx.op.rawBufferStore.i32").last().expect("output store")[4];
++        let check = |inputs| {
++            let expected = packed_integer_reference(op, &inputs, low, high);
++            assert_eq!(m.address_value(output, &inputs), Some(expected), "packed op={op}, selectors={low}/{high}, input={inputs:x?}");
++        };
++        let edges = [0, 1, 0x7FFF_8000, 0x8000_7FFF, 0xFFFF_0001, 0x0001_FFFF, u32::MAX];
++        for &a in &edges {
++            for &b in &edges {
++                for &c in &edges {
++                    check([a, b, c, 0]);
++                }
++            }
++        }
++        let mut state = 0x8CB9_2BA7_2F3D_8DD7u64;
++        for _ in 0..64 {
++            let mut next = || {
++                state ^= state << 13;
++                state ^= state >> 7;
++                state ^= state << 17;
++                (state ^ (state >> 32)) as u32
++            };
++            check([next(), next(), next(), 0]);
++        }
++        if low == 0 && high == 7 && matches!(op, 0 | 2 | 3) {
++            for value in 0..=u32::from(u16::MAX) {
++                check([value | ((!value & 0xFFFF) << 16), value.wrapping_mul(0x1234_5679), value.rotate_left(13), 0]);
++            }
++        }
++    };
++    for op in [0u32, 2, 3, 6, 7, 8] {
++        for low in 0u8..8 {
++            for high in 0u8..8 {
++                CASE.set((op, low, high));
++                let body = [
++                    0x33 << 26 | op << 16 | u32::from(low) << 11 | u32::from(high & 4) << 12,
++                    0x101 | 0x102 << 9 | 0x103 << 18 | u32::from(high & 3) << 27,
++                ];
++                let compile = |native| {
++                    INSPECT_OFFSETS.set(Some(inspect));
++                    let set = if native { cost::ALL } else { cost::ALL & !(cost::Rewrite::PackedIntegerWrap as u32) };
++                    let lowered = cost::with(set, || census::counting(|| lower_valu(&body))).expect("packed integer lowering");
++                    let counts = census::take(&lowered.dxil).expect("instruction census");
++                    (lowered, counts)
++                };
++                let (before, old_counts) = compile(false);
++                let (after, new_counts) = compile(true);
++                if matches!(op, 0 | 2 | 3) {
++                    assert!(new_counts.counts[0] < old_counts.counts[0], "op={op}: wrapping arithmetic removes sign extension");
++                } else {
++                    assert_eq!(new_counts, old_counts, "op={op}: comparison/shift lowering remains unchanged");
++                }
++                if low == 0 && high == 7 {
++                    println!("packed op={op}: {} -> {} instructions, {} -> {} DXIL bytes", old_counts.counts[0], new_counts.counts[0], before.dxil.len(), after.dxil.len());
++                }
++                #[cfg(windows)]
++                if low == 0 && high == 7 {
++                    let mut validator = super::super::validator::Validator::load(
++                        super::super::validator::Validator::default_path().as_deref(),
++                    ).expect("DXIL validator is required for the packed integer gate");
++                    validator.validate(&mut after.dxil.clone()).expect("packed integer DXIL validates");
++                }
++            }
++        }
++    }
++}
++
+ #[test]
+ fn buffer_cache_invalidations_lower_as_no_ops() {
+     assert!(lowers(&[0xE1C4_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl0_inv");
+diff --git a/crates/leila-shader/src/emit/valu_tests.rs b/crates/leila-shader/src/emit/valu_tests.rs
+index 308f46a..2b31d75 100644
+--- a/crates/leila-shader/src/emit/valu_tests.rs
++++ b/crates/leila-shader/src/emit/valu_tests.rs
+@@ -1525,6 +1525,101 @@ fn bfe_signed_and_unsigned_match_rdna2() {
+     });
+ }
+ 
++#[test]
++fn native_bitfield_intrinsics_match_boundary_cases() {
++    let expected = |value: u32, offset: u32, width: u32, signed: bool| {
++        let (offset, width) = (offset & 31, width.min(32));
++        let mut bits = 0;
++        for k in 0..width {
++            let source = offset + k;
++            let bit = if source < 32 { value >> source & 1 } else { u32::from(signed) & (value >> 31) };
++            bits |= bit << k;
++        }
++        if signed && width > 0 && width < 32 && bits >> (width - 1) != 0 {
++            bits |= u32::MAX << width;
++        }
++        bits
++    };
++    let values = [0, 1, u32::MAX, 0x8000_0000, 0x7FFF_FFFF, 0xA5A5_5A5A];
++    let mut cases = Vec::new();
++    for width in 0u32..128 {
++        cases.push([values[width as usize % values.len()], width.wrapping_mul(13), width, 0]);
++    }
++    for &value in &values {
++        for width in [0, 1, 15, 16, 31, 32, 33, 64, 127, u32::MAX] {
++            cases.push([value, u32::MAX, width, 0]);
++        }
++    }
++    let mut state = 0xD1B5_4A32_D192_ED03u64;
++    for _ in 0..64 {
++        let mut next = || {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state ^ (state >> 32)) as u32
++        };
++        cases.push([next(), next(), next(), 0]);
++    }
++    for (name, scalar, signed, body) in [
++        ("s_bfe_u32", true, false, vec![sop2(0x27, 16, 0, 1), vop1(1, 0, sgpr(16))]),
++        ("s_bfe_i32", true, true, vec![sop2(0x28, 16, 0, 1), vop1(1, 0, sgpr(16))]),
++        ("v_bfe_u32", false, false, vop3(0x148, 0, vgpr(1), vgpr(2), vgpr(3)).to_vec()),
++        ("v_bfe_i32", false, true, vop3(0x149, 0, vgpr(1), vgpr(2), vgpr(3)).to_vec()),
++    ] {
++        let shader = super::cost::with(super::cost::ALL, || build_valu_cs(&body));
++        let inputs: Vec<_> = cases.iter().map(|&v| {
++            if scalar { [v[0], (v[1] & 31) | (v[2] & 127) << 16 | 0xFF80_FFC0, 0, 0] } else { v }
++        }).collect();
++        run_cases(&shader, &inputs, |backend, i, _, got| {
++            let [value, offset, width, _] = cases[i];
++            let want = expected(value, offset, width & if scalar { 127 } else { 31 }, signed);
++            assert_eq!(got, want, "{backend}: {name}, input={:x?}", cases[i]);
++            if i + 1 == cases.len() {
++                eprintln!("{backend}: validated {name}, {} cases", cases.len());
++            }
++        });
++    }
++}
++
++#[test]
++fn packed_integer_wrapping_matches_signed_reference() {
++    let cases = [
++        [0, 0, 0, 0],
++        [0x8000_7FFF, 0xFFFF_0001, 0x7FFF_8000, 0],
++        [0x7FFF_8000, 0x0001_FFFF, 0x8000_7FFF, 0],
++        [u32::MAX, u32::MAX, u32::MAX, 0],
++        [0x1234_ABCD, 0xFEDC_9876, 0x7654_3210, 0],
++        [0x000F_0010, 0x8000_7FFF, 0x0001_0000, 0],
++    ];
++    for op in [0u32, 2, 3, 6, 7, 8] {
++        for (low, high) in [(0, 7), (7, 0), (1, 6), (2, 5), (3, 4), (4, 3), (5, 2), (6, 1)] {
++            let body = [
++                0x33 << 26 | op << 16 | low << 11 | (high & 4) << 12,
++                0x101 | 0x102 << 9 | 0x103 << 18 | (high & 3) << 27,
++            ];
++            let shader = super::cost::with(super::cost::ALL, || build_valu_cs(&body));
++            run_cases(&shader, &cases, |backend, i, inputs, got| {
++                let half = |selector: u32| {
++                    let x: [i64; 3] = std::array::from_fn(|k| i64::from((inputs[k] >> (16 * (selector >> k & 1))) as i16));
++                    let result = match op {
++                        0 => x[0] * x[1] + x[2],
++                        2 => x[0] + x[1],
++                        3 => x[0] - x[1],
++                        6 => x[1] >> (x[0] & 15),
++                        7 => x[0].max(x[1]),
++                        _ => x[0].min(x[1]),
++                    };
++                    u32::from(result as u16)
++                };
++                assert_eq!(got, half(low) | half(high) << 16, "{backend}: packed op={op}, selectors={low}/{high}, input={inputs:x?}");
++                if i + 1 == cases.len() {
++                    eprintln!("{backend}: validated packed op={op}, selectors={low}/{high}, {} cases", cases.len());
++                }
++            });
++        }
++    }
++}
++
+ #[test]
+ fn f16_omod_applies_before_clamp() {
+     let mul2 = build_valu_cs(&vop3_mod(0x132, 0, vgpr(1), vgpr(2), 0, 0, 0, 1, false));
+diff --git a/docs/shader-native-integer-validation.txt b/docs/shader-native-integer-validation.txt
+new file mode 100644
+index 0000000..0e98fae
+--- /dev/null
++++ b/docs/shader-native-integer-validation.txt
+@@ -0,0 +1,1162 @@
++warning: unused import: `super::bitcode::Attr`
++    --> crates/leila-shader/src/emit/mod.rs:1673:9
++     |
++1673 |     use super::bitcode::Attr;
++     |         ^^^^^^^^^^^^^^^^^^^^
++     |
++     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused import: `super::shader::Shader`
++    --> crates/leila-shader/src/emit/mod.rs:1858:9
++     |
++1858 |     use super::shader::Shader;
++     |         ^^^^^^^^^^^^^^^^^^^^^
++
++warning: unused variable: `out`
++    --> crates/leila-shader/src/emit/mod.rs:2316:17
++     |
++2316 |             let out = emit(&c, &native, &p, &st, &io, &res).unwrap();
++     |                 ^^^ help: if this is intentional, prefix it with an underscore: `_out`
++     |
++     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused variable: `ms`
++    --> crates/leila-shader/src/emit/mod.rs:3134:17
++     |
++3134 |             let ms = triangle_mesh(prim).unwrap_or_else(|e| panic!("{prim:#x}: {e}"));
++     |                 ^^ help: if this is intentional, prefix it with an underscore: `_ms`
++
++warning: variable does not need to be mutable
++    --> crates/leila-shader/src/emit/mod.rs:4004:13
++     |
++4004 |         let mut dxil = l.dxil;
++     |             ----^^^^
++     |             |
++     |             help: remove this `mut`
++     |
++     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
++
++warning: unused variable: `dxil`
++    --> crates/leila-shader/src/emit/mod.rs:4004:13
++     |
++4004 |         let mut dxil = l.dxil;
++     |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dxil`
++
++warning: function `with_shader_opt` is never used
++   --> crates/leila-shader/src/emit/mod.rs:256:15
++    |
++256 | pub(crate) fn with_shader_opt<R>(passes: u32, f: impl FnOnce() -> R) -> R {
++    |               ^^^^^^^^^^^^^^^
++    |
++    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
++
++warning: function `barrier_modes` is never used
++   --> crates/leila-shader/src/emit/bitcode/census.rs:100:15
++    |
++100 | pub(crate) fn barrier_modes(dxil: &[u8]) -> Option<Vec<u32>> {
++    |               ^^^^^^^^^^^^^
++
++warning: function `with_test_write_only_ok` is never used
++   --> crates/leila-shader/src/emit/lds.rs:129:15
++    |
++129 | pub(super) fn with_test_write_only_ok<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
++    |               ^^^^^^^^^^^^^^^^^^^^^^^
++
++warning: field `has_abort` is never read
++  --> crates/leila-shader/src/emit/lower.rs:75:9
++   |
++57 | pub(crate) struct Lowered {
++   |                   ------- field in this struct
++...
++75 |     pub has_abort: bool,
++   |         ^^^^^^^^^
++
++warning: function `emit_native` is never used
++    --> crates/leila-shader/src/emit/mod.rs:2532:8
++     |
++2532 |     fn emit_native(words: &[u32], input_addr: u32) -> NativeProgram {
++     |        ^^^^^^^^^^^
++
++warning: `leila-shader` (lib test) generated 11 warnings (run `cargo fix --lib -p leila-shader --tests` to apply 6 suggestions)
++    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
++     Running unittests src/lib.rs (/workspace/scratch/26b3efab91b4/toolchain/target-shader/debug/deps/leila_shader-184a027689c99bdf)
++
++running 356 tests
++test bvh::tests::a_ray_starting_inside_a_box_enters_it_at_its_origin ... ok
++test bvh::tests::a_box_switched_off_and_a_missing_child_return_none ... ok
++test bvh::tests::a_triangle_is_missed_beside_behind_and_edge_on ... ok
++test bvh::tests::a_triangle_returns_distance_and_weights_over_one_denominator ... ok
++test bvh::tests::an_empty_slot_is_never_entered ... ok
++test bvh::tests::axis_aligned_rays_and_origins_on_a_face_make_no_nan ... ok
++test bvh::tests::boxes_are_returned_nearest_first_and_misses_last ... ok
++test bvh::tests::equal_distances_keep_child_order ... ok
++test bvh::tests::instances_and_procedural_nodes_return_all_ones ... ok
++test bvh::tests::node_pointers_name_64_byte_nodes_past_the_descriptors_base ... ok
++test bvh::tests::the_id_dword_says_which_vertices_the_weights_belong_to ... ok
++test bvh::tests::triangles_one_to_three_take_their_vertices_and_their_id_byte ... ok
++test dxbc::tests::rejects_bad_input ... ok
++test bvh::tests::a_ray_through_a_shared_edge_misses_neither_triangle ... ok
++test dxbc::tests::rejects_parts_aliasing_header_and_offset_table ... ok
++test dxbc::tests::extreme_offsets_and_lengths_return_errors_without_panicking ... ok
++test bvh::tests::the_largest_axis_and_its_sign_do_not_change_the_answer ... ok
++test dxbc::tests::round_trips_parts ... ok
++test dxil::tests::parses_standard_layout ... ok
++test dxil::tests::detects_xbox_layout ... ok
++test dxil::tests::rejects_missing_bitcode_magic ... ok
++test bvh::tests::halves_convert_exactly ... ok
++test emit::barycentric_tests::an_unused_packed_input_matches_its_provoking_vertex_sibling ... ok
++test emit::barycentric_tests::a_standalone_first_half_reads_the_vertices ... ok
++test emit::barycentric_tests::barycentrics_read_as_values_are_sv_barycentrics ... ok
++test emit::barycentric_tests::computed_and_loaded_barycentrics_on_one_attribute ... ok
++test emit::barycentric_tests::a_pixel_first_lane_loop_serves_helper_lanes ... ok
++test emit::barycentric_tests::a_first_half_read_beside_its_pair_keeps_its_partial_value ... ok
++test emit::barycentric_tests::interpolation_alone_declares_no_barycentrics ... ok
++test emit::barycentric_tests::constant_weights_need_no_barycentrics ... ok
++test emit::barycentric_tests::computed_barycentrics_read_the_vertices ... ok
++test emit::barycentric_tests::interpolation_and_a_barycentric_value_together ... ok
++test emit::bitcode::census::tests::an_empty_module_takes_no_constants_over_back_edges ... ok
++test emit::bitcode::opt::tests::a_branch_taken_says_what_its_condition_is ... ok
++test emit::bitcode::opt::tests::a_branch_on_a_constant_goes_one_way ... ok
++test emit::barycentric_tests::two_barycentric_modes_get_two_elements ... ok
++test emit::bitcode::opt::tests::a_join_of_one_value_and_two_equal_joins ... ok
++test emit::bitcode::opt::tests::a_read_is_reused_within_its_block_until_a_store ... ok
++test emit::bitcode::opt::tests::a_value_is_reused_below_its_block_and_not_beside_it ... ok
++test emit::barycentric_tests::p10_of_an_interpolated_attribute ... ok
++test emit::atomic_tests::heap_texture_atomic_widths ... ok
++test emit::barycentric_tests::mixed_input_interpolation_incompatible_modes_fail ... ok
++test emit::barycentric_tests::mixed_input_interpolation_center_and_centroid_f16 ... ok
++test emit::bitcode::opt::tests::branch_conditions_and_phi_cycles ... ok
++test emit::bitcode::opt::tests::adjacent_redundant_barrier_elimination_and_negative_controls ... ok
++test emit::bitcode::opt::tests::canonical_facts_propagate_flipped_comparisons ... ok
++test emit::bitcode::opt::tests::compare_select_zext_fold_and_nan_safety ... ok
++test emit::bitcode::opt::tests::constants_and_identities_fold ... ok
++test emit::bitcode::opt::tests::escaped_private_global_and_loop_header_do_not_misforward ... ok
++test emit::bitcode::opt::tests::extended_fold_algebraic_bitwise_shifts_and_strength_reduction ... ok
++test emit::bitcode::opt::tests::guarded_demand_unwraps_chains_conjunctions_and_bitcast_selects ... ok
++test emit::bitcode::opt::tests::float_arithmetic_is_not_folded ... ok
++test emit::bitcode::opt::tests::known_bits_bounds_and_unknown_values_are_conservative ... ok
++test emit::bitcode::opt::tests::guarded_demand_negative_controls_preserve_traps_lanes_reads_and_narrowed_false_arm ... ok
++test emit::bitcode::opt::tests::known_and_or_collapses_nested_selects ... ok
++packed_integer i8: instructions 81->45; bitcode bytes 1524->1216
++test emit::bitcode::opt::tests::licm_hoists_pure_invariants_splits_cond_entry_and_respects_traps ... ok
++test emit::bitcode::opt::tests::licm_negative_controls_speculative_resources_uniformity_discard_and_signed_const_gep ... ok
++test emit::bitcode::opt::tests::only_reachable_exchange_arrays_survive_and_their_uses_are_remapped ... ok
++test emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic ... ok
++test emit::bitcode::opt::tests::local_and_shared_memory_forwarding_non_aliasing_and_dse ... ok
++test emit::bitcode::opt::tests::unread_results_without_effect_are_dropped ... ok
++test emit::bitcode::opt::tests::wave_operations_have_no_effect_of_their_own ... ok
++test emit::barycentric_tests::mixed_input_interpolation_center_and_centroid ... ok
++test emit::bitcode::opt::tests::ptr_path_aliasing_scalar_aggregate_signed_multidim_and_deep_gep ... ok
++test emit::bitcode::opt::tests::simplify_cfg_coalesces_chains_dead_diamonds_and_unlocks_cross_block_opts ... ok
++test emit::bitcode::tests::bench_write ... ignored, benchmark: cargo test --release -p leila-shader bitcode -- --ignored --nocapture
++test emit::bitcode::tests::a_block_branching_back_to_two_headers_keeps_phi_consumers ... ok
++test emit::bitcode::opt::tests::fcmp_opposite_matches_ieee754_for_all_predicates_including_nans ... ok
++test emit::bitcode::tests::a_header_with_two_back_edges_joins_phi_inputs ... ok
++test emit::bitcode::tests::successors_of_each_terminator ... ok
++test emit::bitcode::tests::empty_latch_with_dead_phis_is_folded ... ok
++test emit::bitcode::tests::empty_latches_to_two_headers_fold_once ... ok
++test emit::bitcode::tests::unread_phis_are_dropped ... ok
++test emit::bitcode::tests::vbr_and_blocks ... ok
++test emit::card_cost_tests::translate_hot_programs ... ignored
++test emit::container::tests::md5_core_matches_the_standard ... ok
++test emit::container::tests::mesh_output_bytes_at_the_limit ... ok
++test emit::bitcode::opt::tests::read_after_read_barrier_coalescing_and_soundness_negatives ... ok
++test emit::container::tests::mesh_output_bytes_round_the_maxima_up ... ok
++test emit::container::tests::mesh_outputs_and_pixel_inputs_read_psv_interpolation ... ok
++test emit::container::tests::packed_vertex_outputs_preserve_name_order_and_declared_interpolation ... ok
++test emit::cost::tests::every_rewrite_has_a_switch_in_the_fingerprint ... ok
++test emit::cost::tests::legacy_forms_only_where_exact ... ok
++test emit::bitcode::tests::worklist_liveness_matches_passes ... ok
++test emit::cost::tests::the_rewrites_are_on_unless_a_switch_says_0 ... ok
++test emit::keep_old_tests::free_guards_are_exact ... ignored
++test emit::keep_old_tests::one_half_lds_runs_hold ... ignored
++test emit::keep_old_tests::pair_first_takes_the_shadow_programs ... ignored
++test emit::folded_join_tests::a_folded_loop_header_reads_the_mask_join_on_its_back_edge ... ok
++test emit::lds::tests::a_write_under_its_own_lane_mask_reads_the_constants_made_under_it ... ok
++test emit::lds::tests::atomics_are_rmw_and_require_lane_privacy ... ok
++test emit::lds::tests::disjoint_constant_offsets_recover_wave32 ... ok
++test emit::lds::tests::a_loop_counter_stepping_by_the_group_keeps_each_thread_in_its_own_slots ... ok
++test emit::lds::tests::dual_offset_and_st64_disjoint_vs_overlap ... ok
++test emit::lds::tests::integer_wrap_tricks_are_refused ... ok
++test emit::lds::tests::mbcnt_half_only_is_refused_full_pair_is_lane_private ... ok
++test emit::lds::tests::lane_private_slots_bounds_masks_and_2d ... ok
++test emit::lds::tests::overlapping_constant_offsets_refuse_wave32 ... ok
++test emit::bitcode::tests::written_bytes_unchanged ... ok
++test emit::lds::tests::multi_cluster_mixed_width_loop_phi_and_unknown_ds_refused ... ok
++test bvh::tests::half_float_boxes_test_like_their_widened_values ... ok
++test emit::lds::tests::partial_workgroup_byte_alias_is_refused ... ok
++test emit::lds::tests::shared_atomic_add_stays_wave64_after_a_loop_that_can_return ... ok
++test emit::lds::tests::shared_atomic_add_stays_wave64_when_the_other_path_reads_lds ... ok
++test emit::lds::tests::shared_dag_eval_val_stays_linear_time ... ok
++test emit::lds::tests::unordered_lds_accesses_are_ignored_in_analyze ... ok
++census SOPK 0x016 s_call_b64 refused: GFX10 code at 0x4: s_call_b64 is not supported
++test emit::lds::tests::refinement_a_refuses_uniform_address_write_with_lane_varying_data ... ok
++test emit::lds::tests::non_uniform_sop_cycles_smem_and_shift_overflow_refused ... ok
++census SOPK 0x01b s_subvector_loop_begin refused: GFX10 code at 0x4: s_subvector_loop_begin is not supported
++census SOPK 0x01c s_subvector_loop_end refused: GFX10 code at 0x4: s_subvector_loop_end is not supported
++test emit::lds::tests::wave64_why_distinguishes_write_write_atomic_and_mixed_read_write ... ok
++test emit::lds::tests::the_same_constant_written_in_a_lane_loop_is_accepted_and_two_constants_are_not ... ok
++test emit::lds::tests::uniform_base_shared_disjoint_and_mismatch_refused ... ok
++test emit::lds::tests::wide_b128_disjoint_and_overlap_checks ... ok
++test emit::lds::tests::valu_carry_scratch_sgpr_divergent_barrier_and_special_const_refused ... ok
++test emit::lower::analysis::exact64_values ... ok
++test emit::lower::analysis::tests::a_nested_with_program_gives_the_outer_program_back ... ok
++
++thread 'emit::lower::analysis::tests::a_panicking_translation_leaves_the_program_it_found' (128) panicked at crates/leila-shader/src/emit/lower/analysis.rs:1612:13:
++a translation that panics
++note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
++
++thread 'emit::lower::analysis::tests::a_panicking_translation_leaves_the_program_it_found' (128) panicked at crates/leila-shader/src/emit/lower/analysis.rs:1612:13:
++a translation that panics
++test emit::lower::analysis::tests::a_panicking_translation_leaves_the_program_it_found ... ok
++test emit::lower::analysis::tests::an_lds_bounds_exempt_entry_names_a_whole_program_hash ... ok
++test emit::lower::analysis::tests::lds_bounds_exempt_zero_is_none_and_unset_is_the_face_programs ... ok
++test emit::lds::tests::waw_and_byte_access_and_u24_checks ... ok
++test emit::lower::pair::tests::a_program_is_kept_out_of_the_pair_form_by_the_hash_the_log_names_it_by ... ok
++test emit::lower::tests::a_descriptor_selected_by_scc_picks_its_heap_index ... ok
++test emit::lower::tests::a_missing_value_stays_missing_through_two_live_joins ... ignored, ours marks joins read through joins only with LEILA_STRICT_JOINS (40 programs stop otherwise)
++test emit::lds::tests::unproven_write_only_regions_refused_by_default_and_allowed_only_with_opt_in ... ok
++test emit::lower::tests::buffer_cache_invalidations_lower_as_no_ops ... ok
++test emit::lower::tests::buffer_formats_by_number ... ok
++test emit::lower::tests::a_scalar_carry_chain_reaches_the_select ... ok
++census SOP1 0x020 s_setpc_b64 refused: GFX10 code at 0x4: an indirect jump is not supported
++test emit::lower::tests::divergent_broadcast_quad_read_is_guarded ... ok
++census SOP1 0x022 s_rfe_b64 refused: GFX10 code at 0x4: s_rfe_b64 is not supported
++census SOP1 0x024 s_and_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x025 s_or_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x026 s_xor_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x027 s_andn2_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x028 s_orn2_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++test emit::lower::tests::global_load_adds_the_root_view_index_and_computed_vgpr_offset ... ok
++census SOP1 0x029 s_nand_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++test emit::lower::tests::global_loads_into_lds_are_side_effects ... ok
++census SOP1 0x02a s_nor_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x02b s_xnor_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++test emit::lower::tests::computed_3d_sample_offsets_keep_all_three_signed_fields ... ok
++census SOP1 0x02e s_movrels_b32 refused: GFX10 code at 0x4: s_movrels_b32 is not supported
++census SOP1 0x02f s_movrels_b64 refused: GFX10 code at 0x4: s_movrels_b64 is not supported
++test emit::lds_loop_tests::split_wave_lds_loop ... ok
++census SOP1 0x030 s_movreld_b32 refused: GFX10 code at 0x4: s_movreld_b32 is not supported
++census SOP1 0x031 s_movreld_b64 refused: GFX10 code at 0x4: s_movreld_b64 is not supported
++s_mul_hi_u32: 33 instructions, 2608 bytes, Int64Ops=false
++s_mul_hi_i32: 33 instructions, 2608 bytes, Int64Ops=false
++census SOP1 0x037 s_andn1_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x038 s_orn1_saveexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x039 s_andn1_wrexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++census SOP1 0x03a s_andn2_wrexec_b64 refused: GFX10 code at 0x8: an opaque lane mask is not supported
++v_mul_hi_u32: 33 instructions, 2608 bytes, Int64Ops=false
++test emit::lower::tests::half_meet_orders_a_128_thread_lds_region ... ok
++v_mul_hi_i32: 33 instructions, 2608 bytes, Int64Ops=false
++v_mul_hi_u32_u24: 35 instructions, 2628 bytes, Int64Ops=false
++v_mul_hi_i32_i24: 37 instructions, 2632 bytes, Int64Ops=false
++test emit::lower::tests::mul_hi_uses_exact_32_bit_dxil_intrinsics ... ok
++test emit::lower::cube_array::tests::cube_array_encodings_and_linked_resinfo_lower ... ok
++test emit::lower::tests::packed_buffer_formats_by_number ... ok
++test emit::lower::tests::packed_elements_behind_another_take_the_first_free_dword ... ok
++test emit::lower::tests::packed_pixel_inputs_find_their_second_row ... ok
++census SOP1 0x049 s_movrelsd_2_b32 refused: GFX10 code at 0x4: s_movrelsd_2_b32 is not supported
++test emit::lower::tests::oob_select_one_checks_only_indexed_elements_past_num_records ... ok
++test emit::lower::tests::perm_constant_selector_needs_no_int64 ... ok
++test emit::lower::tests::perm_dynamic_selector_needs_no_int64 ... ok
++test emit::lower::tests::pixel_3d_sample_offsets_make_all_three_in_range_fields_immediate ... ok
++census SOPP 0x00b s_setkill refused: GFX10 code at 0x4: s_setkill is not supported
++census SOPP 0x00d s_sethalt refused: GFX10 code at 0x4: s_sethalt is not supported
++test emit::lower::tests::sample_offsets_do_not_apply_to_array_slices ... ok
++census SOPP 0x012 s_trap refused: GFX10 code at 0x4: s_trap is not supported
++test emit::lds::tests::exhaustive_byte_access_oracle_has_zero_false_accepts ... ok
++test emit::lower::tests::scalar_bit_tests_lower ... ok
++test emit::lower::tests::scalar_load_clears_the_two_low_address_bits ... ok
++test emit::lower::tests::scrub_nan_uses_bitwise_iuge_and_clamp_hdr_replaces_nan_with_zero ... ok
++test emit::lower::tests::scalar_table_load_uses_the_base_index_and_computed_soffset ... ok
++test emit::lower::tests::small_floats_widen_as_halves ... ok
++test emit::lower::tests::sdwa_16bit_reserved_dst_unused_is_refused ... ok
++test emit::lds::tests::write_only_ok_flag_handles_atomics_without_plain_read_and_four_kernels ... ok
++test emit::lower::tests::the_code_table_starts_after_the_instructions ... ok
++test emit::lower::tests::native_bitfield_constant_widths_keep_zero_and_full_word_fast_paths ... ok
++test emit::lower::tests::the_24_bit_multiplies_lower_both_halves ... ok
++census SMEM 0x000 s_load_dword refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x001 s_load_dwordx2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x002 s_load_dwordx4 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x003 s_load_dwordx8 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x004 s_load_dwordx16 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x005 s_scratch_load_dword refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x006 s_scratch_load_dwordx2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x007 s_scratch_load_dwordx4 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x008 s_buffer_load_dword refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x009 s_buffer_load_dwordx2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x00a s_buffer_load_dwordx4 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x00b s_buffer_load_dwordx8 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x00c s_buffer_load_dwordx16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x010 s_store_dword refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x011 s_store_dwordx2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x012 s_store_dwordx4 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x015 s_scratch_store_dword refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x016 s_scratch_store_dwordx2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x017 s_scratch_store_dwordx4 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SMEM 0x018 s_buffer_store_dword refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x019 s_buffer_store_dwordx2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census SMEM 0x01a s_buffer_store_dwordx4 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++test emit::lower::tests::sums_of_absolute_differences_lower ... ok
++test emit::lower::tests::whole_wave_round_mode_changes_the_later_conversion ... ok
++test emit::mesh_link::tests::linking_is_on_unless_turned_off ... ok
++test emit::own_bits::tests::a_bit_number_read_after_the_loop_is_not_the_lanes_own ... ok
++census SMEM 0x026 s_atc_probe refused: GFX10 code at 0x4: s_atc_probe is not supported
++census SMEM 0x027 s_atc_probe_buffer refused: GFX10 code at 0x4: s_atc_probe_buffer is not supported
++census SMEM 0x028 s_dcache_discard refused: GFX10 code at 0x4: s_dcache_discard is not supported
++census SMEM 0x029 s_dcache_discard_x2 refused: GFX10 code at 0x4: s_dcache_discard_x2 is not supported
++census SMEM 0x040 s_buffer_atomic_swap refused: GFX10 code at 0x4: s_buffer_atomic_swap is not supported
++census SMEM 0x041 s_buffer_atomic_cmpswap refused: GFX10 code at 0x4: s_buffer_atomic_cmpswap is not supported
++census SMEM 0x042 s_buffer_atomic_add refused: GFX10 code at 0x4: s_buffer_atomic_add is not supported
++census SMEM 0x043 s_buffer_atomic_sub refused: GFX10 code at 0x4: s_buffer_atomic_sub is not supported
++census SMEM 0x044 s_buffer_atomic_smin refused: GFX10 code at 0x4: s_buffer_atomic_smin is not supported
++census SMEM 0x045 s_buffer_atomic_umin refused: GFX10 code at 0x4: s_buffer_atomic_umin is not supported
++census SMEM 0x046 s_buffer_atomic_smax refused: GFX10 code at 0x4: s_buffer_atomic_smax is not supported
++census SMEM 0x047 s_buffer_atomic_umax refused: GFX10 code at 0x4: s_buffer_atomic_umax is not supported
++census SMEM 0x048 s_buffer_atomic_and refused: GFX10 code at 0x4: s_buffer_atomic_and is not supported
++census SMEM 0x049 s_buffer_atomic_or refused: GFX10 code at 0x4: s_buffer_atomic_or is not supported
++census SMEM 0x04a s_buffer_atomic_xor refused: GFX10 code at 0x4: s_buffer_atomic_xor is not supported
++census SMEM 0x04b s_buffer_atomic_inc refused: GFX10 code at 0x4: s_buffer_atomic_inc is not supported
++census SMEM 0x04c s_buffer_atomic_dec refused: GFX10 code at 0x4: s_buffer_atomic_dec is not supported
++census SMEM 0x060 s_buffer_atomic_swap_x2 refused: GFX10 code at 0x4: s_buffer_atomic_swap_x2 is not supported
++census SMEM 0x061 s_buffer_atomic_cmpswap_x2 refused: GFX10 code at 0x4: s_buffer_atomic_cmpswap_x2 is not supported
++census SMEM 0x062 s_buffer_atomic_add_x2 refused: GFX10 code at 0x4: s_buffer_atomic_add_x2 is not supported
++census SMEM 0x063 s_buffer_atomic_sub_x2 refused: GFX10 code at 0x4: s_buffer_atomic_sub_x2 is not supported
++census SMEM 0x064 s_buffer_atomic_smin_x2 refused: GFX10 code at 0x4: s_buffer_atomic_smin_x2 is not supported
++census SMEM 0x065 s_buffer_atomic_umin_x2 refused: GFX10 code at 0x4: s_buffer_atomic_umin_x2 is not supported
++census SMEM 0x066 s_buffer_atomic_smax_x2 refused: GFX10 code at 0x4: s_buffer_atomic_smax_x2 is not supported
++census SMEM 0x067 s_buffer_atomic_umax_x2 refused: GFX10 code at 0x4: s_buffer_atomic_umax_x2 is not supported
++census SMEM 0x068 s_buffer_atomic_and_x2 refused: GFX10 code at 0x4: s_buffer_atomic_and_x2 is not supported
++census SMEM 0x069 s_buffer_atomic_or_x2 refused: GFX10 code at 0x4: s_buffer_atomic_or_x2 is not supported
++census SMEM 0x06a s_buffer_atomic_xor_x2 refused: GFX10 code at 0x4: s_buffer_atomic_xor_x2 is not supported
++census SMEM 0x06b s_buffer_atomic_inc_x2 refused: GFX10 code at 0x4: s_buffer_atomic_inc_x2 is not supported
++census SMEM 0x06c s_buffer_atomic_dec_x2 refused: GFX10 code at 0x4: s_buffer_atomic_dec_x2 is not supported
++census SMEM 0x080 s_atomic_swap refused: GFX10 code at 0x4: s_atomic_swap is not supported
++census SMEM 0x081 s_atomic_cmpswap refused: GFX10 code at 0x4: s_atomic_cmpswap is not supported
++census SMEM 0x082 s_atomic_add refused: GFX10 code at 0x4: s_atomic_add is not supported
++census SMEM 0x083 s_atomic_sub refused: GFX10 code at 0x4: s_atomic_sub is not supported
++census SMEM 0x084 s_atomic_smin refused: GFX10 code at 0x4: s_atomic_smin is not supported
++census SMEM 0x085 s_atomic_umin refused: GFX10 code at 0x4: s_atomic_umin is not supported
++census SMEM 0x086 s_atomic_smax refused: GFX10 code at 0x4: s_atomic_smax is not supported
++census SMEM 0x087 s_atomic_umax refused: GFX10 code at 0x4: s_atomic_umax is not supported
++census SMEM 0x088 s_atomic_and refused: GFX10 code at 0x4: s_atomic_and is not supported
++census SMEM 0x089 s_atomic_or refused: GFX10 code at 0x4: s_atomic_or is not supported
++census SMEM 0x08a s_atomic_xor refused: GFX10 code at 0x4: s_atomic_xor is not supported
++census SMEM 0x08b s_atomic_inc refused: GFX10 code at 0x4: s_atomic_inc is not supported
++census SMEM 0x08c s_atomic_dec refused: GFX10 code at 0x4: s_atomic_dec is not supported
++census SMEM 0x0a0 s_atomic_swap_x2 refused: GFX10 code at 0x4: s_atomic_swap_x2 is not supported
++census SMEM 0x0a1 s_atomic_cmpswap_x2 refused: GFX10 code at 0x4: s_atomic_cmpswap_x2 is not supported
++census SMEM 0x0a2 s_atomic_add_x2 refused: GFX10 code at 0x4: s_atomic_add_x2 is not supported
++census SMEM 0x0a3 s_atomic_sub_x2 refused: GFX10 code at 0x4: s_atomic_sub_x2 is not supported
++census SMEM 0x0a4 s_atomic_smin_x2 refused: GFX10 code at 0x4: s_atomic_smin_x2 is not supported
++census SMEM 0x0a5 s_atomic_umin_x2 refused: GFX10 code at 0x4: s_atomic_umin_x2 is not supported
++census SMEM 0x0a6 s_atomic_smax_x2 refused: GFX10 code at 0x4: s_atomic_smax_x2 is not supported
++census SMEM 0x0a7 s_atomic_umax_x2 refused: GFX10 code at 0x4: s_atomic_umax_x2 is not supported
++census SMEM 0x0a8 s_atomic_and_x2 refused: GFX10 code at 0x4: s_atomic_and_x2 is not supported
++census SMEM 0x0a9 s_atomic_or_x2 refused: GFX10 code at 0x4: s_atomic_or_x2 is not supported
++census SMEM 0x0aa s_atomic_xor_x2 refused: GFX10 code at 0x4: s_atomic_xor_x2 is not supported
++census SMEM 0x0ab s_atomic_inc_x2 refused: GFX10 code at 0x4: s_atomic_inc_x2 is not supported
++census SMEM 0x0ac s_atomic_dec_x2 refused: GFX10 code at 0x4: s_atomic_dec_x2 is not supported
++test emit::own_bits::tests::a_count_of_the_rounds_is_not_the_lanes_own ... ok
++test emit::lower::tests::waterfall_loops_over_per_lane_descriptors_sample_with_each_lanes_own ... ok
++census VOP2 0x001 v_cndmask_b32 refused: GFX10 code at 0x8: a select on an untracked mask is not supported
++census VOP2 0x002 v_dot2c_f32_f16 refused: GFX10 code at 0x8: v_dot2c_f32_f16 is not supported
++test emit::own_bits::tests::a_loop_whose_lanes_all_work_at_every_bit_needs_the_whole_waves_or ... ok
++test emit::lower::tests::whole_wave_sections_reject_side_effects ... ok
++test emit::own_bits::tests::a_wave_or_that_only_steers_a_loop_over_own_bits_is_found ... ok
++test emit::rect::tests::rectangle_stages_that_cannot_be_made_are_refused ... ok
++test emit::own_bits::tests::an_effect_where_every_lane_passes_is_not_the_lanes_own ... ok
++test emit::own_bits::tests::the_bits_still_to_visit_read_in_the_body_are_not_the_lanes_own ... ok
++test emit::sampler::tests::anisotropic_samplers_preserve_mip_point_filtering ... ok
++test emit::sampler::tests::console_compiled_samplers_decode ... ok
++test emit::sampler::tests::host_filter_falls_back_without_changing_reduction_or_lod ... ok
++test emit::sampler::tests::host_filter_keeps_other_filters_unchanged ... ok
++test emit::sampler::tests::mip_lod_bias_for_host_clamps_to_d3d12_bounds ... ok
++test emit::shader::tests::reconcile_row_interp_matches_constant_and_used_siblings ... ok
++test emit::tests::a_carry_in_from_a_divergent_join_is_refused ... ok
++test emit::tests::a_backward_permute_reads_the_lane_its_address_names ... ok
++test emit::rect::tests::the_rectangle_stage_is_a_geometry_shader ... ok
++test emit::tests::a_stencil_export_declares_the_stencil_ref_feature ... ok
++test emit::tests::an_exec_high_write_does_not_overflow_the_stack ... ok
++test emit::lower::tests::waterfall_loops_over_descriptors_joined_per_lane_sample_with_each_lanes_own ... ok
++test emit::tests::calculate_lod_on_array_textures_validates ... ok
++test emit::tests::early_depth_is_given_where_the_console_tests_before_the_program ... ok
++test emit::tests::div_fixup_corner_program_lowers_without_gpu ... ok
++test emit::tests::a_mask_whose_high_dword_is_rewritten_is_refused ... ok
++test emit::tests::an_ordered_section_uses_rasterizer_ordered_views ... ok
++test emit::tests::mesh_stride_multiplies_psv_thread_dimensions_and_applies_output_maxima ... ok
++no 71883e40620a567a; skipped
++no 7168dd781ca7efb9; skipped
++no 34992f2b65a789a5; skipped
++test emit::tests::refused_programs_fold_with_ordered_lds ... ok
++test emit::tests::reading_a_channel_below_an_input_element_does_not_underflow ... ok
++test emit::tests::the_clean_up_switch_parses_or_runs_every_pass ... ok
++census VOP2 0x028 v_add_co_ci_u32 refused: GFX10 code at 0x8: a carry-in from an untracked mask is not supported
++test emit::tests::the_code_table_starts_after_the_instructions ... ok
++census VOP2 0x029 v_sub_co_ci_u32 refused: GFX10 code at 0x8: a carry-in from an untracked mask is not supported
++census VOP2 0x02a v_subrev_co_ci_u32 refused: GFX10 code at 0x8: a carry-in from an untracked mask is not supported
++test emit::tests::immediate_sampler_slots_distinguish_comparison_uses ... ok
++test emit::tests::sample_interpolated_inputs_set_psv_sample_frequency ... ok
++test emit::tests::the_loop_limit_switch_parses_or_falls_back ... ok
++test emit::tests::the_waters_tiled_light_is_folded_first ... ok
++test emit::threading::tests::leaves_unknown_flags_and_divergent_forks_alone ... ok
++test emit::tests::primitive_export_indices_drop_the_edge_flags ... ok
++test emit::threading::tests::only_the_buffer_load_reaches_the_numeric_read ... ok
++test emit::wave::tests::buddies_are_the_two_halves_of_an_aligned_run ... ok
++test emit::wave::tests::a_sum_of_halves_over_the_wave_is_followed_in_the_order_of_its_tree ... ok
++test emit::wave::tests::constant_decodes_width_and_inline_kinds ... ok
++test emit::wave::tests::dpp_lanes_follow_the_isa ... ok
++test emit::tests::valu_div_f32_sequence_executes_on_gpu ... ok
++test emit::wave::tests::nv05a_uniform_readlane_control ... ok
++test emit::wave::tests::exec_minus_two_masks_lane_zero_and_enforces_dpp_guard ... ok
++test emit::wave::tests::nv05a_readlane_does_not_become_own_lane ... ok
++test emit::wave::tests::nv05b_symbolic_lane_provenance ... ok
++test emit::wave::tests::prefixes_are_recognised ... ok
++test emit::wave::tests::per_lane_prefix_soundness ... ok
++test emit::wave::tests::one_lane_of_what_a_section_leaves_is_read_after_it ... ok
++test emit::wave::tests::wave32_mov_b64_all_lanes_keeps_exec_masked_for_dpp ... ok
++test gfx10::opcodes::tests::s_ttracedata_imm_is_sopp_0x28 ... ok
++test gfx10::sp3::tests::atc_probe_immediate_is_not_a_register ... ok
++test gfx10::sp3::tests::fields_the_instruction_lacks_are_not_printed ... ok
++test gfx10::sp3::tests::image_d16_data_is_packed ... ok
++test gfx10::sp3::tests::lane_masks_follow_the_wave_size ... ok
++test gfx10::sp3::tests::memory_and_export ... ok
++test gfx10::sp3::tests::one_sided_packed_negation_is_printed ... ok
++test gfx10::sp3::tests::scalar ... ok
++test gfx10::sp3::tests::vector_modifiers ... ok
++test gfx10::tests::flat_offsets_ignore_bit_eleven ... ok
++test gfx10::tests::follows_branches_and_skips_data ... ok
++test gfx10::tests::follows_far_jumps ... ok
++census VOP2 0x037 v_fmamk_f16 refused: GFX10 code at 0xc: v_fmamk_f16 is not supported
++test gfx10::tests::follows_far_jumps_backward ... ok
++test gfx10::tests::lengths_and_names ... ok
++census VOP2 0x038 v_fmaak_f16 refused: GFX10 code at 0xc: v_fmaak_f16 is not supported
++test gfx10::tests::rejects_bad_code ... ok
++test emit::wave::tests::v_add_f16_inline_float_constants_are_not_zero_identity ... ok
++test gfx10::tests::tables_are_sorted ... ok
++test emit::tests::the_consoles_early_depth_test_is_declared_with_the_switch ... ok
++test io::tests::a_standalone_f16_first_half_is_weighted ... ok
++test io::tests::computed_barycentrics_evaluate_each_half ... ok
++test io::tests::pixel_vgprs_follow_the_input_address ... ok
++test io::tests::unpaired_or_unknown_interpolation_fails ... ok
++test io::tests::mesh_inputs_and_primitive_export ... ok
++test io::tests::interpolation_pairs_and_color_exports ... ok
++test io::tests::first_halves_read_through_a_phi_keep_their_partial_values ... ok
++census VOP2 0x03b v_ldexp_f16 refused: GFX10 code at 0x8: v_ldexp_f16 is not supported
++test ir::tests::a_scalar_counted_loop_behind_a_skip_does_not_keep_it ... ok
++test ir::tests::buffer_cache_invalidations_do_not_create_phantom_phis ... ok
++test ir::tests::an_empty_wave_keeps_its_skip_around_a_loop_that_can_reach_the_watchdog ... ok
++test ir::tests::a_skip_is_left_out_when_the_scalars_it_changes_come_back_or_are_not_read ... ok
++test ir::tests::buffer_cache_invalidations_have_no_register_effects ... ok
++test ir::tests::in_place_scalar_ops_read_their_destination ... ok
++test ir::tests::drops_scheduling_and_follows_far_jumps ... ok
++test ir::tests::loops_carry_values_through_phis ... ok
++test ir::tests::joins_get_phis_only_where_values_differ ... ok
++census VOP1 0x003 v_cvt_i32_f64 refused: GFX10 code at 0x8: v_cvt_i32_f64 is not supported
++test ir::tests::relative_vgpr_access_spans_up_to_the_vgpr_count ... ok
++test ir::tests::non_trivial_phis_preserve_compressed_representatives ... ok
++test ir::tests::reports_what_it_cannot_express ... ok
++test ir::tests::remove_trivial_phis_compresses_reverse_chain_in_bounded_steps ... ok
++census VOP1 0x004 v_cvt_f64_i32 refused: GFX10 code at 0x8: v_cvt_f64_i32 is not supported
++test ir::tests::scalar_codes_past_the_registers_do_not_panic ... ok
++test native::tests::code_for_ir_borrows_without_export_words ... ok
++test ir::tests::a_live_set_walked_by_its_bits_is_every_place_tested ... ok
++test native::tests::compute_dispatch_settings ... ok
++census VOP1 0x010 v_cvt_f64_f32 refused: GFX10 code at 0x8: v_cvt_f64_f32 is not supported
++test native::tests::finds_mesh_and_compute_programs ... ok
++test native::tests::finds_unpacked_programs ... ok
++test native::tests::finds_graphics_programs ... ok
++test native::tests::initialized_sgprs_covers_user_system_and_scratch ... ok
++test native::tests::loose_compute_parts_make_a_container ... ok
++test native::tests::loose_metadata_reads_both_versions ... ok
++test native::tests::loose_metadata_reads_version_0x403 ... ok
++test native::tests::mesh_stage_io_ignores_unused_vs_input_count ... ok
++census VOP1 0x015 v_cvt_u32_f64 refused: GFX10 code at 0x8: v_cvt_u32_f64 is not supported
++test native::tests::pc_layout_has_none ... ok
++census VOP1 0x016 v_cvt_f64_u32 refused: GFX10 code at 0xtest native::tests::reads_every_native_blob ... 8ok: 
++v_cvt_f64_u32 is not supported
++test native::tests::reads_mesh_outputs_and_limits ... ok
++census VOP1 0x017 v_trunc_f64 refused: GFX10 code at 0x8: v_trunc_f64 is not supported
++test native::tests::reads_mixed_xdat_entries_in_order ... ok
++census VOP1 0x018 v_ceil_f64 refused: GFX10 code at 0x8: v_ceil_f64 is not supported
++test native::tests::reads_pixel_io_and_applies_the_full_export_patch ... ok
++census VOP1 0x019 v_rndne_f64 refused: GFX10 code at 0x8: v_rndne_f64 is not supported
++test native::tests::reads_root_tables ... ok
++census VOP1 0x01a v_floor_f64 refused: GFX10 code at 0x8: v_floor_f64 is not supported
++test native::tests::rejects_corrupt_blobs ... ok
++test native::tests::rejects_invalid_unpacked_headers ... ok
++test native::tests::rejects_out_of_bounds_unpacked_entries ... ok
++test native::tests::rejects_truncated_oversized_and_bad_checksum_xbch_streams ... ok
++test native::tests::short_loose_metadata_and_huge_thread_groups_are_refused ... ok
++test oracle64::halves_round_trip ... ok
++0 of 3 programs found
++test oracle64::refused_programs_fold_exactly ... ok
++NV06_TRANSLATION_COMPOSITION_PASS
++test native::tests::nv06_linked_pixel_preserves_mask_metadata ... ok
++test resource::tests::a_code_table_address_taken_from_the_first_lane ... ok
++test resource::tests::a_buffer_descriptor_joined_per_lane_is_traced_on_the_paths_of_lanes_that_load ... ok
++test resource::tests::a_descriptor_kept_per_lane_is_its_load_and_needs_no_waterfall ... ok
++test resource::tests::a_compare_that_does_not_mask_the_access_is_no_waterfall ... ok
++test native::tests::oversized_mesh_outputs_fit_linked_at_the_title_maxima ... ok
++test resource::tests::a_descriptor_made_raw_is_the_loaded_one ... ok
++test resource::tests::a_descriptor_read_from_the_first_lane_of_a_loop_phi_fails_naming_it ... ok
++test resource::tests::a_first_lane_offset_does_not_prove_a_two_term_address ... ok
++test resource::tests::a_descriptor_used_after_exec_is_restored_is_no_waterfall ... ok
++test resource::tests::a_first_lane_offset_read_after_its_loop_is_none_by_shape ... ok
++test resource::tests::a_first_lane_read_without_its_compare_is_no_waterfall ... ok
++test resource::tests::a_first_lane_read_outside_a_loop_is_no_waterfall ... ok
++test resource::tests::a_guarded_access_excludes_dead_lane_edges_at_a_join ... ok
++test resource::tests::a_guarded_move_is_folded_only_for_lanes_that_run_it ... ok
++test resource::tests::a_guarded_high_half_carry_requires_exec_coverage ... ok
++test resource::tests::a_lane_spilled_to_again_later_does_not_split_an_earlier_pair ... ok
++test resource::tests::a_merged_geometry_shader_keeps_a_raw_address_and_its_table ... ok
++test resource::tests::a_merged_geometry_shaders_root_descriptor_high_half_is_at_s17 ... ok
++test resource::tests::a_merged_geometry_shaders_table_pointer_is_at_s16 ... ok
++test resource::tests::a_pc_relative_address_still_refuses_two_computed_terms ... ok
++test resource::tests::a_loop_that_drops_unmatched_lanes_is_no_waterfall ... ok
++test resource::tests::a_root_indexed_view_needs_at_most_one_computed_term ... ok
++census VOP1 0x02f v_rcp_f64 refused: GFX10 code at 0x8: v_rcp_f64 is not supported
++test resource::tests::a_per_lane_descriptor_some_lanes_do_not_write_fails ... ok
++test resource::tests::a_scalar_load_with_no_traced_base_can_still_supply_descriptor_words ... ok
++census VOP1 0x031 v_rsq_f64 refused: GFX10 code at 0x8: v_rsq_f64 is not supported
++test resource::tests::a_selection_that_mixes_two_descriptors_fails ... census okVOP1
++ 0x034 v_sqrt_f64 refused: GFX10 code at 0x8: v_sqrt_f64 is not supported
++test resource::tests::a_retry_that_keeps_other_lanes_than_those_waiting_is_no_waterfall ... ok
++test resource::tests::a_v_cmpx_waterfall_whose_retry_drops_lanes_is_none ... ok
++test resource::tests::a_vgpr_used_before_holds_spilled_sgprs_from_its_first_save ... ok
++test resource::tests::a_waterfall_comparing_another_lane_value_is_none_by_shape ... ok
++test resource::tests::a_waterfall_loop_with_other_work_in_it_is_none_by_shape ... ok
++test resource::tests::a_waterfall_narrowing_after_an_access_is_none_by_shape ... ok
++test resource::tests::a_waterfall_nested_in_another_is_refused_by_name ... ok
++test resource::tests::a_waterfall_whose_lanes_to_do_are_not_exec_is_none_by_shape ... ok
++test resource::tests::a_wave64_access_with_exec_hi_overwritten_is_no_waterfall ... ok
++test resource::tests::a_wave64_retry_of_one_half_is_no_waterfall ... ok
++test resource::tests::a_waterfall_narrowed_by_v_cmpx_is_one ... ok
++test resource::tests::descriptors_joined_by_control_flow_are_traced_per_edge ... ok
++census VOP1 0x03c v_frexp_exp_i32_f64 refused: GFX10 code at 0x8: v_frexp_exp_i32_f64 is not supported
++test resource::tests::add_scc_carries_into_address_high_halves ... ok
++census VOP1 0x03d v_frexp_mant_f64 refused: GFX10 code at 0x8: v_frexp_mant_f64 is not supported
++census VOP1 0x03e v_fract_f64 refused: GFX10 code at 0x8: v_fract_f64 is not supported
++census VOP1 0x03f v_frexp_exp_i32_f32 refused: GFX10 code at 0x8: v_frexp_exp_i32_f32 is not supported
++test resource::tests::descriptors_read_from_the_first_lane_of_a_per_lane_choice_are_traced_per_lane ... ok
++census VOP1 0x040 v_frexp_mant_f32 refused: GFX10 code at 0x8: v_frexp_mant_f32 is not supported
++census VOP1 0x042 v_movreld_b32 refused: GFX10 code at 0x8: a hardware SGPR input is not supported
++census VOP1 0x043 v_movrels_b32 refused: GFX10 code at 0x8: a hardware SGPR input is not supported
++census VOP1 0x044 v_movrelsd_b32 refused: GFX10 code at 0x8: a hardware SGPR input is not supported
++test resource::tests::descriptors_joined_from_a_per_lane_load_and_a_per_lane_choice_are_traced_per_path ... ok
++census VOP1 0x048 v_movrelsd_2_b32 refused: GFX10 code at 0x8: v_movrelsd_2_b32 is not supported
++test resource::tests::an_access_under_a_further_mask_is_no_waterfall ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_lds_fail_naming_it ... ok
++test resource::tests::descriptors_selected_by_scc_are_traced_per_outcome ... ok
++test resource::tests::guarded_add_folds_inside_guard_and_stays_dynamic_after_restore ... ok
++test resource::tests::heap_indices_from_root_constants_in_a_merged_stage ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_an_if_else_join_are_traced_per_path ... ok
++test resource::tests::descriptors_read_from_the_first_lane_of_per_lane_loads_are_traced_to_them ... ok
++test resource::tests::loads_at_one_first_lane_offset_have_one_address ... ok
++test resource::tests::root_descriptors_are_built_in_code ... ok
++test resource::tests::sampler_words_from_bit_masks_and_wide_literals_are_constants ... ok
++test resource::tests::root_constant_zero_offsets_tables_and_root_descriptors ... ok
++test resource::tests::spilled_sgprs_are_followed_through_vgpr_lanes ... ok
++test resource::tests::table_descriptors_are_loaded_from_their_range ... ok
++test resource::tests::the_console_waterfall_over_a_first_lane_offset_is_one ... ok
++test resource::tests::root_constant_zero_offsets_emit_to_dxil ... ok
++test resource::tests::the_console_waterfall_over_a_first_lane_offset_is_one_in_a_wave_of_64 ... ok
++test resource::tests::three_xor_swap_preserves_phi_origins_and_non_cancelling_xor_stays_opaque ... ok
++test resource::tests::three_xor_swap_tracks_32bit_64bit_and_vcc_exchanges ... ok
++test resource::tests::the_console_waterfall_over_a_first_lane_offset_holds_by_its_shape ... ok
++test resource::tests::two_paths_into_one_code_table_load ... ok
++test resource::tests::untraceable_addresses_fail_with_a_reason ... ok
++test spill::tests::a_used_dword_no_parameter_declares_keeps_its_load ... ok
++test spill::tests::parameters_in_registers_are_left_alone ... ok
++test spill::tests::loads_of_the_spilled_table_become_entry_registers ... ok
++test structure::tests::a_mask_whose_high_dword_is_rewritten_is_not_the_compare ... ok
++census VOP1 0x059 v_frexp_mant_f16 refused: GFX10 code at 0x8: v_frexp_mant_f16 is not supported
++test structure::tests::a_mask_joined_over_a_back_edge_with_a_rewritten_high_dword_is_not_the_compare ... ok
++census VOP1 0x05a test structure::tests::a_select_on_the_condition_a_lane_loop_ended_with_takes_its_second_operand ... v_frexp_exp_i16_f16ok refused: 
++GFX10 code at 0x8: v_frexp_exp_i16_f16 is not supported
++test structure::tests::divergent_loop_exits_per_lane ... ok
++test structure::tests::divergent_if_becomes_a_lane_branch ... ok
++test structure::tests::exec_narrowed_without_a_branch_leaves_a_guard ... ok
++test structure::tests::guards_follow_exec_and_block_reachability ... ok
++test structure::tests::irreducible_loops_are_split ... ok
++test structure::tests::loop_mask_accumulator_from_zero_tracks_phi_and_edges ... ok
++test structure::tests::loop_mask_phi_reset_to_constant_on_back_edge ... ok
++test structure::tests::mask_phi_joining_constant_and_compare_records_edge_bools ... ok
++test structure::tests::scalar_branches_stay_uniform ... ok
++test structure::tests::selecting_lane_masks_preserves_both_branches ... ok
++test structure::tests::split_scalar_copies_across_a_branch_preserve_both_words_of_a_wave64_mask ... ok
++census VOP1 0x062 v_sat_pk_u8_i16 refused: GFX10 code at 0x8: v_sat_pk_u8_i16 is not supported
++census VOP1 0x068 v_swaprel_b32 refused: GFX10 code at 0x8: v_swaprel_b32 is not supported
++s_bfe_u32: 41 -> 38 instructions, 2548 -> 2608 DXIL bytes
++census VOPC 0x030 v_cmpx_f_f64 refused: GFX10 code at 0x8: v_cmpx_f_f64 is not supported
++census VOPC 0x031 v_cmpx_lt_f64 refused: GFX10 code at 0x8: v_cmpx_lt_f64 is not supported
++census VOPC 0x032 v_cmpx_eq_f64 refused: GFX10 code at 0x8: v_cmpx_eq_f64 is not supported
++census VOPC 0x033 v_cmpx_le_f64 refused: GFX10 code at 0x8: v_cmpx_le_f64 is not supported
++census VOPC 0x034 v_cmpx_gt_f64 refused: GFX10 code at 0x8: v_cmpx_gt_f64 is not supported
++census VOPC 0x035 v_cmpx_lg_f64 refused: GFX10 code at 0x8: v_cmpx_lg_f64 is not supported
++census VOPC 0x036 v_cmpx_ge_f64 refused: GFX10 code at 0x8: v_cmpx_ge_f64 is not supported
++census VOPC 0x037 v_cmpx_o_f64 refused: GFX10 code at 0x8: v_cmpx_o_f64 is not supported
++census VOPC 0x038 v_cmpx_u_f64 refused: GFX10 code at 0x8: v_cmpx_u_f64 is not supported
++census VOPC 0x039 v_cmpx_nge_f64 refused: GFX10 code at 0x8: v_cmpx_nge_f64 is not supported
++census VOPC 0x03a v_cmpx_nlg_f64 refused: GFX10 code at 0x8: v_cmpx_nlg_f64 is not supported
++census VOPC 0x03b v_cmpx_ngt_f64 refused: GFX10 code at 0x8: v_cmpx_ngt_f64 is not supported
++census VOPC 0x03c v_cmpx_nle_f64 refused: GFX10 code at 0x8: v_cmpx_nle_f64 is not supported
++census VOPC 0x03d v_cmpx_neq_f64 refused: GFX10 code at 0x8: v_cmpx_neq_f64 is not supported
++census VOPC 0x03e v_cmpx_nlt_f64 refused: GFX10 code at 0x8: v_cmpx_nlt_f64 is not supported
++census VOPC 0x03f v_cmpx_tru_f64 refused: GFX10 code at 0x8: v_cmpx_tru_f64 is not supported
++census VOPC 0x0b0 v_cmpx_f_i64 refused: GFX10 code at 0x8: a 64-bit compare is not supported
++census VOPC 0x0b7 v_cmpx_t_i64 refused: GFX10 code at 0x8: a 64-bit compare is not supported
++census VOPC 0x0b8 v_cmpx_class_f64 refused: GFX10 code at 0x8: v_cmpx_class_f64 is not supported
++census VOPC 0x0f0 v_cmpx_f_u64 refused: GFX10 code at 0x8: a 64-bit compare is not supported
++census VOPC 0x0f7 v_cmpx_t_u64 refused: GFX10 code at 0x8: a 64-bit compare is not supported
++packed op=0: 55 -> 46 instructions, 2628 -> 2572 DXIL bytes
++census VOP3 0x14c v_fma_f64 refused: GFX10 code at 0xc: v_fma_f64 is not supported
++census VOP3 0x14d v_lerp_u8 refused: GFX10 code at 0xc: v_lerp_u8 is not supported
++census VOP3 0x150 v_mullit_f32 refused: GFX10 code at 0xc: v_mullit_f32 is not supported
++census VOP3 0x160 v_div_fixup_f64 refused: GFX10 code at 0xc: v_div_fixup_f64 is not supported
++census VOP3 0x166 v_min_f64 refused: GFX10 code at 0xc: v_min_f64 is not supported
++census VOP3 0x167 v_max_f64 refused: GFX10 code at 0xc: v_max_f64 is not supported
++census VOP3 0x168 v_ldexp_f64 refused: GFX10 code at 0xc: v_ldexp_f64 is not supported
++census VOP3 0x16b v_mul_lo_i32 refused: GFX10 code at 0xc: v_mul_lo_i32 is not supported
++census VOP3 0x16e v_div_scale_f64 refused: GFX10 code at 0xc: v_div_scale_f64 is not supported
++census VOP3 0x16f v_div_fmas_f32 refused: GFX10 code at 0xc: v_div_fmas_f32 without VCC is not supported
++census VOP3 0x170 v_div_fmas_f64 refused: GFX10 code at 0xc: v_div_fmas_f64 is not supported
++census VOP3 0x172 v_qsad_pk_u16_u8 refused: GFX10 code at 0xc: v_qsad_pk_u16_u8 is not supported
++census VOP3 0x173 v_mqsad_pk_u16_u8 refused: GFX10 code at 0xc: v_mqsad_pk_u16_u8 is not supported
++census VOP3 0x174 v_trig_preop_f64 refused: GFX10 code at 0xc: v_trig_preop_f64 is not supported
++census VOP3 0x175 v_mqsad_u32_u8 refused: GFX10 code at 0xc: v_mqsad_u32_u8 is not supported
++census VOP3 0x177 v_mad_i64_i32 refused: GFX10 code at 0xc: v_mad_i64_i32 is not supported
++s_bfe_i32: 48 -> 38 instructions, 2584 -> 2608 DXIL bytes
++census VOP3 0x30d v_add_nc_i16 refused: GFX10 code at 0xc: v_add_nc_i16 is not supported
++census VOP3 0x30e v_sub_nc_i16 refused: GFX10 code at 0xc: v_sub_nc_i16 is not supported
++census VOP3 0x312 v_cvt_pknorm_i16_f16 refused: GFX10 code at 0xc: v_cvt_pknorm_i16_f16 is not supported
++census VOP3 0x313 v_cvt_pknorm_u16_f16 refused: GFX10 code at 0xc: v_cvt_pknorm_u16_f16 is not supported
++census VOP3 0x340 v_mad_u16 refused: GFX10 code at 0xc: v_mad_u16 is not supported
++census VOP3 0x342 v_interp_p1ll_f16 refused: GFX10 code at 0x4: an interpolated attribute the stage data does not list is not supported
++census VOP3 0x343 v_interp_p1lv_f16 refused: GFX10 code at 0x4: an interpolation form is not supported
++census VOP3 0x352 v_min3_i16 refused: GFX10 code at 0xc: v_min3_i16 is not supported
++census VOP3 0x353 v_min3_u16 refused: GFX10 code at 0xc: v_min3_u16 is not supported
++census VOP3 0x355 v_max3_i16 refused: GFX10 code at 0xc: v_max3_i16 is not supported
++census VOP3 0x356 v_max3_u16 refused: GFX10 code at 0xc: v_max3_u16 is not supported
++census VOP3 0x358 v_med3_i16 refused: GFX10 code at 0xc: v_med3_i16 is not supported
++census VOP3 0x359 v_med3_u16 refused: GFX10 code at 0xc: v_med3_u16 is not supported
++census VOP3 0x35a v_interp_p2_f16 refused: GFX10 code at 0x4: an interpolated attribute the stage data does not list is not supported
++census VOP3 0x35e v_mad_i16 refused: GFX10 code at 0xc: v_mad_i16 is not supported
++census VOP3 0x35f v_div_fixup_f16 refused: GFX10 code at 0xc: v_div_fixup_f16 is not supported
++census VOP3 0x361 v_writelane_b32 refused: GFX10 code at 0xc: a cross-lane operation outside compute is not supported
++census VOP3 0x365 v_mbcnt_lo_u32_b32 refused: GFX10 code at 0xc: v_mbcnt of a mask that is no ballot (console lane layout) is not supported
++census VOP3 0x366 v_mbcnt_hi_u32_b32 refused: GFX10 code at 0xc: v_mbcnt of a mask that is no ballot (console lane layout) is not supported
++census VOP3 0x368 v_cvt_pknorm_i16_f32 refused: GFX10 code at 0xc: v_cvt_pknorm_i16_f32 is not supported
++census VOP3 0x369 v_cvt_pknorm_u16_f32 refused: GFX10 code at 0xc: v_cvt_pknorm_u16_f32 is not supported
++census VOP3 0x36a v_cvt_pk_u16_u32 refused: GFX10 code at 0xc: v_cvt_pk_u16_u32 is not supported
++census VOP3 0x36b v_cvt_pk_i16_i32 refused: GFX10 code at 0xc: v_cvt_pk_i16_i32 is not supported
++census VOP3 0x376 v_sub_nc_i32 refused: GFX10 code at 0xc: v_sub_nc_i32 is not supported
++census VOP3 0x377 v_permlane16_b32 refused: GFX10 code at 0xc: a cross-lane operation outside compute is not supported
++census VOP3 0x378 v_permlanex16_b32 refused: GFX10 code at 0xc: a cross-lane operation outside compute is not supported
++census VOP3 0x37f v_add_nc_i32 refused: GFX10 code at 0xc: v_add_nc_i32 is not supported
++census VOP3P 0x013 v_dot2_f32_f16 refused: GFX10 code at 0xc: v_dot2_f32_f16 is not supported
++census VOP3P 0x014 v_dot2_i32_i16 refused: GFX10 code at 0xc: v_dot2_i32_i16 is not supported
++census VOP3P 0x015 v_dot2_u32_u16 refused: GFX10 code at 0xc: v_dot2_u32_u16 is not supported
++census VOP3P 0x017 v_dot4_u32_u8 refused: GFX10 code at 0xc: v_dot4_u32_u8 is not supported
++census VOP3P 0x019 v_dot8_u32_u4 refused: GFX10 code at 0xc: v_dot8_u32_u4 is not supported
++census VINTRP 0x000 v_interp_p1_f32 refused: GFX10 code at 0x4: an interpolated attribute the stage data does not list is not supported
++census VINTRP 0x001 v_interp_p2_f32 refused: GFX10 code at 0x4: an interpolated attribute the stage data does not list is not supported
++census VINTRP 0x002 v_interp_mov_f32 refused: GFX10 code at 0x4: an interpolated attribute the stage data does not list is not supported
++census DS 0x000 ds_add_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x001 ds_sub_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x002 ds_rsub_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x003 ds_inc_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x004 ds_dec_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x005 ds_min_i32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x006 ds_max_i32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x007 ds_min_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x008 ds_max_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x009 ds_and_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x00a ds_or_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x00b ds_xor_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x00c ds_mskor_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x00d ds_write_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x00e ds_write2_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x00f ds_write2st64_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x010 ds_cmpst_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x011 ds_cmpst_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x012 ds_min_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x013 ds_max_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x015 ds_add_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x018 ds_gws_sema_release_all refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x019 ds_gws_init refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x01a ds_gws_sema_v refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x01b ds_gws_sema_br refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x01c ds_gws_sema_p refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x01d ds_gws_barrier refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x01e ds_write_b8 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x01f ds_write_b16 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x020 ds_add_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x021 ds_sub_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x022 ds_rsub_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x023 ds_inc_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x024 ds_dec_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x025 ds_min_rtn_i32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x026 ds_max_rtn_i32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x027 ds_min_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x028 ds_max_rtn_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x029 ds_and_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x02a ds_or_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x02b ds_xor_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x02c ds_mskor_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x02d ds_wrxchg_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x02e ds_wrxchg2_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x02f ds_wrxchg2st64_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x030 ds_cmpst_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x031 ds_cmpst_rtn_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x032 ds_min_rtn_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x033 ds_max_rtn_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x034 ds_wrap_rtn_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x035 ds_swizzle_b32 refused: GFX10 code at 0xc: a cross-lane operation outside compute is not supported
++census DS 0x036 ds_read_b32 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x037 ds_read2_b32 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x038 ds_read2st64_b32 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x039 ds_read_i8 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x03a ds_read_u8 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x03b ds_read_i16 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x03c ds_read_u16 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x03d ds_consume refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x03e ds_append refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x03f ds_ordered_count refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x040 ds_add_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x041 ds_sub_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x042 ds_rsub_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x043 ds_inc_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x044 ds_dec_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x045 ds_min_i64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x046 ds_max_i64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x047 ds_min_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x048 ds_max_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x049 ds_and_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x04a ds_or_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x04b ds_xor_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x04c ds_mskor_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x04d ds_write_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x04e ds_write2_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x04f ds_write2st64_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x050 ds_cmpst_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x051 ds_cmpst_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x052 ds_min_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x053 ds_max_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x055 ds_add_rtn_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x060 ds_add_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x061 ds_sub_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x062 ds_rsub_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x063 ds_inc_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x064 ds_dec_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x065 ds_min_rtn_i64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x066 ds_max_rtn_i64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x067 ds_min_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x068 ds_max_rtn_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x069 ds_and_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x06a ds_or_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x06b ds_xor_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x06c ds_mskor_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x06d ds_wrxchg_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x06e ds_wrxchg2_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x06f ds_wrxchg2st64_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x070 ds_cmpst_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x071 ds_cmpst_rtn_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x072 ds_min_rtn_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x073 ds_max_rtn_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x076 ds_read_b64 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x077 ds_read2_b64 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x078 ds_read2st64_b64 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x07e ds_condxchg32_rtn_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x080 ds_add_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x081 ds_sub_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x082 ds_rsub_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x083 ds_inc_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x084 ds_dec_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x085 ds_min_src2_i32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x086 ds_max_src2_i32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x087 ds_min_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x088 ds_max_src2_u32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x089 ds_and_src2_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x08a ds_or_src2_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x08b ds_xor_src2_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x08d ds_write_src2_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x092 ds_min_src2_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x093 ds_max_src2_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x095 ds_add_src2_f32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0a0 ds_write_b8_d16_hi refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0a1 ds_write_b16_d16_hi refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0a2 ds_read_u8_d16 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0a3 ds_read_u8_d16_hi refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0a4 ds_read_i8_d16 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0a5 ds_read_i8_d16_hi refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0a6 ds_read_u16_d16 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0a7 ds_read_u16_d16_hi refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0b0 ds_write_addtid_b32 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0b1 ds_read_addtid_b32 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0b2 ds_permute_b32 refused: GFX10 code at 0xc: a cross-lane operation outside compute is not supported
++census DS 0x0b3 ds_bpermute_b32 refused: GFX10 code at 0xc: a cross-lane operation outside compute is not supported
++census DS 0x0c0 ds_add_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c1 ds_sub_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c2 ds_rsub_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c3 ds_inc_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c4 ds_dec_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c5 ds_min_src2_i64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c6 ds_max_src2_i64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c7 ds_min_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c8 ds_max_src2_u64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0c9 ds_and_src2_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0ca ds_or_src2_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0cb ds_xor_src2_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0cd ds_write_src2_b64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0d2 ds_min_src2_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0d3 ds_max_src2_f64 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0de ds_write_b96 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0df ds_write_b128 refused: GFX10 code at 0x4: LDS the program does not allocate is not supported
++census DS 0x0fe ds_read_b96 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census DS 0x0ff ds_read_b128 refused: GFX10 code at 0xc: LDS the program does not allocate is not supported
++census MUBUF 0x000 buffer_load_format_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x001 buffer_load_format_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x002 buffer_load_format_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x003 buffer_load_format_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x004 buffer_store_format_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x005 buffer_store_format_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x006 buffer_store_format_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x007 buffer_store_format_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x008 buffer_load_ubyte refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x009 buffer_load_sbyte refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x00a buffer_load_ushort refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x00b buffer_load_sshort refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x00c buffer_load_dword refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x00d buffer_load_dwordx2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x00e buffer_load_dwordx4 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x00f buffer_load_dwordx3 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x018 buffer_store_byte refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x019 buffer_store_byte_d16_hi refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x01a buffer_store_short refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x01b buffer_store_short_d16_hi refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x01c buffer_store_dword refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x01d buffer_store_dwordx2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x01e buffer_store_dwordx4 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x01f buffer_store_dwordx3 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x020 buffer_load_ubyte_d16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x021 buffer_load_ubyte_d16_hi refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x022 buffer_load_sbyte_d16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x023 buffer_load_sbyte_d16_hi refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x024 buffer_load_short_d16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x025 buffer_load_short_d16_hi refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x026 buffer_load_format_d16_hi_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x027 buffer_store_format_d16_hi_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x030 buffer_atomic_swap refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x031 buffer_atomic_cmpswap refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x032 buffer_atomic_add refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x033 buffer_atomic_sub refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x034 buffer_atomic_csub refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x035 buffer_atomic_smin refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x036 buffer_atomic_umin refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x037 buffer_atomic_smax refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x038 buffer_atomic_umax refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x039 buffer_atomic_and refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x03a buffer_atomic_or refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x03b buffer_atomic_xor refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x03c buffer_atomic_inc refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x03d buffer_atomic_dec refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x03e buffer_atomic_fcmpswap refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x03f buffer_atomic_fmin refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x040 buffer_atomic_fmax refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x050 buffer_atomic_swap_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x051 buffer_atomic_cmpswap_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x052 buffer_atomic_add_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x053 buffer_atomic_sub_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x055 buffer_atomic_smin_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x056 buffer_atomic_umin_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x057 buffer_atomic_smax_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x058 buffer_atomic_umax_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x059 buffer_atomic_and_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x05a buffer_atomic_or_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x05b buffer_atomic_xor_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x05c buffer_atomic_inc_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x05d buffer_atomic_dec_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x05e buffer_atomic_fcmpswap_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x05f buffer_atomic_fmin_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x060 buffer_atomic_fmax_x2 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x080 buffer_load_format_d16_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x081 buffer_load_format_d16_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x082 buffer_load_format_d16_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x083 buffer_load_format_d16_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x084 buffer_store_format_d16_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x085 buffer_store_format_d16_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x086 buffer_store_format_d16_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MUBUF 0x087 buffer_store_format_d16_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x000 tbuffer_load_format_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x001 tbuffer_load_format_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x002 tbuffer_load_format_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x003 tbuffer_load_format_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x004 tbuffer_store_format_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x005 tbuffer_store_format_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x006 tbuffer_store_format_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x007 tbuffer_store_format_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x008 tbuffer_load_format_d16_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x009 tbuffer_load_format_d16_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x00a tbuffer_load_format_d16_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x00b tbuffer_load_format_d16_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x00c tbuffer_store_format_d16_x refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x00d tbuffer_store_format_d16_xy refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x00e tbuffer_store_format_d16_xyz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MTBUF 0x00f tbuffer_store_format_d16_xyzw refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x000 image_load refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x001 image_load_mip refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x002 image_load_pck refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x003 image_load_pck_sgn refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x004 image_load_mip_pck refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x005 image_load_mip_pck_sgn refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x008 image_store refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x009 image_store_mip refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x00a image_store_pck refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x00b image_store_mip_pck refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x00e image_get_resinfo refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x00f image_atomic_swap refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x010 image_atomic_cmpswap refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x011 image_atomic_add refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x012 image_atomic_sub refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x014 image_atomic_smin refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x015 image_atomic_umin refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x016 image_atomic_smax refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x017 image_atomic_umax refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x018 image_atomic_and refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x019 image_atomic_or refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x01a image_atomic_xor refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x01b image_atomic_inc refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x01c image_atomic_dec refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x01d image_atomic_fcmpswap refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x01e image_atomic_fmin refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x01f image_atomic_fmax refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x020 image_sample refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x021 image_sample_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x022 image_sample_d refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x023 image_sample_d_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x024 image_sample_l refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x025 image_sample_b refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x026 image_sample_b_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x027 image_sample_lz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x028 image_sample_c refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x029 image_sample_c_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x02a image_sample_c_d refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x02b image_sample_c_d_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++v_bfe_u32: 38 -> 34 instructions, 2524 -> 2576 DXIL bytes
++census MIMG 0x02c image_sample_c_l refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x02d image_sample_c_b refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x02e image_sample_c_b_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x02f image_sample_c_lz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x030 image_sample_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x031 image_sample_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x032 image_sample_d_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x033 image_sample_d_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x034 image_sample_l_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x035 image_sample_b_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x036 image_sample_b_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x037 image_sample_lz_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x038 image_sample_c_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x039 image_sample_c_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x03a image_sample_c_d_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x03b image_sample_c_d_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x03c image_sample_c_l_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x03d image_sample_c_b_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x03e image_sample_c_b_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x03f image_sample_c_lz_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x040 image_gather4 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x041 image_gather4_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x044 image_gather4_l refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x045 image_gather4_b refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x046 image_gather4_b_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x047 image_gather4_lz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x048 image_gather4_c refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x049 image_gather4_c_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x04c image_gather4_c_l refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x04d image_gather4_c_b refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x04e image_gather4_c_b_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x04f image_gather4_c_lz refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x050 image_gather4_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x051 image_gather4_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x054 image_gather4_l_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x055 image_gather4_b_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x056 image_gather4_b_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x057 image_gather4_lz_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x058 image_gather4_c_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x059 image_gather4_c_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x05c image_gather4_c_l_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x05d image_gather4_c_b_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x05e image_gather4_c_b_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x05f image_gather4_c_lz_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x060 image_get_lod refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x068 image_sample_cd refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x069 image_sample_cd_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x06a image_sample_c_cd refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x06b image_sample_c_cd_cl refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x06c image_sample_cd_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x06d image_sample_cd_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x06e image_sample_c_cd_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x06f image_sample_c_cd_cl_o refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x080 image_msaa_load refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0a2 image_sample_d_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0a3 image_sample_d_cl_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0aa image_sample_c_d_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0ab image_sample_c_d_cl_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0b2 image_sample_d_o_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0b3 image_sample_d_cl_o_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0ba image_sample_c_d_o_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0bb image_sample_c_d_cl_o_g16 refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0e6 image_bvh_intersect_ray refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census MIMG 0x0e7 image_bvh64_intersect_ray refused: GFX10 code at 0x4: a descriptor neither loaded nor built is not supported
++census GLOBAL 0x008 global_load_ubyte refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x009 global_load_sbyte refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x00a global_load_ushort refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x00b global_load_sshort refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x00c global_load_dword refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x00d global_load_dwordx2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x00e global_load_dwordx4 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x00f global_load_dwordx3 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x016 global_load_dword_addtid refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x017 global_store_dword_addtid refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x018 global_store_byte refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x019 global_store_byte_d16_hi refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x01a global_store_short refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x01b global_store_short_d16_hi refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x01c global_store_dword refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x01d global_store_dwordx2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x01e global_store_dwordx4 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x01f global_store_dwordx3 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x020 global_load_ubyte_d16 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x021 global_load_ubyte_d16_hi refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x022 global_load_sbyte_d16 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x023 global_load_sbyte_d16_hi refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x024 global_load_short_d16 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x025 global_load_short_d16_hi refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x030 global_atomic_swap refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x031 global_atomic_cmpswap refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x032 global_atomic_add refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x033 global_atomic_sub refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x034 global_atomic_csub refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++test structure::tests::a_search_that_remembers_answers_as_one_made_anew ... ok
++census GLOBAL 0x035 global_atomic_smin refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x036 global_atomic_umin refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x037 global_atomic_smax refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x038 global_atomic_umax refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x039 global_atomic_and refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x03a global_atomic_or refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x03b global_atomic_xor refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x03c global_atomic_inc refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x03d global_atomic_dec refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x03e global_atomic_fcmpswap refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x03f global_atomic_fmin refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x040 global_atomic_fmax refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x050 global_atomic_swap_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x051 global_atomic_cmpswap_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x052 global_atomic_add_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x053 global_atomic_sub_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x055 global_atomic_smin_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x056 global_atomic_umin_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x057 global_atomic_smax_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x058 global_atomic_umax_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x059 global_atomic_and_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x05a global_atomic_or_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x05b global_atomic_xor_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x05c global_atomic_inc_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x05d global_atomic_dec_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x05e global_atomic_fcmpswap_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x05f global_atomic_fmin_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census GLOBAL 0x060 global_atomic_fmax_x2 refused: GFX10 code at 0x4: an address in an SGPR that is no root parameter is not supported
++census SCRATCH 0x008 scratch_load_ubyte refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x009 scratch_load_sbyte refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x00a scratch_load_ushort refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x00b scratch_load_sshort refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x00c scratch_load_dword refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x00d scratch_load_dwordx2 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x00e scratch_load_dwordx4 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x00f scratch_load_dwordx3 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x018 scratch_store_byte refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x019 scratch_store_byte_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x01a scratch_store_short refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x01b scratch_store_short_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x01c scratch_store_dword refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x01d scratch_store_dwordx2 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x01e scratch_store_dwordx4 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x01f scratch_store_dwordx3 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x020 scratch_load_ubyte_d16 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x021 scratch_load_ubyte_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x022 scratch_load_sbyte_d16 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x023 scratch_load_sbyte_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x024 scratch_load_short_d16 refused: GFX10 code at 0x4: flat memory is not supported
++census SCRATCH 0x025 scratch_load_short_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x008 flat_load_ubyte refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x009 flat_load_sbyte refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x00a flat_load_ushort refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x00b flat_load_sshort refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x00c flat_load_dword refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x00d flat_load_dwordx2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x00e flat_load_dwordx4 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x00f flat_load_dwordx3 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x018 flat_store_byte refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x019 flat_store_byte_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x01a flat_store_short refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x01b flat_store_short_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x01c flat_store_dword refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x01d flat_store_dwordx2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x01e flat_store_dwordx4 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x01f flat_store_dwordx3 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x020 flat_load_ubyte_d16 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x021 flat_load_ubyte_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x022 flat_load_sbyte_d16 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x023 flat_load_sbyte_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x024 flat_load_short_d16 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x025 flat_load_short_d16_hi refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x030 flat_atomic_swap refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x031 flat_atomic_cmpswap refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x032 flat_atomic_add refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x033 flat_atomic_sub refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x035 flat_atomic_smin refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x036 flat_atomic_umin refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x037 flat_atomic_smax refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x038 flat_atomic_umax refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x039 flat_atomic_and refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x03a flat_atomic_or refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x03b flat_atomic_xor refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x03c flat_atomic_inc refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x03d flat_atomic_dec refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x03e flat_atomic_fcmpswap refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x03f flat_atomic_fmin refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x040 flat_atomic_fmax refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x050 flat_atomic_swap_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x051 flat_atomic_cmpswap_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x052 flat_atomic_add_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x053 flat_atomic_sub_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x055 flat_atomic_smin_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x056 flat_atomic_umin_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x057 flat_atomic_smax_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x058 flat_atomic_umax_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x059 flat_atomic_and_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x05a flat_atomic_or_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x05b flat_atomic_xor_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x05c flat_atomic_inc_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x05d flat_atomic_dec_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x05e flat_atomic_fcmpswap_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x05f flat_atomic_fmin_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census FLAT 0x060 flat_atomic_fmax_x2 refused: GFX10 code at 0x4: flat memory is not supported
++census: 546 translated, 686 refused, 0 panicked
++test emit::census_tests::every_opcode_translate_or_refuse_never_panic ... ok
++test ir::tests::reverse_order_diamond_chain_eliminates_trivial_phis ... ok
++v_bfe_i32: 44 -> 34 instructions, 2552 -> 2576 DXIL bytes
++test emit::lower::tests::native_bitfield_extract_preserves_decoded_scalar_and_vector_semantics ... ok
++packed op=2: 47 -> 41 instructions, 2588 -> 2548 DXIL bytes
++packed op=3: 47 -> 41 instructions, 2588 -> 2548 DXIL bytes
++packed op=6: 53 -> 53 instructions, 2620 -> 2620 DXIL bytes
++packed op=7: 49 -> 49 instructions, 2600 -> 2600 DXIL bytes
++packed_integer i16: instructions 81->45; bitcode bytes 1528->1220
++packed_integer i32: instructions 79->43; bitcode bytes 1504->1200
++packed_integer i64: instructions 89->49; bitcode bytes 1596->1268
++packed op=8: 49 -> 49 instructions, 2600 -> 2600 DXIL bytes
++test emit::bitcode::opt::tests::known_bits_pack_extract_differential ... ok
++test emit::lower::tests::packed_wrapping_arithmetic_preserves_half_selection_and_signed_controls ... ok
++test emit::bitcode::opt::tests::every_pass_leaves_what_random_programs_store ... ok
++
++test result: ok. 350 passed; 0 failed; 6 ignored; 0 measured; 1 filtered out; finished in 4.74s
++
+diff --git a/docs/shader-performance-next.md b/docs/shader-performance-next.md
+new file mode 100644
+index 0000000..136a073
+--- /dev/null
++++ b/docs/shader-performance-next.md
+@@ -0,0 +1,281 @@
++# Native integer shader patch and next implementation tasks
++
++Target: Ryzen 7 7800X3D, Radeon RX 7900 XT 20 GB, 64 GB RAM; 3840x2160
++output. The 60 rendered FPS target requires the limiting frame path to finish
++in 16.67 ms. The changes here remove specific shader translation expansions;
++they do not establish a title frame rate. No game files were modified.
++
++This work extends `shader-performance-audit.md`. The comparison baseline for
++the two additions below is the restored commit
++`89e5b4b037f255ac3e7ea5215cec8ef66eef7627`, which already contains the prior
++known-bit optimizer and native high-word multiply changes.
++
++## Implemented: native signed and unsigned bitfield extraction
++
++`crates/leila-shader/src/emit/lower.rs::Lower::bfe` emits DXIL IBFE/UBFE
++(`dx.op.tertiary.i32`, opcodes 51/52) instead of a multi-operation expansion.
++The argument order is width, offset, value. DXIL masks width and offset to
++five bits. Vector console instructions have that width contract already;
++scalar console instructions carry a seven-bit width. Scalar width >= 32
++therefore retains the logical/arithmetic right shift by offset & 31 instead
++of being accidentally reduced modulo 32. Zero width returns zero. Known
++constant widths avoid an unnecessary intrinsic or full-word select.
++
++The former lowering remains in `Lower::bfe_expanded`, selected with
++`LEILA_NATIVE_BITFIELD_EXTRACT=0`; the new path is the default. Scalar/vector
++instruction dispatch preserves the constant width before calling `bfe`, so
++constant fast paths work before the later optimizer runs.
++
++| Actual console-ISA test kernel | Original IR instructions | New IR instructions | Original DXIL bytes | New DXIL bytes |
++|---|---:|---:|---:|---:|
++| s_bfe_u32 | 41 | 38 | 2548 | 2608 |
++| s_bfe_i32 | 48 | 38 | 2584 | 2608 |
++| v_bfe_u32 | 38 | 34 | 2524 | 2576 |
++| v_bfe_i32 | 44 | 34 | 2552 | 2576 |
++
++These are complete synthetic kernel counts after the real decoder, resource
++analysis, lowering and optimization. The intrinsic declaration has a fixed
++serialized cost, so this change can increase the size of a one-operation DXIL
++module while reducing IR instructions. The AMD driver may already recognize
++the original shift/mask idiom. GPU instruction count and time remain unmeasured.
++
++The contracts are described in the [Microsoft DXIL specification](https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst)
++and the [AMD RDNA 2 ISA reference](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture).
++Scalar and vector field widths must be checked separately; they differ.
++
++## Implemented: remove unnecessary packed signed-i16 extensions
++
++`Lower::packed16` formerly sign-extended both halves of every input to signed
++packed arithmetic. For `v_pk_add_i16`, `v_pk_sub_i16` and `v_pk_mad_i16`, only
++the low 16 result bits are observable. Addition, subtraction and multiplication
++modulo 2^16 give identical bits whether the input was sign-extended or
++zero-extended. The new path keeps the existing half selectors, result masks
++and packing, and removes those unnecessary sign extensions.
++
++Signed min/max and arithmetic right shift keep the original sign handling.
++No floating-point arithmetic changes. `LEILA_PACKED_INTEGER_WRAP=0` restores
++the old path; the new path is the default.
++
++| Actual console-ISA test kernel | Original IR instructions | New IR instructions | Original DXIL bytes | New DXIL bytes |
++|---|---:|---:|---:|---:|
++| v_pk_mad_i16 | 55 | 46 | 2628 | 2572 |
++| v_pk_add_i16 | 47 | 41 | 2588 | 2548 |
++| v_pk_sub_i16 | 47 | 41 | 2588 | 2548 |
++| v_pk_ashrrev_i16, unchanged control | 53 | 53 | 2620 | 2620 |
++| v_pk_max_i16, unchanged control | 49 | 49 | 2600 | 2600 |
++| v_pk_min_i16, unchanged control | 49 | 49 | 2600 | 2600 |
++
++The existing shader-source digest and automatically discovered `LEILA_*`
++switches put both source changes and A/B choices into the translation cache
++identity. Warm each variant separately before timing; do not compare one cold
++compilation run with another variant's warm run.
++
++## Validation completed here
++
++The CPU differential tests decode real instruction words and evaluate their
++lowered IR. They compare both original and new paths with independently
++written integer references:
++
++- BFE: all 128 scalar width encodings, 64 offsets, seven source patterns, and
++  4,096 seeded random cases for each of four signed/unsigned scalar/vector
++  kernels. The reference copies bits individually; the test IR evaluator uses
++  Microsoft's shift-pair DXIL pseudocode. Dirty reserved scalar bits and
++  full-width vector operands are included.
++- Constant BFE: widths 0, 1, 16, 31, 32, 33 and 127 on all four instruction
++  variants, boundary values, and checks for when an intrinsic must be absent.
++- Packed integers: all 64 combinations of low/high input selectors for six
++  opcodes, boundary triples and seeded random cases. Each changed opcode also
++  runs all 65,536 half encodings with complementary upper halves and varied
++  other inputs in the canonical selector configuration. Signed i64 arithmetic
++  supplies the reference result before truncation to 16 bits.
++
++The portable library suite completed with **350 passed, 0 failed, 6 ignored,
++1 filtered out** in 4.74 seconds. The only filtered test was the unchanged
++`oracle64::legacy_mul_forms_are_exact`, whose source performs several complete
++u32-domain floating-point sweeps. An earlier unfiltered run was stopped while
++that test was still running; it is not reported as a full-suite pass. The six
++ignored tests retain their pre-existing ignore status.
++
++The exact command and output are represented by
++`shader-native-integer-validation.txt`:
++
++```sh
++cargo test --locked -p leila-shader --lib --jobs 2 -- --skip oracle64::legacy_mul_forms_are_exact --nocapture
++```
++
++The new Windows tests and DXIL validator paths have not been executed on a
++Windows GPU here. They are required before claiming the changed representation
++works on the target driver, and separate timing is required before claiming
++it is faster.
++
++## Ordered next work
++
++### 1. Run the Windows semantic gates and compare the driver output
++
++From the engine root on Windows, with the supported Rust toolchain and the
++DXIL validator available, run:
++
++```powershell
++cargo test --locked -p leila-shader --lib emit::lower::tests -- --nocapture --test-threads=1
++cargo test --locked -p leila-shader --lib native_bitfield_intrinsics_match_boundary_cases -- --nocapture --test-threads=1
++cargo test --locked -p leila-shader --lib packed_integer_wrapping_matches_signed_reference -- --nocapture --test-threads=1
++cargo test --locked -p leila-shader --lib mul_hi_intrinsics_match_integer_products -- --nocapture --test-threads=1
++```
++
++The BFE and packed tests use the existing hardware/WARP dispatch harness and
++print completed backends. A WARP-only pass does not establish Radeon driver
++correctness. Require hardware completion on the RX 7900 XT; a zero-test run
++on Linux is not a GPU pass. The lower tests require DXIL validation on Windows.
++
++Compare the before/after DXIL in Radeon GPU Analyzer using the same GPU target,
++pipeline configuration and driver. Record emitted instructions, VGPR/SGPR
++allocation, scratch spills, LDS, wave size and the actual GPU time in the title.
++No new wave-size or precision flags are part of these integer changes.
++
++### 2. Identify and retain the expensive shader inputs
++
++The source already provides the necessary capture entry points:
++
++| Entry point | Existing output | Work to retain |
++|---|---|---|
++| `leila-gpu/src/cardmeter.rs::begin_named`, `end_pipeline`, `pipelines` | Per-pipeline timestamp spans | Rank actual critical-path GPU time and binding frequency by shader/pipeline hash. |
++| `cardmeter.rs::pixels` | Pixel invocation/primitive statistics | Distinguish high per-invocation cost from overdraw or excessive invocation count. |
++| `leila-gpu/src/pipeline.rs::Shader::translated` | `<hash>.<stage>.cdxil` and `.dxil` | Preserve original console container and emitted shader together. |
++| `leila-shader/src/emit/bitcode/census.rs::note` | Emitted operation census | Relate expansions to the hot shaders rather than all shaders equally. |
++
++For one diagnostic run, set these variables in the same PowerShell session
++from which the verified release launcher is started:
++
++```powershell
++$env:LEILA_SHADER_SAVE = Join-Path $PWD 'shader-captures'
++$env:LEILA_SHADER_CENSUS = '1'
++$env:LEILA_CARD_METER = '1'
++$env:LEILA_CARD_METER_PIPELINES = '1'
++$env:LEILA_CARD_METER_PIXELS = '1'
++```
++
++Keep the top expensive hashes, their resource layouts, dispatch dimensions,
++constant values, camera/save state, and the A/B executable identity. GPU queue
++spans overlap; do not add every reported span and call the sum recoverable
++frame time. Diagnostic counters can also perturb timing. Final comparisons
++need the same instrumentation in both variants and an uninstrumented check.
++
++The new integer paths can be toggled independently with
++`LEILA_NATIVE_BITFIELD_EXTRACT` and `LEILA_PACKED_INTEGER_WRAP`. Change only
++one between paired runs, use the same scene and equal cache warmup, and record
++rendered-frame median/p95/p99, GPU time and any image or crash difference.
++
++### 3. Introduce guarded native FP16, beginning with the type contract
++
++This is a larger implementation, with a precise starting point:
++
++1. Extend `emit/bitcode.rs::TypeDef` and its LLVM bitcode serialization with a
++   half type and the necessary typed casts/constants. Extend the shader type
++   table and feature metadata in `emit/shader.rs`. Validate a minimal half
++   arithmetic shader before changing the title lowering.
++2. Gate native 16-bit operations on the actual host feature and the supported
++   DXIL/shader-model declarations. SM 6.2 introduces native 16-bit support;
++   declaring a half operation alone is not sufficient.
++3. Feed an explicit floating-point contract into `Lower::packed16`,
++   `round_half`, `f16_nearest` and `f16_toward_zero`. Existing
++   `emit/lower/round16.rs::block_entries` tracks known/unknown rounding state
++   through the CFG; `Mode::Unknown` must retain the old path. Do not assume
++   this already controls packed operations: `packed16` currently calls the
++   legacy conversion intrinsic directly.
++4. Prove per-operation rules for half denormals, infinities, NaN payload/quieting,
++   signed zero, rounding direction, `op_sel`, high/low negation, clamp order
++   and FMA contraction. DXIL's FP32 denormal flag does not establish the FP16
++   denormal contract. A half FMA must not be substituted for an intermediate
++   rounding sequence without proof.
++5. Lower only eligible operations/chains to native half, retain a per-operation
++   fallback for unsupported modes, and count accepted/refused sites by reason.
++   Keep values in half across a proven chain; converting at every operation
++   boundary may surrender most of the benefit.
++
++Validation must compare with the AMD instruction contract as well as the old
++translator. Exhaust all 65,536 encodings for unary conversion, test binary
++boundary pairs and stratified random pairs, and include tie cases, overflow,
++subnormal transitions, exceptional values, selector combinations and CFG mode
++joins. Run both DXIL validation and real Radeon dispatch/readback. Then compare
++the captured hot shaders' ISA, registers, occupancy and time, plus temporal
++image output. The existing `valu_tests.rs` packed-half tests are useful fixtures;
++they are not a complete precision proof by themselves.
++
++Primary contracts: [Shader Model 6.2](https://github.com/microsoft/DirectXShaderCompiler/wiki/Shader-Model-6.2),
++[16-bit scalar types](https://github.com/microsoft/DirectXShaderCompiler/wiki/16-Bit-Scalar-Types),
++[DXIL denormal mode](https://github.com/microsoft/DirectXShaderCompiler/wiki/Denorm-Mode),
++and the AMD ISA reference linked above.
++
++### 4. Complete native RT coverage before using it as a performance result
++
++Start in `emit/rayquery.rs::analyze`, `analyze_bvh32_structure`,
++`analyze_bvh64_structure`, `finalize_candidate` and `classify_live_outs`.
++The corresponding emission point is `Lower::emit_ray_query`. The existing
++`Plan::counts` and `leila-gpu/src/hwrt.rs::lift_class` distinguish full, partial
++and absent lifting. Capture the top expensive missed traversal shapes and their
++`LEILA_HW_RT_WHY=2` refusal reasons; implement one demonstrated shape at a time.
++
++The critical architecture constraint is already visible in source:
++`hwrt.rs::requested` suppresses the console builder in hardware mode, while
++`intersect.rs::bvh_miss` substitutes misses for unlifted traversals. Its shadow
++case can synthesize an occluder. Removing that shortcut alone leaves no valid
++console structure to traverse. Choose either complete coverage for a proven
++workload or a dual representation that builds, updates and synchronizes both
++native and software structures until a faithful fallback is unnecessary.
++
++For each lifted shape, validate hit/miss, distance, primitive/instance IDs,
++barycentrics, transforms, visibility masks, face culling, opaque/non-opaque
++handling, alpha-test callbacks, dynamic geometry, refits and resource lifetime.
++Verify ordering between geometry upload, BLAS build/refit, TLAS build and query.
++The `rayquery_tests.rs` and `intersect_tests.rs` fixtures cover pieces of this;
++extend them with the captured failing shape, then compare software/native
++readback for identical inputs. Match effects across several frames, including
++scene transitions. Record missing host TLAS and unlifted dispatch counts beside
++any RT timing; missing geometry or skipped rays cannot be counted as equal-work
++optimization.
++
++### 5. Add complete per-shader replacements where the capture justifies them
++
++`pipeline.rs::Shader::translated` is the selection boundary, and
++`emit/mod.rs::translate`/`emit_program_plain` provide the general translation
++fallback. There is not a general-purpose, contract-checked replacement registry
++at that boundary yet. Implement an explicit registry keyed by the complete
++console shader digest, stage, pipeline specialization and replacement version.
++Reject unknown inputs; use the original translator for every unmatched case.
++
++Each entry must carry the full root/resource binding layout, thread-group
++dimensions, outputs, atomics, barriers, wave assumptions and precision contract.
++Cache the replacement identity with the translation. First replace an expensive
++pure compute kernel with captured input/output buffers. Compare complete output
++buffers and guard regions, including aliasing and exceptional inputs, before
++timing the driver-compiled kernel. Only then consider passes involving derivatives,
++discard, blending, temporal history or inter-dispatch side effects. RAGE knowledge
++can guide which algorithm to recognize; the captured interface establishes what
++the replacement must actually preserve.
++
++### 6. Relax wave64 only for shaders whose lane contract is proven
++
++Inspect `emit/mod.rs::emit_strict`, `shares_lanes`, `safe_single_wave_widen`,
++`loops_wave` and `lower.rs::host_max_wave`, `wave_wide`, `exchange_storage`.
++The existing path already leaves wave size unspecified when allowed. Forcing
++the wave32-only-host emulation path onto RDNA3 can add split-wave LDS traffic
++and synchronization. A native relaxation needs proof that lane indices, mask
++values, ballots, shuffle/reduction operations and LDS dependencies do not
++require communication across the two 32-lane halves.
++
++Add negative fixtures for cross-half exchange and divergent masks; positive
++fixtures must produce identical full outputs in both wave sizes. Compare the
++compiled register allocation and GPU duration, not wave size alone. AMD's
++[occupancy guide](https://gpuopen.com/learn/occupancy-explained/) and
++[RDNA performance guide](https://gpuopen.com/learn/rdna-performance-guide/)
++explain why occupancy and wave choice must be measured with the workload.
++
++## Acceptance for a claimed game improvement
++
++Retain the same save/camera route, Series X game profile, resolution/upscaling,
++rendered-frame interpretation, cache state and driver. Require matching effects,
++successful cutscene transitions, no new GPU validation/device-removal errors,
++and repeatable rendered-frame improvement. Report both median frame time and
++long-frame percentiles. Integer IR reductions above are completed work; native
++FP16, complete native RT and shader replacements are specified next tasks with
++their required inputs and correctness gates, not completed speedups.
+-- 
+2.56.1
+

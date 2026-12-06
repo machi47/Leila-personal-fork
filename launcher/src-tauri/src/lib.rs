@@ -4,6 +4,7 @@ mod engine;
 mod game_settings;
 mod launch;
 mod prereqs;
+mod runtime_control;
 mod system;
 mod update;
 
@@ -59,19 +60,27 @@ fn state(shared: State<Arc<Shared>>) -> View {
 
 #[tauri::command]
 fn set_game_dir(path: String, shared: State<Arc<Shared>>) -> Result<View, String> {
+    let busy = shared.busy.lock().unwrap();
+    if *busy {
+        return Err("Wait for the current run to finish before changing the game folder.".into());
+    }
     let dir = PathBuf::from(path);
     if !dir.join(GAME_EXE).is_file() {
         return Err(format!("That folder does not have {GAME_EXE} in it. Pick the folder with the game files and the exe."));
     }
     let mut cfg = Config::load();
     cfg.game_dir = Some(dir);
+    cfg.preloaded = None;
+    cfg.starter_done = None;
     cfg.save()?;
+    drop(busy);
     Ok(view(&shared))
 }
 
 #[tauri::command]
 fn set_install_dir(path: String, shared: State<Arc<Shared>>) -> Result<View, String> {
-    if *shared.busy.lock().unwrap() {
+    let busy = shared.busy.lock().unwrap();
+    if *busy {
         return Err("Wait for the game to close first.".into());
     }
     let mut cfg = Config::load();
@@ -79,7 +88,9 @@ fn set_install_dir(path: String, shared: State<Arc<Shared>>) -> Result<View, Str
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     cfg.install_dir = if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("leila")) { dir } else { dir.join("Leila") };
     cfg.preloaded = None;
+    cfg.starter_done = None;
     cfg.save()?;
+    drop(busy);
     Ok(view(&shared))
 }
 
@@ -156,8 +167,8 @@ fn build_shaders(app: AppHandle, shared: State<Arc<Shared>>) -> Result<(), Strin
 }
 
 #[tauri::command]
-fn stop(shared: State<Arc<Shared>>) {
-    launch::stop(&shared);
+fn stop(shared: State<Arc<Shared>>) -> Result<(), String> {
+    launch::stop(&shared)
 }
 
 #[tauri::command]

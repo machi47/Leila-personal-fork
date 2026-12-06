@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-06",
+  "powershell_version": "7.7.0",
+  "command": "toolchain/powershell/pwsh -NoLogo -NoProfile -File performance-kit/Test-Analysis.ps1",
+  "checks_passed": 162,
+  "checks_failed": 0,
+  "scope": "Actual launch-profile argv builder, PowerShell parser, analysis fixtures and asynchronous process logger; no Windows Forms or game execution",
+  "default_ray_tracing": "software",
+  "tested_modes": [
+    "DiagnosticUncapped",
+    "DiagnosticUncappedFG",
+    "Baseline60",
+    "Target120"
+  ],
+  "tested_ray_tracing": [
+    "Software",
+    "Off"
+  ],
+  "engine_sources": [
+    "apps/leila/src/play.rs::prefer_hardware_rt",
+    "apps/leila/src/play.rs::saved RT then --set overrides then derived RT identity",
+    "crates/leila-shader/src/emit/intersect.rs::bvh_miss"
+  ],
+  "sources": {
+    "Start-Leila-Performance.ps1": {
+      "bytes": 39267,
+      "sha256": "2a135917120558b20dd3f28d34b1046b2c8ea59431c6bf563586d1b7f35839fd"
+    },
+    "Leila.Performance.psm1": {
+      "bytes": 22932,
+      "sha256": "b5f2d64d7b08ce70ad3ea8f24674507008674fec17f518b2388bd4df36761275"
+    },
+    "Test-Analysis.ps1": {
+      "bytes": 16811,
+      "sha256": "fd90009ba3b7fe22b524f5688dee4c2185116d9f9dcf39344cdef455cc19bf23"
+    },
+    "README.md": {
+      "bytes": 19025,
+      "sha256": "3f51d6486c81a5e556fa6de11d82a078e5d0adfa20c9d79867c03d1b705f9ca5"
+    }
+  },
+  "tested_texture_dirty_mips": [
+    false,
+    true
+  ],
+  "default_texture_dirty_mips": false
+}

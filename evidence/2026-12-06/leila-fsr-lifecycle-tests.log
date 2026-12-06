@@ -1,0 +1,12 @@
+
+running 7 tests
+test lifecycle::tests::a_retry_can_drain_before_destroying_the_retained_context ... ok
+test lifecycle::tests::camera_cut_and_context_retirement_invalidate_an_active_history ... ok
+test lifecycle::tests::an_absent_context_allows_resize_without_calling_the_provider ... ok
+test lifecycle::tests::every_failed_operation_preserves_ownership_and_stops_later_operations ... ok
+test lifecycle::tests::context_is_destroyed_only_after_its_consumers_are_disabled_and_drained ... ok
+test lifecycle::tests::failed_retirement_keeps_the_callback_owner_until_a_successful_retry ... ok
+test lifecycle::tests::first_frame_and_first_frame_after_each_gap_reset_history ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
