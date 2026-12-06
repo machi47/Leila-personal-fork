@@ -2,10 +2,10 @@
 
 Updated 6 December 2026. The target remains a Ryzen 7 7800X3D, RX 7900 XT
 20 GB and 64 GB RAM, with the Series X profile, 3840×2160 output, FSR Quality
-and Software RT. The current manifest contains **49 ordered patches**: 20
-baseline patches and 29 candidate patches. Its resolved engine commit is
-`7cd1d99019157289a8c33bde25a6d0ba344ad3f8`, with source tree
-`3910b6551eb6810727ff2e588ef432005e2a5454`.
+and Software RT. The current manifest contains **50 ordered patches**: 20
+baseline patches and 30 candidate patches. Its resolved engine commit is
+`76fc36a553d2a9308ae58f7d6745c2df50887ba1`, with source tree
+`e4926bf6fca465feb83057b2129312095553a8c6`.
 
 Source implementation, portable execution, Windows compilation, Windows release
 linking, GPU execution and gameplay acceptance are separate results. **No game
@@ -18,7 +18,7 @@ FPS improvement or repaired cutscene crash has been measured here.** See the
 
 | Check | Result | Exact scope |
 | --- | --- | --- |
-| Integrated Windows engine, GPU and HLE test targets | **Passed** | `cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote --target x86_64-pc-windows-msvc --jobs 2`. Rust 1.98.1, clang 19.1.7, Windows SDK 10.0.22621, normal native dependencies. Compiles all newly merged code and Windows-only tests; does not execute or link a release. |
+| Integrated Windows engine, GPU and HLE test targets | **Passed** | `cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote --target x86_64-pc-windows-msvc --jobs 2`. Rust 1.98.1, clang 19.1.7, Windows SDK 10.0.22621, normal native dependencies. The full check passed through patch 49; the patch-50 panel correction separately passes the GPU test-target check. Neither check executes or links a release. |
 | Windows launcher test targets | **Passed** | Full Tauri launcher, Windows process/capture code and the new streaming controls compile. Compiler-family probe and existing unused-code warnings are retained in the log. |
 | Frontend | **Passed** | TypeScript and Vite production build, including all new controls. No Windows visual test. |
 | Automatic frame capture | **22 passed** | Real production recorder, complete 119-column schema, independent phases, queue loss, rotation, bounded first/worst rows and idle checkpointing. No filtered schema assertion remains. |
@@ -27,8 +27,8 @@ FPS improvement or repaired cutscene crash has been measured here.** See the
 | DirectStorage transfer helpers | **11 passed** | Initialized scratch reuse, capacity accounting, concurrent leases, short/failed decode, exact write coverage and bounded decode-once remap replay. Native module tests compile; live title streaming remains open. |
 | Descriptor handshake | **5 passed** | Reader/writer races, frame identity, more than 64 writes, ownership/expiry and repeated prefix replacement. The D3D12 fixture compiles but has not executed on a GPU. |
 | Capture analysis kit | **796 synthetic checks passed** | Launch identity, RT/optimization controls, loss/unknown handling, interval statistics, logs and report output. Erased command-list recovery invalidates an apparent equivalent-work speedup without deleting measured intervals. |
-| Archive/recovery suite | **19 passed at the preceding integration** | ZIP final-size cap, allowlist, redaction, metadata, recovery identity and retention. Its source is unchanged in this final seven-patch extension. |
-| Core/formats/loader/pipeline/shader libraries | **39 / 105 / 22 / 21 / 357 passed at the preceding integration** | Those library implementations are unchanged in this extension. Seven existing format tests and six shader tests remain ignored; one unchanged exhaustive legacy float oracle was filtered. These are CPU/translation correctness results, not GPU timings. |
+| Archive/recovery suite | **19 passed at the preceding integration** | ZIP final-size cap, allowlist, redaction, metadata, recovery identity and retention. Its source is unchanged in this final eight-patch extension. |
+| Core/formats/loader/pipeline/shader libraries | **39 / 105 / 22 / 21 / 357 passed at the preceding integration** | Those library implementations are unchanged in this extension. The native Windows 49-patch run additionally passed 36 core, 105 format, 102 loader and 22 pipeline cases (platform-specific suite sizes differ). Seven existing format tests and six shader tests remain ignored; one unchanged exhaustive legacy float oracle was filtered. These are CPU/translation correctness results, not GPU timings. |
 
 Current raw logs and source identity are in
 [evidence/2026-12-06/phase3](evidence/2026-12-06/phase3/). The preceding combined
@@ -53,11 +53,21 @@ source commit and executable SHA-256. A build artifact is not a gameplay pass.
   accidentally initialized the production GPU backend and exited with code 3 in
   [run 47699155831](https://github.com/machi47/Leila-personal-fork/actions/runs/47699155831).
   No release artifact was produced for that checkpoint.
-- The current source isolates the tests' driver policy while exercising the
-  actual queue construction, age and promotion logic; production policy is
-  unchanged. A third fixture verifies the injected policy/identity contract.
-  **The new native workflow is required to establish the fix and current release
-  link.** Its live result is visible under [Windows candidate runs](https://github.com/machi47/Leila-personal-fork/actions/workflows/windows-candidate.yml).
+- The **49-patch candidate** at `b67c5577e295aeec661ccba9eb20cb542fe1e58c`
+  passed 265 core/formats/loader/pipeline tests, all three corrected scheduling
+  tests, four phase tests, the cache-key gate, actual settings-file merge and the
+  FG HUD gate in [run 47701120134](https://github.com/machi47/Leila-personal-fork/actions/runs/47701120134).
+  The native panel test then found a provider name measuring 245 pixels in a
+  244-pixel row. That run correctly produced no release artifact.
+- **Patch 50** fits the provider row with actual font, panel and scale measurements,
+  using a measured truncation marker. The original failing test remains enabled
+  and covers the production resolver at several scales and widths. Its Windows
+  GPU test-target compilation passes. **The new native workflow must establish
+  the layout fix and current release link.** Follow [Windows candidate runs](https://github.com/machi47/Leila-personal-fork/actions/workflows/windows-candidate.yml).
+
+The scheduling correction is now established by native execution. Production
+exclusion policy remains unchanged; only the CPU fixtures inject their device
+policy. The current UI and release result must not be inferred from that pass.
 
 The precise diagnosis is in
 [phase-two-native-queue-fixture.md](engineering/phase-two-native-queue-fixture.md).

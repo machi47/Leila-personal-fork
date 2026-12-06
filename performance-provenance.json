@@ -32,7 +32,8 @@
     "f3c1aa53be51749d85847ca80007a7169dbe94f9",
     "213a85dee8d7a562eb229b535a9da9b68d3746b4",
     "247cc3ea0cae4e6291a7b0a03d66b59d30a29223",
-    "7cd1d99019157289a8c33bde25a6d0ba344ad3f8"
+    "7cd1d99019157289a8c33bde25a6d0ba344ad3f8",
+    "76fc36a553d2a9308ae58f7d6745c2df50887ba1"
   ],
   "baselinePatches": [
     {
@@ -232,9 +233,13 @@
     {
       "path": "engine/patches/0049-keep-native-scheduling-fixtures-independent-of-driver-initialization.patch",
       "sha256": "371703d52be23b1c912922d3bdbc59921cfd12e0bc2f3c4c571c2fec754d37c8"
+    },
+    {
+      "path": "engine/patches/0050-fit-provider-panel-metadata-using-actual-font-metrics.patch",
+      "sha256": "65b59d222d49fdb97f4be7d88ea198c416b6d033eb4f8ce81531478287436f11"
     }
   ],
-  "status": "Integrated 49-patch candidate: final Windows engine/GPU/HLE test-target and launcher checks, frontend build, focused portable correctness gates and exact tree replay passed; current native Windows release CI pending; no title/Radeon execution or FPS validation",
+  "status": "Integrated source with native scheduling/settings/HUD passes at preceding49-patch checkpoint; measured provider-panel fitting correction included; current native Windows release CI pending; no title/Radeon execution or FPS validation",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -242,7 +247,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "3910b6551eb6810727ff2e588ef432005e2a5454",
+  "preparedEngineTree": "e4926bf6fca465feb83057b2129312095553a8c6",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 16777216,

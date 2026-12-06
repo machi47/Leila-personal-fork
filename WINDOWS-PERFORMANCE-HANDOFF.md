@@ -133,12 +133,19 @@ dependencies. Full Tauri launcher test targets and the frontend production build
 also pass. Exact commands and current evidence are in [VALIDATION.md](VALIDATION.md).
 
 The older 26-patch release build succeeded. The 42-patch workflow failed when
-CPU scheduling fixtures initialized the production GPU backend; no release
-artifact came from that failed checkpoint. Current fixtures inject only their
-device policy and add an identity-contract test. The new native workflow must
-establish the current release link and that fixture correction. Compilation,
-release linking, DXIL validation, actual GPU execution and gameplay remain
-separate gates; do not infer later stages from earlier passes.
+CPU scheduling fixtures initialized the production GPU backend. The subsequent
+49-patch [native run 47701120134](https://github.com/machi47/Leila-personal-fork/actions/runs/47701120134)
+confirmed the fixture correction: 36 core, 105 formats, 102 loader and 22 pipeline
+tests passed, along with three scheduling checks, four phase checks and the
+cache-key, settings-merge and mini-HUD gates. It then failed the actual
+provider-row layout assertion at 245 pixels for a 244-pixel area; it did not
+establish a current release artifact.
+
+The follow-up fits actual Canvas text using scale and panel width, with ellipsis,
+and retains the original native assertion. The 50-patch follow-up's native build
+is pending; use the manifest for exact source identity and `VALIDATION.md` for
+the result. Compilation, release linking, DXIL validation, actual GPU execution
+and gameplay remain separate gates.
 
 Run `performance-kit/Run-Leila-Performance.cmd`; choose the **CLI runtime** from
 the desired build, game folder, source data snapshot and SDK directory. The GUI

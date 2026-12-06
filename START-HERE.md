@@ -36,9 +36,12 @@ optimized shader or arbitrary executable hooks.
 
 The integrated Windows engine/GPU/HLE and launcher test targets compile, the
 frontend production build passes, and focused portable suites pass. The older
-26-patch release succeeded; a later 42-patch workflow failed in CPU fixtures
-that accidentally initialized the GPU backend. Those fixtures are corrected in
-source. **Use [VALIDATION.md](VALIDATION.md) for the latest native workflow and
+26-patch release succeeded. The 49-patch native run confirmed the scheduling
+fixture correction after the earlier 42-patch failure, then failed a provider-row
+layout assertion: 245 pixels in a 244-pixel area. The follow-up now fits actual
+scaled text to the panel width with ellipsis; the original native gate remains.
+The 50-patch follow-up's native build is pending.
+**Use [VALIDATION.md](VALIDATION.md) for the latest native workflow and
 release status**, and `performance-provenance.json` for the authoritative current
 patch list and tree. A prior release's success does not certify the latest code.
 

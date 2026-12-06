@@ -1,0 +1,13 @@
+   Compiling leila-gpu v2.0.0 (/workspace/scratch/26b3efab91b4/leila-engine-auto/crates/leila-gpu)
+warning: associated function `start` is never used
+   --> crates/leila-gpu/src/bench.rs:317:19
+    |
+316 | impl Bench {
+    | ---------- associated function in this implementation
+317 |     pub(crate) fn start(path: &Path, now: Instant) -> io::Result<Bench> {
+    |                   ^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `leila-gpu` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 39.32s

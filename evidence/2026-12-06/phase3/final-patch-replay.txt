@@ -1,0 +1,25 @@
+.git/rebase-apply/patch:1004: trailing whitespace.
+census VOP1 0x016 v_cvt_f64_u32 refused: GFX10 code at 0xtest native::tests::reads_every_native_blob ... 8ok: 
+.git/rebase-apply/patch:1103: trailing whitespace.
+census VOP1 0x05a test structure::tests::a_select_on_the_condition_a_lane_loop_ended_with_takes_its_second_operand ... v_frexp_exp_i16_f16ok refused: 
+.git/rebase-apply/patch:1691: new blank line at EOF.
++
+warning: 3 lines add whitespace errors.
+.git/rebase-apply/patch:1568: new blank line at EOF.
++
+.git/rebase-apply/patch:1589: new blank line at EOF.
++
+.git/rebase-apply/patch:2047: new blank line at EOF.
++
+warning: 3 lines add whitespace errors.
+.git/rebase-apply/patch:363: new blank line at EOF.
++
+.git/rebase-apply/patch:394: new blank line at EOF.
++
+.git/rebase-apply/patch:416: new blank line at EOF.
++
+warning: 3 lines add whitespace errors.
+.git/rebase-apply/patch:226: new blank line at EOF.
++
+warning: 1 line adds whitespace errors.
+Verified 50 patches; source tree e4926bf6fca465feb83057b2129312095553a8c6

@@ -6,9 +6,8 @@ acceptance gates remain separate rows. The short item descriptions preserve thei
 scope; an old checked box is not treated as proof of current native acceptance.
 This document does **not** claim that all 109 items are implemented or completed.
 
-The resolved engine at this checkpoint is
-`7cd1d99019157289a8c33bde25a6d0ba344ad3f8`; the authoritative ordered source and
-patch identity is [performance-provenance.json](../performance-provenance.json).
+The authoritative current resolved engine, ordered patches and source identity
+are in [performance-provenance.json](../performance-provenance.json).
 Integrated follow-ups include DirectStorage (`12a49af`), exact placed-view overlap
 and empty-list counters (`83f6704`), settings ownership (`a55cf0f`), late direct-SRV
 writes (`f3c1aa5`), and native SR outcome/statistics propagation (`213a85d`).
@@ -19,10 +18,14 @@ frontend build pass; see [VALIDATION.md](../VALIDATION.md) for exact execution s
 The earlier **26-patch Windows release build succeeded**. The **42-patch
 `47c0bc9` CI checkpoint failed** when CPU scheduling fixtures accidentally
 initialized the production GPU backend; it produced no release artifact.
-Those fixtures now inject device policy without bypassing production behavior,
-but the new native workflow is still required to establish the current release
-link. No target-game, Radeon, image-parity, cutscene-crash, 60-rendered-FPS or
-120-displayed-FPS acceptance is established by these source/build results.
+The **49-patch native run 47701120134 confirmed the scheduling fix**: 36 core,
+105 formats, 102 loader, 22 pipeline, three scheduling and four phase tests
+passed, as did cache-key, settings-merge and mini-HUD gates. It then failed the
+actual provider-row width assertion, 245 pixels against 244. The follow-up fits
+measured Canvas text to the scaled panel width with ellipsis, keeping the original
+native gate. The **50-patch follow-up's native build is pending**. No target-game,
+Radeon, image-parity, cutscene-crash, 60-rendered-FPS or 120-displayed-FPS acceptance
+is established by these source/build results.
 
 ## Reading the states and source anchors
 

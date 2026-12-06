@@ -1,0 +1,174 @@
+From 76fc36a553d2a9308ae58f7d6745c2df50887ba1 Mon Sep 17 00:00:00 2001
+From: Leila Performance Work <leila-local@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 14:12:34 -0700
+Subject: [PATCH] Fit provider panel metadata using actual font metrics
+
+---
+ crates/leila-gpu/src/host/panel.rs  | 73 +++++++++++++++++++++++++++--
+ docs/phase3-settings-and-upscale.md | 17 +++++++
+ 2 files changed, 85 insertions(+), 5 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host/panel.rs b/crates/leila-gpu/src/host/panel.rs
+index af7ef8d..bdd11f0 100644
+--- a/crates/leila-gpu/src/host/panel.rs
++++ b/crates/leila-gpu/src/host/panel.rs
+@@ -387,6 +387,7 @@ struct Pc {
+ #[derive(Clone, Debug, PartialEq)]
+ enum StatRow {
+     Metric { label: String, value: String, color: Rgb, bold: bool, small: bool },
++    Provider(String),
+     Line(String),
+     Divider,
+     Bar { name: &'static str, unit: Unit, pieces: Vec<Piece>, whole: u64, mark: u64, over: bool, hover: Option<usize> },
+@@ -428,9 +429,11 @@ fn host_upscaler(outcome: crate::streamline::HostUpscaleStatus) -> StatRow {
+ }
+ 
+ fn sr_provider(name: &str) -> StatRow {
+-    // Full provider identity remains in the log; this is a bounded panel row.
+-    let value = name.chars().map(|c| if c.is_ascii() && !c.is_ascii_control() { c.to_ascii_uppercase() } else { '?' }).take(23).collect();
+-    metric("SR PROVIDER", value, theme::MUTED)
++    // Keep display text until the actual font and panel scale are known. A
++    // character count cannot predict GDI's rounded glyph widths at every scale.
++    // The unmodified identity remains in the native provider log.
++    let value = name.chars().map(|c| if c.is_ascii() && !c.is_ascii_control() { c.to_ascii_uppercase() } else { '?' }).collect();
++    StatRow::Provider(value)
+ }
+ 
+ struct Numbers {
+@@ -650,13 +653,40 @@ const OVER_BG: Rgb = (64, 22, 40);
+ 
+ fn row_step(m: &StatsMeasures, row: &StatRow) -> u32 {
+     match row {
+-        StatRow::Metric { small: false, .. } => m.step,
++        StatRow::Metric { small: false, .. } | StatRow::Provider(_) => m.step,
+         StatRow::Metric { small: true, .. } | StatRow::Line(_) => m.small_step,
+         StatRow::Divider => m.divider,
+         StatRow::Bar { .. } => m.graph + m.graph_gap,
+     }
+ }
+ 
++fn fitted_provider(c: &mut Canvas, value: &str, width: u32, pct: u32) -> StatRow {
++    const LABEL: &str = "SR PROVIDER";
++    const OMITTED: &str = "...";
++    let m = stats_measures(pct);
++    let face = Face::mono(m.face, false);
++    let room = (width.saturating_sub(2 * m.pad) as i32
++        - c.text_width(LABEL, face) - c.text_width(" ", face)).max(0);
++    let displayed = if c.text_width(value, face) <= room {
++        value.to_owned()
++    } else {
++        // Reserve the measured marker first, then fit the actual provider
++        // prefix. Measure the combined result too so kerning/font substitution
++        // cannot invalidate a sum-of-widths assumption.
++        let marker = c.fitted(OMITTED, face, room);
++        let prefix_room = room.saturating_sub(c.text_width(marker, face));
++        let mut prefix = c.fitted(value, face, prefix_room);
++        let mut fitted = format!("{prefix}{marker}");
++        while !prefix.is_empty() && c.text_width(&fitted, face) > room {
++            let end = prefix.char_indices().next_back().map_or(0, |(at, _)| at);
++            prefix = &prefix[..end];
++            fitted = format!("{prefix}{marker}");
++        }
++        fitted
++    };
++    metric(LABEL, displayed, theme::MUTED)
++}
++
+ fn stats_places(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32) -> StatsPlaces {
+     let m = stats_measures(pct);
+     let mut y = m.top;
+@@ -693,6 +723,10 @@ fn draw_row(c: &mut Canvas, row: &StatRow, y: u32, w: u32, pct: u32) {
+     let shade = shadow(pct);
+     let (left, right) = (m.pad as i32, (w - m.pad) as i32);
+     match row {
++        StatRow::Provider(value) => {
++            let fitted = fitted_provider(c, value, w, pct);
++            draw_row(c, &fitted, y, w, pct);
++        }
+         StatRow::Metric { label, value, color, bold, small } => {
+             let px = if *small { m.small_face } else { m.face };
+             let name = if *small { theme::MUTED } else { theme::LABEL };
+@@ -1277,7 +1311,29 @@ mod tests {
+         assert_eq!(label_and_value(&host_upscaler(Recorded)), ("PC FSR SR", "RECORDED"));
+         assert_eq!(label_and_value(&host_upscaler(Fallback)), ("BILINEAR", "SR INPUT RECOVERY"));
+         assert_eq!(label_and_value(&host_upscaler(Failed { code: 17, reason: "native" })), ("PC FSR SR", "FAILED (17)"));
+-        rows_fit(&[host_upscaler(Failed { code: u32::MAX, reason: "native" }), sr_provider("123456789012345678901234567890")]);
++        let original = "123456789012345678901234567890";
++        assert_eq!(sr_provider(original), StatRow::Provider(original.to_owned()), "fitting must not discard metadata before the scale is known");
++        rows_fit(&[host_upscaler(Failed { code: u32::MAX, reason: "native" }), sr_provider(original)]);
++        let mut measure = Canvas::new(8, 8).expect("a GDI memory canvas");
++        for pct in SCALES.into_iter().chain([400]) {
++            let m = stats_measures(pct);
++            let face = Face::mono(m.face, false);
++            for width in [m.width, m.width - 7] {
++                for raw in [original, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", "FIDELITYFX UPSCALER PROVIDER 4.0.0 EXPERIMENTAL", "FSR", ""] {
++                    let row = fitted_provider(&mut measure, raw, width, pct);
++                    let (label, shown) = label_and_value(&row);
++                    let available = (width - 2 * m.pad) as i32
++                        - measure.text_width(label, face) - measure.text_width(" ", face);
++                    assert!(measure.text_width(shown, face) <= available, "{shown}: does not fit {available}px at {pct}% in {width}px");
++                    if measure.text_width(raw, face) <= available {
++                        assert_eq!(shown, raw, "short identities must remain complete");
++                    } else {
++                        let prefix = shown.strip_suffix("...").expect("truncation is visible");
++                        assert!(!prefix.is_empty() && raw.starts_with(prefix), "the provider must stay recognizable");
++                    }
++                }
++            }
++        }
+     }
+ 
+     fn rows_fit(rows: &[StatRow]) {
+@@ -1286,6 +1342,11 @@ mod tests {
+             let m = stats_measures(pct);
+             let room = (m.width - 2 * m.pad) as i32;
+             for row in rows {
++                let resolved;
++                let row = if let StatRow::Provider(value) = row {
++                    resolved = fitted_provider(&mut c, value, m.width, pct);
++                    &resolved
++                } else { row };
+                 match row {
+                     StatRow::Metric { label, value, bold, small, .. } => {
+                         let px = if *small { m.small_face } else { m.face };
+@@ -1298,6 +1359,7 @@ mod tests {
+                         assert!(wide <= room, "{text}: {wide} of {room} pixels at {pct}%");
+                     }
+                     StatRow::Divider | StatRow::Bar { .. } => {}
++                    StatRow::Provider(_) => unreachable!("provider metadata must resolve to a measured metric"),
+                 }
+             }
+         }
+@@ -1355,6 +1417,7 @@ mod tests {
+                 .iter()
+                 .map(|r| match r {
+                     StatRow::Metric { label, .. } => label.clone(),
++                    StatRow::Provider(_) => "SR PROVIDER".to_owned(),
+                     StatRow::Line(text) => format!("LINE {}", text.len()),
+                     StatRow::Divider => "-".to_owned(),
+                     StatRow::Bar { .. } => "BAR".to_owned(),
+diff --git a/docs/phase3-settings-and-upscale.md b/docs/phase3-settings-and-upscale.md
+index 5d7b181..095457d 100644
+--- a/docs/phase3-settings-and-upscale.md
++++ b/docs/phase3-settings-and-upscale.md
+@@ -115,3 +115,20 @@ checking with only the existing `Bench::start` unused-function warning. The
+ final extraction of the already checked native reset operation into its pure
+ helper and the two-second log-rate bound will be included in the integrator
+ check. The portable suite executes all 34 tests successfully.
++
++### Native CI panel layout correction
++
++Native Windows CI exposed a one-pixel overflow in the provider row's original
++23-character assumption at 100% scale (245 measured pixels for 244 available).
++The panel now retains provider metadata until drawing, then measures the actual
++GDI font, label, gap, panel width, and scale. Long names receive a measured
++prefix plus `...`; the combined value is checked again against the available
++pixels. Short identities remain complete, and the unmodified provider identity
++remains in the log.
++
++The original failing native test remains a gate. It exercises the production
++resolver at all existing scales plus 400%, normal and slightly narrower panel
++widths, and numeric, wide-glyph, realistic long, short, and empty provider names.
++Other metric rows still have to fit without this provider-specific resolution.
++This correction requires the integrator's native Windows run; no GDI or GPU
++execution is claimed from the Linux source check.

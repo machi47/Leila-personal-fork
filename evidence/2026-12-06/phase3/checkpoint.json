@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "engineCommit": "7cd1d99019157289a8c33bde25a6d0ba344ad3f8",
-  "engineTree": "3910b6551eb6810727ff2e588ef432005e2a5454",
-  "patchCount": 49,
+  "engineCommit": "76fc36a553d2a9308ae58f7d6745c2df50887ba1",
+  "engineTree": "e4926bf6fca465feb83057b2129312095553a8c6",
+  "patchCount": 50,
   "checks": {
-    "windowsEngineGpuHleTestTargets": "passed",
+    "windowsEngineGpuHleTestTargets": "passed at49; only private panel code changed at50, covered by focused Windows GPU --tests check",
     "windowsLauncherTestTargets": "passed",
     "frontendBuild": "passed",
     "automaticCaptureTests": 22,
@@ -13,7 +13,8 @@
     "directStorageTransferTests": 11,
     "descriptorHandshakeTests": 5,
     "captureKitSyntheticChecks": 796,
-    "orderedPatchReplay": "passed; all 49 patches match prepared source tree"
+    "orderedPatchReplay": "passed; all50 patches match final prepared source tree",
+    "panelWindowsTestTarget": "passed at50; native layout rerun pending"
   },
   "nativeRelease": {
     "older26PatchCommit": "3bd126e47b4a18123d41a08782addfe9f800f62c",
@@ -21,7 +22,9 @@
     "olderResult": "success",
     "preceding42PatchCommit": "47c0bc9ae19deebec9e2e7b64b8e09366eb85079",
     "precedingRun": 47699155831,
-    "precedingResult": "native queue fixture initialized production GPU and exited 3; fixed in current source; rerun pending"
+    "precedingResult": "native queue fixture initialized production GPU and exited 3; fixed in current source; rerun pending",
+    "native49Run": 47701120134,
+    "native49Result": "265 core/format/loader/pipeline tests and scheduler/phase/cache/settings/HUD gates passed; panel text-width assertion failed; no release artifact"
   },
   "gameExecuted": false,
   "hardwareGpuExecuted": false,

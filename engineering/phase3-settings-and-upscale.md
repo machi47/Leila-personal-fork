@@ -115,3 +115,20 @@ checking with only the existing `Bench::start` unused-function warning. The
 final extraction of the already checked native reset operation into its pure
 helper and the two-second log-rate bound will be included in the integrator
 check. The portable suite executes all 34 tests successfully.
+
+### Native CI panel layout correction
+
+Native Windows CI exposed a one-pixel overflow in the provider row's original
+23-character assumption at 100% scale (245 measured pixels for 244 available).
+The panel now retains provider metadata until drawing, then measures the actual
+GDI font, label, gap, panel width, and scale. Long names receive a measured
+prefix plus `...`; the combined value is checked again against the available
+pixels. Short identities remain complete, and the unmodified provider identity
+remains in the log.
+
+The original failing native test remains a gate. It exercises the production
+resolver at all existing scales plus 400%, normal and slightly narrower panel
+widths, and numeric, wide-glyph, realistic long, short, and empty provider names.
+Other metric rows still have to fit without this provider-specific resolution.
+This correction requires the integrator's native Windows run; no GDI or GPU
+execution is claimed from the Linux source check.

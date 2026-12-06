@@ -40,11 +40,15 @@ change the user's installed executable.
 
 The current integrated engine/GPU/HLE and launcher test targets compile for
 Windows; frontend and focused portable tests pass. The older 26-patch release
-succeeded. The 42-patch CI checkpoint failed when native CPU scheduling fixtures
-initialized the GPU backend. The current fixtures inject their device policy
-without changing production behavior. Consult `VALIDATION.md` and the workflow
-for the new release result; neither an old release nor cross-target checking
-establishes the latest native link, GPU behavior or target gameplay.
+succeeded. The 42-patch fixture failure is resolved: the 49-patch native run
+passed all three scheduling checks plus its library, phase, cache-key, settings
+merge and mini-HUD gates. It then failed the actual provider-row fit assertion
+(245 pixels versus 244). The follow-up uses measured Canvas text, scale and
+panel width with ellipsis, preserving the original assertion. The 50-patch
+follow-up awaits its native build. Consult `VALIDATION.md`, the manifest and the
+workflow for exact identities and results; neither an old release nor
+cross-target checking establishes the latest native link, GPU behavior or
+target gameplay.
 
 ## Preserve the integrated work
 

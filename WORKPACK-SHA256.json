@@ -20,8 +20,8 @@
       "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 10201,
-      "sha256": "0d29ab05346b10ad64a389507f6306f9a68beacd7fd49d0cab41f50f222e49fc"
+      "bytes": 10447,
+      "sha256": "246b3b599541fdfe6bd850b8db0b31e13001f9e4ab03e7132635bd53d253aeba"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -36,16 +36,16 @@
       "sha256": "fcb04f78793518c48e0fd0068b4d9b7e3332f576e953dc9f295df63377917dc3"
     },
     "START-HERE.md": {
-      "bytes": 5948,
-      "sha256": "f0ccc5d8e996f25f51fe0540288e635c5c9190bbcf3d1f3429fa979032e31fb2"
+      "bytes": 6153,
+      "sha256": "0004ce5fd8912533172ad736a11bc9875c03b32c427395e6cec15554bbb8c243"
     },
     "VALIDATION.md": {
-      "bytes": 9355,
-      "sha256": "001bb6d6264c74d02145d840ab745118f4748124d869bb3ad68e67301c086a94"
+      "bytes": 10315,
+      "sha256": "dbe977eeaab8224112c209283edd43f3a9e1ff4aace310964598f83a2fae7332"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
-      "bytes": 49687,
-      "sha256": "cd73e8587ddba5d87a9180edc592395800d6d6a3de11c770457d648890e04242"
+      "bytes": 50132,
+      "sha256": "f962caaaff3543e48cd79088f809e6d4a2d025acd6161ac306ff9d74f7646264"
     },
     "engine/base-d/.gitattributes": {
       "bytes": 85,
@@ -2075,6 +2075,10 @@
       "bytes": 8700,
       "sha256": "371703d52be23b1c912922d3bdbc59921cfd12e0bc2f3c4c571c2fec754d37c8"
     },
+    "engine/patches/0050-fit-provider-panel-metadata-using-actual-font-metrics.patch": {
+      "bytes": 9281,
+      "sha256": "65b59d222d49fdb97f4be7d88ea198c416b6d033eb4f8ce81531478287436f11"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2096,8 +2100,8 @@
       "sha256": "69ce10ee7eedb3ad5d93995e108fc4c14fa9d8ed9719313d2e6fb45604752305"
     },
     "engineering/SPACE-CHECKLIST-CROSSWALK.md": {
-      "bytes": 56115,
-      "sha256": "85cc2615b87abb93568feda7db7313c8f06deeeec352c0ef21c79d4596c15b82"
+      "bytes": 56361,
+      "sha256": "79f359cfb055171c59793980f5d41681c6d508828ebd39293aa6366b34e91cb0"
     },
     "engineering/frame-csv-schema.md": {
       "bytes": 8822,
@@ -2140,8 +2144,8 @@
       "sha256": "fe30fccad14568d4800434333fe188e080e0bb5658b83585f105faee1dde4b8e"
     },
     "engineering/phase3-settings-and-upscale.md": {
-      "bytes": 7022,
-      "sha256": "d3d502cf55f6c8a4bafe23b96d7aec159c1c22c3aebf7b3754395f69b451508f"
+      "bytes": 7994,
+      "sha256": "b2362e9c0a7d742d353e0707c0d0e3c95b8bbf47d79ebc36445027fa9bccb5fd"
     },
     "engineering/shader-performance-next.md": {
       "bytes": 16598,
@@ -2336,8 +2340,8 @@
       "sha256": "e2c4ec3ad9e3a2b4f0a22987a6abb95ff8ea07f0dc38eda4fe9ab369e65a11ac"
     },
     "evidence/2026-12-06/phase3/checkpoint.json": {
-      "bytes": 1105,
-      "sha256": "f404273155d7425bc23cb2bdc37addf48a86aba7305200b1257682fc9db3f119"
+      "bytes": 1476,
+      "sha256": "6421f52a5c1c8802b4c9402cf8e6185c6990a01a70e13acb9cbbb738cd995fdb"
     },
     "evidence/2026-12-06/phase3/dstorage-transfer-tests.txt": {
       "bytes": 1137,
@@ -2346,6 +2350,10 @@
     "evidence/2026-12-06/phase3/engine-windows-check.txt": {
       "bytes": 1548,
       "sha256": "6e001f1263fdb627b23253796c5dfa53957aeb0d3f9c1149b7de98536321ef85"
+    },
+    "evidence/2026-12-06/phase3/final-patch-replay.txt": {
+      "bytes": 1034,
+      "sha256": "313fce661158649ca32fda85207baac06facdd7ced35bf463897703e99e5c82c"
     },
     "evidence/2026-12-06/phase3/frontend-build.txt": {
       "bytes": 586,
@@ -2358,6 +2366,14 @@
     "evidence/2026-12-06/phase3/launcher-windows-check.txt": {
       "bytes": 1516,
       "sha256": "b05cdd838c0bb91ae9a6e548a81cfd418877e3a04b937ddfbf5254cbd2c4f559"
+    },
+    "evidence/2026-12-06/phase3/native-49-patch-results.txt": {
+      "bytes": 3079,
+      "sha256": "90626be12e399f1472d20d38685fcfcbf7d9c5b6250f9be61f79bdd10eb3fec3"
+    },
+    "evidence/2026-12-06/phase3/panel-windows-check.txt": {
+      "bytes": 591,
+      "sha256": "474385f32bf50a4724340b6a16024ec212be67cf0b8f3cbd6efaf8f96d1c7b85"
     },
     "evidence/2026-12-06/phase3/patch-replay.txt": {
       "bytes": 1034,
@@ -2752,8 +2768,8 @@
       "sha256": "66dad9d209258cb8372fc3d50d5462717d015d0e5544fd29dc88e69d2004f883"
     },
     "performance-provenance.json": {
-      "bytes": 11432,
-      "sha256": "63ef0ac1c2865def0ca0475ebf8940f3b0c2a2d6f3623cd33c15b4241e940f40"
+      "bytes": 11646,
+      "sha256": "19968c9af16c996f2cbe3ab6515bad7754bd51f4895157824a41c19b856cda3d"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,

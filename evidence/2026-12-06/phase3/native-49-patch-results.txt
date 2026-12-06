@@ -1,0 +1,28 @@
+Source: b67c5577e295aeec661ccba9eb20cb542fe1e58c
+Run: https://github.com/machi47/Leila-personal-fork/actions/runs/47701120134
+Job: 146245188662
+Conclusion: failure in native panel layout; release build did not run.
+
+2026-12-06T21:02:34.9624711Z test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+2026-12-06T21:02:45.0629646Z test result: ok. 105 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 10.09s
+2026-12-06T21:02:45.7509583Z test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+2026-12-06T21:02:45.8674774Z test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+2026-12-06T21:06:38.4149973Z test pipeline::make::tests::phase_two_age_boost_ignores_speculative_and_claimed_work ... ok
+2026-12-06T21:06:38.4151797Z test pipeline::make::tests::phase_two_queue_construction_uses_the_injected_policy_once ... ok
+2026-12-06T21:06:38.4153986Z test pipeline::make::tests::phase_two_requested_age_restarts_on_prefetch_promotion ... ok
+2026-12-06T21:06:38.4154626Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1877 filtered out; finished in 0.00s
+2026-12-06T21:06:52.5466781Z test bench::phases::tests::interrupted_publication_reports_unavailable ... ok
+2026-12-06T21:06:52.5471482Z test bench::phases::tests::nested_phase_restore_preserves_outer_age_and_identity ... ok
+2026-12-06T21:06:52.5472618Z test bench::phases::tests::scope_unwinds_and_thread_exit_releases_slot ... ok
+2026-12-06T21:06:52.5563092Z test bench::phases::tests::snapshots_never_combine_two_writes ... ok
+2026-12-06T21:06:52.5563710Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1876 filtered out; finished in 0.01s
+2026-12-06T21:07:06.3929968Z test shader_cache::tests::every_switch_of_the_translator_is_in_the_key ... ok
+2026-12-06T21:07:06.3930642Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1879 filtered out; finished in 0.00s
+2026-12-06T21:07:20.2589839Z test host::menu::tests::shader_row_changes_only_its_two_hashes_in_the_latest_settings_file ... ok
+2026-12-06T21:07:20.2597133Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1879 filtered out; finished in 0.01s
+2026-12-06T21:07:34.1105948Z test host::menu::tests::fsr_target_does_not_multiply_the_observed_fps_in_the_mini_hud ... ok
+2026-12-06T21:07:34.1111977Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1879 filtered out; finished in 0.00s
+2026-12-06T21:07:47.6427697Z thread 'host::panel::tests::native_upscaler_failure_and_spatial_recovery_are_never_reported_as_dlss_or_title_success' (3708) panicked at crates\leila-gpu\src\host\panel.rs:1294:25:
+2026-12-06T21:07:47.6431148Z SR PROVIDER 12345678901234567890123: 245 of 244 pixels at 100%
+2026-12-06T21:07:47.6439005Z test host::panel::tests::native_upscaler_failure_and_spatial_recovery_are_never_reported_as_dlss_or_title_success ... FAILED
+2026-12-06T21:07:47.6467742Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1879 filtered out; finished in 0.00s
