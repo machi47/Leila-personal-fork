@@ -82,7 +82,7 @@ No entire compiler, scheduler or audio subsystem was replaced in this audit. Oth
 
 ## What the public performance evidence actually establishes
 
-The [v1.1.9 release](https://github.com/larpcity/larp/releases/tag/v1.1.9) reports a same-save/cache stationary-pan comparison on an RTX 3070 Ti 8 GB: median FPS 20.9 to 23.4, median frame time 47.7 to 42.6 ms and p99 present time 66.6 to 52.7 ms. Those are the maintainer's results, not an independently reproduced RX 7900 XT result. They support investigating its work; they do not establish an extra 30 FPS for this fork.
+The [v1.1.9 release](https://github.com/larpcity/larp/releases/tag/v1.1.9) reports a same-save/cache stationary-pan comparison from Larp v1.1.8 to v1.1.9 on an RTX 3070 Ti 8 GB: median FPS 20.9 to 23.4, median frame time 47.7 to 42.6 ms and p99 present time 66.6 to 52.7 ms. Those are the maintainer's results, not an independently reproduced RX 7900 XT result. They support investigating its work; they do not establish an extra 30 FPS for this fork.
 
 The [v1.2.1 release](https://github.com/larpcity/larp/releases/tag/v1.2.1) also reports that v1.2.0 regressed CPU shader translation substantially. Its v1.2.1 repair reduces a 1,110-shader slice from 11.73 to 7.04 seconds, still slower than the reported 3.65 seconds for v1.1.12. Its claim of bit-identical DXIL applies to that translation optimization; separate visual fixes intentionally change selected shaders. This demonstrates why a release's larger collection of optimizations cannot itself establish faster gameplay.
 

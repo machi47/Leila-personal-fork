@@ -1,0 +1,176 @@
+Exact-source native validation excerpt
+Repository: machi47/Leila-personal-fork
+Source: 66be8ac16ff9994a9f826904ee32279e1c792f4c
+Engine: 5c547a86c6eca749a86acddfe398a0669c1cefb7
+Run: 47743763555
+Job: 146380749131
+URL: https://github.com/machi47/Leila-personal-fork/actions/runs/47743763555
+Result: native gates PASSED; GUI compilation FAILED; no candidate artifact.
+
+Validated:
+- Core: 36 passed.
+- Formats: 110 passed, 7 existing ignored.
+- Loader: 102 passed, including guarded CLZERO, unmapped-memory reporting, and breakpoint bytes.
+- Pipeline: 26 passed, 1 existing ignored benchmark.
+- Native engine/GPU/HLE test check with bench-remote: completed.
+- Diagnostics helper cargo check: completed.
+- Required WARP capture-timeout test: 1 passed; actual native execution, no silent skip.
+- FSR lifetime fixtures: 34 passed.
+- Automatic frame-capture fixtures: 22 passed.
+- Original/host shader exporter: 12 passed.
+- Replay evidence/reference/parity fixtures: 30 passed.
+- Immutable shader-source fixture: 3 passed, 1 existing ignored.
+- Launcher archive/recovery/live-export fixtures: 38 passed.
+- Launcher evidence policy fixtures: 5 passed.
+- Both optimized release engine binaries built: ordinary runtime (6m29s), diagnostics helper (9m22s).
+
+Helper capability verification:
+scripts/build.ps1 executes the freshly built diagnostics helper with "replay --help",
+requires exit code zero and all of --export-evidence, --report-json, --require-complete,
+and --no-merge, before entering npm/Tauri packaging. This run reached npm/Tauri.
+The helper help text is captured in the script, not printed in the raw log.
+This is control-flow evidence of the actual invocation, not an additional GPU replay.
+
+Separate limitation:
+SM6.6 WARP shader/texture replay was UNAVAILABLE and skipped. The required basic-WARP
+capture-timeout test above passed. No Radeon/game/FPS validation is claimed.
+
+Failure:
+launcher/src-tauri/src/launch.rs:1240, ChildPoll::Failed(error) assigns io::Error into
+Option<String>; compiler recommends Some(error.to_string()). GUI packaging did not finish.
+
+Elapsed native gate: 03:40:53.041 to 03:51:23.517 UTC, approximately 10m30.5s.
+Elapsed release-packaging attempt: 03:51:25.869 to 04:07:53.535 UTC, approximately 16m27.7s.
+
+Selected raw log lines follow (ANSI escape codes removed; unrelated output omitted):
+
+2026-12-07T03:40:53.0417040Z ##[group]Run $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+2026-12-07T03:40:53.0422041Z   cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote
+2026-12-07T03:40:53.0422680Z   cargo check --locked -p leila --features diagnostics
+2026-12-07T03:41:14.8967879Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_core-6a1d0fdb6ccba683.exe)
+2026-12-07T03:41:14.9348234Z test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+2026-12-07T03:41:14.9360100Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_formats-529b071d421ed5f9.exe)
+2026-12-07T03:41:24.9696099Z test result: ok. 110 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 10.03s
+2026-12-07T03:41:24.9716806Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_loader-a6d65ef1277290f9.exe)
+2026-12-07T03:41:24.9793734Z test console_insn::tests::clzero_on_a_guarded_line_goes_through_the_guard ... ok
+2026-12-07T03:41:24.9796045Z test crash::tests::a_breakpoint_is_reported_with_its_bytes ... ok
+2026-12-07T03:41:24.9814519Z test crash::tests::memory_at_names_what_an_access_hit ... ok
+2026-12-07T03:41:25.6287903Z test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+2026-12-07T03:41:25.6330239Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_pipeline-ceba4c5853d50f2a.exe)
+2026-12-07T03:41:25.7207096Z test result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.08s
+2026-12-07T03:42:04.5617163Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 38.79s
+2026-12-07T03:42:43.4429989Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 38.83s
+2026-12-07T03:44:11.4872609Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:44:11.5177907Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1917 filtered out; finished in 0.00s
+2026-12-07T03:44:25.6401915Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:44:25.6595793Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1916 filtered out; finished in 0.01s
+2026-12-07T03:44:40.3077184Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:44:40.3185275Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.00s
+2026-12-07T03:44:54.4548924Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:44:54.4571213Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1917 filtered out; finished in 0.01s
+2026-12-07T03:45:08.6137091Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:45:08.6154426Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.04s
+2026-12-07T03:45:22.7788350Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:45:22.7806527Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1918 filtered out; finished in 0.01s
+2026-12-07T03:45:36.6234603Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:45:36.6295488Z test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1906 filtered out; finished in 0.01s
+2026-12-07T03:45:41.1926286Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T03:45:41.1952758Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 592 filtered out; finished in 0.32s
+2026-12-07T03:45:41.3204493Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T03:45:41.3248746Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 592 filtered out; finished in 0.04s
+2026-12-07T03:45:41.4755935Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T03:45:41.4787977Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 593 filtered out; finished in 0.06s
+2026-12-07T03:45:55.5017309Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:45:55.5036079Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.01s
+2026-12-07T03:46:09.7617277Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:46:09.7631601Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.00s
+2026-12-07T03:46:24.6608076Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T03:46:24.6621909Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.15s
+2026-12-07T03:47:44.4876526Z      Running unittests src\main.rs (D:\a\_temp\leila-tests\debug\deps\leila-3ba392039015dcb2.exe)
+2026-12-07T03:47:44.4893015Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+2026-12-07T03:50:02.1379549Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-a8a4cb55c595fbc8.exe)
+2026-12-07T03:50:02.1562061Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2032 filtered out; finished in 0.00s
+2026-12-07T03:50:02.1666911Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T03:50:02.1760701Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T03:50:18.1055498Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-a8a4cb55c595fbc8.exe)
+2026-12-07T03:50:18.1065902Z test replay::gpu::capture_timeout_does_not_remove_live_game_device ... ok
+2026-12-07T03:50:18.1072471Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2032 filtered out; finished in 0.06s
+2026-12-07T03:50:18.5888368Z      Running unittests lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_fsr_lifetime_tests-1131dafddb864a5e.exe)
+2026-12-07T03:50:18.6177193Z test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:18.7044895Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:19.2921700Z      Running unittests src\main.rs (D:\a\_temp\leila-tests\debug\deps\leila_automatic_frame_capture_tests-c0b206068b196103.exe)
+2026-12-07T03:50:19.3706016Z test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+2026-12-07T03:50:45.3796756Z      Running unittests ..\..\src\shader_evidence.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader_evidence_portable-82eafbbd8c7a8ae1.exe)
+2026-12-07T03:50:45.4122475Z test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+2026-12-07T03:50:45.4582843Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:52.4365126Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_replay_evidence_tests-7605231bf837cf31.exe)
+2026-12-07T03:50:52.5042915Z test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+2026-12-07T03:50:52.5983673Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:53.1512036Z      Running unittests lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader_source_fixture-59f5501d4b25965b.exe)
+2026-12-07T03:50:53.1524654Z test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.06s
+2026-12-07T03:50:53.1534961Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:53.8650011Z test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:54.0712743Z test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:54.4986895Z test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:54.6538589Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:55.0493228Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+2026-12-07T03:50:55.3511027Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+2026-12-07T03:50:55.6556289Z test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:50:55.9206759Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T03:50:56.2017081Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+2026-12-07T03:50:56.4121590Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T03:51:14.8337195Z      Running unittests ..\..\diagnostics.rs (D:\a\_temp\leila-tests\debug\deps\leila_diagnostics_tests-451e4605e5c4c34a.exe)
+2026-12-07T03:51:20.3128626Z test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.47s
+2026-12-07T03:51:20.3850948Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:51:23.3166027Z      Running unittests ..\..\evidence.rs (D:\a\_temp\leila-tests\debug\deps\leila_evidence_policy_tests-b78b5cba5fd88736.exe)
+2026-12-07T03:51:23.3284505Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T03:51:23.3603603Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T03:51:23.5169695Z ##[group]Run $PSNativeCommandUseErrorActionPreference = $false
+2026-12-07T03:51:23.5182205Z     Write-Warning 'System WARP SM 6.6 is unavailable. Native replay is UNVALIDATED; see native-replay.log for the device error.'
+2026-12-07T03:51:24.5060483Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T03:51:24.5096748Z native replay requires a WARP SM 6.6 device: "the device supports SM 0x62 only"
+2026-12-07T03:51:24.5294430Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 593 filtered out; finished in 0.04s
+2026-12-07T03:51:24.5471501Z WARNING: System WARP SM 6.6 is unavailable. Native replay is UNVALIDATED; see native-replay.log for the device error.
+2026-12-07T03:51:25.8691395Z ##[group]Run ./scripts/build-auto-capture.ps1
+2026-12-07T03:58:03.6268775Z     Finished `release` profile [optimized + debuginfo] target(s) in 6m 29s
+2026-12-07T04:07:26.2525185Z     Finished `release` profile [optimized + debuginfo] target(s) in 9m 22s
+2026-12-07T04:07:38.5885989Z      Running beforeBuildCommand `npm run build`
+2026-12-07T04:07:38.7740217Z > tsc && vite build
+2026-12-07T04:07:42.3417931Z ✓ built in 1.83s
+2026-12-07T04:07:52.5243435Z error[E0308]: mismatched types
+2026-12-07T04:07:52.5243822Z     --> src\launch.rs:1240:77
+2026-12-07T04:07:52.5244077Z      |
+2026-12-07T04:07:52.5244442Z 1240 |             runtime_control::ChildPoll::Failed(error) => query_error = Some(error),
+2026-12-07T04:07:52.5244832Z      |                                                                        ---- ^^^^^ expected `String`, found `Error`
+2026-12-07T04:07:52.5245131Z      |                                                                        |
+2026-12-07T04:07:52.5245466Z      |                                                                        arguments to this enum variant are incorrect
+2026-12-07T04:07:52.5245729Z      |
+2026-12-07T04:07:52.5246038Z help: the type constructed contains `std::io::Error` due to the type of the argument passed
+2026-12-07T04:07:52.5246365Z     --> src\launch.rs:1240:72
+2026-12-07T04:07:52.5246549Z      |
+2026-12-07T04:07:52.5246845Z 1240 |             runtime_control::ChildPoll::Failed(error) => query_error = Some(error),
+2026-12-07T04:07:52.5247428Z      |                                                                        ^^^^^-----^
+2026-12-07T04:07:52.5247717Z      |                                                                             |
+2026-12-07T04:07:52.5248039Z      |                                                                             this argument influences the type of `Some`
+2026-12-07T04:07:52.5248323Z note: tuple variant defined here
+2026-12-07T04:07:52.5248638Z     --> /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library\core\src\option.rs:606:4
+2026-12-07T04:07:52.5248964Z help: try using a conversion method
+2026-12-07T04:07:52.5249159Z      |
+2026-12-07T04:07:52.5249459Z 1240 |             runtime_control::ChildPoll::Failed(error) => query_error = Some(error.to_string()),
+2026-12-07T04:07:52.5249777Z      |                                                                                  ++++++++++++
+2026-12-07T04:07:52.5249946Z
+2026-12-07T04:07:53.3541468Z For more information about this error, try `rustc --explain E0308`.
+2026-12-07T04:07:53.3760025Z error: could not compile `leila` (lib) due to 1 previous error
+2026-12-07T04:07:53.4065059Z failed to build app: failed to build app
+2026-12-07T04:07:53.4066972Z        Error failed to build app: failed to build app
+2026-12-07T04:07:53.5080160Z Exception: D:\a\Leila-personal-fork\Leila-personal-fork\scripts\build.ps1:130
+2026-12-07T04:07:53.5080620Z Line |
+2026-12-07T04:07:53.5081031Z  130 |      if ($LASTEXITCODE -ne 0) { throw 'launcher build failed' }
+2026-12-07T04:07:53.5081541Z      |                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2026-12-07T04:07:53.5082172Z      | launcher build failed
+2026-12-07T04:07:53.5349339Z ##[error]Process completed with exit code 1.
+2026-12-07T04:07:53.5725372Z Post job cleanup.
+2026-12-07T04:07:53.6842229Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-07T04:07:53.7079806Z git version 2.56.1.windows.1
+2026-12-07T04:07:53.7122601Z Copying 'C:\Users\runneradmin\.gitconfig' to 'D:\a\_temp\e0b1e60a-5dbf-4f39-a212-c310626b34f8\.gitconfig'
+2026-12-07T04:07:53.7139999Z Temporarily overriding HOME='D:\a\_temp\e0b1e60a-5dbf-4f39-a212-c310626b34f8' before making global git config changes

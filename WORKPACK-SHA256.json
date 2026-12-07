@@ -8,8 +8,8 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 20854,
-      "sha256": "82a170bf4d533a23db7e40243729a7700cb9a19e0d17fea15a738930580c0125"
+      "bytes": 21543,
+      "sha256": "f1f056154622575a280c4dd0b676ae1e4c0cf7fb51e4c1e983a6cc5758ba8e72"
     },
     ".gitignore": {
       "bytes": 177,
@@ -40,8 +40,8 @@
       "sha256": "dac9e302fd376bf0fa11f336b2de22178fcd8dad955ce93de4b8141ee961dbf4"
     },
     "VALIDATION.md": {
-      "bytes": 14217,
-      "sha256": "64fe8a3281f486bbd6f01e79ac6f4c26cb0acee28438691810c1a62602896cc8"
+      "bytes": 15564,
+      "sha256": "04544958f187c66d5884172db12d32d78058b56f3616c4d3e311d3b4fa44e4d0"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2196,8 +2196,8 @@
       "sha256": "ab705838fd4b8bb37f550c7305e5dbb33b25b6e968ec9ddd50743eff5084cba2"
     },
     "engineering/CNF-LARP-COMPARISON.md": {
-      "bytes": 24820,
-      "sha256": "67e437d519a3dde306f92e45a0df6a35d6c1c2e78a6d6d37f2e67381543debec"
+      "bytes": 24847,
+      "sha256": "8924c1a72325ffe693b6b31433d708800b6614670556f0006b9e0735dfe545dd"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
@@ -2354,6 +2354,10 @@
     "evidence/2026-12-06/automatic-evidence/windows-73-loader-fixture-failure.txt": {
       "bytes": 3854,
       "sha256": "a8c75af65a52ff1bdc5a77ade7163644eed78c3aac01c9769ca03222504f7fb2"
+    },
+    "evidence/2026-12-06/automatic-evidence/windows-76-native-and-gui-result.txt": {
+      "bytes": 17053,
+      "sha256": "3a8b2eee111a61e17d39234e49ad70ac337b55f27d1f9fb7ca993df64f4aa908"
     },
     "evidence/2026-12-06/capture-rt-profile/test-output.txt": {
       "bytes": 281,
@@ -2796,8 +2800,8 @@
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 74570,
-      "sha256": "b346a33fa44a5c8e5043920f8fe22e8cf91e9bbf47a5d072ba79a159898f1c98"
+      "bytes": 74582,
+      "sha256": "ce3313eb26f4bb4f16a58317c6692be08d9ed739882eab925250adeb5386ea9b"
     },
     "launcher/src-tauri/src/launch_log.rs": {
       "bytes": 13821,
@@ -2976,8 +2980,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 19923,
-      "sha256": "0c5199a9c97c1e18b877ec45012daa855b934d7f0e7917e4a91b527d5e042a41"
+      "bytes": 19847,
+      "sha256": "c7a173f007bb329c38f1fee49bf19b807722809e68ba0cd99c1a138f356e547d"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,

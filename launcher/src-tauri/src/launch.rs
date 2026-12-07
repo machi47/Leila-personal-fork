@@ -1237,7 +1237,7 @@ fn evidence_job(app: &AppHandle, shared: &Shared, cfg: &Config, capture: &diagno
                 break json!({"job":job.label(),"state":state,"exit_code":status.code(),"output_present":present});
             }
             runtime_control::ChildPoll::Absent => break json!({"job":job.label(),"state":if timed_out {"timed_out"} else {"cancelled"}}),
-            runtime_control::ChildPoll::Failed(error) => query_error = Some(error),
+            runtime_control::ChildPoll::Failed(error) => query_error = Some(error.to_string()),
             runtime_control::ChildPoll::Running => {},
         }
         if kill_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {

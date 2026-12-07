@@ -369,7 +369,7 @@
       "sha256": "99b63b33850efa8c96c6ffe759c7253ddc408c30d1fd0cabd2024131160c1e52"
     }
   ],
-  "status": "Automatic 15-minute and final 448 MiB reports with actual shader/workload bytes and guarded replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release (13) tests passed. The 75-patch Windows run compiled the production GPU library, then exposed 12 ambiguous numeric empty-collection assertions after serde_json was added. Patch 76 preserves all conditions with is_empty assertions. Exact new Windows build pending; no Radeon/title/FPS validation.",
+  "status": "Automatic 15-minute and final 448 MiB reports with actual shader/workload bytes and guarded replay. The 76-patch engine passed native Windows CPU/DXIL and diagnostics checks at 66be8ac; both release engines and the helper capability probe passed. The launcher io::Error-to-String mismatch discovered by that run is corrected. Complete GUI packaging pending; SM6.6 WARP unavailable; no Radeon/title/FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {

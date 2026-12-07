@@ -57,7 +57,8 @@ jobs:
           $lockHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($lockHashes -join "`n")))).ToLowerInvariant()
           "lock_hash=$lockHash" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
       - name: Reuse Rust dependencies and compiled targets
-        uses: actions/cache@v5
+        id: rust_cache
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry/index/
@@ -306,6 +307,20 @@ jobs:
           path: ${{ runner.temp }}/leila-candidate/
           if-no-files-found: error
           retention-days: 14
+      - name: Preserve compiled targets after completed build attempts
+        if: ${{ always() && !cancelled() && steps.rust_cache.outcome == 'success' && steps.rust_cache.outputs.cache-primary-key != '' && steps.rust_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ${{ runner.temp }}/leila-tests/
+            target/engine/
+            target/launcher/
+          key: ${{ steps.rust_cache.outputs.cache-primary-key }}
 
   # GitHub can require Workflows:write for releases targeting workflow changes
   # relative to the default branch. GITHUB_TOKEN cannot receive that permission;

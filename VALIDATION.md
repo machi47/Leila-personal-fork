@@ -5,9 +5,10 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The preceding 63-patch Windows build succeeded. The current 76-patch source
-adds automatic workload evidence and reports during play; its native Windows
-build is pending. No game FPS gain or repaired cutscene crash has been measured.**
+**The 76-patch engine passed native Windows checks and both release engine builds.
+The GUI build then found an I/O-error-to-string conversion missing from the new
+helper supervisor. That launcher correction is implemented; the complete GUI
+release is still pending. No game FPS gain or cutscene repair has been measured.**
 
 ## Automatic workload evidence checkpoint
 
@@ -62,6 +63,22 @@ empty-collection assertions whose element type became ambiguous after adding
 assertions in descriptor, page-buffer and write-watch tests. No test condition,
 production behavior or validation gate was removed. This correction still
 requires the next complete native run.
+
+The [76-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47743763555)
+passed core (36), formats (110), loader (102) and pipeline (26) native tests, the
+Windows engine/test checks and diagnostics-helper check. It executed the required
+basic-WARP capture-timeout test, 12 shader-export tests and 30 replay/reference/
+parity tests. The Windows launcher fixtures passed 38 archive/live-export tests
+and 5 evidence-policy tests. Both optimized engine executables built, and the
+fresh helper passed its replay CLI capability probe. SM 6.6 WARP shader/texture
+replay was separately unavailable. GUI compilation then failed because one
+`ChildPoll::Failed` arm assigned an `io::Error` to `Option<String>`; it now uses
+`error.to_string()`, matching the neighboring termination-error path. No runtime
+policy or test gate changed. See the [bounded exact-source evidence](evidence/2026-12-06/automatic-evidence/windows-76-native-and-gui-result.txt).
+No complete candidate GUI artifact was produced by that failed run. The workflow
+now uses the official split cache restore/save actions to preserve compiled
+outputs after non-cancelled failed attempts. Cache publication alone is optional;
+all correctness, packaging and release gates remain mandatory.
 
 The new Windows workflow checks both the ordinary runtime and diagnostics
 helper, requires real WARP execution of the live-device capture-timeout test,
