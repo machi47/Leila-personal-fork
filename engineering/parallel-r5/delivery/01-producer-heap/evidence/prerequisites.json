@@ -1,0 +1,36 @@
+{
+  "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "recipeCount": 84,
+  "dependencies": {
+    "02-descriptor-lifetimes": "63681a449f3eafc209570fae7d10992e3fe6981f",
+    "06-rage-streaming": "cd0bdae10142877f7c4556416f2e7739d7b82444",
+    "08-cnf-delta": "06b0f96fdc0eff69de78bff03ec371edb6b5e7d4"
+  },
+  "dependencyStates": {
+    "02-descriptor-lifetimes": "partial",
+    "06-rage-streaming": "partial",
+    "08-cnf-delta": "partial"
+  },
+  "localGit": {
+    "command": "git ls-remote https://github.com/machi47/Leila-personal-fork.git refs/heads/parallel/r5-base",
+    "exit": 128,
+    "error": "Could not resolve host: github.com"
+  },
+  "preparedTreeFetch": {
+    "status": 404,
+    "sha": "b0823df7f44df05c771124b520a733542162b979"
+  },
+  "preparedCommitFetch": {
+    "status": 404,
+    "sha": "e465e06cb003871c2181b6f0e14405aca4e6255f"
+  },
+  "rustc": "not found",
+  "cargo": "not found",
+  "windowsNative": "unavailable",
+  "hardwareGpu": "unavailable",
+  "fullRecipeReconstruction": false,
+  "dependencyDigestRecheck": "not completed (connector disconnected); immutable handoff pins and selected source artifacts read",
+  "priorReleaseReceipt": "evidence/2026-12-07/round4/windows-84-candidate.json (not this lane's independent validation)"
+}

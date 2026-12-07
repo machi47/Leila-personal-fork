@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "lane": "01-producer-heap",
+  "crate": "leila-gpu",
+  "selectors": [],
+  "groups": [],
+  "prototype": {
+    "path": "prototype/staging.rs",
+    "command": "rustc --edition=2024 --test prototype/staging.rs -o staging-tests && ./staging-tests",
+    "expected": 9,
+    "actual": 0,
+    "status": "not-run",
+    "selectors": [
+      "tests::snapshot_and_exact_offsets",
+      "tests::full_is_terminal_without_partial_admission",
+      "tests::backend_failure_during_snapshot_admits_no_prefix",
+      "tests::ring_wrap_only_after_copy_fence",
+      "tests::permit_blocks_whole_publication_before_record",
+      "tests::heap_four_and_five_not_equivalent",
+      "tests::signal_failure_holds_owner_even_if_arena_dropped",
+      "tests::removed_device_is_not_completion",
+      "tests::extent_and_destination_overflow_fail_before_copy"
+    ]
+  },
+  "requiredNativeScenarios": [
+    {
+      "id": "N01",
+      "seam": "run.rs / hooks / detour",
+      "requirement": "Actual original image BLAKE3, 17 exact entry guards, relocation, partial install pass-through"
+    },
+    {
+      "id": "N02",
+      "seam": "heapfeed / Shadow",
+      "requirement": "Initial fill and overlapping simultaneous writes, exact snapshot, nested setters, late async suffix"
+    },
+    {
+      "id": "N03",
+      "seam": "frameheap_flip / view_finish",
+      "requirement": "Heap4 GPU sentinel unchanged; heap5 four LOD CPU publications, no unrelated filtering"
+    },
+    {
+      "id": "N04",
+      "seam": "watch / queue / inplace",
+      "requirement": "Layer writes across physical aliases; remap/free and recycled section generations"
+    },
+    {
+      "id": "N05",
+      "seam": "heapfeed/staging / card_take",
+      "requirement": "Transactional capacity, allocation faults, fence-gated reuse, allocation outside submission locks"
+    },
+    {
+      "id": "N06",
+      "seam": "card_record / submit / retirement",
+      "requirement": "Record, execute, signal, wait/device removal fail closed with owners retained"
+    },
+    {
+      "id": "N07",
+      "seam": "graphics/compute queues",
+      "requirement": "Exact independent copy/consumer timelines, older recorded/in-flight reader protection, discarded list no submission"
+    },
+    {
+      "id": "N08",
+      "seam": "descriptor/host.rs::view_home / Shadow::exact after 02",
+      "requirement": "R32G32B32 all dword residues, exact extent, legal exact-copy or alias transitions, strong owner lifetime; off-grid UAV ineligible"
+    },
+    {
+      "id": "N09",
+      "seam": "Shadow::gpu_writes / copy_back_with / update",
+      "requirement": "GPU control readback preserved; no CPU overwrite of GPU authority; selective refresh bypass only"
+    },
+    {
+      "id": "N10",
+      "seam": "heap_twin / Shadow",
+      "requirement": "No conflicting ownership; pre-activation refusal vs post-activation fault with pending GPU bytes"
+    },
+    {
+      "id": "N11",
+      "seam": "transient/material wrappers",
+      "requirement": "Nested material set/bind, late writes, discard/reuse, frame rollover/destruction/recreation"
+    },
+    {
+      "id": "N12",
+      "seam": "production benchmarks",
+      "requirement": "Matched work/outputs, actual scan/copy bytes, allocations, occupancy, submission CPU and queue waits; separate Radeon/game evidence"
+    }
+  ],
+  "execution": {
+    "status": "not-run",
+    "actualExecuted": 0,
+    "reason": "No engine code or attachment, no Rust compiler/native device",
+    "policy": "No engine selectors exist. Add actual exact selectors with production implementation; zero selected or device skips are not passes."
+  }
+}
