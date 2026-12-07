@@ -27,6 +27,11 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: 2
+      # Native checks need executable assertions, not multi-gigabyte debug PDBs
+      # and incremental trees. Release profile/debug settings stay unchanged.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
       RUSTUP_TOOLCHAIN: 1.98.1
     defaults:
       run:
@@ -67,10 +72,10 @@ jobs:
             ${{ runner.temp }}/leila-tests/
             target/engine/
             target/launcher/
-          key: windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-${{ steps.engine.outputs.lock_hash }}-${{ github.sha }}
+          key: windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v2-${{ steps.engine.outputs.lock_hash }}-${{ github.sha }}
           restore-keys: |
-            windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-${{ steps.engine.outputs.lock_hash }}-
-            windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-
+            windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v2-${{ steps.engine.outputs.lock_hash }}-
+            windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v2-
       - name: Require the installed x64 DXIL validator
         run: |
           $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -89,8 +94,10 @@ jobs:
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
           function Assert-CargoTests {
-            param([string]$CrateName, [string]$Selector, [int]$ExpectedCount, [bool]$Exact = $false)
-            $arguments = @('test', '--locked', '-p', $CrateName, '--lib', $Selector, '--', '--nocapture', '--test-threads=1')
+            param([string]$CrateName, [string]$Selector, [int]$ExpectedCount, [bool]$Exact = $false, [string]$Features = '')
+            $arguments = @('test', '--locked', '-p', $CrateName, '--lib')
+            if ($Features) { $arguments += @('--features', $Features) }
+            $arguments += @($Selector, '--', '--nocapture', '--test-threads=1')
             if ($Exact) { $arguments += '--exact' }
             $result = @(& cargo @arguments 2>&1)
             $code = $LASTEXITCODE
@@ -116,6 +123,12 @@ jobs:
             Assert-CargoTests leila-gpu 'pipeline::tests::phase_four_shader_interning_shares_complete_sources_and_separates_stages' 1 $true
             Assert-CargoTests leila-gpu 'pipeline::make::tests::phase_four_' 2
             Assert-CargoTests leila-gpu 'pipeline::known::tests' 14
+            Assert-CargoTests leila-gpu 'pipeline::recent::tests' 6
+            Assert-CargoTests leila-gpu 'pipeline::make::tests::round_four_first_visit_retention_reuses_pending_and_preserves_graphics_identity' 1 $true
+            Assert-CargoTests leila-shader 'structure::tests::bdd_support_' 2
+            Assert-CargoTests leila-shader 'structure::tests::dirty_path' 2
+            Assert-CargoTests leila-shader 'emit::lower::analysis::tests::flat_control_regions_match_nested_rows_across_word_boundaries_and_cycles' 1 $true
+            Assert-CargoTests leila-shader 'emit::lower::analysis::tests::convergence_' 2
             Assert-CargoTests leila-shader 'emit::lower::integer_paths::tests' 2
             # These decoded-console fixtures require Validator::load/validate on
             # Windows. Missing DXIL validation is a hard failure, independent of WARP.
@@ -137,6 +150,25 @@ jobs:
             if ($code -ne 0 -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw 'Native F1 restart integration test failed or did not run' }
             cargo test --locked -p leila-gpu --features diagnostics atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'Native write-watch observer regression failed' }
+            Assert-CargoTests leila-gpu 'inplace::view_index::tests' 5 $false 'diagnostics'
+            foreach ($test in @(
+              'inplace::tests::title_memory_generations_isolate_recycled_handles_and_replacements',
+              'inplace::tests::title_memory_stream_alias_visits_do_not_truncate_many_views',
+              'watch::tests::title_memory_streaming_write_publishes_every_overlapping_alias',
+              'inplace::tests::native_import_requires_the_current_eligible_section_generation',
+              'watch::tests::other_memory_at_a_guarded_address_keeps_its_protection',
+              'watch::tests::a_view_in_the_books_alone_is_guarded_there',
+              'watch::tests::a_view_being_split_leaves_its_pages_unguarded_elsewhere',
+              'watch::tests::what_the_title_puts_in_beside_a_guard_is_told',
+              'watch::tests::stores_and_copies_of_the_title_leave_the_guard',
+              'watch::tests::no_write_through_another_view_is_lost_between_askers',
+              'watch::tests::no_write_is_lost_when_faults_take_no_lock'
+            )) {
+              Assert-CargoTests leila-gpu $test 1 $true 'diagnostics'
+            }
+            Assert-CargoTests leila-hle 'modules::dstorage::tests::round4' 11 $false 'diagnostics'
+            Assert-CargoTests leila-hle 'modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written' 1 $true 'diagnostics'
+            Assert-CargoTests leila-hle 'modules::dstorage::tests::priorities_share_by_bytes_about_tenfold' 1 $true 'diagnostics'
             $captureFence = @(& cargo test --locked -p leila-gpu --lib --features diagnostics replay::gpu::capture_timeout_does_not_remove_live_game_device -- --exact --nocapture --test-threads=1 2>&1)
             $captureFenceCode = $LASTEXITCODE
             $captureFence | ForEach-Object { Write-Host $_ }

@@ -1,0 +1,44 @@
+From 3f6b149c1a3eb56eb3c349e7961c9d14c106e05d Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 04:27:41 -0700
+Subject: [PATCH] Keep the uncached lane helper only for independent shader
+ tests
+
+---
+ crates/leila-shader/src/emit/lower.rs          | 4 ++--
+ crates/leila-shader/src/emit/lower/analysis.rs | 1 +
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index af8b198..0bba094 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -496,11 +496,11 @@ pub(super) use analysis::last_resort_wanted;
+ pub(in crate::emit) use analysis::once_per_thread;
+ use analysis::{CLAMPED, CLAMPED_MESH, LaneBlocks, lds_mesh_free};
+ pub(super) use analysis::{
+-    LdsOrder, all_lane_blocks, branches_around, lds_init_hoists, lds_order, loop_branches,
++    LdsOrder, branches_around, lds_init_hoists, lds_order, loop_branches,
+     needs_every_lane, set_needs, take_needs, wave_local, wide_fallback_skipped, exact64,
+ };
+ #[cfg(test)]
+-pub(super) use analysis::wave64_why_reasons;
++pub(super) use analysis::{all_lane_blocks, wave64_why_reasons};
+ use analysis::{
+     UavOrder, lane_constant_masks, lane_uniform,
+     lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need, uav_order,
+diff --git a/crates/leila-shader/src/emit/lower/analysis.rs b/crates/leila-shader/src/emit/lower/analysis.rs
+index bc9d0b5..d098004 100644
+--- a/crates/leila-shader/src/emit/lower/analysis.rs
++++ b/crates/leila-shader/src/emit/lower/analysis.rs
+@@ -33,6 +33,7 @@ impl<'a> LaneBlocks<'a> {
+     }
+ }
+ 
++#[cfg(test)]
+ pub(in crate::emit) fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
+     all_lane_blocks_of(st, false)
+ }
+-- 
+2.56.1
+

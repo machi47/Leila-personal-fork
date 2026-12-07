@@ -59,7 +59,14 @@
     "a8dd9677ea322c6b8759713eaa460432d47dad28",
     "d7e2bfa33c15df3548135cf5fa8d5c630253f992",
     "55f5189dd139b61f0686f5b9fe40f0ef6daa833a",
-    "5c547a86c6eca749a86acddfe398a0669c1cefb7"
+    "5c547a86c6eca749a86acddfe398a0669c1cefb7",
+    "678c08356b1d91a737958f61fd658bc972d9ba04",
+    "7f41acdf7f6a182dd092b5e9d0f2c65535f77bce",
+    "3f6b149c1a3eb56eb3c349e7961c9d14c106e05d",
+    "97ac4293af6c508c8df7e2c34614d6b5ab1ca273",
+    "792ccf35cde86a8be90dfc1130529a8d80814cd2",
+    "6d11d62435ff8a6094c307d67587aefd59400308",
+    "738618d3ad194571ada31996f18d82ee7d3b3b5d"
   ],
   "baselinePatches": [
     {
@@ -367,9 +374,37 @@
     {
       "path": "engine/patches/0076-make-numeric-empty-collection-test-assertions-unambiguous-with-serde-json.patch",
       "sha256": "99b63b33850efa8c96c6ffe759c7253ddc408c30d1fd0cabd2024131160c1e52"
+    },
+    {
+      "path": "engine/patches/0077-retain-first-use-graphics-pipelines-with-pressure-limits.patch",
+      "sha256": "a9d2b03a0fc6ee7c8c09165f22d1f8f82c9d9c1d8c1e3ed0b23ad512d01454a8"
+    },
+    {
+      "path": "engine/patches/0078-reuse-immutable-lane-analysis-and-changed-shader-facts.patch",
+      "sha256": "84cb89e8d835e671c8e16dda458345e55e9f23ff6a0221a82698736f27872141"
+    },
+    {
+      "path": "engine/patches/0079-scope-uncached-lane-oracles-to-tests.patch",
+      "sha256": "54381ef67010f8aa289d8409e41629cdf14ff7c31cd9b3b3e9a745bdba3ee6bd"
+    },
+    {
+      "path": "engine/patches/0080-avoid-abandoned-and-repeated-streaming-materialization.patch",
+      "sha256": "00c34abc3fac1c123f113282bdf716425ae86f40740478fdd89f219bd47ad255"
+    },
+    {
+      "path": "engine/patches/0081-make-title-physical-views-generation-safe.patch",
+      "sha256": "30312f5c623fabd8159ace33bd5c9330920417855dc0ba7ec9c255b2c5b86de2"
+    },
+    {
+      "path": "engine/patches/0082-record-shader-analysis-correctness-and-component-evidence.patch",
+      "sha256": "56508c1f4a7dcfcdc67a55341c6b017e6e7f972d6e4cd1d4900d1f483cc17016"
+    },
+    {
+      "path": "engine/patches/0083-document-bounded-pipeline-reuse-and-request-semantics.patch",
+      "sha256": "ff1a6e1dff6974df16b9f9de1313a64c61686f271fb98adac75dcc98bd5fbf78"
     }
   ],
-  "status": "Automatic 15-minute and final 448 MiB reports with actual shader/workload bytes and guarded replay. The 76-patch engine passed native Windows CPU/DXIL and diagnostics checks at 66be8ac; both release engines and the helper capability probe passed. The launcher io::Error-to-String mismatch discovered by that run is corrected. Complete GUI packaging pending; SM6.6 WARP unavailable; no Radeon/title/FPS validation.",
+  "status": "83-patch candidate integrates generation-safe title-memory views, streaming cancellation and materialization reuse, shader control-flow work removal, and bounded first-use graphics-pipeline retention. Portable/component validation is recorded in the round-4 report. Exact native Windows build status is authoritative in each release candidate/native-replay metadata and VALIDATION.md. No Radeon/title/FPS validation is claimed.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -377,7 +412,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "e151d744af7556c18d4c3b4278d15184e1adae07",
+  "preparedEngineTree": "3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -391,11 +426,14 @@
     "retainedLiveReportsGlobal": 16
   },
   "previousVerifiedRelease": {
-    "sourceCommit": "c2f676199699e8de675e6bb809adc9f9bc8d6c93",
-    "orderedPatchCount": 63,
-    "workflowRun": 47716049524,
-    "artifactId": 16016428745,
-    "artifactSha256": "ab82114e128660b0c3a7cc41e3ed4768e4fed53987f771ce1c94f6a99035b302",
+    "sourceCommit": "0686ce042d347970a7163e0a883ec15570f579fd",
+    "orderedPatchCount": 76,
+    "workflowRun": 47747604155,
+    "artifactId": 16031615324,
+    "artifactSha256": "bc7aec319533ba2edea8b1d1679f5a28fbf4c76fe8c01a2957c78924d4d5798e",
+    "tag": "performance-0686ce042d34",
+    "releaseId": 471838900,
+    "exeSha256": "7a11e550ea717106e1e942907a1dac3a88c650afd52d680623184829433ee7d6",
     "nativeWindowsCpuValidated": true,
     "nativeWindowsDxilCompilerValidated": true,
     "nativeWindowsReleaseBuilt": true,
@@ -424,5 +462,14 @@
     "gameValidated": false,
     "liveSnapshotIntervalSeconds": 900,
     "periodicSnapshotsRunReplay": false
+  },
+  "round4": {
+    "baseTree": "e151d744af7556c18d4c3b4278d15184e1adae07",
+    "engineCommit": "738618d3ad194571ada31996f18d82ee7d3b3b5d",
+    "report": "engineering/IMPLEMENTATION-ROUND-4.md",
+    "normalRenderingProfileChanged": false,
+    "newTitleBinaryOffsets": false,
+    "completeProducerHeapFeed": false,
+    "targetHardwareMeasured": false
   }
 }

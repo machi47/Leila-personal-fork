@@ -53,7 +53,12 @@ Read these current records before editing:
 4. `WINDOWS-PERFORMANCE-HANDOFF.md`: contracts, source entry points, build and
    measurement protocol. Read the relevant phase-two/phase-three/phase-four reports
    under `engineering/`, also retained in resolved-engine `docs/`.
-5. [CNF/Larp source comparison](engineering/CNF-LARP-COMPARISON.md): pinned
+5. `engineering/IMPLEMENTATION-ROUND-4.md`: default-active generation-qualified
+   physical aliases, pending-stream cancellation, scatter-decode retention,
+   shader-analysis algorithm changes and bounded first-use pipeline retention.
+   The detailed reports and raw component evidence are linked there. Complete
+   producer-announced heap feeding remains unported.
+6. [CNF/Larp source comparison](engineering/CNF-LARP-COMPARISON.md): pinned
    prior-art differences, existing overlap and next experiments. This audit does
    not import another runtime or transfer its reported FPS results to this fork.
 
@@ -75,7 +80,7 @@ and final reports without further user setup. For isolated engine A/B work,
 sources, binaries, logs and manifests. A changed GitHub source tree does not
 change the user's installed executable.
 
-The preceding 63-patch checkpoint at `c2f676199699e8de675e6bb809adc9f9bc8d6c93`
+A historical 63-patch checkpoint at `c2f676199699e8de675e6bb809adc9f9bc8d6c93`
 completed native Windows CPU/DXIL tests and full release packaging:
 [run 47716049524](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524),
 [artifact 16016428745](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524/artifacts/16016428745).
@@ -92,6 +97,11 @@ Read `VALIDATION.md` for the new collector's exact native result. Initial captur
 selection is elapsed-time based, not adaptive hotspot selection; capture
 instrumentation makes the live session ineligible for FPS acceptance. Do not
 promote structurally incomplete or output-divergent replay into a performance claim.
+
+The published 76-patch baseline is source `0686ce042d347970a7163e0a883ec15570f579fd`,
+release `performance-0686ce042d34`. Round 4 adds seven ordered patches. Native
+acceptance for the new source is recorded in `VALIDATION.md` and the matching
+candidate metadata; do not transfer the old binary's pass to the new source.
 
 ## Preserve the integrated work
 

@@ -133,6 +133,20 @@ rebuild the game. Reports are saved about every 15 minutes during play and on
 exit. Use **Show diagnostics** to select the ZIP and attach it to chat. The ZIP
 limit is 448 MiB, and the latest two live reports are kept per session.
 
+## Implemented in this build
+
+- Cancel abandoned, not-started DirectStorage reads with the title's exact tag/mask contract; keep running-job ownership and completion order.
+- Reuse the successful decode scratch already required by fragmented physical destinations across remaps; contiguous direct decoding stays direct.
+- Bound optional fitting-request bypass and reuse page-list storage during waits.
+- Qualify physical aliases by allocation generation, replace/reannounce views safely, and remove per-page tiny allocations and streaming-write temporary vectors.
+- Reuse immutable wave/workgroup analysis separately, schedule changed path/postdom facts, and replace quadratic shader-support membership scans.
+- Retain a bounded set of ready first-use graphics pipelines, with system-memory and DXGI-budget pressure release.
+
+These source changes are enabled in their normal eligible paths; the existing
+optional fitting-lane scheduler keeps its existing switch. Series X profile,
+4K output and your saved rendering choices are preserved. The complete
+implementation report is in `engineering/IMPLEMENTATION-ROUND-4.md`.
+
 ## Build result
 
 - Source: [`{source[:12]}`](https://github.com/{repository}/commit/{source})

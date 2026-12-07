@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "date": "2026-12-07",
+  "engineTree": "3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201",
+  "orderedPatchCount": 83,
+  "reconstruction": {
+    "allPatchSha256Verified": true,
+    "cleanReconstructionMatchesManifest": true
+  },
+  "portable": {
+    "shader": {
+      "passed": 368,
+      "failed": 0,
+      "ignored": 8,
+      "filtered": 1,
+      "filteredTest": "oracle64::legacy_mul_forms_are_exact",
+      "detail": "engineering/round4-shader-analysis-validation.json"
+    },
+    "dstorageTransfer": {
+      "passed": 14,
+      "failed": 0
+    },
+    "titleViewIndex": {
+      "passed": 5,
+      "failed": 0
+    },
+    "pipelineRetention": {
+      "passed": 6,
+      "failed": 0
+    },
+    "releasePromotion": {
+      "passed": 13,
+      "failed": 0
+    }
+  },
+  "windowsRustCheck": {
+    "passed": true,
+    "elapsedSeconds": 312,
+    "crates": [
+      "leila",
+      "leila-gpu",
+      "leila-hle"
+    ],
+    "testsIncluded": true,
+    "features": [
+      "bench-remote",
+      "blake3/pure"
+    ],
+    "target": "x86_64-pc-windows-msvc",
+    "jobs": 1,
+    "debug": 0,
+    "incremental": false,
+    "nativeBuildScriptOverride": "target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]",
+    "nativeLinkOrExecution": false,
+    "log": "integrated-rust-check.txt"
+  },
+  "priorLocalAttempts": {
+    "nativeToolsMissing": [
+      "ml64.exe",
+      "lib.exe"
+    ],
+    "parallelRustCheckTerminated": "SIGKILL; not a source validation pass"
+  },
+  "nativeWindows": {
+    "status": "pending-CI",
+    "ordinaryCAsmAndSimdRequired": true
+  },
+  "hardwareGpuValidated": false,
+  "gameValidated": false,
+  "measuredFpsGain": null
+}

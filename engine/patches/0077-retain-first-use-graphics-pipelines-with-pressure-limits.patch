@@ -1,0 +1,449 @@
+From 678c08356b1d91a737958f61fd658bc972d9ba04 Mon Sep 17 00:00:00 2001
+From: Leila Performance <leila@localhost>
+Date: Mon, 7 Dec 2026 04:25:32 -0700
+Subject: [PATCH] Retain a bounded set of first-use graphics pipelines across
+ title object recreation
+
+---
+ crates/leila-gpu/src/pipeline.rs        |   4 +-
+ crates/leila-gpu/src/pipeline/make.rs   | 146 +++++++++++++++++++-
+ crates/leila-gpu/src/pipeline/recent.rs | 171 ++++++++++++++++++++++++
+ tests/fixtures/pipeline-retention.rs    |   6 +
+ 4 files changed, 323 insertions(+), 4 deletions(-)
+ create mode 100644 crates/leila-gpu/src/pipeline/recent.rs
+ create mode 100644 tests/fixtures/pipeline-retention.rs
+
+diff --git a/crates/leila-gpu/src/pipeline.rs b/crates/leila-gpu/src/pipeline.rs
+index 4d83537..2ddd1c9 100644
+--- a/crates/leila-gpu/src/pipeline.rs
++++ b/crates/leila-gpu/src/pipeline.rs
+@@ -485,7 +485,7 @@ pub(crate) fn host_pipeline_masked<'a>(this: This) -> Option<&'a host::HostPipel
+             let mut shaders = p.shaders.clone();
+             shaders[ps] = shaders[ps].masked();
+             let graphics = p.host.graphics.as_deref().map(|g| Box::new(g.clone()));
+-            Some(Arc::new(make::Pending::new(shaders, graphics)))
++            Some(make::adopt(make::Pending::new(shaders, graphics)))
+         })
+         .as_ref()?;
+     make::made_or_start(masked)
+@@ -1049,6 +1049,8 @@ pub(crate) mod loose_trace;
+ #[cfg(windows)]
+ pub(crate) mod make;
+ #[cfg(windows)]
++mod recent;
++#[cfg(windows)]
+ mod guard;
+ #[cfg(windows)]
+ pub(crate) mod samplers;
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index 0066bbb..54de9e9 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -41,6 +41,10 @@ pub(crate) struct Pending {
+     family: u64,
+     sibling: AtomicBool,
+     was_sibling: AtomicBool,
++    identity: OnceLock<[u8; 32]>,
++    prefetch_owned: AtomicBool,
++    retention_tried: AtomicBool,
++    last_draw_frame: AtomicU64,
+ }
+ 
+ fn named(shaders: &[Arc<Shader>], name: Name) -> bool {
+@@ -377,6 +381,10 @@ impl Pending {
+             family,
+             sibling: AtomicBool::new(false),
+             was_sibling: AtomicBool::new(false),
++            identity: OnceLock::new(),
++            prefetch_owned: AtomicBool::new(false),
++            retention_tried: AtomicBool::new(false),
++            last_draw_frame: AtomicU64::new(0),
+         }
+     }
+ 
+@@ -655,7 +663,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+     if p.screen && p.screen_dropped.load(Ordering::Relaxed) != u64::MAX {
+         screen_drawn(p);
+     }
+-    p.made.get()?.as_ref()
++    let made = p.made.get()?.as_ref()?;
++    remember_drawn(p);
++    Some(made)
+ }
+ 
+ fn first_use(p: &Arc<Pending>) {
+@@ -689,7 +699,11 @@ pub(crate) fn made_or_start(p: &Arc<Pending>) -> Option<&HostPipeline> {
+         super::library::note_used(&p.key);
+     }
+     match p.made.get() {
+-        Some(made) => made.as_ref(),
++        Some(made) => {
++            let made = made.as_ref()?;
++            remember_drawn(p);
++            Some(made)
++        }
+         None => {
+             start(p, REQUESTED);
+             None
+@@ -811,7 +825,7 @@ fn share_pending() -> bool {
+ }
+ 
+ fn pending_identity(p: &Pending) -> [u8; 32] {
+-    pending_identity_with(p, &crate::shader_cache::translation())
++    *p.identity.get_or_init(|| pending_identity_with(p, &crate::shader_cache::translation()))
+ }
+ 
+ fn pending_identity_with(p: &Pending, translation: &[u8; 32]) -> [u8; 32] {
+@@ -837,6 +851,16 @@ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
+     let known = prefetch_on() && super::library::wanted_early(&p.key);
+     let sharing = share_pending();
+     let identity = (known || sharing).then(|| pending_identity(&p));
++    if sharing && let Some(identity) = identity.as_ref() {
++        let recent = RECENT_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(found) = recent.as_ref().and_then(|cache| cache.get(identity)) {
++            let hits = RETENTION_HITS.fetch_add(1, Ordering::Relaxed) + 1;
++            if hits.is_power_of_two() {
++                tracing::info!(hits, "reused a live first-visit graphics pipeline after title recreation");
++            }
++            return found.clone();
++        }
++    }
+     let p = if sharing {
+         SHARED.get_or_init(|| leila_pipeline::shared_work::WeakInterner::new(16_384))
+             .intern(identity.expect("shared identity"), p)
+@@ -844,6 +868,7 @@ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
+         Arc::new(p)
+     };
+     let p = if known {
++        p.prefetch_owned.store(true, Ordering::Relaxed);
+         let mut map = PREFETCHED.lock().unwrap_or_else(|e| e.into_inner());
+         match map.get_or_insert_default().entry(identity.expect("prefetch identity")) {
+             std::collections::hash_map::Entry::Occupied(made_ready) => return made_ready.get().clone(),
+@@ -854,6 +879,89 @@ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
+     p
+ }
+ 
++// The first successful draw of a previously unknown PSO happens after adopt,
++// so the old early-list ownership never saw it. Keep a bounded working set for
++// that first visit; subsequent equivalent objects can reuse the live driver PSO
++// without loading/rebuilding it after a title release or scene transition.
++static RECENT_DRAWN: Mutex<Option<super::recent::Recent<[u8; 32], Arc<Pending>>>> = Mutex::new(None);
++static RETENTION_HITS: AtomicU64 = AtomicU64::new(0);
++static RETENTION_KEPT: AtomicU64 = AtomicU64::new(0);
++static RETENTION_CARD_ROOM: AtomicBool = AtomicBool::new(false);
++const RECENT_DRAW_FRAMES: u64 = 120;
++
++fn retention_limit() -> usize {
++    static LIMIT: OnceLock<usize> = OnceLock::new();
++    *LIMIT.get_or_init(|| std::env::var("LEILA_PIPELINE_DRAWN_KEEP")
++        .ok().and_then(|value| value.trim().parse().ok()).unwrap_or(1024).min(8192))
++}
++
++fn retention_room() -> bool {
++    // This is the existing sampled headroom, not a syscall in the draw path.
++    // Unknown/low headroom disables only extra retention, never required work.
++    RETENTION_CARD_ROOM.load(Ordering::Relaxed) && !crate::residency::pressured()
++        && crate::residency::headroom().is_some_and(|bytes| bytes >= 6 << 30)
++}
++
++fn refresh_retention_room() {
++    if retention_limit() == 0 || !share_pending() { return; }
++    static NEXT: AtomicU64 = AtomicU64::new(0);
++    let now = crate::host::coarse_ms();
++    let next = NEXT.load(Ordering::Relaxed);
++    if now < next || NEXT.compare_exchange(next, now.saturating_add(1000),
++        Ordering::Relaxed, Ordering::Relaxed).is_err() { return; }
++    let memory = crate::host::made_host().and_then(|host| host.video_memory());
++    let was = RETENTION_CARD_ROOM.load(Ordering::Relaxed);
++    RETENTION_CARD_ROOM.store(super::recent::card_room(was, memory), Ordering::Relaxed);
++}
++
++fn remember_drawn(p: &Arc<Pending>) {
++    if p.graphics.is_none() || p.prefetch_owned.load(Ordering::Relaxed)
++        || !share_pending() || retention_limit() == 0 {
++        return;
++    }
++    let frame = crate::frame::current();
++    p.last_draw_frame.store(frame, Ordering::Relaxed);
++    if !retention_room() || p.retention_tried.swap(true, Ordering::Relaxed) { return; }
++    let identity = pending_identity(p);
++    let admission = {
++        let mut recent = RECENT_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
++        // A concurrent present may already have observed pressure.
++        if !retention_room() { p.retention_tried.store(false, Ordering::Relaxed); return; }
++        recent.get_or_insert_with(|| super::recent::Recent::new(retention_limit()))
++            .insert(identity, p.clone(), |old| {
++                !old.prefetch_owned.load(Ordering::Relaxed)
++                    && frame.saturating_sub(old.last_draw_frame.load(Ordering::Relaxed)) <= RECENT_DRAW_FRAMES
++            })
++    };
++    if admission.kept {
++        let kept = RETENTION_KEPT.fetch_add(1, Ordering::Relaxed) + 1;
++        if kept.is_power_of_two() {
++            tracing::info!(kept, hits = RETENTION_HITS.load(Ordering::Relaxed),
++                limit = retention_limit(), "retaining actually drawn first-visit graphics pipelines");
++        }
++        if let Some(old) = &admission.retired { old.retention_tried.store(false, Ordering::Relaxed); }
++    }
++    // Drop driver COM objects outside the cache lock.
++    drop(admission);
++}
++
++fn clear_recent_drawn() {
++    let retired = {
++        let mut recent = RECENT_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
++        let Some(cache) = recent.as_mut() else { return };
++        let retired = cache.clear();
++        // Reset before unlocking: an active caller can later admit its pipeline
++        // again after memory pressure clears, without a lost-reset race.
++        let retired: Vec<_> = retired.collect();
++        for old in &retired { old.retention_tried.store(false, Ordering::Relaxed); }
++        retired
++    };
++    if !retired.is_empty() {
++        tracing::debug!(released = retired.len(), "releasing extra pipeline retention under memory pressure");
++    }
++    drop(retired);
++}
++
+ fn family_of(shaders: &blake3::Hasher) -> u64 {
+     let hash = shaders.finalize();
+     let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().expect("32 bytes");
+@@ -1068,6 +1176,10 @@ fn since_epoch_us() -> u64 {
+ }
+ 
+ pub(crate) fn presented() {
++    refresh_retention_room();
++    // This only releases our extra cache reference. Required title objects and
++    // submitted command owners keep their normal lifetimes and fences.
++    if !retention_room() { clear_recent_drawn(); }
+     if held_limit().is_some() {
+         PRESENTED_US.store(since_epoch_us() + 1, Ordering::Relaxed);
+     }
+@@ -1958,6 +2070,34 @@ fn drained() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn round_four_first_visit_retention_reuses_pending_and_preserves_graphics_identity() {
++        let pool = leila_pipeline::shared_work::WeakInterner::new(16);
++        let make = |bias| {
++            let mut graphics = GraphicsState::default();
++            graphics.rasterizer.DepthBias = bias;
++            Pending::new_with_policy(Vec::new(), Some(Box::new(graphics)), |_, _| None)
++        };
++        let translation = [0x73; 32];
++        let pending = make(0);
++        let identity = pending_identity_with(&pending, &translation);
++        let first = pool.intern(identity, pending);
++        let weak = Arc::downgrade(&first);
++        let mut retained = super::super::recent::Recent::new(1);
++        assert!(retained.insert(identity, first, |_| true).kept);
++        let rebuilt_title_object = pool.intern(identity, make(0));
++        assert!(Arc::ptr_eq(&rebuilt_title_object, &weak.upgrade().unwrap()));
++        let different = make(1);
++        let different_key = pending_identity_with(&different, &translation);
++        assert_ne!(identity, different_key);
++        let different = pool.intern(different_key, different);
++        assert!(!Arc::ptr_eq(&rebuilt_title_object, &different));
++        drop(retained.clear());
++        assert!(weak.upgrade().is_some(), "pressure does not invalidate the title's live owner");
++        drop(rebuilt_title_object);
++        assert!(weak.upgrade().is_none(), "the cache does not leak an evicted owner");
++    }
++
+     #[test]
+     fn phase_four_retained_digests_preserve_complete_pending_identity() {
+         let translation = [0x37; 32];
+diff --git a/crates/leila-gpu/src/pipeline/recent.rs b/crates/leila-gpu/src/pipeline/recent.rs
+new file mode 100644
+index 0000000..c748a53
+--- /dev/null
++++ b/crates/leila-gpu/src/pipeline/recent.rs
+@@ -0,0 +1,171 @@
++//! Bounded ownership of pipelines which actually reached a draw.
++//!
++//! The caller supplies the recency predicate, allowing hot draws to update an
++//! atomic timestamp without taking this cache's membership lock. Admission is
++//! bounded too: a full hot cache bypasses retention rather than scanning every
++//! pipeline or evicting one still in the current working set.
++
++use std::collections::{HashMap, VecDeque};
++use std::hash::Hash;
++
++pub(super) struct Recent<K, V> {
++    limit: usize,
++    values: HashMap<K, V>,
++    sweep: VecDeque<K>,
++}
++
++pub(super) struct Admission<V> {
++    pub(super) kept: bool,
++    // Return ownership so COM/destructor work runs outside the caller's lock.
++    pub(super) retired: Option<V>,
++}
++
++const SWEEP_STEPS: usize = 32;
++
++impl<K: Eq + Hash + Clone, V> Recent<K, V> {
++    pub(super) fn new(limit: usize) -> Self {
++        Self { limit, values: HashMap::new(), sweep: VecDeque::new() }
++    }
++
++    pub(super) fn get(&self, key: &K) -> Option<&V> {
++        self.values.get(key)
++    }
++
++    pub(super) fn insert(&mut self, key: K, value: V, hot: impl Fn(&V) -> bool) -> Admission<V> {
++        if self.values.contains_key(&key) {
++            return Admission { kept: false, retired: Some(value) };
++        }
++        let mut retired = None;
++        if self.values.len() >= self.limit {
++            for _ in 0..SWEEP_STEPS.min(self.sweep.len()) {
++                let next = self.sweep.pop_front().expect("bounded by ring length");
++                if self.values.get(&next).is_some_and(&hot) {
++                    self.sweep.push_back(next);
++                } else {
++                    retired = self.values.remove(&next);
++                    break;
++                }
++            }
++        }
++        if self.values.len() >= self.limit {
++            return Admission { kept: false, retired: Some(value) };
++        }
++        self.sweep.push_back(key.clone());
++        self.values.insert(key, value);
++        Admission { kept: true, retired }
++    }
++
++    pub(super) fn clear(&mut self) -> impl Iterator<Item = V> + use<K, V> {
++        self.sweep.clear();
++        std::mem::take(&mut self.values).into_values()
++    }
++}
++
++// Extra driver objects must not compete with streamed textures at the DXGI
++// budget edge. Hysteresis avoids retaining/releasing the same working set each
++// second. The host samples this on present, never in a draw or shader worker.
++pub(super) fn card_room(was: bool, memory: Option<[u64; 4]>) -> bool {
++    let Some([budget, used, ..]) = memory else { return false };
++    let limit = if was { 90 } else { 85 };
++    budget > 0 && budget.saturating_sub(used) >= 512 << 20
++        && u128::from(used) * 100 < u128::from(budget) * limit
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::{Arc, Weak};
++
++    #[test]
++    fn round_four_retention_card_budget_has_headroom_and_hysteresis() {
++        let gib = 1u64 << 30;
++        assert!(!card_room(false, None));
++        assert!(!card_room(true, Some([0; 4])));
++        assert!(card_room(false, Some([20 * gib, 16 * gib, 0, 0])));
++        assert!(!card_room(false, Some([20 * gib, 17 * gib, 0, 0])));
++        assert!(card_room(true, Some([20 * gib, 17 * gib, 0, 0])));
++        assert!(!card_room(true, Some([20 * gib, 18 * gib, 0, 0])));
++        assert!(!card_room(true, Some([gib, gib - (256 << 20), 0, 0])));
++        assert!(!card_room(true, Some([gib, 2 * gib, 0, 0])));
++        assert!(card_room(false, Some([u64::MAX, 0, 0, 0])));
++        assert!(!card_room(true, Some([u64::MAX, u64::MAX, 0, 0])));
++    }
++
++    #[test]
++    fn round_four_retention_survives_title_release_but_pressure_releases_ownership() {
++        let mut cache = Recent::new(2);
++        let value = Arc::new(42);
++        let weak: Weak<i32> = Arc::downgrade(&value);
++        assert!(cache.insert([7u8; 32], value, |_| true).kept);
++        assert_eq!(**cache.get(&[7; 32]).unwrap(), 42);
++        assert!(weak.upgrade().is_some(), "the title no longer needs to own the pipeline");
++        let retired = cache.clear();
++        assert!(cache.get(&[7; 32]).is_none());
++        assert!(weak.upgrade().is_some(), "destruction remains outside the membership lock");
++        drop(retired);
++        assert!(weak.upgrade().is_none());
++    }
++
++    #[test]
++    fn round_four_retention_keeps_full_identity_and_never_replaces_an_equal_key() {
++        let mut cache = Recent::new(2);
++        let a = [0; 32];
++        let mut b = a;
++        b[31] = 1;
++        assert!(cache.insert(a, 10, |_| true).kept);
++        assert!(cache.insert(b, 20, |_| true).kept);
++        let duplicate = cache.insert(a, 30, |_| false);
++        assert!(!duplicate.kept);
++        assert_eq!(duplicate.retired, Some(30));
++        assert_eq!(cache.get(&a), Some(&10));
++        assert_eq!(cache.get(&b), Some(&20));
++        assert_eq!(cache.sweep.len(), 2);
++    }
++
++    #[test]
++    fn round_four_retention_bypasses_a_hot_cache_and_reclaims_a_cold_pipeline() {
++        let mut cache = Recent::new(2);
++        assert!(cache.insert(1, 100, |_| true).kept);
++        assert!(cache.insert(2, 200, |_| true).kept);
++        let full = cache.insert(3, 300, |_| true);
++        assert!(!full.kept);
++        assert_eq!(full.retired, Some(300));
++        let replaced = cache.insert(3, 300, |value| *value == 200);
++        assert!(replaced.kept);
++        assert_eq!(replaced.retired, Some(100));
++        assert_eq!(cache.get(&2), Some(&200));
++        assert_eq!(cache.get(&3), Some(&300));
++    }
++
++    #[test]
++    fn round_four_retention_sweep_is_bounded_and_makes_progress() {
++        use std::cell::Cell;
++        let mut cache = Recent::new(64);
++        for i in 0..64 { assert!(cache.insert(i, i, |_| true).kept); }
++        let calls = Cell::new(0);
++        let hot = |value: &u32| { calls.set(calls.get() + 1); *value != 50 };
++        assert!(!cache.insert(99, 99, &hot).kept);
++        assert_eq!(calls.get(), SWEEP_STEPS);
++        let next = cache.insert(99, 99, &hot);
++        assert!(next.kept);
++        assert_eq!(next.retired, Some(50));
++        assert_eq!(calls.get(), 51);
++        assert_eq!(cache.values.len(), 64);
++        assert_eq!(cache.sweep.len(), 64);
++    }
++
++    #[test]
++    fn round_four_retention_zero_limit_and_repeated_clear_do_not_admit_or_leak() {
++        let mut disabled = Recent::new(0);
++        let rejected = disabled.insert(1, 10, |_| false);
++        assert!(!rejected.kept);
++        assert_eq!(rejected.retired, Some(10));
++        assert_eq!(disabled.clear().count(), 0);
++        let mut cache = Recent::new(4);
++        for _ in 0..100 {
++            for i in 0..4 { assert!(cache.insert(i, i, |_| false).kept); }
++            assert_eq!(cache.clear().count(), 4);
++            assert!(cache.sweep.is_empty());
++        }
++    }
++}
+diff --git a/tests/fixtures/pipeline-retention.rs b/tests/fixtures/pipeline-retention.rs
+new file mode 100644
+index 0000000..b12111d
+--- /dev/null
++++ b/tests/fixtures/pipeline-retention.rs
+@@ -0,0 +1,6 @@
++//! Execute the production bounded-retention policy and ownership tests without
++//! a Windows device. Driver-object execution is a separate native gate.
++#![allow(dead_code)]
++
++#[path = "../../crates/leila-gpu/src/pipeline/recent.rs"]
++mod recent;
+-- 
+2.56.1
+

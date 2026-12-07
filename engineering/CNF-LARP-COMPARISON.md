@@ -2,6 +2,16 @@
 
 Audit date: 6 December 2026, America/Denver. This is a source comparison and investigation plan, not a measured performance result or a claim that CNF's changes have been merged into this fork.
 
+## Implemented follow-up
+
+The [round-4 report](IMPLEMENTATION-ROUND-4.md) records the implemented follow-up:
+shader-control-flow work removal, bounded optional streaming bypass, actual pending
+read cancellation, scatter materialization reuse, generation-safe physical views,
+inline page addresses, guard/publication allocation removal, and bounded first-use
+PSO retention. The comparison tables below retain the audit's historical findings.
+This is an implementation of eligible mechanisms in Leila's ownership model; the
+complete Larp producer-fed single-backing heap remains unported.
+
 ## Exact projects and versions
 
 The name is real, but it identifies several related builds. The [CNF-Larp source mirror](https://git.gtahub.st/recklessfish/CNF-Larp) describes itself as a copy of CNF's published archive, maintained by someone other than CNF. The community repository formerly named `gamingwithhomie/larp` now resolves to [larpcity/larp](https://github.com/larpcity/larp). Its README identifies original source commit `1c2a608` and a preserved `stock-original` branch. Community changes must not all be attributed to the original CNF archive.

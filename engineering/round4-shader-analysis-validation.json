@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "scope": "CPU shader analysis and preparation; synthetic components only",
+  "provenance": "Measured tool outputs from this implementation session; no game or GPU benchmark was run by this agent.",
+  "implementation_commit": "382213d47b55cd3209cbcd91447dff0882f8a689",
+  "test_helper_scope_followup_commit": "bf58fa2980752a38b3fec94367b8d0e04618e6a1",
+  "baseline_commit": "2e2e4e1cd964563bf8e90b30dc1d1658017f096a",
+  "source_worktree": "/tmp/leila-next-shader",
+  "prior_art_compared": {
+    "repository": "larpcity/larp",
+    "commit": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+    "note": "Compared compiler approaches; no whole Larp compiler or runtime module imported."
+  },
+  "toolchain": "Rust 1.98.1, cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "target": "x86_64-unknown-linux-gnu",
+  "correctness": {
+    "command": "env CARGO_HOME=/tmp/leila-cargo RUSTUP_HOME=/tmp/leila-rustup CARGO_TARGET_DIR=/tmp/leila-shader-target /tmp/leila-cargo/bin/cargo test -p leila-shader --lib --target x86_64-unknown-linux-gnu --no-default-features -- --skip oracle64::legacy_mul_forms_are_exact --quiet",
+    "outcome": "passed",
+    "passed": 368,
+    "failed": 0,
+    "ignored": 8,
+    "measured": 0,
+    "filtered": 1,
+    "seconds": 6.62,
+    "raw_summary": "test result: ok. 368 passed; 0 failed; 8 ignored; 0 measured; 1 filtered out; finished in 6.62s",
+    "explicit_skip": "oracle64::legacy_mul_forms_are_exact",
+    "skip_reason": "Pre-existing exhaustive arithmetic oracle iterates all 2^32 float bit patterns repeatedly. These changes do not alter its arithmetic. An initial unfiltered invocation was interrupted with exit 130; that oracle is not claimed to have passed.",
+    "ignored_breakdown": {
+      "existing": 6,
+      "new_component_benchmarks": 2
+    },
+    "new_active_tests": 7,
+    "coverage": {
+      "randomized_bdd_expressions": 512,
+      "deep_bdd_variables": 32768,
+      "path_graph_policy_cases": 152,
+      "postdom_graph_policy_cases": 528,
+      "notes": [
+        "BDD first-use visitation order matches the old scan oracle.",
+        "Path conditions and canonical BDD node arenas match the original full-rescan solver.",
+        "Postdom regions and directly folded convergence unions match the independent nested-row solver.",
+        "Malformed/indirect successors return conservative None.",
+        "Separate wave/group and separate-lowering caches are checked.",
+        "Node-overflow propagation is checked; existing limits and explicit-stack ITE remain intact."
+      ]
+    },
+    "native_ci_selectors": [
+      {
+        "filter": "structure::tests::bdd_support",
+        "tests": 2
+      },
+      {
+        "filter": "structure::tests::dirty_path",
+        "tests": 2
+      },
+      {
+        "filter": "emit::lower::analysis::tests::flat_control_regions",
+        "tests": 1
+      },
+      {
+        "filter": "emit::lower::analysis::tests::convergence_",
+        "tests": 2
+      }
+    ]
+  },
+  "non_test_check": {
+    "commit": "bf58fa2980752a38b3fec94367b8d0e04618e6a1",
+    "command": "env CARGO_HOME=/tmp/leila-cargo RUSTUP_HOME=/tmp/leila-rustup CARGO_TARGET_DIR=/tmp/leila-shader-target /tmp/leila-cargo/bin/cargo check -p leila-shader --lib --target x86_64-unknown-linux-gnu --no-default-features",
+    "exit_code": 0,
+    "raw_summary": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.16s",
+    "shader_crate_warnings": 0
+  },
+  "benchmarks": {
+    "profile": "Workspace release profile, optimized + debuginfo, fat LTO; both old oracle and candidate compiled in the same test binary.",
+    "build_command": "env CARGO_HOME=/tmp/leila-cargo RUSTUP_HOME=/tmp/leila-rustup CARGO_TARGET_DIR=/tmp/leila-shader-release-target /tmp/leila-cargo/bin/cargo test -p leila-shader --lib --release --target x86_64-unknown-linux-gnu --no-default-features benchmark_ -- --ignored --nocapture",
+    "sequential_repeat_command": "/tmp/leila-shader-release-target/x86_64-unknown-linux-gnu/release/deps/leila_shader-103c1919e83007c8 benchmark_ --ignored --nocapture --test-threads=1",
+    "portable_reproduction_command": "env CARGO_HOME=/tmp/leila-cargo RUSTUP_HOME=/tmp/leila-rustup CARGO_TARGET_DIR=/tmp/leila-shader-release-target /tmp/leila-cargo/bin/cargo test -p leila-shader --lib --release --target x86_64-unknown-linux-gnu --no-default-features benchmark_ -- --ignored --nocapture --test-threads=1",
+    "repeats": 3,
+    "fixtures": {
+      "bdd": "8192-reachable-node chain; 20 complete support traversals per measurement.",
+      "postdom": "512-block reverse-ordered chain with a divergent branch; 10 complete analyses per measurement. This intentionally stresses the old full-rescan schedule.",
+      "cached_queries": "10000 warm convergence-cache queries after initialization."
+    },
+    "raw_runs": [
+      {
+        "run": 1,
+        "bdd_scanned_ms": 315.547774,
+        "bdd_hashed_ms": 5.644199,
+        "postdom_nested_ms": 72.91563,
+        "postdom_scheduled_us": 261.953,
+        "warm_10000_queries_us": 11.775,
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 375
+      },
+      {
+        "run": 2,
+        "bdd_scanned_ms": 330.02893,
+        "bdd_hashed_ms": 30.714217,
+        "postdom_nested_ms": 69.182815,
+        "postdom_scheduled_us": 283.173,
+        "warm_10000_queries_us": 11.813,
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 375
+      },
+      {
+        "run": 3,
+        "bdd_scanned_ms": 297.536572,
+        "bdd_hashed_ms": 5.314642,
+        "postdom_nested_ms": 72.622755,
+        "postdom_scheduled_us": 319.694,
+        "warm_10000_queries_us": 11.784,
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 375
+      }
+    ],
+    "medians": {
+      "bdd_scanned_ms": 315.547774,
+      "bdd_hashed_ms": 5.644199,
+      "postdom_nested_ms": 72.622755,
+      "postdom_scheduled_us": 283.173,
+      "warm_10000_queries_us": 11.784
+    },
+    "caveats": [
+      "Synthetic stress fixtures demonstrate scaling changes; they do not establish typical shader preparation times.",
+      "These are CPU preparation measurements, not GPU execution time, game FPS or frame-generation performance.",
+      "One BDD candidate repeat was slower (30.714217 ms); all raw values are retained and medians use all three repeats.",
+      "The cfg(test)-only helper-scoping follow-up changes no test algorithms or benchmark behavior.",
+      "Windows DXIL validation and the user's Radeon gameplay remain separate integration checks."
+    ]
+  }
+}

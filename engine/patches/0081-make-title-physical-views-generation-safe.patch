@@ -1,0 +1,1133 @@
+From 792ccf35cde86a8be90dfc1130529a8d80814cd2 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 04:30:08 -0700
+Subject: [PATCH] Make streamed title views generation-safe and remove page
+ allocation churn
+
+---
+ crates/leila-gpu/src/inplace.rs            | 254 +++++++++++-----
+ crates/leila-gpu/src/inplace/view_index.rs | 325 +++++++++++++++++++++
+ crates/leila-gpu/src/watch.rs              |  70 ++++-
+ docs/phase5-title-memory.md                | 124 ++++++++
+ tests/fixtures/title-view-index-bench.rs   |  99 +++++++
+ tests/fixtures/title-view-index.rs         |   3 +
+ 6 files changed, 790 insertions(+), 85 deletions(-)
+ create mode 100644 crates/leila-gpu/src/inplace/view_index.rs
+ create mode 100644 docs/phase5-title-memory.md
+ create mode 100644 tests/fixtures/title-view-index-bench.rs
+ create mode 100644 tests/fixtures/title-view-index.rs
+
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index 417d8ad..ddac080 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -11,6 +11,9 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+ use windows::core::{Interface, s};
+ use crate::memcalls::sys as mem;
+ 
++#[path = "inplace/view_index.rs"]
++mod view_index;
++
+ const K64: usize = 64 << 10;
+ const MEM_WRITE_WATCH: u32 = 0x20_0000;
+ 
+@@ -415,11 +418,16 @@ struct SectionIdentity {
+     native_importable: bool,
+ }
+ 
++impl SectionIdentity {
++    fn physical(self) -> view_index::Section {
++        view_index::Section { handle: self.handle, generation: self.generation }
++    }
++}
++
+ struct Views {
+     views: BTreeMap<usize, (usize, usize, u64)>,
+     identities: BTreeMap<usize, SectionIdentity>,
+-    pages: BTreeMap<(usize, u64), Vec<usize>>,
+-    pages_twice: usize,
++    pages: view_index::Pages,
+     sections: Vec<(usize, u64, bool, u64)>,
+     next_generation: u64,
+     whole: Vec<(usize, usize)>,
+@@ -429,8 +437,7 @@ struct Views {
+ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
+     views: BTreeMap::new(),
+     identities: BTreeMap::new(),
+-    pages: BTreeMap::new(),
+-    pages_twice: 0,
++    pages: view_index::Pages::new(),
+     sections: Vec::new(),
+     next_generation: 0,
+     whole: Vec::new(),
+@@ -446,7 +453,21 @@ fn sync_view_bounds(v: &Views) {
+     let max = v.views.last_key_value().map_or(0, |(&base, &(bytes, _, _))| base.saturating_add(bytes));
+     VIEWS_MIN.store(min, Ordering::Release);
+     VIEWS_MAX.store(max, Ordering::Release);
+-    PAGES_TWICE.store(v.pages_twice, Ordering::Release);
++    PAGES_TWICE.store(v.pages.aliased(), Ordering::Release);
++}
++
++impl Views {
++    fn section_identity(&self, section: usize) -> SectionIdentity {
++        self.sections
++            .iter()
++            .find(|s| s.0 == section)
++            .map(|s| SectionIdentity { handle: section, generation: s.3, native_importable: s.2 })
++            .unwrap_or(SectionIdentity { handle: section, generation: 0, native_importable: false })
++    }
++
++    fn physical_at(&self, base: usize, section: usize) -> view_index::Section {
++        self.identities.get(&base).map(|i| i.physical()).unwrap_or(view_index::Section { handle: section, generation: 0 })
++    }
+ }
+ 
+ fn views() -> std::sync::RwLockReadGuard<'static, Views> {
+@@ -530,28 +551,12 @@ pub fn title_memory_section_gone(section: usize) {
+ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
+     {
+         let mut v = views_mut();
+-        v.views.insert(at, (len, section, offset));
+-        let identity = v
+-            .sections
+-            .iter()
+-            .find(|s| s.0 == section)
+-            .map(|s| SectionIdentity {
+-                handle: section,
+-                generation: s.3,
+-                native_importable: s.2,
+-            })
+-            .unwrap_or(SectionIdentity {
+-                handle: section,
+-                generation: 0,
+-                native_importable: false,
+-            });
++        let previous = v.views.insert(at, (len, section, offset)).map(|(bytes, section, offset)| {
++            (bytes, v.physical_at(at, section), offset)
++        });
++        let identity = v.section_identity(section);
++        v.pages.replace(at, previous, (len, identity.physical(), offset));
+         v.identities.insert(at, identity);
+-        for k in 0..len.div_ceil(K64) {
+-            let shown = v.pages.entry((section, offset + (k * K64) as u64)).or_default();
+-            shown.push(at + k * K64);
+-            let twice = shown.len() == 2;
+-            v.pages_twice += usize::from(twice);
+-        }
+         sync_view_bounds(&v);
+     }
+     #[cfg(feature = "diagnostics")]
+@@ -572,20 +577,9 @@ pub(crate) fn views_gone(at: usize, len: usize) {
+         let Some((bytes, section, offset)) = v.views.remove(&base) else {
+             continue;
+         };
++        let physical = v.physical_at(base, section);
+         v.identities.remove(&base);
+-        for k in 0..bytes.div_ceil(K64) {
+-            let key = (section, offset + (k * K64) as u64);
+-            if let Some(pages) = v.pages.get_mut(&key) {
+-                let page = base + k * K64;
+-                let before = pages.len();
+-                pages.retain(|&shown| shown != page);
+-                let after = pages.len();
+-                if after == 0 {
+-                    v.pages.remove(&key);
+-                }
+-                v.pages_twice = v.pages_twice.saturating_sub(usize::from(before >= 2 && after < 2));
+-            }
+-        }
++        v.pages.remove(base, bytes, physical, offset);
+     }
+     sync_view_bounds(&v);
+ }
+@@ -605,7 +599,7 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
+     }
+     let v = views();
+     let mut out = Vec::new();
+-    if v.pages_twice == 0 {
++    if v.pages.aliased() == 0 {
+         return out;
+     }
+     for (start, end) in spans {
+@@ -614,11 +608,11 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
+         }
+         let first = v.views.range(..=start).next_back().filter(|(base, view)| *base + view.0 > start).map(|(base, _)| *base);
+         for (&base, &(bytes, section, offset)) in v.views.range(first.unwrap_or(start)..end) {
+-            let from = start.max(base) & !(K64 - 1);
+-            for page in (from..end.min(base + bytes)).step_by(K64) {
+-                let Some(shown) = v.pages.get(&(section, offset + (page - base) as u64)) else {
+-                    continue;
+-                };
++            let physical = v.physical_at(base, section);
++            let from = base + (start.max(base) - base) / K64 * K64;
++            let to = end.min(base.saturating_add(bytes));
++            for (physical_offset, shown) in v.pages.range(physical, offset + (from - base) as u64, offset + (to - base) as u64) {
++                let page = base + (physical_offset - offset) as usize;
+                 if (2..=crate::watch::MANY_VIEWS).contains(&shown.len()) {
+                     out.push((page, shown.iter().copied().filter(|&at| at != page).collect()));
+                 }
+@@ -628,6 +622,38 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
+     out
+ }
+ 
++/// Notify writes through every alias under one view-table read lock, with no
++/// temporary vector for each physical page. The callback must only publish the
++/// write: it must not map memory or re-enter this table. Unlike guard planning,
++/// write propagation has no MANY_VIEWS cutoff.
++pub(crate) fn visit_other_views(start: usize, end: usize, mut visit: impl FnMut(usize)) {
++    if start >= end
++        || PAGES_TWICE.load(Ordering::Acquire) == 0
++        || end <= VIEWS_MIN.load(Ordering::Acquire)
++        || start >= VIEWS_MAX.load(Ordering::Acquire)
++    {
++        return;
++    }
++    let v = views();
++    if v.pages.aliased() == 0 {
++        return;
++    }
++    let first = v.views.range(..=start).next_back().filter(|(base, view)| *base + view.0 > start).map(|(base, _)| *base);
++    for (&base, &(bytes, section, offset)) in v.views.range(first.unwrap_or(start)..end) {
++        let physical = v.physical_at(base, section);
++        let from = base + (start.max(base) - base) / K64 * K64;
++        let to = end.min(base.saturating_add(bytes));
++        for (physical_offset, shown) in v.pages.range(physical, offset + (from - base) as u64, offset + (to - base) as u64) {
++            let page = base + (physical_offset - offset) as usize;
++            for &other in shown {
++                if other != page {
++                    visit(other);
++                }
++            }
++        }
++    }
++}
++
+ pub(crate) fn aliased_section_pages(start: usize, len: usize) -> Option<(usize, u64, Vec<u32>)> {
+     if PAGES_TWICE.load(Ordering::Acquire) == 0 {
+         return None;
+@@ -648,7 +674,7 @@ pub(crate) fn section_pages(start: usize, len: usize) -> Option<(usize, u64, Vec
+     let page_end = start.checked_add(len)?.next_multiple_of(K64);
+     let count = (page_end - page_start) / K64;
+     let mut pages = Vec::with_capacity(count);
+-    let mut section_id: Option<usize> = None;
++    let mut section_id: Option<view_index::Section> = None;
+     let mut any_aliased = false;
+     for at in (page_start..page_end).step_by(K64) {
+         let (&base, &(_bytes, section, offset)) = v
+@@ -656,23 +682,24 @@ pub(crate) fn section_pages(start: usize, len: usize) -> Option<(usize, u64, Vec
+             .range(..=at)
+             .next_back()
+             .filter(|(base, view)| at < *base + view.0)?;
++        let physical = v.physical_at(base, section);
+         match section_id {
+-            None => section_id = Some(section),
+-            Some(prev) if prev != section => return None,
++            None => section_id = Some(physical),
++            Some(prev) if prev != physical => return None,
+             Some(_) => {}
+         }
+         let page_off = offset + (at - base) as u64;
+         if !any_aliased
+-            && v.pages_twice != 0
+-            && v.pages.get(&(section, page_off)).is_some_and(|shown| shown.len() >= 2)
++            && v.pages.aliased() != 0
++            && v.pages.get(physical, page_off).len() >= 2
+         {
+             any_aliased = true;
+         }
+-        pages.push((page_off / K64 as u64) as u32);
++        pages.push(u32::try_from(page_off / K64 as u64).ok()?);
+     }
+     let section = section_id?;
+-    let section_bytes = v.sections.iter().find(|s| s.0 == section).map(|s| s.1)?;
+-    Some((section, section_bytes, pages, any_aliased))
++    let section_bytes = v.sections.iter().find(|s| s.0 == section.handle && s.3 == section.generation).map(|s| s.1)?;
++    Some((section.handle, section_bytes, pages, any_aliased))
+ }
+ 
+ pub(crate) fn spans_sections(start: usize, len: usize) -> bool {
+@@ -681,13 +708,14 @@ pub(crate) fn spans_sections(start: usize, len: usize) -> bool {
+     let mut first = None;
+     let mut split = false;
+     for at in ((start & !(K64 - 1))..end.next_multiple_of(K64)).step_by(K64) {
+-        let Some((_, &(_bytes, section, _offset))) =
++        let Some((&base, &(_bytes, section, _offset))) =
+             v.views.range(..=at).next_back().filter(|(base, view)| at < **base + view.0)
+         else {
+             return false;
+         };
+-        split |= first.is_some_and(|f| f != section);
+-        first.get_or_insert(section);
++        let physical = v.physical_at(base, section);
++        split |= first.is_some_and(|f| f != physical);
++        first.get_or_insert(physical);
+     }
+     split
+ }
+@@ -701,7 +729,7 @@ pub(crate) fn pages_of(page: usize) -> Vec<usize> {
+     if within >= bytes || !within.is_multiple_of(K64) {
+         return Vec::new();
+     }
+-    v.pages.get(&(section, offset + within as u64)).cloned().unwrap_or_default()
++    v.pages.get(v.physical_at(base, section), offset + within as u64).to_vec()
+ }
+ 
+ pub(crate) fn view_span(at: usize, wait: bool) -> Option<(usize, usize)> {
+@@ -731,17 +759,11 @@ pub(crate) fn views_of_section(section: usize, offset: u64, len: usize) -> Vec<(
+     let v = views();
+     let end = offset.saturating_add(len as u64);
+     let mut pages: Vec<usize> = Vec::new();
+-    let mut at = offset - offset % K64 as u64;
+-    while at < end {
+-        if let Some(shown) = v.pages.get(&(section, at))
+-            && shown.len() <= crate::watch::MANY_VIEWS
+-        {
++    let section = v.section_identity(section).physical();
++    for (_, shown) in v.pages.range(section, offset - offset % K64 as u64, end) {
++        if shown.len() <= crate::watch::MANY_VIEWS {
+             pages.extend(shown.iter().copied());
+         }
+-        match at.checked_add(K64 as u64) {
+-            Some(next) => at = next,
+-            None => break,
+-        }
+     }
+     pages.sort_unstable();
+     pages.dedup();
+@@ -815,6 +837,24 @@ fn cover_in(views: &BTreeMap<usize, (usize, usize, u64)>, at: usize, len: usize)
+     if one { Cover::Run(first.0, first.1) } else { Cover::Scattered }
+ }
+ 
++/// A live section may be opened by its handle only if every covered view was
++/// made from that allocation generation. A view can outlive the handle that
++/// created it; opening a recycled handle would otherwise copy or write unrelated
++/// bytes while the old title view itself is still perfectly readable.
++fn current_cover(v: &Views, at: usize, len: usize) -> Option<(usize, u64)> {
++    let end = at.checked_add(len.max(1))?;
++    let Cover::Run(section, offset) = cover_in(&v.views, at, len) else { return None };
++    let current = v.section_identity(section);
++    if current.generation == 0 {
++        return None;
++    }
++    let (&first, _) = v.views.range(..=at).next_back()?;
++    if v.views.range(first..end).any(|(&base, _)| v.physical_at(base, section) != current.physical()) {
++        return None;
++    }
++    Some((section, offset))
++}
++
+ pub(crate) fn cover(at: usize, len: usize) -> Cover {
+     cover_in(&views().views, at, len)
+ }
+@@ -955,18 +995,14 @@ pub(crate) fn beside(at: usize, len: usize) -> Option<usize> {
+     }
+     let known = {
+         let v = views();
+-        let Cover::Run(section, offset) = cover_in(&v.views, at, len) else {
+-            return None;
+-        };
++        let (section, offset) = current_cover(&v, at, len)?;
+         v.whole.iter().find(|w| w.0 == section).map(|w| (w.1, offset))
+     };
+     if let Some((base, offset)) = known {
+         return (base != 0).then(|| base + offset as usize);
+     }
+     let mut v = views_mut();
+-    let Cover::Run(section, offset) = cover_in(&v.views, at, len) else {
+-        return None;
+-    };
++    let (section, offset) = current_cover(&v, at, len)?;
+     let base = match v.whole.iter().find(|w| w.0 == section) {
+         Some(w) => w.1,
+         None => {
+@@ -995,9 +1031,16 @@ pub(crate) fn beside_page(page: usize) -> Option<(usize, [usize; 8])> {
+                 return None;
+             }
+             let offset = offset + within as u64;
++            let physical = v.physical_at(base, section);
++            if physical.generation == 0 || physical != v.section_identity(section).physical() {
++                return None;
++            }
+             if let Some(whole) = v.whole.iter().find(|w| w.0 == section) {
+                 let mut shown = [0; 8];
+-                let all = v.pages.get(&(section, offset))?;
++                let all = v.pages.get(physical, offset);
++                if all.is_empty() {
++                    return None;
++                }
+                 shown.get_mut(..all.len())?.copy_from_slice(all);
+                 return (whole.1 != 0).then(|| (whole.1 + offset as usize, shown));
+             }
+@@ -1683,6 +1726,71 @@ pub(crate) mod tests {
+         assert_eq!(cover(at + 4 * K64, K64), Cover::None);
+     }
+ 
++    #[test]
++    fn title_memory_generations_isolate_recycled_handles_and_replacements() {
++        let _one = crate::watch::one_view_test();
++        const AT: usize = 0x6c12_0000_0000;
++        const SECTION: usize = 0x5a12_0000_0000;
++        let older_alias = AT + 8 * K64;
++        let newer = AT + 2 * K64;
++        title_memory_section(SECTION, (4 * K64) as u64, false);
++        title_memory_view(AT, 2 * K64, SECTION, 0);
++        title_memory_view(older_alias, 2 * K64, SECTION, 0);
++        for _ in 0..64 {
++            title_memory_view(AT, 2 * K64, SECTION, 0);
++        }
++        assert_eq!(pages_of(AT), [AT, older_alias]);
++        assert_eq!(pages_of(AT + K64), [AT + K64, older_alias + K64]);
++
++        // The old mapping remains valid after its section handle is closed.
++        // A new allocation can reuse that number while these views live on.
++        title_memory_section_gone(SECTION);
++        title_memory_section(SECTION, (4 * K64) as u64, false);
++        title_memory_view(newer, 2 * K64, SECTION, 0);
++        assert_eq!(pages_of(newer), [newer]);
++        assert_eq!(pages_of(AT), [AT, older_alias]);
++        assert_eq!(views_of_section(SECTION, 0, 4 * K64), [(newer, 2 * K64)]);
++        assert!(section_pages(AT, K64).is_none(), "old views cannot name the new allocation");
++        assert!(section_pages(AT, 4 * K64).is_none(), "mixed generations are not one physical run");
++        assert!(spans_sections(AT, 4 * K64));
++        assert!(beside(AT, K64).is_none(), "must not open a recycled handle for an old view");
++        assert!(beside_page(AT).is_none());
++        assert_eq!(current_cover(&views(), newer, K64), Some((SECTION, 0)));
++
++        // Replacing a longer announcement must remove its tail from the old
++        // generation's reverse index, even without a separate gone event.
++        title_memory_view(AT, K64, SECTION, 2 * K64 as u64);
++        assert_eq!(pages_of(AT), [AT]);
++        assert!(pages_of(AT + K64).is_empty());
++        assert_eq!(pages_of(older_alias), [older_alias]);
++        assert_eq!(pages_of(older_alias + K64), [older_alias + K64]);
++        assert_eq!(views_of_section(SECTION, 0, 4 * K64), [(AT, K64), (newer, 2 * K64)]);
++        views_gone(AT, 10 * K64);
++        title_memory_section_gone(SECTION);
++    }
++
++    #[test]
++    fn title_memory_stream_alias_visits_do_not_truncate_many_views() {
++        let _one = crate::watch::one_view_test();
++        const AT: usize = 0x6c13_0000_0000;
++        const SECTION: usize = 0x5a13_0000_0000;
++        let count = crate::watch::MANY_VIEWS + 9;
++        title_memory_section(SECTION, (2 * K64) as u64, false);
++        for k in 0..count {
++            title_memory_view(AT + k * 4 * K64, 2 * K64, SECTION, 0);
++        }
++        let mut visited = Vec::new();
++        visit_other_views(AT + K64 - 4, AT + K64 + 4, |address| visited.push(address));
++        visited.sort_unstable();
++        let expected: Vec<_> = (1..count).flat_map(|k| [AT + k * 4 * K64, AT + k * 4 * K64 + K64]).collect();
++        assert_eq!(visited, expected, "every overlapping physical page propagates to every alias");
++        let mut empty = 0;
++        visit_other_views(AT + 2 * K64, AT + 4 * K64, |_| empty += 1);
++        assert_eq!(empty, 0, "the hole between views must not name either neighbour");
++        views_gone(AT, count * 4 * K64);
++        title_memory_section_gone(SECTION);
++    }
++
+     #[test]
+     fn native_import_requires_the_current_eligible_section_generation() {
+         const AT: usize = 0x6d00_0000_0000;
+diff --git a/crates/leila-gpu/src/inplace/view_index.rs b/crates/leila-gpu/src/inplace/view_index.rs
+new file mode 100644
+index 0000000..be550a1
+--- /dev/null
++++ b/crates/leila-gpu/src/inplace/view_index.rs
+@@ -0,0 +1,325 @@
++//! Physical page identity for the title's CPU views.
++//!
++//! A Windows section handle can be closed while its views remain mapped, then
++//! reused for a different section. The allocation generation therefore belongs
++//! in every reverse lookup, not just the native-import check. The common case
++//! is one address per physical page: keep that address inline, without a tiny
++//! allocation for every 64 KiB of a large streaming allocation.
++
++use std::collections::BTreeMap;
++
++pub(super) const BLOCK: usize = 64 << 10;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub(super) struct Section {
++    pub(super) handle: usize,
++    pub(super) generation: u64,
++}
++
++#[derive(Debug)]
++enum Addresses {
++    One(usize),
++    Many(Vec<usize>),
++}
++
++impl Addresses {
++    fn as_slice(&self) -> &[usize] {
++        match self {
++            Self::One(address) => std::slice::from_ref(address),
++            Self::Many(addresses) => addresses,
++        }
++    }
++
++    /// Whether this insertion made a previously single address aliased.
++    fn insert(&mut self, address: usize) -> bool {
++        match self {
++            Self::One(first) if *first == address => false,
++            Self::One(first) => {
++                let mut addresses = vec![*first, address];
++                addresses.sort_unstable();
++                *self = Self::Many(addresses);
++                true
++            }
++            Self::Many(addresses) => {
++                if let Err(at) = addresses.binary_search(&address) {
++                    addresses.insert(at, address);
++                }
++                false
++            }
++        }
++    }
++
++    /// Whether no address remains; a pair becomes an inline single again.
++    fn remove(&mut self, address: usize) -> bool {
++        match self {
++            Self::One(first) => *first == address,
++            Self::Many(addresses) => {
++                if let Ok(at) = addresses.binary_search(&address) {
++                    addresses.remove(at);
++                }
++                if addresses.len() == 1 {
++                    *self = Self::One(addresses[0]);
++                }
++                false
++            }
++        }
++    }
++}
++
++pub(super) struct Pages {
++    // Qualify a whole section tree once. Repeating the handle and generation
++    // in every page key would enlarge the hot tree on all reads and writes.
++    pages: BTreeMap<Section, BTreeMap<u64, Addresses>>,
++    aliased: usize,
++}
++
++impl Pages {
++    pub(super) const fn new() -> Self {
++        Self {
++            pages: BTreeMap::new(),
++            aliased: 0,
++        }
++    }
++
++    pub(super) fn aliased(&self) -> usize {
++        self.aliased
++    }
++
++    pub(super) fn get(&self, section: Section, offset: u64) -> &[usize] {
++        self.pages
++            .get(&section)
++            .and_then(|pages| pages.get(&offset))
++            .map_or(&[], Addresses::as_slice)
++    }
++
++    /// Replaces the announcement at one virtual base. Repeated announcements
++    /// are idempotent, and a shorter/remapped view leaves no stale tail aliases.
++    pub(super) fn replace(
++        &mut self,
++        at: usize,
++        before: Option<(usize, Section, u64)>,
++        after: (usize, Section, u64),
++    ) {
++        if before == Some(after) {
++            return;
++        }
++        if let Some((len, section, offset)) = before {
++            self.remove(at, len, section, offset);
++        }
++        let (len, section, offset) = after;
++        if len == 0 {
++            return;
++        }
++        let pages = self.pages.entry(section).or_default();
++        for k in 0..len.div_ceil(BLOCK) {
++            let (Some(address), Some(offset)) = (
++                at.checked_add(k * BLOCK),
++                offset.checked_add((k * BLOCK) as u64),
++            ) else {
++                break;
++            };
++            match pages.entry(offset) {
++                std::collections::btree_map::Entry::Vacant(entry) => {
++                    entry.insert(Addresses::One(address));
++                }
++                std::collections::btree_map::Entry::Occupied(mut entry) => {
++                    self.aliased += usize::from(entry.get_mut().insert(address));
++                }
++            }
++        }
++    }
++
++    pub(super) fn remove(&mut self, at: usize, len: usize, section: Section, offset: u64) {
++        let Some(pages) = self.pages.get_mut(&section) else {
++            return;
++        };
++        for k in 0..len.div_ceil(BLOCK) {
++            let (Some(address), Some(offset)) = (
++                at.checked_add(k * BLOCK),
++                offset.checked_add((k * BLOCK) as u64),
++            ) else {
++                break;
++            };
++            if let std::collections::btree_map::Entry::Occupied(mut entry) = pages.entry(offset) {
++                let aliased_before = entry.get().as_slice().len() > 1;
++                if entry.get_mut().remove(address) {
++                    entry.remove();
++                } else if aliased_before && entry.get().as_slice().len() == 1 {
++                    self.aliased -= 1;
++                }
++            }
++        }
++        if pages.is_empty() {
++            self.pages.remove(&section);
++        }
++    }
++
++    /// Visit only physical pages actually mapped in this interval. In
++    /// particular, a sparse section's holes do not trigger one tree lookup per
++    /// 64 KiB, and a reused handle never reaches an older allocation's views.
++    pub(super) fn range(
++        &self,
++        section: Section,
++        from: u64,
++        to: u64,
++    ) -> impl Iterator<Item = (u64, &[usize])> {
++        self.pages
++            .get(&section)
++            .into_iter()
++            .flat_map(move |pages| pages.range(from..to.max(from)))
++            .map(|(offset, addresses)| (*offset, addresses.as_slice()))
++    }
++
++    #[cfg(test)]
++    fn len(&self) -> usize {
++        self.pages.values().map(BTreeMap::len).sum()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const A: Section = Section {
++        handle: 7,
++        generation: 1,
++    };
++    const B: Section = Section {
++        handle: 7,
++        generation: 2,
++    };
++    const BASE: usize = 0x1_0000_0000;
++
++    #[test]
++    fn replacement_is_idempotent_and_drops_old_tail_pages() {
++        let mut pages = Pages::new();
++        let original = (3 * BLOCK, A, 0);
++        pages.replace(BASE, None, original);
++        for _ in 0..128 {
++            pages.replace(BASE, Some(original), original);
++        }
++        assert_eq!(pages.aliased(), 0);
++        assert_eq!(pages.len(), 3);
++        assert!(
++            pages
++                .pages
++                .values()
++                .flat_map(BTreeMap::values)
++                .all(|p| matches!(p, Addresses::One(_)))
++        );
++        pages.replace(BASE, Some(original), (BLOCK, B, 8 * BLOCK as u64));
++        assert!(pages.get(A, 0).is_empty());
++        assert!(pages.get(A, BLOCK as u64).is_empty());
++        assert!(pages.get(A, 2 * BLOCK as u64).is_empty());
++        assert_eq!(pages.get(B, 8 * BLOCK as u64), [BASE]);
++        assert_eq!(pages.len(), 1);
++    }
++
++    #[test]
++    fn equal_handle_and_offset_from_another_generation_are_not_aliases() {
++        let mut pages = Pages::new();
++        pages.replace(BASE, None, (BLOCK, A, 0));
++        pages.replace(BASE + BLOCK, None, (BLOCK, B, 0));
++        assert_eq!(pages.aliased(), 0);
++        assert_eq!(pages.get(A, 0), [BASE]);
++        assert_eq!(pages.get(B, 0), [BASE + BLOCK]);
++        pages.replace(BASE + 2 * BLOCK, None, (BLOCK, A, 0));
++        assert_eq!(pages.aliased(), 1);
++        assert_eq!(pages.get(A, 0), [BASE, BASE + 2 * BLOCK]);
++        assert_eq!(pages.get(B, 0), [BASE + BLOCK]);
++        pages.remove(BASE, BLOCK, A, 0);
++        assert_eq!(pages.aliased(), 0);
++        assert!(matches!(
++            pages.pages.get(&A).and_then(|pages| pages.get(&0)),
++            Some(Addresses::One(_))
++        ));
++        assert_eq!(pages.get(A, 0), [BASE + 2 * BLOCK]);
++        assert_eq!(pages.get(B, 0), [BASE + BLOCK]);
++    }
++
++    #[test]
++    fn multiple_aliases_are_unique_sorted_and_counted_once_per_physical_page() {
++        let mut pages = Pages::new();
++        for k in [3, 1, 2, 3, 0, 2] {
++            pages.replace(BASE + k * BLOCK, None, (BLOCK, A, 0));
++        }
++        assert_eq!(
++            pages.get(A, 0),
++            [BASE, BASE + BLOCK, BASE + 2 * BLOCK, BASE + 3 * BLOCK]
++        );
++        assert_eq!(pages.aliased(), 1);
++        for k in [1, 1, 3, 0] {
++            pages.remove(BASE + k * BLOCK, BLOCK, A, 0);
++        }
++        assert_eq!(pages.get(A, 0), [BASE + 2 * BLOCK]);
++        assert_eq!(pages.aliased(), 0);
++        pages.remove(BASE + 2 * BLOCK, BLOCK, A, 0);
++        assert!(pages.pages.is_empty());
++    }
++
++    #[test]
++    fn sparse_physical_ranges_visit_only_present_pages_of_the_selected_generation() {
++        let mut pages = Pages::new();
++        let distant = 8 << 30;
++        pages.replace(BASE, None, (BLOCK, A, 0));
++        pages.replace(BASE + BLOCK, None, (BLOCK, A, distant));
++        pages.replace(BASE + 2 * BLOCK, None, (BLOCK, B, distant / 2));
++        let found: Vec<_> = pages.range(A, 0, distant + BLOCK as u64).collect();
++        assert_eq!(found, [(0, &[BASE][..]), (distant, &[BASE + BLOCK][..])]);
++        assert_eq!(pages.range(A, BLOCK as u64, distant).count(), 0);
++        assert_eq!(pages.range(A, 10, 2).count(), 0);
++    }
++
++    #[test]
++    fn remapping_random_views_matches_a_slow_physical_identity_model() {
++        // Exercise replacement, shrinking, section reuse and alias removal
++        // against a per-address model; the model never reads the reverse index.
++        let mut pages = Pages::new();
++        let mut views = BTreeMap::<usize, (usize, Section, u64)>::new();
++        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
++        for _ in 0..4000 {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            let slot = (seed as usize >> 8) % 48;
++            let at = BASE + slot * 4 * BLOCK;
++            let before = views.remove(&at);
++            if seed % 5 == 0 {
++                if let Some((len, section, offset)) = before {
++                    pages.remove(at, len, section, offset);
++                }
++            } else {
++                let after = (
++                    (1 + (seed as usize >> 16) % 4) * BLOCK,
++                    Section {
++                        handle: 1 + (seed as usize >> 24) % 3,
++                        generation: 1 + (seed >> 32) % 4,
++                    },
++                    ((seed >> 40) % 12) * BLOCK as u64,
++                );
++                pages.replace(at, before, after);
++                views.insert(at, after);
++            }
++            let mut expected = BTreeMap::<(Section, u64), Vec<usize>>::new();
++            for (&at, &(len, section, offset)) in &views {
++                for k in 0..len / BLOCK {
++                    expected
++                        .entry((section, offset + (k * BLOCK) as u64))
++                        .or_default()
++                        .push(at + k * BLOCK);
++                }
++            }
++            assert_eq!(pages.len(), expected.len());
++            assert_eq!(
++                pages.aliased(),
++                expected
++                    .values()
++                    .filter(|addresses| addresses.len() > 1)
++                    .count()
++            );
++            for ((section, offset), addresses) in expected {
++                assert_eq!(pages.get(section, offset), addresses);
++            }
++        }
++    }
++}
+diff --git a/crates/leila-gpu/src/watch.rs b/crates/leila-gpu/src/watch.rs
+index 9fca772..376d145 100644
+--- a/crates/leila-gpu/src/watch.rs
++++ b/crates/leila-gpu/src/watch.rs
+@@ -3999,6 +3999,17 @@ fn open(g: &mut Guards, start: usize, end: usize) -> usize {
+     if first >= last {
+         return 0;
+     }
++    // A title store usually opens one 64 KiB block. The guard table already
++    // tells whether it has aliases: do not allocate two work lists and walk
++    // their trees to discover the same one block. Aliased blocks retain the
++    // full propagation path below, even when this address is not protected.
++    if last - first == 1 && !g.aliased.contains(first) {
++        if g.protected.contains(first) {
++            unguard(g, &[first]);
++            return 1;
++        }
++        return 0;
++    }
+     let mut blocks: Vec<usize> = g.protected.range(first..last).collect();
+     let here = blocks.len();
+     let aliased: Vec<usize> = g.aliased.range(first..last).collect();
+@@ -4030,18 +4041,21 @@ fn unguard(g: &mut Guards, blocks: &[usize]) {
+     use crate::memcalls::sys::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+     #[cfg(feature = "diagnostics")]
+     let started = std::time::Instant::now();
+-    let mut need_vp: Vec<usize> = Vec::new();
+     for &block in blocks {
+         g.protected.remove(block);
+         g.clean.remove(block);
+         PUBLISHED.clear(block);
+-        if g.soft.remove(block) {
++        if g.soft.contains(block) {
+             PROTECTED.clear(block);
+-        } else {
+-            need_vp.push(block);
+         }
+     }
+-    for block in need_vp {
++    // Invalidate every block's publication before opening any native page,
++    // as before. The same input slice then drives protection changes; the
++    // guard mutex keeps the soft state private until this operation ends.
++    for &block in blocks {
++        if g.soft.remove(block) {
++            continue;
++        }
+         let mut old = 0;
+         unsafe {
+             if VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
+@@ -4091,13 +4105,13 @@ pub fn stream_written(at: usize, len: usize, all_views: bool) {
+     for block in first..last {
+         BESIDE.set(block);
+         PUBLISHED.clear(block);
+-        if !all_views {
+-            for other in crate::inplace::pages_of(block * BLOCK) {
+-                let b = other / BLOCK;
+-                BESIDE.set(b);
+-                PUBLISHED.clear(b);
+-            }
+-        }
++    }
++    if !all_views {
++        crate::inplace::visit_other_views(at, at.saturating_add(len), |other| {
++            let block = other / BLOCK;
++            BESIDE.set(block);
++            PUBLISHED.clear(block);
++        });
+     }
+     crate::descriptor::host::remapped(at, len);
+ }
+@@ -5906,6 +5920,30 @@ mod tests {
+         drop_views(section, &[guarded, other], SIZE);
+     }
+ 
++    #[test]
++    fn title_memory_streaming_write_publishes_every_overlapping_alias() {
++        let _one = crate::watch::one_view_test();
++        const SIZE: usize = 2 * BLOCK;
++        let (section, one, two) = two_views(SIZE);
++        for view in [one, two] {
++            assert_eq!(guard(view, view + SIZE), Some(vec![view / PAGE, view / PAGE + 1]));
++        }
++        for view in [one, two] {
++            assert_eq!(guard(view, view + SIZE), Some(Vec::new()));
++        }
++        stream_written(one + BLOCK + 8, 16, false);
++        for view in [one, two] {
++            assert_eq!(guard(view, view + SIZE), Some(vec![view / PAGE + 1]));
++            assert_eq!(guard(view, view + SIZE), Some(Vec::new()));
++        }
++        stream_written(two + BLOCK - 8, 16, false);
++        for view in [one, two] {
++            assert_eq!(guard(view, view + SIZE), Some(vec![view / PAGE, view / PAGE + 1]));
++            assert_eq!(guard(view, view + SIZE), Some(Vec::new()));
++        }
++        drop_views(section, &[one, two], SIZE);
++    }
++
+     #[test]
+     fn a_write_is_reported_at_every_checked_view() {
+         let _one = crate::watch::one_view_test();
+@@ -6191,6 +6229,11 @@ mod tests {
+         let _one = crate::watch::one_view_test();
+         let (section, one, two) = two_views(BLOCK);
+         crate::title_memory_section(section, BLOCK as u64, true);
++        // These test views were first announced without an allocation record;
++        // publish them again with the allocation generation just established.
++        for view in [one, two] {
++            crate::title_memory_view(view, BLOCK, section, 0);
++        }
+         let page = |view: usize| view / PAGE;
+         for view in [one, two] {
+             assert_eq!(guard(view, view + BLOCK), Some(vec![page(view)]));
+@@ -6238,6 +6281,9 @@ mod tests {
+         const SIZE: usize = 2 * BLOCK;
+         let (section, one, two) = two_views(SIZE);
+         crate::title_memory_section(section, SIZE as u64, true);
++        for view in [one, two] {
++            crate::title_memory_view(view, SIZE, section, 0);
++        }
+         let pages = |view: usize| vec![view / PAGE, view / PAGE + 1];
+         assert_eq!(guard(one, one + SIZE), Some(pages(one)));
+         assert_eq!(guard(two, two + SIZE), Some(pages(two)));
+diff --git a/docs/phase5-title-memory.md b/docs/phase5-title-memory.md
+new file mode 100644
+index 0000000..91e3136
+--- /dev/null
++++ b/docs/phase5-title-memory.md
+@@ -0,0 +1,124 @@
++# Physical title views and streaming write publication
++
++This change improves the existing title-memory path. It does not enable the
++CNF/Larp producer-announced single-GPU-backing design or claim a measured game
++frame-rate improvement.
++
++## Implemented behavior
++
++The HLE physical allocator announces a section and then the views of its pages.
++Several title addresses can show the same physical bytes; write tracking must
++publish a write at every alias. This is relevant to streamed allocations, reused
++pool pages, and the GPU/decoder views of video planes. It does not assume that
++GTA V structure offsets describe GTA VI.
++
++Previously the reverse page index used only `(section handle, physical offset)`
++and allocated a `Vec` for every 64 KiB page, including pages shown at one address.
++The native-import path already understood allocation generations, but the
++reverse alias index and beside-view writes did not.
++
++The new index is a tree per `(section handle, allocation generation)`, with an
++inline single address for each physical page. A vector is allocated only when
++that page really has multiple views. Removing aliases returns a single address
++to inline storage. Repeated announcements are idempotent, and replacing a view
++first removes the old mapping's inverse entries, including its former tail.
++
++Windows permits section views to survive closing the handle that created them.
++If that handle number is reused, the old views continue to refer to the old
++generation. They no longer alias the new allocation. Opening a beside view or
++describing section pages for an alias target requires the current allocation
++generation throughout the requested span. A mismatch returns the existing
++fallback instead of opening a different section through a recycled handle.
++
++Physical range queries walk the entries present in that section's tree instead
++of performing a lookup for each possible 64 KiB page across sparse holes.
++Streaming-write publication visits aliases under one table read lock with no
++temporary page vectors. It retains every alias, including sets larger than the
++guard planner's `MANY_VIEWS` limit. The normal guard-planning limit is unchanged.
++
++The locked guard-opening path handles one unaliased block without allocating
++work vectors. The general `unguard` path reuses its input slice instead of
++allocating a second list for native protection changes. It still invalidates
++all publications before changing any native protection, clears soft-page
++atomic protection state before native calls, preserves foreign protections,
++and leaves the existing alias, failed-protection, and remapping behavior intact.
++
++These paths are active by default. There is no new launcher switch, guessed
++title offset, relaxed GPU fence, skipped draw, or change to the GPU_UPLOAD twin,
++late-SRV handshake, FSR ownership, or capture behavior.
++
++## Executed portable evidence
++
++`tests/fixtures/title-view-index.rs` includes the production index directly.
++Five tests pass: idempotent replacement/shrinking, reused-handle generations,
++unique/count-correct aliases, sparse range coverage, and 4,000 randomized
++mapping/remapping operations compared with an independent per-address model.
++
++```sh
++rustc --edition=2024 --test tests/fixtures/title-view-index.rs -o title-view-index-tests
++./title-view-index-tests
++rustc --edition=2024 -O tests/fixtures/title-view-index-bench.rs -o title-view-index-bench
++./title-view-index-bench
++```
++
++The CPU-only benchmark builds the reverse index for a logical 4 GiB view
++(65,536 physical pages), with nine iterations and the system allocator. The
++observed medians on the Linux implementation host were:
++
++| Index | Build time | Allocations |
++| --- | ---: | ---: |
++| Previous per-page vectors | 7,807 microseconds | 76,458 |
++| Generation-qualified section trees and inline addresses | 5,946 microseconds | 10,923 |
++
++That is 65,535 fewer allocations in this workload (one new outer section-tree
++allocation). The allocation structure is the substantive change; these timings
++are not Windows/mimalloc results, do not measure the GPU, and are not FPS gains.
++
++## Native acceptance selectors
++
++The portable five tests are also available under
++`inplace::view_index::tests`. Three additional Windows integration tests exercise
++the actual title-memory entry points:
++
++- `inplace::tests::title_memory_generations_isolate_recycled_handles_and_replacements`
++- `inplace::tests::title_memory_stream_alias_visits_do_not_truncate_many_views`
++- `watch::tests::title_memory_streaming_write_publishes_every_overlapping_alias`
++
++Required existing regression coverage for the changed guard/beside paths:
++
++- `inplace::tests::native_import_requires_the_current_eligible_section_generation`
++- `watch::tests::other_memory_at_a_guarded_address_keeps_its_protection`
++- `watch::tests::a_view_in_the_books_alone_is_guarded_there`
++- `watch::tests::a_view_being_split_leaves_its_pages_unguarded_elsewhere`
++- `watch::tests::what_the_title_puts_in_beside_a_guard_is_told`
++- `watch::tests::stores_and_copies_of_the_title_leave_the_guard`
++- `watch::tests::no_write_through_another_view_is_lost_between_askers`
++- `watch::tests::no_write_is_lost_when_faults_take_no_lock`
++
++Run native selectors with `cargo test --locked -p leila-gpu --lib --features
++diagnostics <selector> -- --exact --test-threads=1`. The index module selector
++is a prefix and therefore omits `--exact`. The two existing beside-write
++fixtures now reannounce their views after registering the allocation, so their
++views carry that allocation generation as runtime mappings do.
++
++Local Windows-target checks were blocked before checking the changed GPU crate
++by the absent MSVC assembler/archiver. Adding `blake3/pure` on the check command
++line passed the assembler step but still required `lib.exe` for mimalloc. No
++release manifest, production SIMD feature, or native-test gate was changed.
++The integrated native Windows build and tests remain the acceptance authority.
++
++## Producer-announced GPU heap boundary
++
++The reviewed prior-art pin is
++`larpcity/larp@0b5e87d5934daf5894eece85d96cf49dcaa04abd`.
++Its `heapfeed` is coupled to a staging allocator, copy-queue admission/fences,
++and a distinct fed-Shadow ownership mode. Leila currently has different
++GPU_UPLOAD, alias, refresh, and readback contracts. Porting only the 17 title
++callbacks would not establish the single-backing ownership guarantee.
++
++No feed hook or activation flag is included in this change. A complete feed
++still needs exact title-hash/entry-byte validation, all-or-nothing activation,
++CPU-write snapshots, GPU-owned exclusions, mapping coverage, staging lifetimes,
++queue ordering, and readback policy to be integrated together. The present
++change improves the live physical-view path without asserting those missing
++contracts.
+diff --git a/tests/fixtures/title-view-index-bench.rs b/tests/fixtures/title-view-index-bench.rs
+new file mode 100644
+index 0000000..47a3303
+--- /dev/null
++++ b/tests/fixtures/title-view-index-bench.rs
+@@ -0,0 +1,99 @@
++//! CPU-only mapping-index measurement; no game/GPU or FPS claim.
++//! Run with rustc --edition=2024 -O tests/fixtures/title-view-index-bench.rs.
++#![allow(dead_code)]
++
++#[path = "../../crates/leila-gpu/src/inplace/view_index.rs"]
++mod view_index;
++
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::collections::BTreeMap;
++use std::hint::black_box;
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::time::Instant;
++
++struct Counted;
++static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
++
++unsafe impl GlobalAlloc for Counted {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        ALLOCATIONS.fetch_add(1, Relaxed);
++        unsafe { System.alloc(layout) }
++    }
++
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        ALLOCATIONS.fetch_add(1, Relaxed);
++        unsafe { System.alloc_zeroed(layout) }
++    }
++
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        ALLOCATIONS.fetch_add(1, Relaxed);
++        unsafe { System.realloc(ptr, layout, size) }
++    }
++
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe { System.dealloc(ptr, layout) }
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Counted = Counted;
++
++fn measure<T>(mut make: impl FnMut() -> T) -> (u64, u64) {
++    let mut samples = Vec::with_capacity(9);
++    for _ in 0..9 {
++        let before = ALLOCATIONS.load(Relaxed);
++        let began = Instant::now();
++        let value = black_box(make());
++        let elapsed = began.elapsed().as_micros() as u64;
++        let allocations = ALLOCATIONS.load(Relaxed) - before;
++        black_box(&value);
++        drop(value);
++        samples.push((elapsed, allocations));
++    }
++    samples.sort_unstable();
++    samples[4]
++}
++
++fn main() {
++    const BLOCK: usize = 64 << 10;
++    const BASE: usize = 0x1_0000_0000;
++    const BYTES: usize = 4 << 30;
++    let before = measure(|| {
++        let mut pages = BTreeMap::<(usize, u64), Vec<usize>>::new();
++        for k in 0..BYTES / BLOCK {
++            pages
++                .entry((7, (k * BLOCK) as u64))
++                .or_default()
++                .push(BASE + k * BLOCK);
++        }
++        pages
++    });
++    let after = measure(|| {
++        let mut pages = view_index::Pages::new();
++        pages.replace(
++            BASE,
++            None,
++            (
++                BYTES,
++                view_index::Section {
++                    handle: 7,
++                    generation: 1,
++                },
++                0,
++            ),
++        );
++        pages
++    });
++    println!(
++        "physical-page index for one 4 GiB title view (65,536 pages; median of 9, system allocator)"
++    );
++    println!(
++        "previous per-page Vec: {} us; {} allocations",
++        before.0, before.1
++    );
++    println!(
++        "generation-aware inline entry: {} us; {} allocations",
++        after.0, after.1
++    );
++    println!("avoided allocations: {}", before.1.saturating_sub(after.1));
++}
+diff --git a/tests/fixtures/title-view-index.rs b/tests/fixtures/title-view-index.rs
+new file mode 100644
+index 0000000..b4760b1
+--- /dev/null
++++ b/tests/fixtures/title-view-index.rs
+@@ -0,0 +1,3 @@
++//! Compiles the production physical-view index without a Windows/D3D12 host.
++#[path = "../../crates/leila-gpu/src/inplace/view_index.rs"]
++mod view_index;
+-- 
+2.56.1
+

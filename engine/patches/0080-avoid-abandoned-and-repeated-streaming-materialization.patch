@@ -1,0 +1,809 @@
+From 97ac4293af6c508c8df7e2c34614d6b5ab1ca273 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 04:28:32 -0700
+Subject: [PATCH] Avoid abandoned and repeated DirectStorage materialization
+ work
+
+---
+ crates/leila-hle/src/modules/dstorage.rs      | 423 ++++++++++++++++--
+ .../src/modules/dstorage/transfer.rs          |  91 ++++
+ docs/round4-dstorage-materialization.md       | 126 ++++++
+ 3 files changed, 615 insertions(+), 25 deletions(-)
+ create mode 100644 docs/round4-dstorage-materialization.md
+
+diff --git a/crates/leila-hle/src/modules/dstorage.rs b/crates/leila-hle/src/modules/dstorage.rs
+index 06b728a..4b2a51c 100644
+--- a/crates/leila-hle/src/modules/dstorage.rs
++++ b/crates/leila-hle/src/modules/dstorage.rs
+@@ -794,6 +794,16 @@ struct Scheduler {
+ 
+ const COST: [u64; 3] = [100, 10, 1];
+ const STAGING: u64 = 32 << 20;
++// Bound fitting-lane bypass as in CNF/Larp's scheduler, without copying its
++// earlier release of staging: our owned decode bytes live through final landing.
++const MAX_STAGING_BYPASS: usize = 4;
++
++#[derive(Clone, Copy)]
++struct BlockedWinner {
++    lane: u64,
++    seq: u64,
++    bypasses: usize,
++}
+ 
+ struct Lanes {
+     lanes: HashMap<u64, Lane>,
+@@ -802,6 +812,7 @@ struct Lanes {
+     staged: u64,
+     staging: u64,
+     starved: bool,
++    blocked: Option<BlockedWinner>,
+     next: bool,
+     live_staging: bool,
+     clock: [u64; 3],
+@@ -853,6 +864,7 @@ fn scheduler() -> Option<&'static Scheduler> {
+             staged: 0,
+             staging: STAGING,
+             starved: false,
++            blocked: None,
+             next: staging_next(),
+             live_staging: live_staging(),
+             clock: [0; 3],
+@@ -1291,18 +1303,33 @@ impl Lanes {
+     }
+ 
+     fn start(&mut self) -> Option<Job> {
+-        let busy = || self.lanes.iter().filter(|(_, l)| !l.reads.is_empty());
+-        let (_, class) = busy().map(|(_, l)| (self.clock[l.class], l.class)).min()?;
+-        let (_, _, mut id) = busy()
+-            .filter(|(_, l)| l.class == class)
+-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
++        if self.blocked.is_some_and(|blocked| {
++            self.staged == 0 || self.lanes.get(&blocked.lane).and_then(|l| l.reads.front())
++                .is_none_or(|r| r.0 != blocked.seq)
++        }) {
++            self.blocked = None;
++        }
++        let (_, _, _, seq, mut id) = self.lanes.iter()
++            .filter_map(|(&id, l)| Some((self.clock[l.class], l.class, l.clock, l.reads.front()?.0, id)))
+             .min()?;
+-        if self.next
+-            && !self.fits(id)
+-            && let Some(other) = self.fitting()
+-        {
++        if !self.fits(id) {
+             self.starved = true;
++            // Preserve the budget if a different blocked priority winner takes
++            // over. Alternating blocked leaders must not reset the drain bound.
++            let bypasses = self.blocked.map_or(0, |b| b.bypasses);
++            self.blocked = Some(BlockedWinner { lane: id, seq, bypasses });
++            if !self.next || bypasses >= MAX_STAGING_BYPASS {
++                self.refused += 1;
++                return None;
++            }
++            let Some(other) = self.fitting() else {
++                self.refused += 1;
++                return None;
++            };
++            self.blocked.as_mut().unwrap().bypasses += 1;
+             id = other;
++        } else if self.blocked.is_some_and(|b| b.seq == seq) {
++            self.blocked = None;
+         }
+         let lane = self.lanes.get_mut(&id)?;
+         let class = lane.class;
+@@ -1375,6 +1402,24 @@ impl Lanes {
+         }
+     }
+ 
++    /// Cancellation removes only work still owned by the scheduler. A running
++    /// worker may be inside synchronous I/O or writing guest pages, so its job,
++    /// file reference, staging reservation and notification dependency survive.
++    fn cancel(&mut self, id: u64, mask: u64, value: u64) -> usize {
++        let Some(lane) = self.lanes.get_mut(&id) else { return 0 };
++        let before = lane.unsubmitted.len() + lane.reads.len();
++        lane.unsubmitted.retain(|command| match command {
++            Command::Read(read) => read.request.tag & mask != value,
++            Command::Status(_) | Command::Signal(_) | Command::Event(_) => true,
++        });
++        lane.reads.retain(|(_, read)| read.request.tag & mask != value);
++        let cancelled = before - lane.unsubmitted.len() - lane.reads.len();
++        // A cancelled request is not an error. Existing earlier failures and
++        // running reads still govern the status/fence/event ordering in flush.
++        lane.flush();
++        cancelled
++    }
++
+     fn submit(&mut self, id: u64, early: bool) {
+         let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
+             return;
+@@ -1950,11 +1995,20 @@ extern "system" fn enqueue_set_event(this: QueueRef, event: HANDLE) {
+     queue(this, Command::Event(event as usize));
+ }
+ 
+-extern "system" fn cancel_with_tag(_: QueueRef, mask: u64, value: u64) {
+-    tracing::warn!(
++extern "system" fn cancel_with_tag(this: QueueRef, mask: u64, value: u64) {
++    let id = unsafe { &*this }.state.id;
++    let Some(scheduler) = scheduler() else { return };
++    let cancelled = scheduler.lock().cancel(id, mask, value);
++    // Removing a lane's front can expose a fitting request, and removing
++    // commands frees room for an enqueue blocked on queue capacity.
++    scheduler.work.notify_all();
++    scheduler.finished.notify_all();
++    tracing::debug!(
++        queue = id,
++        cancelled,
+         mask = format_args!("{mask:#x}"),
+         value = format_args!("{value:#x}"),
+-        "dstorage: cancel by tag (the requests run to completion)"
++        "dstorage: cancelled pending reads by tag; running reads finish normally"
+     );
+ }
+ 
+@@ -2482,24 +2536,20 @@ fn into_destination_mode(
+     // Opt-in: an owned successful decode is immutable throughout every page
+     // replay. This costs a staging copy for contiguous destinations, so it is
+     // separately benchmarkable rather than silently replacing direct decode.
+-    let prepared = if replay {
++    let mut prepared = if replay {
+         Some(Decoded::fill(Scratch::overwritten(len, Purpose::Destination)?, &mut fill, INVALID_DATA)?)
+     } else { None };
+     let offset = (request.page_offset & 0xffff) as usize;
+     let list = request.destination.cast();
+     let pages = page_list(list, offset, len);
+     let result = transfer::write_mappings(pages, |pages| {
+-        if let Some(prepared) = &prepared {
+-            write_prepared_pages(pages, offset, prepared.bytes())
+-        } else {
+-            into_pages(pages, offset, len, &mut fill)
+-        }
++        into_pages(pages, offset, len, &mut fill, &mut prepared)
+     }, || read_list(list, offset, len), |pages| super::xmem::pages_known(pages, offset, len), |old, now| {
+         tracing::warn!(
+             list = format_args!("{list:p}"),
+             offset,
+             len,
+-            replaying_decoded = prepared.is_some(),
++            eager_replay = replay,
+             first = old.first(),
+             first_now = now.first(),
+             "dstorage: a destination's page list changed during the write; written to its new pages too"
+@@ -2521,14 +2571,20 @@ fn into_pages(
+     offset: usize,
+     len: usize,
+     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
++    prepared: &mut Option<Decoded<Scratch>>,
+ ) -> Result<(), HRESULT> {
+-    if let Some(mut window) = super::xmem::page_window(pages, offset, len) {
++    if prepared.is_none() && let Some(mut window) = super::xmem::page_window(pages, offset, len) {
+         let filled = transfer::checked_written(fill(window.bytes()), len, INVALID_DATA);
+         super::xmem::pages_written(pages, offset, transfer::notice_length(&filled, len));
+         return filled.map(drop);
+     }
+-    let data = Decoded::fill(Scratch::overwritten(len, Purpose::Destination)?, fill, INVALID_DATA)?;
+-    write_prepared_pages(pages, offset, data.bytes())
++    // A fragmented destination already requires owned scratch. Retain that
++    // exact successful prefix until mapping retries end, so a remap cannot
++    // repeat its file read/decode. Direct contiguous fills still allocate and
++    // copy nothing extra; we never replay from mutable guest memory.
++    let data = Decoded::get_or_fill(prepared,
++        || Scratch::overwritten(len, Purpose::Destination), fill, INVALID_DATA)?;
++    write_prepared_pages(pages, offset, data)
+ }
+ 
+ fn write_prepared_pages(pages: &[usize], offset: usize, data: &[u8]) -> Result<(), HRESULT> {
+@@ -2578,6 +2634,12 @@ fn read_list(list: *const usize, offset: usize, len: usize) -> Vec<usize> {
+         .collect()
+ }
+ 
++fn refresh_list(list: *const usize, pages: &mut [usize]) {
++    for (i, page) in pages.iter_mut().enumerate() {
++        *page = unsafe { list.add(i).read_volatile() };
++    }
++}
++
+ fn page_list(list: *const usize, offset: usize, len: usize) -> Vec<usize> {
+     let mut pages = read_list(list, offset, len);
+     if super::xmem::pages_known(&pages, offset, len) {
+@@ -2587,7 +2649,9 @@ fn page_list(list: *const usize, offset: usize, len: usize) -> Vec<usize> {
+     let mut known = false;
+     while !known && started.elapsed().as_millis() < 1500 {
+         std::thread::sleep(std::time::Duration::from_millis(1));
+-        pages = read_list(list, offset, len);
++        // The list length is fixed for this request. Waiting for the title to
++        // fill it must not allocate/free the same vector on every 1 ms poll.
++        refresh_list(list, &mut pages);
+         known = super::xmem::pages_known(&pages, offset, len);
+     }
+     tracing::warn!(
+@@ -3145,7 +3209,7 @@ mod tests {
+         let mut pages = [0usize; 4];
+         let mut n = 4;
+         assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
+-        for old in [[pages[0], pages[1]], [pages[1], pages[0]]] {
++        for (old, expected_runs) in [([pages[0], pages[1]], 2), ([pages[1], pages[0]], 1)] {
+             let new = [pages[3], pages[2]];
+             let mut list = old;
+             let at = list.as_mut_ptr();
+@@ -3158,13 +3222,14 @@ mod tests {
+                 unsafe { at.cast::<[usize; 2]>().write_volatile(new) };
+                 Ok(out.len())
+             });
+-            assert_eq!((written, runs), (Ok(()), 2));
++            assert_eq!((written, runs), (Ok(()), expected_runs));
+             assert!(xmem::page_window(&new[..1], 0, PAGE).unwrap().bytes().iter().all(|&b| b == 0xa5));
+             assert!(xmem::page_window(&new[1..], 0, 100).unwrap().bytes().iter().all(|&b| b == 0xa5));
+             for page in new {
+                 xmem::page_window(&[page], 0, PAGE).unwrap().bytes().fill(0);
+             }
+         }
++        assert_eq!(xmem::XMemFreePhysicalPages(4, pages.as_ptr()), 1);
+     }
+ 
+     #[test]
+@@ -3582,6 +3647,7 @@ mod tests {
+             staged: 0,
+             staging,
+             starved: false,
++            blocked: None,
+             next: false,
+             live_staging: false,
+             clock: [0; 3],
+@@ -3603,6 +3669,313 @@ mod tests {
+         lane.unsubmitted.push(Command::Read(Read::new(r, note)));
+     }
+ 
++    mod round4 {
++        use super::*;
++
++        fn tagged(l: &mut Lanes, id: u64, size: u32, tag: u64) {
++            read(l, id, ZLIB, size);
++            let Command::Read(read) = l.lanes.get_mut(&id).unwrap().unsubmitted.last_mut().unwrap() else { unreachable!() };
++            read.request.tag = tag;
++        }
++
++        fn status(array: *mut Instance<StatusArray>, index: u32) -> Command {
++            add_ref_instance(array);
++            unsafe { &*array }.state.entries[index as usize].store(E_PENDING, Ordering::Release);
++            Command::Status(Status { array, index, enqueued: 0 })
++        }
++
++        #[test]
++        fn pending_cancellation_obeys_masks_zero_mask_queue_scope_and_future_enqueues() {
++            let mut l = lanes(100);
++            for id in 0..2 {
++                l.lanes.insert(id, Lane::new(0, 64));
++                for tag in [0x12, 0x13, 0x22, 0, u64::MAX] { tagged(&mut l, id, 5, tag); }
++            }
++            l.submit(0, false);
++            tagged(&mut l, 0, 5, 0x14);
++            assert_eq!(l.cancel(0, 0xf0, 0x10), 3, "both submitted and unsubmitted matches");
++            let tags: Vec<_> = l.lanes[&0].reads.iter().map(|r| r.1.request.tag).collect();
++            assert_eq!(tags, [0x22, 0, u64::MAX]);
++            assert_eq!(l.lanes[&1].unsubmitted.len(), 5, "another queue is untouched");
++            assert_eq!(l.cancel(0, 0, 1), 0, "value is compared exactly, not masked too");
++            assert_eq!(l.cancel(0, 0, 0), 3);
++            tagged(&mut l, 0, 5, 0x12);
++            l.submit(0, false);
++            let future = l.start().unwrap();
++            assert_eq!(future.request.tag, 0x12, "cancellation has no persistent rule");
++            l.finish(future, Ok(()));
++            assert!(l.lanes[&0].failures.is_empty());
++            assert_eq!(l.lanes[&0].errors.0, 0);
++        }
++
++        #[test]
++        fn running_cancel_match_retains_file_staging_destination_and_status_until_finish() {
++            let plain = pattern(4096);
++            let packed = compress_zlib(&plain);
++            let (dir, file) = file_with(&packed);
++            let array = status_array(1).cast::<Instance<StatusArray>>();
++            let mut out = vec![0xcc; plain.len()];
++            let mut skipped = vec![0xcc; plain.len()];
++            let mut l = lanes(STAGING);
++            l.lanes.insert(0, Lane::new(0, 64));
++            for out in [&mut out, &mut skipped] {
++                let mut r = request(ZLIB, out.as_mut_ptr().cast(), out.len(), file, 0, packed.len());
++                r.tag = 7;
++                l.lanes.get_mut(&0).unwrap().unsubmitted.push(Command::Read(Read::new(r, Note::default())));
++            }
++            l.lanes.get_mut(&0).unwrap().unsubmitted.push(status(array, 0));
++            l.submit(0, false);
++            let job = l.start().unwrap();
++            let reserved = job.staging;
++            let state = Mutex::new(l);
++            let release_worker = std::sync::Barrier::new(2);
++            std::thread::scope(|scope| {
++                let worker = scope.spawn(|| {
++                    release_worker.wait();
++                    let result = execute(&job.request, || ());
++                    state.lock().unwrap().finish(job, result);
++                    result
++                });
++                {
++                    let mut l = state.lock().unwrap();
++                    assert_eq!(l.cancel(0, u64::MAX, 7), 1);
++                    assert_eq!(l.staged, reserved);
++                    assert_eq!(l.lanes[&0].running.len(), 1);
++                    assert_eq!(result(array.cast(), 0), E_PENDING);
++                    assert_eq!(release(file.cast::<Instance<File>>()), 1, "only the running worker still owns the file");
++                }
++                release_worker.wait();
++                assert_eq!(worker.join().unwrap(), Ok(()));
++            });
++            assert_eq!(out, plain);
++            assert_eq!(skipped, vec![0xcc; plain.len()]);
++            assert_eq!(result(array.cast(), 0), S_OK);
++            assert_eq!(state.lock().unwrap().staged, 0);
++            std::fs::remove_file(dir.path().join("data.bin")).unwrap();
++            assert_eq!(release(array), 0);
++        }
++
++        #[test]
++        fn exported_cancel_preserves_unsubmitted_status_signal_and_event() {
++            use windows_sys::Win32::Foundation::CloseHandle;
++            let queue = new_queue(1);
++            let array = status_array(2);
++            let plain = pattern(16);
++            let (mut skipped, mut future) = ([0xcc; 16], [0xcc; 16]);
++            let fence = TestFence { vtable: &TEST_FENCE_TABLE, refs: AtomicU32::new(1), value: AtomicU64::new(0) };
++            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
++            assert!(!event.is_null());
++            enqueue(queue, &request(MEMORY_SOURCE, skipped.as_mut_ptr().cast(), 16, plain.as_ptr().cast(), 0, 16));
++            enqueue_status(queue, array, 0);
++            enqueue_signal(queue.cast(), (&raw const fence).cast_mut().cast(), 9);
++            enqueue_set_event(queue.cast(), event);
++            let cancel: extern "system" fn(*mut c_void, u64, u64) = call(queue, 0x38);
++            cancel(queue, 0, 0);
++            assert_eq!(result(array, 0), E_PENDING, "unsubmitted notifications still require Submit");
++            assert_eq!(fence.refs.load(Ordering::Acquire), 2);
++            assert!(!signaled(event));
++            enqueue(queue, &request(MEMORY_SOURCE, future.as_mut_ptr().cast(), 16, plain.as_ptr().cast(), 0, 16));
++            enqueue_status(queue, array, 1);
++            void(queue, 0x30);
++            assert_eq!(wait(array, 1), S_OK);
++            assert_eq!(result(array, 0), S_OK);
++            assert_eq!(skipped, [0xcc; 16]);
++            assert_eq!(future[..], plain);
++            assert!(signaled(event));
++            let started = Instant::now();
++            while fence.refs.load(Ordering::Acquire) != 1 {
++                assert!(started.elapsed() < Duration::from_secs(10));
++                std::thread::sleep(Duration::from_millis(1));
++            }
++            assert_eq!(fence.value.load(Ordering::Acquire), 9);
++            assert_eq!(retrieve(queue).0, 0);
++            void(queue, 0x40);
++            void(queue, 0x10);
++            void(array, 0x10);
++            unsafe { CloseHandle(event) };
++        }
++
++        #[test]
++        fn cancelling_pending_work_does_not_erase_an_earlier_failure() {
++            let mut l = lanes(100);
++            l.lanes.insert(0, Lane::new(0, 64));
++            let array = status_array(1).cast::<Instance<StatusArray>>();
++            tagged(&mut l, 0, 5, 1);
++            tagged(&mut l, 0, 5, 2);
++            l.lanes.get_mut(&0).unwrap().unsubmitted.push(status(array, 0));
++            l.submit(0, false);
++            let failed = l.start().unwrap();
++            l.finish(failed, Err(END_OF_FILE));
++            assert_eq!(result(array.cast(), 0), E_PENDING);
++            assert_eq!(l.cancel(0, u64::MAX, 2), 1);
++            assert_eq!(result(array.cast(), 0), END_OF_FILE);
++            assert_eq!(l.lanes[&0].errors.0, 1);
++            assert_eq!(release(array), 0);
++        }
++
++        #[test]
++        fn bounded_bypass_drains_staging_despite_sustained_small_arrivals() {
++            let mut l = lanes(100);
++            l.next = true;
++            for id in 0..2 { l.lanes.insert(id, Lane::new(1, 64)); }
++            tagged(&mut l, 0, 50, 1);
++            tagged(&mut l, 0, 90, 2);
++            l.submit(0, false);
++            let held = l.start().unwrap();
++            for _ in 0..MAX_STAGING_BYPASS {
++                tagged(&mut l, 1, 10, 3);
++                l.submit(1, false);
++                l.lanes.get_mut(&1).unwrap().clock = 1_000_000;
++                let small = l.start().unwrap();
++                assert_eq!(small.lane, 1);
++                l.finish(small, Ok(()));
++            }
++            tagged(&mut l, 1, 10, 3);
++            l.submit(1, false);
++            assert!(l.start().is_none(), "new small reads cannot perpetually refill staging");
++            assert_eq!(l.staged, 50);
++            l.finish(held, Ok(()));
++            let required = l.start().unwrap();
++            assert_eq!(required.request.tag, 2);
++            l.finish(required, Ok(()));
++        }
++
++        #[test]
++        fn bypass_budget_survives_partial_drain_and_alternating_blocked_winners() {
++            let mut l = lanes(100);
++            l.next = true;
++            for id in 0..3 { l.lanes.insert(id, Lane::new(1, 64)); }
++            tagged(&mut l, 0, 50, 1);
++            tagged(&mut l, 0, 95, 2);
++            l.submit(0, false);
++            let first = l.start().unwrap();
++            tagged(&mut l, 1, 99, 3);
++            l.submit(1, false);
++            for _ in 0..MAX_STAGING_BYPASS + 1 { tagged(&mut l, 2, 20, 4); }
++            l.submit(2, false);
++            l.lanes.get_mut(&2).unwrap().clock = 1_000_000;
++            let in_flight = l.start().unwrap();
++            assert_eq!(in_flight.lane, 2);
++            l.finish(first, Ok(()));
++            for i in 1..MAX_STAGING_BYPASS {
++                l.lanes.get_mut(&0).unwrap().clock = if i % 2 == 0 { 0 } else { 1000 };
++                l.lanes.get_mut(&1).unwrap().clock = if i % 2 == 0 { 1000 } else { 0 };
++                let small = l.start().unwrap();
++                assert_eq!(small.lane, 2);
++                l.finish(small, Ok(()));
++            }
++            assert!(l.start().is_none());
++            assert_eq!(l.staged, 20);
++            l.finish(in_flight, Ok(()));
++            let required = l.start().unwrap();
++            assert!(required.staging >= 95);
++            l.finish(required, Ok(()));
++        }
++
++        #[test]
++        fn cancelling_a_blocked_front_releases_its_exhausted_bypass_gate() {
++            let mut l = lanes(100);
++            l.next = true;
++            for id in 0..2 { l.lanes.insert(id, Lane::new(1, 64)); }
++            for (size, tag) in [(50, 1), (95, 2), (20, 3)] { tagged(&mut l, 0, size, tag); }
++            l.submit(0, false);
++            let held = l.start().unwrap();
++            for _ in 0..MAX_STAGING_BYPASS {
++                tagged(&mut l, 1, 10, 4);
++                l.submit(1, false);
++                l.lanes.get_mut(&1).unwrap().clock = 1_000_000;
++                let small = l.start().unwrap();
++                l.finish(small, Ok(()));
++            }
++            assert!(l.start().is_none());
++            assert_eq!(l.cancel(0, u64::MAX, 2), 1);
++            let next = l.start().unwrap();
++            assert_eq!(next.request.tag, 3);
++            assert!(l.blocked.is_none());
++            l.finish(next, Ok(()));
++            l.finish(held, Ok(()));
++        }
++
++        fn separate_pages(n: usize) -> Vec<usize> {
++            (0..n).map(|_| {
++                let (mut page, mut count) = (0, 1);
++                assert_eq!(crate::modules::xmem::XMemAllocatePhysicalPages(0, &mut count, &mut page), 1);
++                page
++            }).collect()
++        }
++
++        #[test]
++        fn fragmented_remap_reuses_the_existing_owned_decode_and_exact_prefix() {
++            use crate::modules::xmem;
++            let pages = separate_pages(4);
++            for &page in &pages { xmem::page_window(&[page], 0, PAGE).unwrap().bytes().fill(0xcc); }
++            let len = PAGE + 100;
++            let mut list = [pages[0], pages[1]];
++            assert!(xmem::page_window(&list, 0, len).is_none());
++            let at = list.as_mut_ptr();
++            let r = request(PAGE_DESTINATION | ZLIB, at.cast(), len, std::ptr::null(), 0, 0);
++            let mut calls = 0;
++            assert_eq!(into_destination_mode(&r, len, |out| {
++                calls += 1;
++                out[..PAGE + 17].fill(9);
++                unsafe { at.cast::<[usize; 2]>().write_volatile([pages[2], pages[3]]) };
++                Ok(PAGE + 17)
++            }, false), Ok(()));
++            assert_eq!(calls, 1, "the scatter scratch is retained without enabling eager replay");
++            for pair in pages.chunks_exact(2) {
++                assert!(xmem::page_window(&pair[..1], 0, PAGE).unwrap().bytes().iter().all(|b| *b == 9));
++                let mut suffix = xmem::page_window(&pair[1..], 0, 100).unwrap();
++                assert_eq!(&suffix.bytes()[..17], &[9; 17]);
++                assert_eq!(&suffix.bytes()[17..], &[0xcc; 83]);
++            }
++            assert_eq!(xmem::XMemFreePhysicalPages(pages.len(), pages.as_ptr()), 1);
++        }
++
++        #[test]
++        fn fragmented_decode_failure_does_not_publish_or_retain_partial_bytes() {
++            use crate::modules::xmem;
++            let pages = separate_pages(2);
++            for &page in &pages { xmem::page_window(&[page], 0, PAGE).unwrap().bytes().fill(0xcc); }
++            let mut prepared = None;
++            assert_eq!(into_pages(&pages, 0, PAGE + 100, |out| {
++                out[..PAGE + 17].fill(9);
++                Err(INVALID_DATA)
++            }, &mut prepared), Err(INVALID_DATA));
++            assert!(prepared.is_none());
++            for &page in &pages { assert!(xmem::page_window(&[page], 0, PAGE).unwrap().bytes().iter().all(|b| *b == 0xcc)); }
++            assert_eq!(xmem::XMemFreePhysicalPages(pages.len(), pages.as_ptr()), 1);
++        }
++
++        #[test]
++        fn contiguous_page_decode_keeps_the_direct_zero_scratch_path() {
++            use crate::modules::xmem;
++            let (mut pages, mut count) = ([0; 2], 2);
++            assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut count, pages.as_mut_ptr()), 1);
++            let mut prepared = None;
++            assert_eq!(into_pages(&pages, 19, PAGE, |out| {
++                out.fill(0x5a);
++                Ok(out.len())
++            }, &mut prepared), Ok(()));
++            assert!(prepared.is_none());
++            assert!(xmem::page_window(&pages, 19, PAGE).unwrap().bytes().iter().all(|b| *b == 0x5a));
++            assert_eq!(xmem::XMemFreePhysicalPages(2, pages.as_ptr()), 1);
++        }
++
++        #[test]
++        fn page_list_wait_refresh_reuses_its_allocation_and_rereads_each_entry() {
++            let mut list = [1, 2, 3];
++            let at = list.as_mut_ptr();
++            let mut pages = read_list(at, 3, 2 * PAGE);
++            let allocation = pages.as_ptr();
++            for i in 0..1500usize {
++                unsafe { at.cast::<[usize; 3]>().write_volatile([i, i + 1, i + 2]) };
++                refresh_list(at, &mut pages);
++                assert_eq!(pages, [i, i + 1, i + 2]);
++                assert_eq!(pages.as_ptr(), allocation);
++            }
++        }
++    }
++
+     #[test]
+     fn queued_reads_keep_the_file_open_until_completion() {
+         let contents = pattern(64);
+diff --git a/crates/leila-hle/src/modules/dstorage/transfer.rs b/crates/leila-hle/src/modules/dstorage/transfer.rs
+index 2ac98ba..5ee4ebb 100644
+--- a/crates/leila-hle/src/modules/dstorage/transfer.rs
++++ b/crates/leila-hle/src/modules/dstorage/transfer.rs
+@@ -145,6 +145,21 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> Decoded<B> {
+     }
+ 
+     pub fn bytes(&self) -> &[u8] { &self.buffer.as_ref()[..self.written] }
++
++    /// Retain the owned materialization the scatter path already needed. A
++    /// later mapping can consume it without allocating or decoding again. A
++    /// failed allocation/decode leaves the slot empty and publishes no bytes.
++    pub fn get_or_fill(
++        slot: &mut Option<Self>,
++        allocate: impl FnOnce() -> Result<B, i32>,
++        fill: impl FnOnce(&mut [u8]) -> Result<usize, i32>,
++        invalid: i32,
++    ) -> Result<&[u8], i32> {
++        if slot.is_none() {
++            *slot = Some(Self::fill(allocate()?, fill, invalid)?);
++        }
++        Ok(slot.as_ref().expect("successful materialization occupies its slot").bytes())
++    }
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -299,6 +314,82 @@ mod tests {
+         assert!(matches!(Decoded::fill(vec![0xa5; 32], |_| Ok(33), -1), Err(-1)));
+     }
+ 
++    #[test]
++    fn lazy_materialization_decodes_and_allocates_once_across_three_landings() {
++        let (allocations, decodes, copied) = (Cell::new(0), Cell::new(0), Cell::new(0));
++        let (mut retained, current) = (None, Cell::new(0));
++        let mut destinations = [vec![0xcc; 100], vec![0xcc; 100], vec![0xcc; 100]];
++        let result = write_mappings(0, |page| {
++            let bytes = Decoded::get_or_fill(&mut retained, || {
++                allocations.set(allocations.get() + 1);
++                Ok(vec![0xa5; 100])
++            }, |out| {
++                decodes.set(decodes.get() + 1);
++                out[..17].fill(9);
++                Ok(17)
++            }, -1)?;
++            destinations[*page][..bytes.len()].copy_from_slice(bytes);
++            copied.set(copied.get() + bytes.len());
++            current.set((page + 1).min(2));
++            Ok::<_, i32>(())
++        }, || current.get(), |_| true, |_, _| {});
++        assert_eq!(result, Ok(()));
++        assert_eq!((allocations.get(), decodes.get(), copied.get()), (1, 1, 51));
++        for bytes in destinations {
++            assert_eq!(&bytes[..17], &[9; 17]);
++            assert_eq!(&bytes[17..], &[0xcc; 83]);
++        }
++    }
++
++    #[test]
++    fn lazy_materialization_errors_leave_no_owned_or_publishable_value() {
++        let mut retained: Option<Decoded<Vec<u8>>> = None;
++        assert_eq!(Decoded::get_or_fill(&mut retained, || Err(-2), |_| panic!("allocation failed"), -1), Err(-2));
++        assert!(retained.is_none());
++        assert_eq!(Decoded::get_or_fill(&mut retained, || Ok(vec![0xa5; 32]), |out| {
++            out[..5].fill(7);
++            Err(-7)
++        }, -1), Err(-7));
++        assert!(retained.is_none());
++        assert_eq!(Decoded::get_or_fill(&mut retained, || Ok(vec![0xa5; 32]), |_| Ok(33), -1), Err(-1));
++        assert!(retained.is_none());
++        assert_eq!(Decoded::get_or_fill(&mut retained, || Ok(vec![0xa5; 32]), |_| Ok(0), -1), Ok(&[][..]));
++        assert!(retained.is_some(), "a verified empty result is cached too");
++        assert_eq!(Decoded::get_or_fill(&mut retained, || panic!("already owned"), |_| panic!("already decoded"), -1), Ok(&[][..]));
++    }
++
++    #[test]
++    fn retained_materializations_keep_each_workers_capacity_until_all_landings_end() {
++        struct Owned<'a> { bytes: Vec<u8>, _lease: LiveLease<'a> }
++        impl AsRef<[u8]> for Owned<'_> { fn as_ref(&self) -> &[u8] { &self.bytes } }
++        impl AsMut<[u8]> for Owned<'_> { fn as_mut(&mut self) -> &mut [u8] { &mut self.bytes } }
++        let live = LiveScratch::new();
++        let barrier = std::sync::Barrier::new(5);
++        std::thread::scope(|scope| {
++            for value in 1..=4 {
++                let live = &live;
++                let barrier = &barrier;
++                scope.spawn(move || {
++                    let mut retained = None;
++                    for landing in 0..3 {
++                        let bytes = Decoded::get_or_fill(&mut retained, || {
++                            assert_eq!(landing, 0);
++                            Ok(Owned { bytes: vec![0; 1024], _lease: live.acquire(Purpose::Destination, 1024) })
++                        }, |out| { out[..17].fill(value); Ok(17) }, -1).unwrap();
++                        assert_eq!(bytes, &[value; 17]);
++                    }
++                    barrier.wait();
++                    barrier.wait();
++                    drop(retained);
++                });
++            }
++            barrier.wait();
++            assert_eq!(live.snapshot().destination, 4096);
++            barrier.wait();
++        });
++        assert_eq!(live.snapshot().total, 0);
++    }
++
+     #[test]
+     fn remap_limit_does_not_claim_the_fourth_known_mapping_was_written() {
+         let current = Cell::new(0);
+diff --git a/docs/round4-dstorage-materialization.md b/docs/round4-dstorage-materialization.md
+new file mode 100644
+index 0000000..2c70840
+--- /dev/null
++++ b/docs/round4-dstorage-materialization.md
+@@ -0,0 +1,126 @@
++# DirectStorage: cancel abandoned reads and retain materialized bytes
++
++This change operates on Leila's actual DirectStorage request, worker and page
++landing paths. It does not assume a GTA VI archive format, replace title scripts,
++change texture quality or add a speculative host-ready asset cache.
++
++## Work removed
++
++### Pending reads now honor cancellation
++
++`cancel_with_tag` previously logged a warning and ran every request anyway.
++It now removes matching unsubmitted and submitted-but-not-started reads from
++the named queue under the scheduler mutex. Matching uses the exact expression
++`(tag & mask) == value`; a zero mask and zero value cancel all pending reads.
++There is no persistent cancellation rule that could affect later enqueues.
++
++Every cancelled pending request avoids its file read, decompression and final
++write. This can reduce abandoned streaming work when a title changes demand,
++including a transition, but the target game's invocation rate is unmeasured.
++It does not establish that cancellation caused the reported cutscene crash.
++
++The Xbox contract permits cancellation to miss a read already in progress and
++states that a cancelled request is not an error. Running jobs therefore retain
++their file references, guest destination ownership, staging reservations and
++status dependencies until normal completion. Cancellation leaves statuses,
++fences and events queued. Submitted notifications can complete once all earlier
++surviving requests finish; unsubmitted notifications still require submission.
++Earlier failures remain errors. The call wakes both workers and producers waiting
++for queue capacity without waiting for synchronous I/O to finish.
++
++Primary contract:
++[Microsoft, IDStorageQueueX::CancelRequestsWithTag](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/dstorage/interfaces/idstoragequeuex/methods/idstoragequeuex_cancelrequestswithtag?view=gdk-2604).
++
++### A scattered landing retains the decode scratch it already needed
++
++The final destination path first attempts a directly writable contiguous
++physical-page window. When that is unavailable, `into_pages` already had to fill
++owned scratch before copying it into the requested physical runs. Previously it
++dropped that successful scratch immediately after the copy. A changed page list
++could consequently repeat the final decoder and scratch acquisition on each
++of the three mapping attempts.
++
++The owned successful result now remains in a request-local `Decoded<Scratch>`
++slot through mapping validation and retries. A later mapping uses the exact
++verified prefix without re-reading, re-decoding or reacquiring that scratch:
++
++| Existing destination path | Work preserved or removed |
++| --- | --- |
++| Contiguous window, unchanged mapping | The existing direct fill remains; no new scratch allocation or extra copy. |
++| Fragmented mapping followed by two remaps | One allocation/fill instead of three; all three required landings and write notices remain. |
++| Direct first mapping, fragmented second mapping, third remap | The second attempt's necessary scratch is retained for the third; no unsafe replay from the first guest destination. |
++| Raw file read through fragmented destination fallback | Successful owned read bytes can be reused for remaps, avoiding repeated reads. |
++| Zlib-only compressed request | Reuses the final inflate result; the source read was already outside the mapping loop. |
++| Zlib followed by BCPack | Reuses the final BCPack result; the intermediate inflate was already outside the mapping loop. |
++| Failure or excessive reported output length | No retained publishable result; no partial scratch contents land in guest pages. |
++
++The independent eager replay control remains default-off. It can still stage
++even initially contiguous compressed destinations when explicitly selected.
++The new lazy retention needs no flag because it reuses owned bytes the old
++fragmented path already materialized. It adds neither a complete decode buffer
++nor a landing copy to that path. Capacity remains charged by its RAII lease,
++and the scheduler reservation remains held through `execute`, not just through
++file I/O. Remap limits, unknown-list handling, exact success notices and
++conservative failed-write notices remain unchanged.
++
++### Fitting requests cannot refill staging indefinitely
++
++The existing `LEILA_DSTORAGE_STAGING_NEXT` behavior could keep bypassing a
++staging-blocked priority winner whenever another lane offered a smaller read.
++It now permits at most four such starts before waiting for in-flight work to
++drain enough for the winner. Partial drain and alternating blocked winners do
++not reset the allowance; a finished or removed winner cannot leave a stale gate.
++An oversized request can still start when no other staging is held.
++
++The maximum-four policy follows the prior-art scheduler in
++[CNF/Larp AMD](https://github.com/larpcity/larp/tree/0b5e87d5934daf5894eece85d96cf49dcaa04abd),
++adapted to Leila's request ownership. No earlier staging-release boundary was
++ported. The priority selection also uses one minimum traversal instead of
++separate class and lane traversals. This is an admission fairness bound, not a
++wall-clock completion guarantee, and it does not silently enable the existing
++optional fitting-lane policy.
++
++### Page-list waits reuse their allocation
++
++While waiting for the title to populate a physical-page list, `page_list`
++previously allocated a new vector on every 1 ms poll. The request's list length
++is fixed, so polling now rereads each volatile entry into the existing slice.
++It retains the original timeout and page-known checks.
++
++## Verification and limits
++
++The portable fixture imports the production `transfer.rs`; it passed **14 tests**
++on the Linux development host. New cases execute three mapping landings with
++one allocation and one fill, verify stale-tail exclusion and allocation/decode
++failure behavior, and keep four workers' retained capacities live until all
++landings finish. In the 100-byte synthetic short-output case, decoder calls and
++scratch acquisitions fall from three to one; the required copied bytes remain
++51 (three exact 17-byte prefixes).
++
++Native tests are grouped under `modules::dstorage::tests::round4` (**11 tests**).
++They cover tag/mask/zero-mask and queue boundaries, future enqueues, a running
++file/decode job concurrent with cancellation, status/fence/event preservation,
++earlier errors, three starvation/cancellation scenarios, actual fragmented
++physical pages, failed decode nonpublication, the direct contiguous path, and
++1,500 list refreshes using the same allocation. The existing
++`a_list_that_changes_during_the_write_has_its_new_pages_written` test now expects
++one fill for its fragmented-first case and two for its direct-first case.
++
++Commands:
++
++```text
++rustc --edition=2024 --test tests/fixtures/dstorage-transfer.rs -o dstorage-transfer-tests
++./dstorage-transfer-tests
++cargo test -p leila-hle --lib --features diagnostics modules::dstorage::tests::round4 -- --nocapture
++cargo test -p leila-hle --lib --features diagnostics modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written -- --exact
++```
++
++Native execution and target-machine gameplay remain release/acceptance gates.
++These work counts do not imply an FPS gain or confirm a cutscene-crash fix.
++
++The initial Linux-to-Windows check was blocked by unavailable `ml64.exe` and
++`lib.exe`. A Rust-only check using the BLAKE3 pure build-script path and Cargo's
++mimalloc native-link override reached `leila-gpu` before the host terminated
++that compiler with SIGKILL. It did not reach the HLE tests and is not recorded
++as a pass. The integrated build performs its own check and native Windows CI
++must compile/link the ordinary C/ASM dependencies and execute the tests above.
+-- 
+2.56.1
+

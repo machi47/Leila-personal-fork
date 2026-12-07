@@ -1,9 +1,35 @@
 # Validation of the current performance candidate
 
-Updated 6 December 2026. Target: Ryzen 7 7800X3D, RX 7900 XT 20 GB, 64 GB RAM,
+Updated 7 December 2026. Target: Ryzen 7 7800X3D, RX 7900 XT 20 GB, 64 GB RAM,
 Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
+
+## Round 4 source and release gate
+
+The new **83-patch source** implements streamed-title-memory generation safety,
+real pending DirectStorage cancellation, lazy scatter-decode reuse, bounded
+optional scheduling bypass, shader-analysis work removal and bounded first-use
+PSO retention. The exact engine tree is
+`3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201`.
+See [the complete mechanism/activation report](engineering/IMPLEMENTATION-ROUND-4.md).
+
+Executed local results: 368 shader tests passed, 8 ignored and one explicitly
+filtered exhaustive unchanged arithmetic oracle; 14 DirectStorage ownership tests,
+5 physical-view index tests and 6 retention-policy tests passed. All 13 release
+promotion tests passed. Component timings and limitations are retained in the
+round-4 reports. Initial local Windows cross-checks were blocked by missing native
+MSVC tools, then parallel Rust checks were killed for resource use. Those attempts
+are not passes. The final single-job integrated Windows-target Rust check passed
+for `leila`, `leila-gpu` and `leila-hle`, including test sources, with bench-remote.
+That check used `blake3/pure` and a Cargo mimalloc build-script/link override to
+avoid unavailable MSVC C/ASM tools, with development debug output/incremental
+compilation disabled. It is a Rust type-check, not native linking or execution.
+Normal native Windows CPU/DXIL/build gates retain their ordinary SIMD/C/ASM
+configuration; release metadata records their exact result. No new EXE or
+target-game FPS result is implied by this source-time status.
+
+## Previously published 76-patch baseline
 
 **The complete 76-patch Windows GUI candidate is built and verified at source
 `0686ce042d347970a7163e0a883ec15570f579fd`. Native CPU/DXIL checks, both embedded

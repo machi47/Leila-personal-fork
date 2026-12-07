@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "date": "2026-12-06",
+  "date": "2026-12-07",
   "upstreamCommit": "82424d15e4933df258169c953ff1a9598ddd549a",
   "files": {
     ".gitattributes": {
@@ -8,8 +8,8 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 21543,
-      "sha256": "f1f056154622575a280c4dd0b676ae1e4c0cf7fb51e4c1e983a6cc5758ba8e72"
+      "bytes": 24095,
+      "sha256": "9023387f1313e0e4a154a74eb2efca0385cc62352f6d2af806e4ea4becc0d756"
     },
     ".gitignore": {
       "bytes": 177,
@@ -20,8 +20,8 @@
       "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 14528,
-      "sha256": "812377cf79464d6e4052e1f0f58fbaef743a83d7ef56b61414a14fabb6c80ecb"
+      "bytes": 15214,
+      "sha256": "d1e1bbf440d6deabf25dc87ffb88d3dc44f77f45bb16ebdac9f709592f4e5353"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -32,16 +32,16 @@
       "sha256": "6efbf22883d0b9bcec4346ef7ffef4ff4ca396bab180ebb7bf00aad0b8c7aa2d"
     },
     "README.md": {
-      "bytes": 6811,
-      "sha256": "a3291559373035a49d171bf4c198779acea3f3498016b78852b3b1a5f1d3fb6b"
+      "bytes": 6979,
+      "sha256": "caf6417035a62530f96f4e94f30282c59ba25b1961fefec5ee93721774f10759"
     },
     "START-HERE.md": {
       "bytes": 9232,
       "sha256": "7ecb818cd0c5691c19c40156137e838563377a2c45b31a27c60bcae15328d469"
     },
     "VALIDATION.md": {
-      "bytes": 17242,
-      "sha256": "aa04c47eba3a52fa00db75a18998208cb6f8fc84f224166bc84ccecef3c5724c"
+      "bytes": 18831,
+      "sha256": "c09b91f46159dbfdaefcce244cc1587b540f11295668926f520cf5d8ff8cbdcc"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2183,6 +2183,34 @@
       "bytes": 5547,
       "sha256": "99b63b33850efa8c96c6ffe759c7253ddc408c30d1fd0cabd2024131160c1e52"
     },
+    "engine/patches/0077-retain-first-use-graphics-pipelines-with-pressure-limits.patch": {
+      "bytes": 18927,
+      "sha256": "a9d2b03a0fc6ee7c8c09165f22d1f8f82c9d9c1d8c1e3ed0b23ad512d01454a8"
+    },
+    "engine/patches/0078-reuse-immutable-lane-analysis-and-changed-shader-facts.patch": {
+      "bytes": 36011,
+      "sha256": "84cb89e8d835e671c8e16dda458345e55e9f23ff6a0221a82698736f27872141"
+    },
+    "engine/patches/0079-scope-uncached-lane-oracles-to-tests.patch": {
+      "bytes": 1805,
+      "sha256": "54381ef67010f8aa289d8409e41629cdf14ff7c31cd9b3b3e9a745bdba3ee6bd"
+    },
+    "engine/patches/0080-avoid-abandoned-and-repeated-streaming-materialization.patch": {
+      "bytes": 39143,
+      "sha256": "00c34abc3fac1c123f113282bdf716425ae86f40740478fdd89f219bd47ad255"
+    },
+    "engine/patches/0081-make-title-physical-views-generation-safe.patch": {
+      "bytes": 46973,
+      "sha256": "30312f5c623fabd8159ace33bd5c9330920417855dc0ba7ec9c255b2c5b86de2"
+    },
+    "engine/patches/0082-record-shader-analysis-correctness-and-component-evidence.patch": {
+      "bytes": 12253,
+      "sha256": "56508c1f4a7dcfcdc67a55341c6b017e6e7f972d6e4cd1d4900d1f483cc17016"
+    },
+    "engine/patches/0083-document-bounded-pipeline-reuse-and-request-semantics.patch": {
+      "bytes": 6290,
+      "sha256": "ff1a6e1dff6974df16b9f9de1313a64c61686f271fb98adac75dcc98bd5fbf78"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2196,8 +2224,8 @@
       "sha256": "ab705838fd4b8bb37f550c7305e5dbb33b25b6e968ec9ddd50743eff5084cba2"
     },
     "engineering/CNF-LARP-COMPARISON.md": {
-      "bytes": 31609,
-      "sha256": "0a4d284ee3944aed12de7e709ea67d2a8cea3dfe230d589545e096a84df2f98d"
+      "bytes": 32197,
+      "sha256": "b27af1115f51ddb4d6ae1a3ce6e5a6dc6c01bd6d8428004d766a81deec95dcac"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
@@ -2206,6 +2234,10 @@
     "engineering/IMPLEMENTATION-ROUND-3.md": {
       "bytes": 15280,
       "sha256": "f1c117885fff892568d98b6693fc2705446a94d26832ee3820f528ceb0e4d72c"
+    },
+    "engineering/IMPLEMENTATION-ROUND-4.md": {
+      "bytes": 9648,
+      "sha256": "2b442c0629621fe0e34976c2ac80976b3bcc0239e028af84b629ebf6ca350655"
     },
     "engineering/NEXT-OPTIMIZATIONS.md": {
       "bytes": 32273,
@@ -2286,6 +2318,26 @@
     "engineering/phase4-texture-rows.md": {
       "bytes": 6978,
       "sha256": "a03a9d34159eaba029e0fdc70ebf132698c6059edc65f580d60f837a929b3602"
+    },
+    "engineering/phase5-title-memory.md": {
+      "bytes": 6732,
+      "sha256": "1114fa7f11e518942ba135bb17d9caf90bc3becd1dc443b796fab62d46711734"
+    },
+    "engineering/round4-dstorage-materialization.md": {
+      "bytes": 7760,
+      "sha256": "84f301e63a69d63d06ae7ceb2b460a99befcbf4324ad14989dc1f260d72afbb2"
+    },
+    "engineering/round4-pipeline-retention.md": {
+      "bytes": 3119,
+      "sha256": "cf9aa46ed0ae559d421c9d41573c5ddd659989f59587d376f4e1cc47decc39c8"
+    },
+    "engineering/round4-shader-analysis-validation.json": {
+      "bytes": 6552,
+      "sha256": "3b0da60292b080f03aace4b19c545a00bab69c9bbedf5e63a42ac40f1267c186"
+    },
+    "engineering/round4-shader-analysis.md": {
+      "bytes": 4580,
+      "sha256": "2691d21ca5849ba59b7f277df7ad79ba98a46f0a41ee2c32d0d4cf5b25676349"
     },
     "engineering/shader-performance-next.md": {
       "bytes": 16598,
@@ -2626,6 +2678,14 @@
     "evidence/2026-12-06/windows-check/shader-tests-check.log": {
       "bytes": 577,
       "sha256": "c3002181acdda263dd4dc8351f3f243924425755e3764feb44a4847ad22bdc76"
+    },
+    "evidence/2026-12-07/round4/integrated-rust-check.txt": {
+      "bytes": 6076,
+      "sha256": "b8de8ba7f5196853153f7ca1113f91dc7169a0ec890961639b78992a01147f08"
+    },
+    "evidence/2026-12-07/round4/source-validation.json": {
+      "bytes": 1640,
+      "sha256": "17f7a36aa281fe79ddb37644d1682eb67093866c40a68f441a4336e9a73bccf7"
     },
     "evidence/kit-revision-20261206T010347Z/kit-validation.json": {
       "bytes": 1325,
@@ -3000,8 +3060,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 19847,
-      "sha256": "c7a173f007bb329c38f1fee49bf19b807722809e68ba0cd99c1a138f356e547d"
+      "bytes": 22033,
+      "sha256": "11780fbc07d4f8c38cfa09c75c8f6868ed6a9b411cf06ccb0048ff52b827e732"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,
@@ -3020,8 +3080,8 @@
       "sha256": "5f00ff32838f9564717ed069b495b8bd335079f6d9859b1e5ef0744e49f62c6c"
     },
     "scripts/prepare-release.py": {
-      "bytes": 8144,
-      "sha256": "f6b88a6d01cc5596553194ac65b6199e269ce54197e13e89eff1aac6e757ac40"
+      "bytes": 9266,
+      "sha256": "c4407969b03465e758ededec5379c6bdbfd3777ffe11f7364a385f46fb366078"
     },
     "scripts/publish-release.sh": {
       "bytes": 5182,

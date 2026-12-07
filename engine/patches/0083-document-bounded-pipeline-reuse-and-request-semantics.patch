@@ -1,0 +1,111 @@
+From 738618d3ad194571ada31996f18d82ee7d3b3b5d Mon Sep 17 00:00:00 2001
+From: Leila Performance <leila@localhost>
+Date: Mon, 7 Dec 2026 04:33:16 -0700
+Subject: [PATCH] Document bounded pipeline reuse and distinguish requests from
+ submitted draws
+
+---
+ crates/leila-gpu/src/pipeline/make.rs   |  6 ++--
+ crates/leila-gpu/src/pipeline/recent.rs |  2 +-
+ docs/round4-pipeline-retention.md       | 48 +++++++++++++++++++++++++
+ 3 files changed, 52 insertions(+), 4 deletions(-)
+ create mode 100644 docs/round4-pipeline-retention.md
+
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index 54de9e9..d5f7f03 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -856,7 +856,7 @@ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
+         if let Some(found) = recent.as_ref().and_then(|cache| cache.get(identity)) {
+             let hits = RETENTION_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+             if hits.is_power_of_two() {
+-                tracing::info!(hits, "reused a live first-visit graphics pipeline after title recreation");
++                tracing::info!(hits, "reused a live first-use graphics pipeline after title recreation");
+             }
+             return found.clone();
+         }
+@@ -879,7 +879,7 @@ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
+     p
+ }
+ 
+-// The first successful draw of a previously unknown PSO happens after adopt,
++// The first ready graphics-pipeline request for an unknown PSO happens after adopt,
+ // so the old early-list ownership never saw it. Keep a bounded working set for
+ // that first visit; subsequent equivalent objects can reuse the live driver PSO
+ // without loading/rebuilding it after a title release or scene transition.
+@@ -937,7 +937,7 @@ fn remember_drawn(p: &Arc<Pending>) {
+         let kept = RETENTION_KEPT.fetch_add(1, Ordering::Relaxed) + 1;
+         if kept.is_power_of_two() {
+             tracing::info!(kept, hits = RETENTION_HITS.load(Ordering::Relaxed),
+-                limit = retention_limit(), "retaining actually drawn first-visit graphics pipelines");
++                limit = retention_limit(), "retaining ready first-use graphics pipelines requested by the draw path");
+         }
+         if let Some(old) = &admission.retired { old.retention_tried.store(false, Ordering::Relaxed); }
+     }
+diff --git a/crates/leila-gpu/src/pipeline/recent.rs b/crates/leila-gpu/src/pipeline/recent.rs
+index c748a53..a0819a5 100644
+--- a/crates/leila-gpu/src/pipeline/recent.rs
++++ b/crates/leila-gpu/src/pipeline/recent.rs
+@@ -1,4 +1,4 @@
+-//! Bounded ownership of pipelines which actually reached a draw.
++//! Bounded ownership of ready graphics pipelines requested by the draw path.
+ //!
+ //! The caller supplies the recency predicate, allowing hot draws to update an
+ //! atomic timestamp without taking this cache's membership lock. Admission is
+diff --git a/docs/round4-pipeline-retention.md b/docs/round4-pipeline-retention.md
+new file mode 100644
+index 0000000..371bd1e
+--- /dev/null
++++ b/docs/round4-pipeline-retention.md
+@@ -0,0 +1,48 @@
++# First-use graphics pipeline retention
++
++`Pending` objects previously shared work through a weak interner. The early-list
++map owns pipelines known at adoption time, but a newly encountered pipeline is
++only recorded as used later. If the title releases its first object before the
++next equivalent adoption, that live driver PSO can disappear despite being useful
++again. A disk library can reload it, which still calls driver pipeline creation.
++
++This change retains up to 1,024 additional ready graphics `Pending` owners that
++the draw path has requested, and consults those full identities during adoption.
++Masked pixel variants now also use the existing complete-key adoption path.
++Translation settings, full source digests, stage, masked state, complete graphics
++state and refusal policy remain part of identity. The hash is memoized only on
++that immutable Pending. The process-wide device lifetime is unchanged.
++
++It is not an all-pipeline preload: failed, still-compiling, deliberately refused
++and compute pipelines do not enter this extra cache. Existing early-list owners
++are not duplicated. A request for a ready pipeline is not proof that a later
++command was submitted; this retention hook makes no such claim.
++
++Hot draw calls update an atomic last-use frame rather than taking the cache lock.
++At capacity admission examines at most 32 ring entries. Owners used within 120
++frames are protected, and a full hot cache bypasses extra ownership. Each live
++Pending attempts admission once to avoid repeated failed scans; evicted retained
++owners are eligible again. A later title recreation can create a fresh candidate.
++This deliberately prioritizes bounded work over maximizing retention coverage.
++
++Extra ownership requires at least 6 GiB of sampled system-memory headroom and no
++host-pressure signal. A once-per-second present-time DXGI sample requires at
++least 512 MiB of local budget headroom, below 85% use to begin retention and below
++90% to continue. Unknown budgets disable it. GPU budget queries never run in a
++draw or compiler worker. Pressure releases this cache's references while title
++and submitted-command owners retain their normal lifetimes and fences. Driver
++object destruction runs outside the membership lock.
++
++`LEILA_PIPELINE_DRAWN_KEEP=0` disables the extra cache; the default is 1,024 and
++explicit sizes are capped at 8,192. It also respects disabled pending sharing.
++There is no normal-use launcher setting to configure. Power-of-two hit/admission
++logs let the existing automatic report show whether this path was exercised.
++
++The six portable production-policy tests cover full identities, equal-key
++ownership, title release, pressure release, zero limits, bounded sweep progress,
++hot/cold admission, repeated clear and DXGI headroom hysteresis. A seventh native
++integration test uses actual Pending construction and the production weak
++interner to verify recreation and graphics-state separation without inventing a
++driver result. Native Windows source compilation and existing pipeline tests
++remain required; actual Radeon PSO reuse, memory cost and frame-time benefit need
++an in-game report.
+-- 
+2.56.1
+

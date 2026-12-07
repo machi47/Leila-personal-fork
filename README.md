@@ -17,9 +17,11 @@ for attaching to chat. See each release's validation and notes.
 - [Automatic one-file diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md)
 - [Screenshot-based source priorities](engineering/SCREENSHOT-PRIORITIES.md)
 - [Current validation and measured limits](VALIDATION.md)
+- [Round 4 implemented streaming, memory and shader changes](engineering/IMPLEMENTATION-ROUND-4.md)
 
-The full Windows-target engine and launcher type-checks pass. Native game/GPU
-validation and the requested 60-rendered/120-displayed result remain open.
+Each release records its exact native Windows CPU/DXIL and packaging result.
+Radeon/gameplay validation and the requested 60-rendered/120-displayed result
+remain open; component benchmark gains are documented separately.
 
 ---
 
