@@ -99,7 +99,7 @@ instrumentation makes the live session ineligible for FPS acceptance. Do not
 promote structurally incomplete or output-divergent replay into a performance claim.
 
 The published 76-patch baseline is source `0686ce042d347970a7163e0a883ec15570f579fd`,
-release `performance-0686ce042d34`. Round 4 adds seven ordered patches. Native
+release `performance-0686ce042d34`. Round 4 adds eight ordered patches. Native
 acceptance for the new source is recorded in `VALIDATION.md` and the matching
 candidate metadata; do not transfer the old binary's pass to the new source.
 

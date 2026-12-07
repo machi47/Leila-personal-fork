@@ -8,8 +8,8 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 24095,
-      "sha256": "9023387f1313e0e4a154a74eb2efca0385cc62352f6d2af806e4ea4becc0d756"
+      "bytes": 26154,
+      "sha256": "435a174bacb2e050b57b0dcdd8464e55bbef1a652084352da2525d7193cd0bfb"
     },
     ".gitignore": {
       "bytes": 177,
@@ -21,7 +21,7 @@
     },
     "CODEX-START-HERE.md": {
       "bytes": 15214,
-      "sha256": "d1e1bbf440d6deabf25dc87ffb88d3dc44f77f45bb16ebdac9f709592f4e5353"
+      "sha256": "b9764bd6d65e555d5d92e7eefd4cc59c64e28e87902d67ec890e8badbe800d42"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -40,8 +40,8 @@
       "sha256": "7ecb818cd0c5691c19c40156137e838563377a2c45b31a27c60bcae15328d469"
     },
     "VALIDATION.md": {
-      "bytes": 18831,
-      "sha256": "c09b91f46159dbfdaefcce244cc1587b540f11295668926f520cf5d8ff8cbdcc"
+      "bytes": 20291,
+      "sha256": "d5e0cdd3d22bcff1ad8ee827e7d1c112c550d6c9e0326213289c1a5aded9c873"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2211,6 +2211,10 @@
       "bytes": 6290,
       "sha256": "ff1a6e1dff6974df16b9f9de1313a64c61686f271fb98adac75dcc98bd5fbf78"
     },
+    "engine/patches/0084-bound-native-cancellation-test-handoff-on-unwind.patch": {
+      "bytes": 1975,
+      "sha256": "80d75a43a5b117589defd5b3b8184f8eb17240ec480f54f4b87defaeca5419a3"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2236,8 +2240,8 @@
       "sha256": "f1c117885fff892568d98b6693fc2705446a94d26832ee3820f528ceb0e4d72c"
     },
     "engineering/IMPLEMENTATION-ROUND-4.md": {
-      "bytes": 9648,
-      "sha256": "2b442c0629621fe0e34976c2ac80976b3bcc0239e028af84b629ebf6ca350655"
+      "bytes": 10798,
+      "sha256": "99add5921e1cc92ebcb4409a41f27d932c044c94c12d5b595f1d9550cc827a58"
     },
     "engineering/NEXT-OPTIMIZATIONS.md": {
       "bytes": 32273,
@@ -2679,13 +2683,25 @@
       "bytes": 577,
       "sha256": "c3002181acdda263dd4dc8351f3f243924425755e3764feb44a4847ad22bdc76"
     },
+    "evidence/2026-12-07/round4/bounded-handoff-rust-check.txt": {
+      "bytes": 1156,
+      "sha256": "01daa509cbf577be62c926294f160c5ae6a09605c736df26e3c4a05577c9916f"
+    },
     "evidence/2026-12-07/round4/integrated-rust-check.txt": {
       "bytes": 6076,
       "sha256": "b8de8ba7f5196853153f7ca1113f91dc7169a0ec890961639b78992a01147f08"
     },
+    "evidence/2026-12-07/round4/native-runner-validation.json": {
+      "bytes": 3009,
+      "sha256": "30d1e7e7a9f70fcd1a2578e716546b7ab1f73a692011e02399cef1787255a294"
+    },
     "evidence/2026-12-07/round4/source-validation.json": {
-      "bytes": 1640,
-      "sha256": "17f7a36aa281fe79ddb37644d1682eb67093866c40a68f441a4336e9a73bccf7"
+      "bytes": 2314,
+      "sha256": "ca61a01ce2dc3fd26ff343b4a32b5b3ea95cd8b1b92a6d1c296a7ac511276e0b"
+    },
+    "evidence/2026-12-07/round4/windows-83-native-failure.txt": {
+      "bytes": 13210,
+      "sha256": "b11624055a91c7f741dec59875f92fa05a450bc5057c5edffe69972429633884"
     },
     "evidence/kit-revision-20261206T010347Z/kit-validation.json": {
       "bytes": 1325,
@@ -3060,8 +3076,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 22033,
-      "sha256": "11780fbc07d4f8c38cfa09c75c8f6868ed6a9b411cf06ccb0048ff52b827e732"
+      "bytes": 22401,
+      "sha256": "b16d6f8edf8d3097cad836b6944e32048519792d5ef2b42a46808b90a86cd700"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,
@@ -3074,6 +3090,10 @@
     "scripts/build.ps1": {
       "bytes": 7608,
       "sha256": "0b2ff51baeef8fd206a605b621833c7da2832e10e1e2e89834b503c28ef51ce5"
+    },
+    "scripts/native-test-helpers.ps1": {
+      "bytes": 10776,
+      "sha256": "5247797cb9c9fa94691581e544398e4f28d7effdae0418fcdc40bd438f4fa5b0"
     },
     "scripts/prepare-candidate.ps1": {
       "bytes": 2265,

@@ -1,0 +1,39 @@
+From e465e06cb003871c2181b6f0e14405aca4e6255f Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 05:18:56 -0700
+Subject: [PATCH] test(dstorage): bound cancellation worker handoff on unwind
+
+---
+ crates/leila-hle/src/modules/dstorage.rs | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-hle/src/modules/dstorage.rs b/crates/leila-hle/src/modules/dstorage.rs
+index 4b2a51c..b25f12b 100644
+--- a/crates/leila-hle/src/modules/dstorage.rs
++++ b/crates/leila-hle/src/modules/dstorage.rs
+@@ -3728,10 +3728,13 @@ mod tests {
+             let job = l.start().unwrap();
+             let reserved = job.staging;
+             let state = Mutex::new(l);
+-            let release_worker = std::sync::Barrier::new(2);
+             std::thread::scope(|scope| {
+-                let worker = scope.spawn(|| {
+-                    release_worker.wait();
++                // Drop the sender before scoped joins on assertion failure;
++                // the receiver also has a deadline if release never arrives.
++                let (release_worker, released) = std::sync::mpsc::sync_channel::<()>(1);
++                let state = &state;
++                let worker = scope.spawn(move || {
++                    released.recv_timeout(Duration::from_secs(10)).expect("cancellation checks did not release the worker");
+                     let result = execute(&job.request, || ());
+                     state.lock().unwrap().finish(job, result);
+                     result
+@@ -3744,7 +3747,7 @@ mod tests {
+                     assert_eq!(result(array.cast(), 0), E_PENDING);
+                     assert_eq!(release(file.cast::<Instance<File>>()), 1, "only the running worker still owns the file");
+                 }
+-                release_worker.wait();
++                release_worker.send(()).unwrap();
+                 assert_eq!(worker.join().unwrap(), Ok(()));
+             });
+             assert_eq!(out, plain);

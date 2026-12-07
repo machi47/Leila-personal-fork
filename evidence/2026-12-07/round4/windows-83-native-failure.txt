@@ -1,0 +1,122 @@
+Leila 83-patch native validation attempt — rejected before packaging
+Source: 519f2d85c57d99610c04c4e27b419b68a9915578
+Engine tree: 3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201
+Run: https://github.com/machi47/Leila-personal-fork/actions/runs/47812131728
+Job: 146604969215
+Observed result: failure at exact selector watch::tests::no_write_through_another_view_is_lost_between_askers.
+Expected 1 passing test; 0 tests selected. The real module is watch::many_askers_tests.
+All preceding required native checks completed successfully. Later DirectStorage,
+capture, WARP availability and release-build steps did not execute and are not passes.
+The long stage was not shown to be deadlocked: repeated Cargo invocations rebuilt
+leila-gpu's test binary for about 1m32s apiece. Native stage: 11:39:36–12:24:11 UTC.
+Compiler cache saved successfully, 431,955,088 compressed bytes.
+A separately discovered panic-before-barrier-release test-harness risk is fixed
+in patch 0084. That test had not run in this attempt; it did not cause this result.
+No game, Radeon or FPS result is implied.
+
+Selected raw log lines (timestamps retained)
+2026-12-07T11:39:23.5886223Z Verified 83 patches; source tree 3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201
+2026-12-07T11:41:45.0360241Z     Finished `test` profile [unoptimized] target(s) in 2m 07s
+2026-12-07T11:41:45.1501603Z test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+2026-12-07T11:42:02.3763236Z test result: ok. 110 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 17.22s
+2026-12-07T11:42:02.7568067Z test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+2026-12-07T11:42:02.9231291Z test result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.16s
+2026-12-07T11:47:43.1768378Z     Finished `test` profile [unoptimized] target(s) in 2m 09s
+2026-12-07T11:47:43.2027528Z test pipeline::make::tests::phase_two_age_boost_ignores_speculative_and_claimed_work ... ok
+2026-12-07T11:47:43.2030791Z test pipeline::make::tests::phase_two_queue_construction_uses_the_injected_policy_once ... ok
+2026-12-07T11:47:43.2034163Z test pipeline::make::tests::phase_two_requested_age_restarts_on_prefetch_promotion ... ok
+2026-12-07T11:47:43.2035556Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1932 filtered out; finished in 0.00s
+2026-12-07T11:49:00.7444252Z     Finished `test` profile [unoptimized] target(s) in 1m 17s
+2026-12-07T11:49:00.7738410Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1931 filtered out; finished in 0.01s
+2026-12-07T11:50:18.6187144Z     Finished `test` profile [unoptimized] target(s) in 1m 17s
+2026-12-07T11:50:18.6426852Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.00s
+2026-12-07T11:51:37.1641935Z     Finished `test` profile [unoptimized] target(s) in 1m 18s
+2026-12-07T11:51:37.1692325Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1932 filtered out; finished in 0.01s
+2026-12-07T11:52:55.2848317Z     Finished `test` profile [unoptimized] target(s) in 1m 17s
+2026-12-07T11:52:55.2898404Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.06s
+2026-12-07T11:54:13.7575375Z     Finished `test` profile [unoptimized] target(s) in 1m 18s
+2026-12-07T11:54:13.7602140Z test pipeline::make::tests::phase_four_cached_role_policy_matches_the_previous_full_scans ... ok
+2026-12-07T11:54:13.7609928Z test pipeline::make::tests::phase_four_retained_digests_preserve_complete_pending_identity ... ok
+2026-12-07T11:54:13.7623434Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1933 filtered out; finished in 0.01s
+2026-12-07T11:55:31.2933133Z     Finished `test` profile [unoptimized] target(s) in 1m 17s
+2026-12-07T11:55:31.3047841Z test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1921 filtered out; finished in 0.02s
+2026-12-07T11:56:50.0002326Z     Finished `test` profile [unoptimized] target(s) in 1m 18s
+2026-12-07T11:56:50.0025086Z test pipeline::recent::tests::round_four_retention_bypasses_a_hot_cache_and_reclaims_a_cold_pipeline ... ok
+2026-12-07T11:56:50.0030844Z test pipeline::recent::tests::round_four_retention_card_budget_has_headroom_and_hysteresis ... ok
+2026-12-07T11:56:50.0036681Z test pipeline::recent::tests::round_four_retention_keeps_full_identity_and_never_replaces_an_equal_key ... ok
+2026-12-07T11:56:50.0042396Z test pipeline::recent::tests::round_four_retention_survives_title_release_but_pressure_releases_ownership ... ok
+2026-12-07T11:56:50.0047567Z test pipeline::recent::tests::round_four_retention_sweep_is_bounded_and_makes_progress ... ok
+2026-12-07T11:56:50.0053400Z test pipeline::recent::tests::round_four_retention_zero_limit_and_repeated_clear_do_not_admit_or_leak ... ok
+2026-12-07T11:56:50.0064341Z test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1929 filtered out; finished in 0.00s
+2026-12-07T11:58:08.1943110Z     Finished `test` profile [unoptimized] target(s) in 1m 18s
+2026-12-07T11:58:08.1965437Z test pipeline::make::tests::round_four_first_visit_retention_reuses_pending_and_preserves_graphics_identity ... ok
+2026-12-07T11:58:08.1976406Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.00s
+2026-12-07T11:59:14.4053569Z     Finished `test` profile [unoptimized] target(s) in 1m 05s
+2026-12-07T11:59:14.4073385Z test structure::tests::bdd_support_and_ite_remain_stack_safe_for_deep_lane_conditions ... ok
+2026-12-07T11:59:14.4078444Z test structure::tests::bdd_support_preserves_first_use_order_and_shared_tail_membership ... ok
+2026-12-07T11:59:14.4088106Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.15s
+2026-12-07T11:59:14.5641907Z     Finished `test` profile [unoptimized] target(s) in 0.07s
+2026-12-07T11:59:14.5660983Z test structure::tests::dirty_path_solve_preserves_node_overflow_errors ... ok
+2026-12-07T11:59:14.5666100Z test structure::tests::dirty_paths_match_full_rescans_for_diamonds_loops_and_unreachable_blocks ... ok
+2026-12-07T11:59:14.5676127Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.03s
+2026-12-07T11:59:15.0623543Z     Finished `test` profile [unoptimized] target(s) in 0.07s
+2026-12-07T11:59:15.0649156Z test emit::lower::analysis::tests::flat_control_regions_match_nested_rows_across_word_boundaries_and_cycles ... ok
+2026-12-07T11:59:15.0661353Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.38s
+2026-12-07T11:59:15.1900057Z     Finished `test` profile [unoptimized] target(s) in 0.07s
+2026-12-07T11:59:15.1921916Z test emit::lower::analysis::tests::convergence_cache_is_lazy_and_separates_wave_group_and_lowering_attempts ... ok
+2026-12-07T11:59:15.1928699Z test emit::lower::analysis::tests::convergence_rejects_indirect_and_malformed_edges_without_panicking ... ok
+2026-12-07T11:59:15.1939109Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.00s
+2026-12-07T11:59:15.8490088Z     Finished `test` profile [unoptimized] target(s) in 0.07s
+2026-12-07T11:59:15.8535752Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.53s
+2026-12-07T11:59:16.0367841Z     Finished `test` profile [unoptimized] target(s) in 0.07s
+2026-12-07T11:59:16.0438791Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.06s
+2026-12-07T11:59:16.2579927Z     Finished `test` profile [unoptimized] target(s) in 0.07s
+2026-12-07T11:59:16.2631326Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.09s
+2026-12-07T12:00:35.8810638Z     Finished `test` profile [unoptimized] target(s) in 1m 19s
+2026-12-07T12:00:35.8849306Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.02s
+2026-12-07T12:01:54.2321189Z     Finished `test` profile [unoptimized] target(s) in 1m 18s
+2026-12-07T12:01:54.2356003Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.00s
+2026-12-07T12:03:12.4268466Z     Finished `test` profile [unoptimized] target(s) in 1m 17s
+2026-12-07T12:03:12.4297473Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.29s
+2026-12-07T12:05:08.8917884Z     Finished `test` profile [unoptimized] target(s) in 1m 56s
+2026-12-07T12:05:08.8946810Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+2026-12-07T12:07:04.7621155Z     Finished `test` profile [unoptimized] target(s) in 1m 55s
+2026-12-07T12:07:04.7934075Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:07:04.8084148Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T12:07:04.8231387Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T12:08:37.5583573Z     Finished `test` profile [unoptimized] target(s) in 1m 32s
+2026-12-07T12:08:37.5605572Z test inplace::view_index::tests::equal_handle_and_offset_from_another_generation_are_not_aliases ... ok
+2026-12-07T12:08:37.5611165Z test inplace::view_index::tests::multiple_aliases_are_unique_sorted_and_counted_once_per_physical_page ... ok
+2026-12-07T12:08:37.5617619Z test inplace::view_index::tests::remapping_random_views_matches_a_slow_physical_identity_model ... ok
+2026-12-07T12:08:37.5622294Z test inplace::view_index::tests::replacement_is_idempotent_and_drops_old_tail_pages ... ok
+2026-12-07T12:08:37.5627403Z test inplace::view_index::tests::sparse_physical_ranges_visit_only_present_pages_of_the_selected_generation ... ok
+2026-12-07T12:08:37.5637706Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 2043 filtered out; finished in 0.31s
+2026-12-07T12:10:10.2037823Z     Finished `test` profile [unoptimized] target(s) in 1m 32s
+2026-12-07T12:10:10.2058639Z test inplace::tests::title_memory_generations_isolate_recycled_handles_and_replacements ... ok
+2026-12-07T12:10:10.2069239Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:11:43.1080044Z     Finished `test` profile [unoptimized] target(s) in 1m 32s
+2026-12-07T12:11:43.1104985Z test inplace::tests::title_memory_stream_alias_visits_do_not_truncate_many_views ... ok
+2026-12-07T12:11:43.1117173Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:13:15.6264237Z     Finished `test` profile [unoptimized] target(s) in 1m 32s
+2026-12-07T12:13:15.6291618Z test watch::tests::title_memory_streaming_write_publishes_every_overlapping_alias ... ok
+2026-12-07T12:13:15.6305121Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:14:48.4505962Z     Finished `test` profile [unoptimized] target(s) in 1m 32s
+2026-12-07T12:14:48.4543822Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:16:21.7519845Z     Finished `test` profile [unoptimized] target(s) in 1m 33s
+2026-12-07T12:16:21.7553745Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:17:55.0070850Z     Finished `test` profile [unoptimized] target(s) in 1m 33s
+2026-12-07T12:17:55.0111372Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:19:30.1655446Z     Finished `test` profile [unoptimized] target(s) in 1m 35s
+2026-12-07T12:19:30.1691367Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:21:04.3174430Z     Finished `test` profile [unoptimized] target(s) in 1m 34s
+2026-12-07T12:21:04.3197765Z test watch::tests::what_the_title_puts_in_beside_a_guard_is_told ... ok
+2026-12-07T12:21:04.3208747Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:22:37.4566722Z     Finished `test` profile [unoptimized] target(s) in 1m 33s
+2026-12-07T12:22:37.4591789Z test watch::tests::stores_and_copies_of_the_title_leave_the_guard ... ok
+2026-12-07T12:22:37.4604430Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.01s
+2026-12-07T12:24:11.4939720Z     Finished `test` profile [unoptimized] target(s) in 1m 33s
+2026-12-07T12:24:11.4970206Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2048 filtered out; finished in 0.00s
+2026-12-07T12:24:11.6334093Z   13 |  … $summary) { throw "Required native tests failed or did not run ($Expe …
+2026-12-07T12:24:11.6336096Z      | Required native tests failed or did not run (1 expected):
+2026-12-07T12:24:11.6339985Z      | watch::tests::no_write_through_another_view_is_lost_between_askers
+2026-12-07T12:24:21.5438281Z Cache saved with key: windows-2022-X64-rust-1.98.1-candidate-v2-5ae75f1413ff97d6ad650966a8965f29e7323ff8478a6c5fe3b60b66bbd6b688-519f2d85c57d99610c04c4e27b419b68a9915578

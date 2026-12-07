@@ -1,0 +1,16 @@
+Integrated Windows-target Rust type-check after patch 0084
+
+Source engine tree: b0823df7f44df05c771124b520a733542162b979
+Command:
+env CARGO_HOME=/tmp/leila-cargo RUSTUP_HOME=/tmp/leila-rustup CARGO_TARGET_DIR=/tmp/leila-root-target CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 /tmp/leila-cargo/bin/cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote,blake3/pure --target x86_64-pc-windows-msvc --config 'target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]'
+
+Observed result: exit 0.
+Final tool output: Finished `dev` profile [unoptimized] target(s) in 1m 59s
+
+This includes the test sources and bounded channel handoff. It is not native
+MSVC C/ASM linking or execution; the same explicit pure-BLAKE3 and mimalloc
+build-script/link override from the previous local type-check were used.
+The Windows workflow retains ordinary native features and all required tests.
+An initial command selecting only leila-hle rejected blake3/pure because that
+crate does not directly expose the feature. It did not run a source check;
+the complete three-package invocation above corrected the command and passed.

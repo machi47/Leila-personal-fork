@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "date": "2026-12-07",
-  "engineTree": "3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201",
-  "orderedPatchCount": 83,
+  "engineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "orderedPatchCount": 84,
   "reconstruction": {
     "allPatchSha256Verified": true,
     "cleanReconstructionMatchesManifest": true
@@ -31,11 +31,19 @@
     "releasePromotion": {
       "passed": 13,
       "failed": 0
+    },
+    "pipelineCache": {
+      "passed": 25,
+      "failed": 0,
+      "ignored": 1,
+      "filtered": 0,
+      "seconds": 0.09,
+      "platform": "Linux; one Windows-specific file-sharing test cfg-excluded"
     }
   },
   "windowsRustCheck": {
     "passed": true,
-    "elapsedSeconds": 312,
+    "elapsedSeconds": 119,
     "crates": [
       "leila",
       "leila-gpu",
@@ -52,7 +60,7 @@
     "incremental": false,
     "nativeBuildScriptOverride": "target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]",
     "nativeLinkOrExecution": false,
-    "log": "integrated-rust-check.txt"
+    "log": "bounded-handoff-rust-check.txt"
   },
   "priorLocalAttempts": {
     "nativeToolsMissing": [
@@ -63,7 +71,17 @@
   },
   "nativeWindows": {
     "status": "pending-CI",
-    "ordinaryCAsmAndSimdRequired": true
+    "ordinaryCAsmAndSimdRequired": true,
+    "previousAttempt": {
+      "sourceCommit": "519f2d85c57d99610c04c4e27b419b68a9915578",
+      "runId": 47812131728,
+      "jobId": 146604969215,
+      "conclusion": "failure",
+      "reason": "Exact concurrent-memory selector named watch::tests instead of watch::many_askers_tests; 0 tests selected, 1 required.",
+      "evidence": "windows-83-native-failure.txt",
+      "runtimeFailureObserved": false,
+      "compilerCacheSavedBytes": 431955088
+    }
   },
   "hardwareGpuValidated": false,
   "gameValidated": false,

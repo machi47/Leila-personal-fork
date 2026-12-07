@@ -66,7 +66,8 @@
     "97ac4293af6c508c8df7e2c34614d6b5ab1ca273",
     "792ccf35cde86a8be90dfc1130529a8d80814cd2",
     "6d11d62435ff8a6094c307d67587aefd59400308",
-    "738618d3ad194571ada31996f18d82ee7d3b3b5d"
+    "738618d3ad194571ada31996f18d82ee7d3b3b5d",
+    "e465e06cb003871c2181b6f0e14405aca4e6255f"
   ],
   "baselinePatches": [
     {
@@ -402,9 +403,13 @@
     {
       "path": "engine/patches/0083-document-bounded-pipeline-reuse-and-request-semantics.patch",
       "sha256": "ff1a6e1dff6974df16b9f9de1313a64c61686f271fb98adac75dcc98bd5fbf78"
+    },
+    {
+      "path": "engine/patches/0084-bound-native-cancellation-test-handoff-on-unwind.patch",
+      "sha256": "80d75a43a5b117589defd5b3b8184f8eb17240ec480f54f4b87defaeca5419a3"
     }
   ],
-  "status": "83-patch candidate integrates generation-safe title-memory views, streaming cancellation and materialization reuse, shader control-flow work removal, and bounded first-use graphics-pipeline retention. Portable/component validation is recorded in the round-4 report. Exact native Windows build status is authoritative in each release candidate/native-replay metadata and VALIDATION.md. No Radeon/title/FPS validation is claimed.",
+  "status": "84-patch candidate integrates generation-safe title-memory views, streaming cancellation and materialization reuse, shader control-flow work removal, and bounded first-use graphics-pipeline retention. Portable/component validation is recorded in the round-4 report. Exact native Windows build status is authoritative in each release candidate/native-replay metadata and VALIDATION.md. No Radeon/title/FPS validation is claimed. Native test handoffs are bounded on assertion unwind, with named and time-limited CI stages; target-game results remain unmeasured.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -412,7 +417,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201",
+  "preparedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -465,7 +470,7 @@
   },
   "round4": {
     "baseTree": "e151d744af7556c18d4c3b4278d15184e1adae07",
-    "engineCommit": "738618d3ad194571ada31996f18d82ee7d3b3b5d",
+    "engineCommit": "e465e06cb003871c2181b6f0e14405aca4e6255f",
     "report": "engineering/IMPLEMENTATION-ROUND-4.md",
     "normalRenderingProfileChanged": false,
     "newTitleBinaryOffsets": false,

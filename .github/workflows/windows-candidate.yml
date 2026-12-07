@@ -90,21 +90,11 @@ jobs:
           Write-Host "DXIL validator SHA256: $((Get-FileHash -LiteralPath $dxil -Algorithm SHA256).Hash)"
       - name: Performance analysis and launch-profile gates
         run: ./performance-kit/Test-Analysis.ps1
-      - name: Native CPU correctness gates
+      - name: Native core tests and type checks
+        timeout-minutes: 40
         run: |
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
-          function Assert-CargoTests {
-            param([string]$CrateName, [string]$Selector, [int]$ExpectedCount, [bool]$Exact = $false, [string]$Features = '')
-            $arguments = @('test', '--locked', '-p', $CrateName, '--lib')
-            if ($Features) { $arguments += @('--features', $Features) }
-            $arguments += @($Selector, '--', '--nocapture', '--test-threads=1')
-            if ($Exact) { $arguments += '--exact' }
-            $result = @(& cargo @arguments 2>&1)
-            $code = $LASTEXITCODE
-            $result | ForEach-Object { Write-Host $_ }
-            $summary = 'test result: ok\. {0} passed; 0 failed;' -f $ExpectedCount
-            if ($code -ne 0 -or ($result -join "`n") -notmatch $summary) { throw "Required native tests failed or did not run ($ExpectedCount expected): $Selector" }
-          }
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
           Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
           try {
             cargo test --locked -p leila-core -p leila-pipeline -p leila-formats -p leila-loader --lib
@@ -113,18 +103,34 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Diagnostics engine/test check failed' }
             cargo check --locked -p leila --features diagnostics
             if ($LASTEXITCODE -ne 0) { throw 'Evidence replay helper check failed' }
-            cargo test --locked -p leila-gpu --lib phase_two_ -- --nocapture --test-threads=1
-            if ($LASTEXITCODE -ne 0) { throw 'Requested pipeline scheduling tests failed' }
-            cargo test --locked -p leila-gpu --lib bench::phases::tests
-            if ($LASTEXITCODE -ne 0) { throw 'Native phase recorder tests failed' }
-            cargo test --locked -p leila-gpu --lib every_switch_of_the_translator_is_in_the_key
-            if ($LASTEXITCODE -ne 0) { throw 'Shader cache variant coverage failed' }
+          } finally { Pop-Location }
+      - name: Native pipeline scheduling and cache gates
+        timeout-minutes: 15
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
+            $nativeRun = Invoke-NativeCargoTest -CrateName leila-gpu -Selector 'phase_two_' -HarnessArguments @('--nocapture', '--test-threads=1')
+            if ($nativeRun.ExitCode -ne 0) { throw 'Requested pipeline scheduling tests failed' }
+            $nativeRun = Invoke-NativeCargoTest -CrateName leila-gpu -Selector 'bench::phases::tests'
+            if ($nativeRun.ExitCode -ne 0) { throw 'Native phase recorder tests failed' }
+            $nativeRun = Invoke-NativeCargoTest -CrateName leila-gpu -Selector 'every_switch_of_the_translator_is_in_the_key'
+            if ($nativeRun.ExitCode -ne 0) { throw 'Shader cache variant coverage failed' }
             Assert-CargoTests leila-gpu 'phase_four_sparse_refresh' 3
             Assert-CargoTests leila-gpu 'pipeline::tests::phase_four_shader_interning_shares_complete_sources_and_separates_stages' 1 $true
             Assert-CargoTests leila-gpu 'pipeline::make::tests::phase_four_' 2
             Assert-CargoTests leila-gpu 'pipeline::known::tests' 14
             Assert-CargoTests leila-gpu 'pipeline::recent::tests' 6
             Assert-CargoTests leila-gpu 'pipeline::make::tests::round_four_first_visit_retention_reuses_pending_and_preserves_graphics_identity' 1 $true
+          } finally { Pop-Location }
+      - name: Native shader and DXIL gates
+        timeout-minutes: 10
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
             Assert-CargoTests leila-shader 'structure::tests::bdd_support_' 2
             Assert-CargoTests leila-shader 'structure::tests::dirty_path' 2
             Assert-CargoTests leila-shader 'emit::lower::analysis::tests::flat_control_regions_match_nested_rows_across_word_boundaries_and_cycles' 1 $true
@@ -134,20 +140,41 @@ jobs:
             # Windows. Missing DXIL validation is a hard failure, independent of WARP.
             Assert-CargoTests leila-shader 'emit::lower::tests::phase_four_' 2
             Assert-CargoTests leila-shader 'emit::lower::intersect::address_tests::console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64' 1 $true
+          } finally { Pop-Location }
+      - name: Native host and capture gates
+        timeout-minutes: 10
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
             foreach ($test in @(
               'host::menu::tests::shader_row_changes_only_its_two_hashes_in_the_latest_settings_file',
               'host::menu::tests::fsr_target_does_not_multiply_the_observed_fps_in_the_mini_hud',
               'host::panel::tests::native_upscaler_failure_and_spatial_recovery_are_never_reported_as_dlss_or_title_success'
             )) {
-              $result = & cargo test --locked -p leila-gpu --lib $test -- --exact --nocapture --test-threads=1 2>&1
-              $code = $LASTEXITCODE
-              $result | ForEach-Object { Write-Host $_ }
+              $nativeRun = Invoke-NativeCargoTest -CrateName leila-gpu -Selector $test -HarnessArguments @('--exact', '--nocapture', '--test-threads=1')
+              $result = $nativeRun.Output
+              $code = $nativeRun.ExitCode
               if ($code -ne 0 -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw "Native integration test failed or did not run: $test" }
             }
-            $result = & cargo test --locked -p leila --bin leila play::tests::f1_restart_honors_saved_rt_and_other_ui_choices_without_erasing_unrelated_switches -- --exact --nocapture --test-threads=1 2>&1
-            $code = $LASTEXITCODE
-            $result | ForEach-Object { Write-Host $_ }
+            $nativeRun = Invoke-NativeCargoTest -CrateName leila -TargetKind bin -BinName leila -Selector 'play::tests::f1_restart_honors_saved_rt_and_other_ui_choices_without_erasing_unrelated_switches' -HarnessArguments @('--exact', '--nocapture', '--test-threads=1')
+            $result = $nativeRun.Output
+            $code = $nativeRun.ExitCode
             if ($code -ne 0 -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw 'Native F1 restart integration test failed or did not run' }
+            $captureRun = Invoke-NativeCargoTest -CrateName leila-gpu -Features diagnostics -Selector 'replay::gpu::capture_timeout_does_not_remove_live_game_device' -HarnessArguments @('--exact', '--nocapture', '--test-threads=1')
+            $captureFence = $captureRun.Output
+            $captureFenceCode = $captureRun.ExitCode
+            if ($captureFenceCode -ne 0 -or ($captureFence -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed;') { throw 'Required live-device capture timeout test failed or did not run' }
+          } finally { Pop-Location }
+      - name: Native memory alias and guard gates
+        timeout-minutes: 15
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
+            Write-Host 'Native write-watch selector: atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset'
             cargo test --locked -p leila-gpu --features diagnostics atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'Native write-watch observer regression failed' }
             Assert-CargoTests leila-gpu 'inplace::view_index::tests' 5 $false 'diagnostics'
@@ -161,18 +188,30 @@ jobs:
               'watch::tests::a_view_being_split_leaves_its_pages_unguarded_elsewhere',
               'watch::tests::what_the_title_puts_in_beside_a_guard_is_told',
               'watch::tests::stores_and_copies_of_the_title_leave_the_guard',
-              'watch::tests::no_write_through_another_view_is_lost_between_askers',
-              'watch::tests::no_write_is_lost_when_faults_take_no_lock'
+              'watch::many_askers_tests::no_write_through_another_view_is_lost_between_askers',
+              'watch::many_askers_tests::no_write_is_lost_when_faults_take_no_lock'
             )) {
               Assert-CargoTests leila-gpu $test 1 $true 'diagnostics'
             }
+          } finally { Pop-Location }
+      - name: Native DirectStorage gates
+        timeout-minutes: 15
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
             Assert-CargoTests leila-hle 'modules::dstorage::tests::round4' 11 $false 'diagnostics'
             Assert-CargoTests leila-hle 'modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written' 1 $true 'diagnostics'
             Assert-CargoTests leila-hle 'modules::dstorage::tests::priorities_share_by_bytes_about_tenfold' 1 $true 'diagnostics'
-            $captureFence = @(& cargo test --locked -p leila-gpu --lib --features diagnostics replay::gpu::capture_timeout_does_not_remove_live_game_device -- --exact --nocapture --test-threads=1 2>&1)
-            $captureFenceCode = $LASTEXITCODE
-            $captureFence | ForEach-Object { Write-Host $_ }
-            if ($captureFenceCode -ne 0 -or ($captureFence -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed;') { throw 'Required live-device capture timeout test failed or did not run' }
+          } finally { Pop-Location }
+      - name: Portable evidence fixture gates
+        timeout-minutes: 15
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/native-test-helpers.ps1')
+          Push-Location (Join-Path $env:RUNNER_TEMP 'leila-verified-source')
+          try {
             cargo test --locked --manifest-path tests/fsr-lifetimes/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'FSR lifetime/fault tests failed' }
             cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml
@@ -181,11 +220,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Original and translated shader evidence tests failed' }
             cargo test --locked --manifest-path crates/leila-gpu/src/replay/portable-tests/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'Bounded workload export and replay coverage tests failed' }
-            $sourceResult = @(& cargo test --locked --manifest-path tests/fixtures/shader-source/Cargo.toml 2>&1)
+            Write-Host 'Portable Cargo fixture: tests/fixtures/shader-source/Cargo.toml; expected tests=3'
+            $sourceResult = @(& cargo test --locked --manifest-path tests/fixtures/shader-source/Cargo.toml 2>&1 | ForEach-Object { Write-Host $_; $_ })
             $sourceCode = $LASTEXITCODE
-            $sourceResult | ForEach-Object { Write-Host $_ }
             if ($sourceCode -ne 0 -or ($sourceResult -join "`n") -notmatch 'test result: ok\. 3 passed; 0 failed;') { throw 'Immutable shader-source fixture failed or did not run' }
             foreach ($fixture in @('fsr-lifecycle', 'fence-wait', 'texture-incremental', 'prelude-policy', 'cardmeter-retirement', 'placed-intervals', 'dstorage-transfer', 'table-write-handshake', 'sparse-refresh')) {
+              Write-Host "Portable rustc fixture: $fixture"
               $output = "$fixture-tests.exe"
               rustc --edition=2024 --test "tests/fixtures/$fixture.rs" -o $output
               if ($LASTEXITCODE -ne 0) { throw "$fixture did not compile" }

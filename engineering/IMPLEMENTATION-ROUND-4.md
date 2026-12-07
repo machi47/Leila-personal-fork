@@ -1,8 +1,8 @@
 # Round 4: streamed title memory, abandoned work, and shader preparation
 
-Updated 7 December 2026. This round adds seven ordered patches to the previously
+Updated 7 December 2026. This round adds eight ordered patches to the previously
 published 76-patch fork. The resulting engine tree is
-`3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201`; the complete recipe and hashes are in
+`b0823df7f44df05c771124b520a733542162b979`; the complete recipe and hashes are in
 [`performance-provenance.json`](../performance-provenance.json). Native build
 status and the exact released EXE are recorded in [`VALIDATION.md`](../VALIDATION.md)
 and each release's build metadata. Target gameplay has not been measured.
@@ -88,6 +88,24 @@ captured-run FPS is an acceptance benchmark.
 The Windows runner uses smaller development/test debug output and disables CI
 incremental compilation to reduce compiler memory and cache volume. The normal
 release profile, SIMD/C/ASM builds, assertions and native test gates remain.
+
+## Native validation follow-up
+
+The first 83-patch Windows attempt failed closed because two concurrent-memory
+selectors were qualified with `watch::tests` instead of `watch::many_askers_tests`.
+The first incorrect selector ran zero tests; it was not accepted as a pass.
+All earlier selected native shader, pipeline, generation and guard checks passed.
+Repeated Cargo invocations also rebuilt the same GPU test executable in about
+92 seconds per invocation. The revised CI builds a test executable once for each
+crate/feature group, takes its actual path from Cargo compiler-artifact JSON,
+and reuses that executable while preserving exact selectors and counts.
+Named stages have finite timeouts. No test gate or production feature is removed.
+
+Patch 0084 repairs a separate test-harness liveness issue: an assertion before a
+barrier release could leave a scoped worker waiting forever. A capacity-one channel
+now disconnects during assertion unwind and has a ten-second receive deadline.
+Every cancellation, refcount, staging, status and byte-content assertion remains.
+This is not a diagnosed game crash or the cause of the observed CI rejection.
 
 ## Open boundary
 

@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "date": "2026-12-07",
+  "helperSha256": "5247797cb9c9fa94691581e544398e4f28d7effdae0418fcdc40bd438f4fa5b0",
+  "host": "Linux; real PowerShell7.5.0 and real native Rust test executable; not Windows game execution",
+  "powershellOfficialArchiveSha256": "7ebb0048a38009de5a59d620a10f33d7ba4920ace2379b104a67fafb79e2841b",
+  "cargoTarget": "x86_64-unknown-linux-gnu",
+  "package": "leila-pipeline",
+  "rust": "1.98.1",
+  "checks": [
+    {
+      "name": "PowerShell helper syntax",
+      "result": "passed"
+    },
+    {
+      "name": "Cargo compiler-artifact selects actual lib-test binary",
+      "result": "passed"
+    },
+    {
+      "name": "Exact cache::tests::converts_once_then_hits",
+      "expected": 1,
+      "passed": 1
+    },
+    {
+      "name": "Exact shared_work::tests::zero_capacity_never_keeps_bookkeeping_or_drops_work",
+      "expected": 1,
+      "passed": 1
+    },
+    {
+      "name": "Repeated crate/features reuse one build receipt",
+      "result": "passed"
+    },
+    {
+      "name": "Missing selector returns zero tests and is rejected",
+      "result": "passed"
+    },
+    {
+      "name": "Wrong expected count is rejected",
+      "result": "passed"
+    },
+    {
+      "name": "Invalid harness argument propagates actual nonzero exit",
+      "exitCode": 101,
+      "result": "passed"
+    },
+    {
+      "name": "Cargo package-build failure is rejected before any executable is accepted",
+      "result": "passed"
+    },
+    {
+      "name": "Final schema2 helper repeats actual artifact/positive/rejection/nonzero/build-failure smoke",
+      "result": "passed"
+    }
+  ],
+  "normalRenderingOrTestAssertionsChanged": false,
+  "nativeWindowsGate": "pending corrected CI retry",
+  "notes": [
+    "Expected negative checks were caught by the smoke driver; both driver processes exited0.",
+    "Test working directory comes from compiler-artifact manifest_path.",
+    "This verifies build/test invocation control, not GPU/game behavior.",
+    "Compiler-reported link paths inside target, artifact base/deps and rustc target-libdir are preserved ahead of inherited Windows PATH or Linux LD_LIBRARY_PATH.",
+    "Original process library variable and package working directory restore in finally; independently reviewed.",
+    "Final helper and workflow approved by an independent source reviewer; no Windows execution is implied by this local review."
+  ],
+  "workflowSha256": "435a174bacb2e050b57b0dcdd8464e55bbef1a652084352da2525d7193cd0bfb",
+  "workflowChecks": {
+    "yamlParsed": true,
+    "powershellRunBodiesParsed": 16,
+    "nativeSequentialStages": 7,
+    "originalExpandedCargoPlansPreserved": 47,
+    "assertCargoTestsCallsPreserved": 28,
+    "expectedSuccessesInCountedAssertions": 68,
+    "standaloneRustcFixtureArrayPreserved": 9,
+    "registryFixturePreserved": true,
+    "originalCustomExitAndSummaryAssertionsPreserved": true,
+    "stressSelectorNamespaceCorrection": "watch::tests -> watch::many_askers_tests (two exact selectors)"
+  },
+  "receiptSchema": 2
+}

@@ -7,11 +7,11 @@ The authoritative source identity and ordered patch count are in
 
 ## Round 4 source and release gate
 
-The new **83-patch source** implements streamed-title-memory generation safety,
+The new **84-patch source** implements streamed-title-memory generation safety,
 real pending DirectStorage cancellation, lazy scatter-decode reuse, bounded
 optional scheduling bypass, shader-analysis work removal and bounded first-use
 PSO retention. The exact engine tree is
-`3bcfe0f5a4fb75a2d40895c41f8b9b4c746e4201`.
+`b0823df7f44df05c771124b520a733542162b979`.
 See [the complete mechanism/activation report](engineering/IMPLEMENTATION-ROUND-4.md).
 
 Executed local results: 368 shader tests passed, 8 ignored and one explicitly
@@ -28,6 +28,27 @@ compilation disabled. It is a Rust type-check, not native linking or execution.
 Normal native Windows CPU/DXIL/build gates retain their ordinary SIMD/C/ASM
 configuration; release metadata records their exact result. No new EXE or
 target-game FPS result is implied by this source-time status.
+
+## Native attempt and test-runner correction
+
+The [first round-4 Windows attempt](https://github.com/machi47/Leila-personal-fork/actions/runs/47812131728)
+at source `519f2d85c57d99610c04c4e27b419b68a9915578` passed the selected shader,
+pipeline, view-generation and guard tests through the beside-write/copy test.
+The next exact selector used `watch::tests` for a test that is actually in
+`watch::many_askers_tests`. It selected zero tests; the required-count assertion
+correctly rejected the run before packaging. Later tests are unvalidated, not passes.
+The [selected native log](evidence/2026-12-07/round4/windows-83-native-failure.txt)
+records the result. It also shows repeated roughly 92-second rebuilds of the
+GPU test executable, explaining the long stage without establishing a runtime hang.
+
+The revised CI uses the correct names, named time-limited stages and compiler-reported
+test executables reused for multiple selectors. All original checks and exact-count
+assertions remain. Patch 0084 separately replaces a panic-sensitive test barrier
+with an unwind-safe channel and ten-second handoff deadline; that test had not run
+in the failed attempt. The integrated Windows-target Rust check passed again in
+119 seconds after this test-only correction; native retry remains required.
+The additional portable pipeline suite passed 25 tests, with one existing benchmark
+ignored and one Windows-specific sharing test excluded by platform configuration.
 
 ## Previously published 76-patch baseline
 
