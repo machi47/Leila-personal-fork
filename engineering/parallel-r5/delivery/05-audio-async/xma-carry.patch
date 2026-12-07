@@ -1,0 +1,469 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leila lane 05 <lane05@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:30:00 +0000
+Subject: [PATCH] Keep XMA overlap carry host-owned and retain frame scratch
+
+Bound the marker footprint, reject stale allocation generations and retain
+one frame of PCM storage per voice. Preserve the existing serialized codec.
+
+---
+diff --git a/crates/leila-hle/src/modules/audio.rs b/crates/leila-hle/src/modules/audio.rs
+index 547286a15c174bde0539146bb012e99e665881f6..18a8d854ba44780bf064ebff94634b971e44a86d 100644
+--- a/crates/leila-hle/src/modules/audio.rs
++++ b/crates/leila-hle/src/modules/audio.rs
+@@ -28,6 +28,7 @@
+     apu: u32,
+     layout: Layout,
+     non_cached: bool,
++    generation: u64,
+ }
+ 
+ struct Heap {
+@@ -36,6 +37,7 @@
+     free: BTreeMap<u32, u32>,
+     created: bool,
+     sizes: [u32; 2],
++    next_generation: u64,
+ }
+ 
+ static HEAP: Mutex<Heap> = Mutex::new(Heap {
+@@ -44,6 +46,7 @@
+     free: BTreeMap::new(),
+     created: false,
+     sizes: [0; 2],
++    next_generation: 1,
+ });
+ 
+ const APU_BASE: u32 = 0x0001_0000;
+@@ -86,6 +89,7 @@
+ enum HeapRefusal {
+     NoDeviceRange { size: usize, align: usize },
+     HostAllocator { len_bytes: usize },
++    GenerationExhausted,
+ }
+ 
+ impl HeapRefusal {
+@@ -97,12 +101,17 @@
+                 "no free APU device-address range fits the request"
+             ),
+             Self::HostAllocator { len_bytes } => super::xmem::report_allocator_refusal(len_bytes),
++            Self::GenerationExhausted => tracing::warn!("APU allocation generation exhausted"),
+         }
+     }
+ }
+ 
+ fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u32), HeapRefusal> {
+     let mut heap = lock(&HEAP);
++    let generation = heap.next_generation;
++    let Some(next_generation) = generation.checked_add(1) else {
++        return Err(HeapRefusal::GenerationExhausted);
++    };
+     let fit = Layout::from_size_align(size.max(1), align.max(16))
+         .ok()
+         .and_then(|layout| {
+@@ -119,8 +128,8 @@
+             len_bytes: layout.size(),
+         });
+     }
+-    heap.blocks
+-        .insert(ptr as usize, Block { size, apu, layout, non_cached });
++    heap.next_generation = next_generation;
++    heap.blocks.insert(ptr as usize, Block { size, apu, layout, non_cached, generation });
+     heap.by_apu.insert(apu, ptr as usize);
+     if size >= 32 << 20 {
+         tracing::info!(mb = size >> 20, at = ?ptr, "audio memory for the title from our allocator");
+@@ -313,7 +322,11 @@
+ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
+     match lock(&CONTEXTS).take() {
+         Some(arrays) => {
+-            *XMA.write().unwrap_or_else(|e| e.into_inner()) = Xma::EMPTY;
++            // Keep the writer held through carry invalidation and context free:
++            // no old voice may publish a marker after teardown.
++            let mut xma = XMA.write().unwrap_or_else(|e| e.into_inner());
++            *xma = Xma::EMPTY;
++            lock(&CARRIES).kept.clear();
+             arrays.iter().for_each(|&p| heap_free(p as *mut u8));
+             S_OK
+         }
+@@ -333,48 +346,139 @@
+ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
+ const INPUT_INVALID: u32 = 4;
+ 
+-const CARRY_TAG: [u8; 4] = *b"VXO1";
+-const CARRY_HEADER: usize = 10;
++// Word 8 designates the hardware overlap/work buffer, not general PCM storage.
++// Only its first aligned 16-byte marker is used (LARP #722). The title must
++// supply a real work buffer; ApuAlloc alone cannot describe its suballocations.
++// Refuse null/unaligned/unmapped/truncated markers and declared ring/input
++// overlap. Do not infer a larger private storage extent from the APU heap.
++const CARRY_TAG: [u8; 4] = *b"VXO2";
++const CARRY_MARK_BYTES: usize = 16;
++const CARRIES_KEPT: usize = 1024;
+ 
+-fn carry_bytes(channels: usize) -> usize {
+-    CARRY_HEADER + xma::FRAME_SAMPLES / 2 * channels * 2
++struct KeptCarry {
++    channels: usize,
++    source_apu: u32,
++    source_generation: u64,
++    carry: xma::Carry,
+ }
+ 
+-fn save_carry(context: Context, decoder: &xma::Decoder) -> bool {
++struct Carries {
++    next: u64,
++    kept: BTreeMap<u64, KeptCarry>,
++}
++
++impl Carries {
++    fn issue(&mut self, carry: KeptCarry) -> Option<u64> {
++        let id = self.next;
++        // Never wrap or reset, even at shape-context teardown.
++        self.next = id.checked_add(1)?;
++        self.kept.insert(id, carry);
++        while self.kept.len() > CARRIES_KEPT {
++            self.kept.pop_first();
++        }
++        Some(id)
++    }
++}
++
++static CARRIES: Mutex<Carries> = Mutex::new(Carries {
++    next: 1,
++    kept: BTreeMap::new(),
++});
++
++fn carry_mark(bytes: &[u8; CARRY_MARK_BYTES], channels: usize) -> Option<u64> {
++    if !(1..=2).contains(&channels)
++        || bytes[..4] != CARRY_TAG
++        || usize::from(bytes[4]) != channels
++        || bytes[5..8] != [0; 3]
++    {
++        return None;
++    }
++    let id = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
++    (id != 0).then_some(id)
++}
++
++fn marker_disjoint(context: Context, address: u32) -> bool {
++    let first = u64::from(address);
++    let end = first + CARRY_MARK_BYTES as u64;
++    let regions = [
++        (context.get(5) & !0x7ff, context.field(0, 0, 12) as usize * xma::PACKET_BYTES),
++        (context.get(6) & !0x7ff, context.field(1, 0, 12) as usize * xma::PACKET_BYTES),
++        (context.get(7), context.field(0, 22, 5) as usize * BLOCK_BYTES),
++    ];
++    regions.into_iter().all(|(start, len)| {
++        start == 0 || len == 0 || end <= u64::from(start) || first >= u64::from(start) + len as u64
++    })
++}
++
++// Lock order: CONTEXTS -> XMA -> voice -> HEAP -> CARRIES. The heap lock
++// remains held until the short marker copy is finished, so ApuFree cannot
++// free/recycle either allocation during validation and consumption.
++// Title-side byte copies must follow the existing work-buffer ownership ABI.
++fn marker_address(heap: &Heap, context: Context) -> Option<(*mut u8, u32, u64)> {
+     let address = context.get(8);
++    if address == 0 || !address.is_multiple_of(CARRY_MARK_BYTES as u32)
++        || !marker_disjoint(context, address)
++    {
++        return None;
++    }
++    let (&start, &host) = heap.by_apu.range(..=address).next_back()?;
++    let block = heap.blocks.get(&host)?;
++    let offset = (address - start) as usize;
++    if offset.checked_add(CARRY_MARK_BYTES)? > block.size {
++        return None;
++    }
++    Some(((host + offset) as *mut u8, start, block.generation))
++}
++
++fn save_carry(context: Context, decoder: &xma::Decoder) -> bool {
+     let channels = decoder.channels();
+-    if address == 0 {
++    if !(1..=2).contains(&channels) {
+         return false;
+     }
+-    let Some(out) = heap_bytes(address, carry_bytes(channels)) else {
++    // Codec carry allocation/copy does not run under the map or heap lock.
++    let carry = decoder.carry();
++    let heap = lock(&HEAP);
++    let Some((ptr, source_apu, source_generation)) = marker_address(&heap, context) else {
+         return false;
+     };
+-    let carry = decoder.carry();
+-    out[..4].copy_from_slice(&CARRY_TAG);
+-    out[4] = channels as u8;
+-    out[5] = 0;
+-    out[6..8].copy_from_slice(&carry.block_len[0].to_le_bytes());
+-    out[8..10].copy_from_slice(&carry.block_len[1].to_le_bytes());
+-    for (pair, s) in out[CARRY_HEADER..].as_chunks_mut::<2>().0.iter_mut().zip(&carry.samples) {
+-        pair.copy_from_slice(&s.to_le_bytes());
+-    }
++    let mut carries = lock(&CARRIES);
++    let Some(id) = carries.issue(KeptCarry { channels, source_apu, source_generation, carry }) else {
++        // An exhausted identity space is permanent refusal, never an ABA.
++        unsafe { ptr.write_bytes(0, CARRY_MARK_BYTES) };
++        return false;
++    };
++    // Do not remove a previous marker's record on overwrite: it may have
++    // already been copied to the next live work buffer. The map is bounded.
++    let mut marker = [0u8; CARRY_MARK_BYTES];
++    marker[..4].copy_from_slice(&CARRY_TAG);
++    marker[4] = channels as u8;
++    marker[8..].copy_from_slice(&id.to_le_bytes());
++    unsafe { std::ptr::copy_nonoverlapping(marker.as_ptr(), ptr, CARRY_MARK_BYTES) };
+     true
+ }
+ 
+ fn resume_carry(context: Context, channels: usize, rate: u32) -> Option<xma::Decoder> {
+-    let address = context.get(8);
+-    if address == 0 {
+-        return None;
+-    }
+-    let bytes = heap_bytes(address, carry_bytes(channels))?;
+-    if bytes[..4] != CARRY_TAG || usize::from(bytes[4]) != channels {
+-        return None;
+-    }
+-    let carry = xma::Carry {
+-        block_len: [u16::from_le_bytes([bytes[6], bytes[7]]), u16::from_le_bytes([bytes[8], bytes[9]])],
+-        samples: bytes[CARRY_HEADER..].as_chunks::<2>().0.iter().map(|p| i16::from_le_bytes(*p)).collect(),
++    let carry = {
++        let heap = lock(&HEAP);
++        let (ptr, _, _) = marker_address(&heap, context)?;
++        let mut marker = [0u8; CARRY_MARK_BYTES];
++        unsafe { std::ptr::copy_nonoverlapping(ptr, marker.as_mut_ptr(), CARRY_MARK_BYTES) };
++        let id = carry_mark(&marker, channels)?;
++        let mut carries = lock(&CARRIES);
++        // Wrong-channel attempts cannot consume a record, even if the
++        // marker's channel byte was altered by an invalid caller.
++        if carries.kept.get(&id).is_some_and(|c| c.channels != channels) {
++            return None;
++        }
++        unsafe { ptr.write_bytes(0, CARRY_MARK_BYTES) };
++        let kept = carries.kept.remove(&id)?;
++        let source = heap.by_apu.get(&kept.source_apu).and_then(|host| heap.blocks.get(host));
++        if !source.is_some_and(|b| b.generation == kept.source_generation) {
++            return None;
++        }
++        kept.carry
+     };
+-    bytes[..4].fill(0);
++    // The decoder initialization/resume is outside both map and heap locks.
+     let mut decoder = xma::Decoder::new(channels, rate);
+     decoder.resume(&carry).then_some(decoder)
+ }
+@@ -387,6 +491,8 @@
+ struct Voice {
+     decoder: Option<xma::Decoder>,
+     pcm: VecDeque<i16>,
++    // Retain one frame's output capacity; frames remain sequential.
++    scratch: Vec<i16>,
+     skip: usize,
+     ended: bool,
+     trace: Trace,
+@@ -474,6 +580,7 @@
+         *slot = Some(Voice {
+             decoder,
+             pcm: VecDeque::new(),
++            scratch: Vec::new(),
+             skip: context.field(1, 24, 3) as usize * xma::SUBFRAME_SAMPLES,
+             ended: false,
+             trace: Trace {
+@@ -607,9 +714,9 @@
+             if let Some(decoder) = &mut voice.decoder
+                 && !save_carry(context, decoder)
+             {
+-                let mut tail = Vec::new();
+-                decoder.flush(&mut tail);
+-                voice.pcm.extend(tail);
++                voice.scratch.clear();
++                decoder.flush(&mut voice.scratch);
++                voice.pcm.extend(voice.scratch.iter().copied());
+             }
+             voice.ended = true;
+             voice.trace.ended_ms = Some(voice.trace.since.elapsed().as_millis());
+@@ -638,9 +745,10 @@
+         return true;
+     };
+     let decoder = voice.decoder.get_or_insert_with(|| xma::Decoder::new(channels, rate(context)));
+-    let mut pcm = Vec::with_capacity(xma::FRAME_SAMPLES * channels);
++    let pcm = &mut voice.scratch;
++    pcm.clear();
+     voice.trace.frames += 1;
+-    if let Err(e) = decoder.decode(&frame.data, frame.bits, &mut pcm) {
++    if let Err(e) = decoder.decode(&frame.data, frame.bits, pcm) {
+         voice.trace.bad_frames += 1;
+         if voice.trace.bad_frames <= 2 {
+             tracing::debug!(
+@@ -1340,7 +1448,8 @@
+         let stream = silent_stream();
+         unsafe { std::ptr::copy_nonoverlapping(stream.as_ptr(), input.cast(), stream.len()) };
+         let (mut overlap, mut overlap_apu) = (std::ptr::null_mut(), 0);
+-        assert_eq!(ApuAlloc(&mut overlap, &mut overlap_apu, 0x800, 0x100, 1), S_OK);
++        assert_eq!(ApuAlloc(&mut overlap, &mut overlap_apu, 0x100, 0x100, 1), S_OK);
++        unsafe { overlap.cast::<u8>().write_bytes(0x55, 0x100) };
+ 
+         let mut words = [0u32; 16];
+         let context = Context(words.as_mut_ptr());
+@@ -1352,6 +1461,7 @@
+         let mut voice = Voice {
+             decoder: None,
+             pcm: VecDeque::new(),
++            scratch: Vec::new(),
+             skip: 0,
+             ended: false,
+             trace: Trace {
+@@ -1373,8 +1483,9 @@
+         }
+         assert!(voice.ended);
+         assert_eq!(voice.pcm.len(), 6 * xma::FRAME_SAMPLES);
+-        let kept = unsafe { std::slice::from_raw_parts(overlap.cast::<u8>(), carry_bytes(1)) };
++        let kept = unsafe { std::slice::from_raw_parts(overlap.cast::<u8>(), 0x100) };
+         assert_eq!((&kept[..4], kept[4]), (&CARRY_TAG[..], 1));
++        assert!(kept[CARRY_MARK_BYTES..].iter().all(|&b| b == 0x55));
+ 
+         let mut next = [0u32; 16];
+         let following = Context(next.as_mut_ptr());
+@@ -1382,13 +1493,130 @@
+         following.set(8, overlap_apu);
+         assert!(resume_carry(following, 1, rate(following)).is_some());
+         assert!(resume_carry(following, 1, rate(following)).is_none(), "gone on from once");
+-        save_carry(context, voice.decoder.as_ref().unwrap());
++        assert!(save_carry(context, voice.decoder.as_ref().unwrap()));
+         assert!(resume_carry(following, 2, 48_000).is_none());
+         ApuFree(input);
+         ApuFree(overlap);
+     }
+ 
+     #[test]
++    fn r5_overlap_marker_canaries_copies_and_channels() {
++        let _serial = lock(&CONTEXT_TESTS);
++        for channels in [1usize, 2] {
++            for offset in [0usize, 256] {
++                let len = if offset == 0 { 256 } else { 1024 };
++                let (mut source, mut apu) = (std::ptr::null_mut(), 0);
++                let (mut copied, mut copy_apu) = (std::ptr::null_mut(), 0);
++                assert_eq!(ApuAlloc(&mut source, &mut apu, len, 128, 2), S_OK);
++                assert_eq!(ApuAlloc(&mut copied, &mut copy_apu, 256, 128, 2), S_OK);
++                unsafe {
++                    source.cast::<u8>().write_bytes(0x55, len as usize);
++                    copied.cast::<u8>().write_bytes(0x77, 256);
++                }
++                let mut words = [0u32; 16];
++                let context = Context(words.as_mut_ptr());
++                context.set(8, apu + offset as u32);
++                let decoder = xma::Decoder::new(channels, 48_000);
++                assert!(save_carry(context, &decoder));
++                let bytes = unsafe { std::slice::from_raw_parts(source.cast::<u8>(), len as usize) };
++                assert!(bytes[..offset].iter().all(|&b| b == 0x55));
++                assert!(bytes[offset + CARRY_MARK_BYTES..].iter().all(|&b| b == 0x55));
++                unsafe {
++                    std::ptr::copy_nonoverlapping(source.cast::<u8>().add(offset),
++                        copied.cast::<u8>(), CARRY_MARK_BYTES);
++                }
++                let mut next_words = [0u32; 16];
++                let following = Context(next_words.as_mut_ptr());
++                following.set(8, copy_apu);
++                assert!(resume_carry(following, 3 - channels, 48_000).is_none());
++                let resumed = resume_carry(following, channels, 48_000).unwrap();
++                assert_eq!(resumed.carry().samples, decoder.carry().samples);
++                assert_eq!(resumed.carry().block_len, decoder.carry().block_len);
++                assert!(resume_carry(context, channels, 48_000).is_none());
++                assert!(resume_carry(following, channels, 48_000).is_none());
++                let bytes = unsafe { std::slice::from_raw_parts(copied.cast::<u8>(), 256) };
++                assert!(bytes[CARRY_MARK_BYTES..].iter().all(|&b| b == 0x77));
++                ApuFree(source);
++                ApuFree(copied);
++            }
++        }
++    }
++
++    #[test]
++    fn r5_carry_eviction_and_identity_exhaustion_refuse() {
++        let _serial = lock(&CONTEXT_TESTS);
++        let mut carries = Carries { next: 1, kept: BTreeMap::new() };
++        let decoder = xma::Decoder::new(1, 48_000);
++        let make = || KeptCarry { channels: 1, source_apu: 1,
++            source_generation: 1, carry: decoder.carry() };
++        for id in 1..=CARRIES_KEPT as u64 + 1 {
++            assert_eq!(carries.issue(make()), Some(id));
++        }
++        assert_eq!(carries.kept.len(), CARRIES_KEPT);
++        assert!(!carries.kept.contains_key(&1));
++        assert!(carries.kept.contains_key(&(CARRIES_KEPT as u64 + 1)));
++        carries.next = u64::MAX - 1;
++        assert_eq!(carries.issue(make()), Some(u64::MAX - 1));
++        assert_eq!(carries.issue(make()), None);
++        assert_eq!(carries.issue(make()), None);
++    }
++
++    #[test]
++    fn r5_carry_reallocation_and_context_release_invalidate() {
++        let _serial = lock(&CONTEXT_TESTS);
++        let mut request = ShapeContexts {
++            counts: [0, 0, 0, 0, 1, 0],
++            arrays: [std::ptr::null_mut(); 6],
++            apu: [0; 6],
++        };
++        assert_eq!(AcpHalAllocateShapeContexts(&mut request), S_OK);
++        let (mut source, mut apu) = (std::ptr::null_mut(), 0);
++        let (mut copied, mut copy_apu) = (std::ptr::null_mut(), 0);
++        assert_eq!(ApuAlloc(&mut source, &mut apu, 256, 128, 2), S_OK);
++        assert_eq!(ApuAlloc(&mut copied, &mut copy_apu, 256, 128, 2), S_OK);
++        let mut words = [0u32; 16];
++        let context = Context(words.as_mut_ptr());
++        context.set(8, apu);
++        let decoder = xma::Decoder::new(2, 48_000);
++        assert!(save_carry(context, &decoder));
++        unsafe { std::ptr::copy_nonoverlapping(source.cast::<u8>(), copied.cast::<u8>(), CARRY_MARK_BYTES) };
++        ApuFree(source);
++        let (mut new_source, mut new_apu) = (std::ptr::null_mut(), 0);
++        assert_eq!(ApuAlloc(&mut new_source, &mut new_apu, 256, 128, 2), S_OK);
++        assert_eq!(new_apu, apu);
++        context.set(8, copy_apu);
++        assert!(resume_carry(context, 2, 48_000).is_none());
++        assert!(save_carry(context, &decoder));
++        assert_eq!(AcpHalReleaseShapeContexts(), S_OK);
++        assert_eq!(AcpHalAllocateShapeContexts(&mut request), S_OK);
++        assert!(resume_carry(context, 2, 48_000).is_none());
++        assert_eq!(AcpHalReleaseShapeContexts(), S_OK);
++        ApuFree(copied);
++        ApuFree(new_source);
++    }
++
++    #[test]
++    fn r5_carry_refuses_unaligned_truncated_and_ring_aliases() {
++        let _serial = lock(&CONTEXT_TESTS);
++        let (mut ptr, mut apu) = (std::ptr::null_mut(), 0);
++        assert_eq!(ApuAlloc(&mut ptr, &mut apu, 256, 128, 2), S_OK);
++        unsafe { ptr.cast::<u8>().write_bytes(0x55, 256) };
++        let decoder = xma::Decoder::new(1, 48_000);
++        let mut words = [0u32; 16];
++        let context = Context(words.as_mut_ptr());
++        for address in [0, apu + 1, apu + 256] {
++            context.set(8, address);
++            assert!(!save_carry(context, &decoder));
++        }
++        context.set(8, apu);
++        context.set(7, apu);
++        context.set(0, 1 << 22);
++        assert!(!save_carry(context, &decoder));
++        assert!(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), 256) }.iter().all(|&b| b == 0x55));
++        ApuFree(ptr);
++    }
++
++    #[test]
+     fn a_loop_skips_subframes_of_its_first_frame() {
+         let _serial = lock(&CONTEXT_TESTS);
+         let (mut input, mut input_apu) = (std::ptr::null_mut(), 0);
+@@ -1412,6 +1640,7 @@
+         let mut voice = Voice {
+             decoder: None,
+             pcm: VecDeque::new(),
++            scratch: Vec::new(),
+             skip: 0,
+             ended: false,
+             trace: Trace {
+-- 
+2.39.5

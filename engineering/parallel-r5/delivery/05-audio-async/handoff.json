@@ -1,0 +1,328 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "05-audio-async",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {},
+  "orderedPatches": [
+    {
+      "path": "xma-carry.patch",
+      "sha256": "c6c2eb595dc4988286465a52db3f267d92bf180726b5ca79102c2434ff6a3b6a"
+    },
+    {
+      "path": "async-ownership.patch",
+      "sha256": "2650af33e597dfb5087ed48b44b8c412195a374cdbbbf101a39b02de4f005c56"
+    },
+    {
+      "path": "audio-bounded-pump.patch",
+      "sha256": "a73436f05fff6b9d85aaac3dc9653a89476089d4f19f3d7b758407eb1bcb2844"
+    }
+  ],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [
+    "crates/leila-hle/src/modules/audio.rs",
+    "crates/leila-hle/src/modules/xasync.rs"
+  ],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "GitHub connector SHA-256 verification of 84 manifest patches and owned-path inventory",
+      "environment": "isolated JavaScript",
+      "expectedCount": 84,
+      "actualCount": 84,
+      "result": "passed",
+      "log": "evidence/source-verification.json"
+    },
+    {
+      "command": "Strict independent unified-hunk application against full pinned owned preimages and exact postimages",
+      "environment": "isolated JavaScript",
+      "expectedCount": 3,
+      "actualCount": 3,
+      "result": "passed",
+      "log": "evidence/source-verification.json"
+    },
+    {
+      "command": "Source test selector inventory and preservation check",
+      "environment": "isolated JavaScript",
+      "expectedCount": 29,
+      "actualCount": 29,
+      "result": "passed (source inventory only)",
+      "log": "evidence/source-verification.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::a_loop_skips_subframes_of_its_first_frame -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::audio::tests::xma_contexts_decode_into_their_output_rings -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::async_calls_complete_and_return_results -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::cleanup_waits_for_work_under_way -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::terminate_cancels_delayed_callbacks -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::terminate_cancels_what_is_queued -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::terminate_completes_once_running_callbacks_return -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::terminate_waiting_from_its_own_callback_returns -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "cargo test --locked -p leila-hle --lib modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end -- --exact --nocapture",
+      "environment": "Windows x86_64-pc-windows-msvc",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "Full ordered git am + git write-tree and baseline equality check",
+      "environment": "fresh engine checkout",
+      "expectedCount": 84,
+      "actualCount": null,
+      "result": "not_run",
+      "log": "evidence/source-verification.json"
+    }
+  ],
+  "activation": {
+    "carry": "Automatic host carry marker for valid overlap",
+    "async": "Atomic admission/result claims and callback reservation in existing API",
+    "audioPump": "Automatic bounded per-block pump and reusable scratch; codec serialized"
+  },
+  "fallback": {
+    "carry": "Flush/cold-start on invalid marker; no legacy oversized write",
+    "async": "Existing queue terminal fallback; refuse active duplicate Begin/claimed result; retry validation non-consuming",
+    "audioPump": "Stop on stale shape/voice epoch; no unlocked decode path"
+  },
+  "risks": [
+    "Full engine reconstruction and git am not executed; constructed mbox unified diffs, not local git-format-patch output.",
+    "No Rust compile, native execution, throughput/allocation/lock-wait measurement or title reproduction.",
+    "Valid hardware overlap must have >=16 bytes; no arbitrary suballocation metadata; copied marker after source free conservatively refused.",
+    "External address-only completions cannot be disambiguated; callback/queue drain and provider lifetime assumptions require qualification.",
+    "Input replacement lacks complete guest-visible epoch/owner; fully unlocked decode deferred; new contention profile unmeasured.",
+    "Non-silent continuity and paused-decode interaction tests not qualified."
+  ],
+  "artifacts": [
+    {
+      "path": "REPORT.md",
+      "sha256": "b7c3dabf2ab803bb73eaa226eb7b870f7ade2486322d886815f9945d7f9ec6e1"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "c889e29bf2d44eaf46ef842562edb3a53d9b98e0146e302ae879322752a1c617"
+    },
+    {
+      "path": "evidence/source-verification.json",
+      "sha256": "3680e19b04a0c7d82c869648be3df614d7edd9eb77012c8ecd7798c646af1d99"
+    }
+  ]
+}
