@@ -108,7 +108,7 @@ Leila does not include the game or any of its files. You need your own copy.
 
 Only needed if you build Leila yourself. Players just download `leila.exe`.
 
-You need Windows, Git, [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20.19 or newer, and the Visual Studio Build Tools with "Desktop development with C++".
+You need Windows, Git, [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20.19 or newer, Python 3 for the startup-contract gate, and the Visual Studio Build Tools with "Desktop development with C++".
 
 ```powershell
 git clone --branch performance/7900xt-4k https://github.com/machi47/Leila-personal-fork

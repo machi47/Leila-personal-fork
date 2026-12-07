@@ -1133,7 +1133,11 @@ fn source_specs() -> Vec<SourceSpec> {
             for i in 0..4 {
                 specs.push(SourceSpec {
                     name: format!("{prefix}-{i:03}.log"),
-                    limit: 512 * KIB,
+                    // OutputCapture already rotates at one MiB. Preserve a whole
+                    // retained segment when the shared text budget permits it;
+                    // clipping each segment to half its size hid crash context
+                    // even in reports far below the archive budget.
+                    limit: MIB,
                     priority,
                     required: false,
                 });
@@ -1390,6 +1394,8 @@ fn frame_coverage(files: &[(String, Vec<u8>)]) -> (Value, bool) {
     let Some(summary) = summary else {
         return (
             json!({"status":"unknown","reason":"Engine summary is unavailable, truncated or not valid JSON.",
+            "recorder_activation_confirmed":false,
+            "activation_note":"Launcher capture requests do not confirm that the engine recorder started.",
             "terminal_checkpoint_confirmed":false,"full_execution_trace":false}),
             true,
         );
@@ -1440,6 +1446,8 @@ fn frame_coverage(files: &[(String, Vec<u8>)]) -> (Value, bool) {
     (
         json!({
             "status":status,"writer_state":state,"summary_schema":summary.get("schema"),
+            "recorder_activation_confirmed":known,
+            "activation_note":"A recognized engine-produced checkpoint confirms recorder startup, not complete session coverage.",
             "checkpoint_unix_us":summary.get("checkpoint_unix_us"),
             "rows_observed":summary.get("rows_observed"),
             "rows_attempted_at_checkpoint":summary.get("producer_rows_attempted_at_checkpoint"),

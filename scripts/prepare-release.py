@@ -135,6 +135,17 @@ limit is 448 MiB, and the latest two live reports are kept per session.
 
 ## Implemented in this build
 
+- Preserve automatic frame, phase, shader and replay capture requests through engine startup by passing explicit launcher-owned settings.
+- Enable GPU command breadcrumbs before device creation, while keeping the release runtime and shader translator feature set unchanged.
+- Preserve complete retained one-MiB log segments when the shared report budget permits, and distinguish requested capture from confirmed recorder startup.
+
+This corrects missing evidence found in the first cutscene-skip crash report.
+It does not claim that the GPU hang itself has been repaired. The capture
+transport correction does not require a different shader feature set, and
+existing compatible shader caches are retained.
+
+The existing runtime retains these changes:
+
 - Cancel abandoned, not-started DirectStorage reads with the title's exact tag/mask contract; keep running-job ownership and completion order.
 - Reuse the successful decode scratch already required by fragmented physical destinations across remaps; contiguous direct decoding stays direct.
 - Bound optional fitting-request bypass and reuse page-list storage during waits.

@@ -32,6 +32,11 @@ if (-not $SkipEngine) {
             git @git am --quiet $patch.FullName
             if ($LASTEXITCODE -ne 0) { git am --abort; throw "patch $($patch.Name) did not apply" }
         }
+        # The GUI and engine can each pass unit tests while their environment
+        # contract is broken. Exercise the actual reconstructed startup scrub
+        # with the launcher's managed --set controls before packaging a runtime.
+        & python (Join-Path $root 'scripts/test-capture-transport.py') --engine-source $src
+        if ($LASTEXITCODE -ne 0) { throw 'Launcher/engine capture startup contract failed' }
         $env:CARGO_TARGET_DIR = Join-Path $target 'engine'
         cargo build --release --locked -p leila
         if ($LASTEXITCODE -ne 0) { throw 'engine build failed' }

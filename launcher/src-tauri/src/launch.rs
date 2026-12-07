@@ -18,6 +18,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[path = "capture_transport.rs"]
+mod capture_transport;
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -937,26 +940,43 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
     let exe = engine::exe(&cfg.install_dir);
     leave_ours_to_us(cfg);
     let mut cmd = command(cfg, specs, &exe);
-    let args = play_args(cfg, specs, &game_dir.join(GAME_EXE));
+    let mut args = play_args(cfg, specs, &game_dir.join(GAME_EXE));
     let mut effective_environment = environment(cfg, specs);
     effective_environment.push(("NO_COLOR".into(), "1".into()));
+    let mut capture_controls = Vec::new();
     if let Some(capture) = capture {
-        effective_environment.push(("LEILA_DIAGNOSTICS".into(), "1".into()));
-        effective_environment.push(("LEILA_BENCH_CSV".into(), capture.frame_csv().to_string_lossy().into_owned()));
+        capture_controls.push(("LEILA_DIAGNOSTICS".into(), "1".into()));
+        capture_controls.push(("LEILA_BENCH_CSV".into(), capture.frame_csv().to_string_lossy().into_owned()));
+        // Release builds support breadcrumb-only DRED. This does not enable the
+        // heavyweight D3D debug layer or alter the shader translator identity.
+        capture_controls.push(("LEILA_D3D12_DRED".into(), "crumbs".into()));
         match evidence::prepare(capture.directory(), prereqs::free_space_mb(capture.directory())) {
             Ok(prepared) => {
-                effective_environment.extend(prepared.environment);
+                capture_controls.extend(prepared.environment);
                 capture_metadata(app, shared, Some(capture), json!({"evidenceRequest": prepared.report}));
             }
             Err(error) => capture_error(app, shared, format!("Detailed evidence could not start: {error}")),
         }
     }
+    // play::prepare intentionally scrubs ambient LEILA_* variables before
+    // restoring settings and --set overrides. Session controls must use that
+    // explicit control plane as well as the early process environment.
+    let capture_controls = capture_transport::append(&mut args, &capture_controls)?;
+    effective_environment.extend(capture_controls.iter().cloned());
     // Capture only explicit launcher-owned flags, never the inherited environment.
     cmd.args(&args).envs(effective_environment.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
     capture_metadata(app, shared, capture, json!({
         "engine": executable_identity(&exe), "engineVersion": engine::installed_version(&cfg.install_dir),
         "translator": engine::translator(), "buildManifest": build_manifest(cfg),
         "settings": cfg.options, "arguments": args, "environment": effective_environment,
+        "diagnostics_transport": {
+            "schema": 1,
+            "requested": capture.is_some(),
+            "transport": "process_environment_and_explicit_set",
+            "controls": capture_controls,
+            "activation": "unconfirmed",
+            "note": "These are requested session controls. Engine output and capture artifacts, not the request metadata, establish which collectors started.",
+        },
         "hardware": specs, "displayDrivers": system::driver_metadata(),
         "installed_files": [
             executable_identity(&engine::fsr_dir(&cfg.install_dir).join("amd_fidelityfx_loader_dx12.dll")),

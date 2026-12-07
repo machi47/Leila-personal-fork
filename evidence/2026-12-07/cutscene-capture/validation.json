@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "observedSourceCommit": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "baseCommit": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "engineSourceChanged": false,
+  "preparedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "translatorKeyExpected": "cc1da8e75a703e91d72db55b51a71f00176a2f63ae7023bc4fa4aae6487c45d3",
+  "rustToolchain": "1.98.1",
+  "localPlatform": "Linux",
+  "tests": [
+    {
+      "name": "managed capture argument transport",
+      "passed": 5,
+      "failed": 0,
+      "log": "transport-unit-tests.log"
+    },
+    {
+      "name": "source-derived startup scrub and restore",
+      "passed": 2,
+      "failed": 0,
+      "log": "transport-startup-tests.log",
+      "scope": "actual extracted filtering, override and environment replacement blocks; not full CLI or GPU"
+    },
+    {
+      "name": "bounded diagnostics archive and recovery",
+      "passed": 42,
+      "failed": 0,
+      "log": "archive-tests.log"
+    },
+    {
+      "name": "existing release promotion guards",
+      "passed": 13,
+      "failed": 0,
+      "command": "python -m unittest discover -s scripts/tests -p test_prepare_release.py -v"
+    }
+  ],
+  "review": "Independent source review found no blocking regression.",
+  "nativeWindowsValidation": "pending existing candidate workflow",
+  "radeonValidation": false,
+  "cutsceneCrashFixed": false,
+  "limitation": "The observed GPU hang remains unlocalized. This change fixes demonstrated missing telemetry and requests release-compatible DRED command breadcrumbs."
+}
