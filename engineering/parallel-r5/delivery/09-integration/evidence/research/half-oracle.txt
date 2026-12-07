@@ -1,0 +1,602 @@
+{
+  "counts": {
+    "unary": 65536,
+    "unaryNaNClass": 2046,
+    "arithmetic": 280576,
+    "expandedRne": 70144,
+    "legacyRtzMismatch": 31190,
+    "packed": 1024,
+    "counterexamples": 9,
+    "midpoints": 253952,
+    "cfg": 5
+  },
+  "seed": "0x9367abcd",
+  "boundaryCount": 48,
+  "randomPairs": 32768,
+  "examples": [
+    {
+      "id": "odd-tie",
+      "op": "add",
+      "a": 15361,
+      "b": 4096,
+      "rne": 15362,
+      "rtz": 15361
+    },
+    {
+      "id": "underflow-tie",
+      "op": "mul",
+      "a": 1,
+      "b": 14336,
+      "rne": 0,
+      "rtz": 0
+    },
+    {
+      "id": "subnormal",
+      "op": "mul",
+      "a": 1024,
+      "b": 14336,
+      "rne": 512,
+      "rtz": 512
+    },
+    {
+      "id": "overflow",
+      "op": "mul",
+      "a": 31743,
+      "b": 16384,
+      "rne": 31744,
+      "rtz": 31743
+    },
+    {
+      "id": "negative-zero",
+      "op": "mul",
+      "a": 32768,
+      "b": 15360,
+      "rne": 32768,
+      "rtz": 32768
+    },
+    {
+      "id": "fused-vs-unfused",
+      "a": 15361,
+      "b": 15359,
+      "c": 48128,
+      "fused": 4094,
+      "unfused": 0
+    },
+    {
+      "id": "output-ftz",
+      "a": 1024,
+      "b": 14336,
+      "preserve": 512,
+      "flush": 0
+    },
+    {
+      "id": "input-ftz",
+      "a": 1,
+      "b": 1,
+      "preserve": 2,
+      "flush": 0
+    },
+    {
+      "id": "overflow-mode",
+      "a": 31743,
+      "b": 16384,
+      "preserve": 31744,
+      "clamped": 31743
+    }
+  ],
+  "packedRows": [
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006779394
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154066434
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107311618
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006648322
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006812159
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154099199
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107344383
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006681087
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006780928
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154067968
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107313152
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006649856
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006779392
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154066432
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107311616
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006648320
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268505089
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415923201
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073811457
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221229569
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268537856
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415955968
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073844224
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221262336
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268517377
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415935489
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073823745
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221241857
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268550144
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415968256
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073856512
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221274624
+    }
+  ],
+  "cfg": [
+    {
+      "left": 0,
+      "right": 3,
+      "expected": "unknown"
+    },
+    {
+      "left": 0,
+      "right": 0,
+      "expected": 0
+    },
+    {
+      "left": "default",
+      "right": 0,
+      "expected": "unknown"
+    },
+    {
+      "left": null,
+      "right": 0,
+      "expected": 0
+    },
+    {
+      "left": "unknown",
+      "right": 0,
+      "expected": "unknown"
+    }
+  ],
+  "firstLegacyRtzMismatches": [
+    {
+      "op": "add",
+      "a": 1,
+      "b": 36864,
+      "rne": 36864,
+      "rtz": 36863
+    },
+    {
+      "op": "add",
+      "a": 1,
+      "b": 36865,
+      "rne": 36865,
+      "rtz": 36864
+    },
+    {
+      "op": "add",
+      "a": 1,
+      "b": 46421,
+      "rne": 46421,
+      "rtz": 46420
+    },
+    {
+      "op": "add",
+      "a": 1,
+      "b": 47104,
+      "rne": 47104,
+      "rtz": 47103
+    },
+    {
+      "op": "mul",
+      "a": 1,
+      "b": 15359,
+      "rne": 1,
+      "rtz": 0
+    },
+    {
+      "op": "add",
+      "a": 1,
+      "b": 48127,
+      "rne": 48127,
+      "rtz": 48126
+    },
+    {
+      "op": "mul",
+      "a": 1,
+      "b": 48127,
+      "rne": 32769,
+      "rtz": 32768
+    },
+    {
+      "op": "add",
+      "a": 1,
+      "b": 48128,
+      "rne": 48128,
+      "rtz": 48127
+    },
+    {
+      "op": "add",
+      "a": 32769,
+      "b": 4096,
+      "rne": 4096,
+      "rtz": 4095
+    },
+    {
+      "op": "add",
+      "a": 32769,
+      "b": 4097,
+      "rne": 4097,
+      "rtz": 4096
+    },
+    {
+      "op": "add",
+      "a": 32769,
+      "b": 13653,
+      "rne": 13653,
+      "rtz": 13652
+    },
+    {
+      "op": "add",
+      "a": 32769,
+      "b": 14336,
+      "rne": 14336,
+      "rtz": 14335
+    },
+    {
+      "op": "add",
+      "a": 32769,
+      "b": 15359,
+      "rne": 15359,
+      "rtz": 15358
+    },
+    {
+      "op": "mul",
+      "a": 32769,
+      "b": 15359,
+      "rne": 32769,
+      "rtz": 32768
+    },
+    {
+      "op": "mul",
+      "a": 32769,
+      "b": 48127,
+      "rne": 1,
+      "rtz": 0
+    },
+    {
+      "op": "add",
+      "a": 32769,
+      "b": 15360,
+      "rne": 15360,
+      "rtz": 15359
+    }
+  ],
+  "comparison": "exact bits except arithmetic NaN class; raw NaN payload and signed NaN not proven; directed zero follows IEEE",
+  "status": "pass",
+  "ternary": {
+    "check": 21298,
+    "mismatches": 5,
+    "first": [
+      {
+        "a": 15361,
+        "b": 15872,
+        "c": 32769,
+        "exact": 15873,
+        "f32ThenHalf": 15874
+      },
+      {
+        "a": 15872,
+        "b": 15361,
+        "c": 32769,
+        "exact": 15873,
+        "f32ThenHalf": 15874
+      },
+      {
+        "a": 16672,
+        "b": 60192,
+        "c": 35282,
+        "exact": 61585,
+        "f32ThenHalf": 61584
+      },
+      {
+        "a": 64256,
+        "b": 14972,
+        "c": 36175,
+        "exact": 63917,
+        "f32ThenHalf": 63916
+      },
+      {
+        "a": 15361,
+        "b": 15872,
+        "c": 32769,
+        "exact": 15873,
+        "f32ThenHalf": 15874
+      }
+    ],
+    "seed": "0x15ff52a9",
+    "doubleRounding": {
+      "a": 15361,
+      "b": 15872,
+      "c": 32769,
+      "exact": 15873,
+      "f32ThenHalf": 15874
+    },
+    "status": "pass"
+  }
+}

@@ -1,0 +1,127 @@
+From 039b090fc5829304f1f8655df60f4ad7796c590d Mon Sep 17 00:00:00 2001
+From: Leila R5 Lane 03 <lane03@leila.invalid>
+Date: Mon, 7 Dec 2026 18:00:00 +0000
+Subject: [PATCH] Attach actual device query and immutable native half cache
+ configuration
+
+---
+ crates/leila-gpu/src/host.rs         | 19 ++++++++++++++++++
+ crates/leila-gpu/src/shader_cache.rs | 29 +++++++++++++++++++++++++---
+ 2 files changed, 45 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 1ca721f..c25d520 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -51,6 +51,7 @@ const RTV_RING: u32 = 1024;
+ 
+ pub(crate) struct Host {
+     pub(crate) device: ID3D12Device,
++    pub(crate) native_half: leila_shader::emit::NativeHalfDevice,
+     queue: ID3D12CommandQueue,
+     fence: ID3D12Fence,
+     submitted: Mutex<u64>,
+@@ -1627,6 +1628,23 @@ fn create() -> anyhow::Result<Host> {
+             .ok_or_else(windows::core::Error::empty)
+             .context("D3D12CreateDevice returned an empty device")?;
+         require_direct_heaps(&device);
++        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
++        let queried_half = device.CheckFeatureSupport(
++            D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32
++        ).is_ok();
++        let mut half_model = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
++        let queried_model = device.CheckFeatureSupport(
++            D3D12_FEATURE_SHADER_MODEL, (&raw mut half_model).cast(), size_of_val(&half_model) as u32
++        ).is_ok();
++        let native_half = leila_shader::emit::NativeHalfDevice {
++            supported: queried_half && o4.Native16BitShaderOpsSupported.as_bool(),
++            shader_model: if queried_model { half_model.HighestShaderModel.0 as u32 } else { 0 },
++            // No adapter/driver/validator parity qualification exists in R5.
++            // Never create a nonzero identity from a GPU name or capability bit.
++            identity: [0; 32],
++        };
++        tracing::info!(supported = native_half.supported, model = native_half.shader_model,
++            "native-half capability queried; semantic qualification absent");
+         #[cfg(any(feature = "diagnostics", feature = "record"))]
+         crate::replay::record::from_env(&device);
+         crate::pipeline::samplers::prime(&device);
+@@ -1720,6 +1738,7 @@ fn create() -> anyhow::Result<Host> {
+         say_separation_switches();
+         Ok(Host {
+             device,
++            native_half,
+             queue,
+             fence,
+             submitted: Mutex::new(0),
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index deede03..5563928 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -118,8 +118,27 @@ const KEYED: [&str; 63] = [
+     "LEILA_PAIR_FIRST",
+ ];
+ 
+-fn build() -> [u8; 32] {
++fn native_half_configuration() -> leila_shader::emit::NativeHalfConfig {
++    // Preserve the existing host/view initialization order. Freeze once for
++    // all translation, PSO, precompile, linked and single-flight keys.
+     crate::descriptor::host::probe_view_limit();
++    static CONFIG: OnceLock<leila_shader::emit::NativeHalfConfig> = OnceLock::new();
++    *CONFIG.get_or_init(|| {
++        #[cfg(windows)]
++        let device = crate::host::host_made().map_or_else(Default::default, |h| h.native_half);
++        #[cfg(not(windows))]
++        let device = leila_shader::emit::NativeHalfDevice::default();
++        // Explicit fail-closed until qualified per-device and per-guest proofs
++        // are installed. A setting/environment flag alone must not enable it.
++        leila_shader::emit::NativeHalfConfig { device, ..Default::default() }
++    })
++}
++
++fn build() -> [u8; 32] {
++    build_with_native_half(native_half_configuration())
++}
++
++fn build_with_native_half(config: leila_shader::emit::NativeHalfConfig) -> [u8; 32] {
+     static FIXED: OnceLock<Vec<u8>> = OnceLock::new();
+     let fixed = FIXED.get_or_init(|| {
+         let limit = leila_shader::emit::loop_limit();
+@@ -179,6 +198,7 @@ fn build() -> [u8; 32] {
+     for value in leila_shader::emit::host_settings() {
+         hash.update(&value.to_le_bytes());
+     }
++    hash.update(&config.identity());
+     *hash.finalize().as_bytes()
+ }
+ 
+@@ -314,6 +334,7 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
+     let evidence_began = crate::shader_evidence::enabled().then(std::time::Instant::now);
+     let masked = variant_masked(link.as_ref(), masked);
+     use leila_shader::emit;
++    let native_half = native_half_configuration();
+     let translate = |c: &[u8]| {
+         let _turn = worker_turn();
+         let hash = blake3::hash(c).to_hex();
+@@ -323,7 +344,9 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
+             Some(MeshLink::Mesh(pixel)) => emit::link_mesh(c, *pixel),
+         };
+         emit::with_program(&hash[..16], || {
+-            let out = if masked { emit::with_pixel_mask(run) } else { run() };
++            let out = emit::with_native_half_config(native_half, || {
++                if masked { emit::with_pixel_mask(run) } else { run() }
++            });
+             #[cfg(feature = "diagnostics")]
+             if emit::lds_clamped() > 0 {
+                 tracing::info!(
+@@ -337,7 +360,7 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
+         })
+         .map_err(|e| e.to_string())
+     };
+-    let key = variant_key(build(), link.as_ref(), masked);
++    let key = variant_key(build_with_native_half(native_half), link.as_ref(), masked);
+     let work = || {
+         let baseline = match CACHE.get() {
+             Some(cache) => cached(cache, &key, container, translate),
+-- 
+2.56.1
+

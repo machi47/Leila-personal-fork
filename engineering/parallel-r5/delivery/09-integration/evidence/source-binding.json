@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "finalEngineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "originalExecutionCommit": "aaea89940a04f252a9ca4a6887a9a9d4bae8bbed",
+  "onlyFollowingEngineChange": "0106 docs/round5-integration.md and THIRD-PARTY-NOTICES.txt",
+  "files": [
+    {
+      "path": "crates/leila-hle/src/modules/audio.rs",
+      "sha256": "75092a2315f708d9994bce44b486f0b9cfeeba728e59c7996402129a46f5b1a6",
+      "matchesOriginalExecutedReceipt": true
+    },
+    {
+      "path": "crates/leila-hle/src/modules/xasync.rs",
+      "sha256": "58274d868cda468f05bcd27a6ec719996f35036e64eb51cdeec14eb98d7b1f11",
+      "matchesOriginalExecutedReceipt": true
+    },
+    {
+      "path": "crates/leila-hle/src/modules/xgameruntime.rs",
+      "sha256": "1ad8ee4e71b7a330247895d24cba26b5edb0e54d7d45785a314afeb22322bb3b",
+      "matchesOriginalExecutedReceipt": true
+    },
+    {
+      "path": "crates/leila-formats/src/xma.rs",
+      "sha256": "e4709d9c593d71ee2515e2645e667d62b38ad64af1678ef59113681e5dee0ed4",
+      "matchesOriginalExecutedReceipt": true
+    },
+    {
+      "path": "Cargo.lock",
+      "sha256": "e569450f26618d97ef811b4b7beb2ab02d5a0e51113ad2e8ac16f407f0551be9",
+      "matchesOriginalExecutedReceipt": true
+    }
+  ]
+}

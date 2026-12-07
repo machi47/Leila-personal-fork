@@ -1,6 +1,20 @@
 # RX 7900 XT performance work
 
-**[Download the current 84-patch leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**
+## R5 integration source — independent Windows qualification next
+
+This branch contains the **106-patch R5 integration candidate**, reconstructed
+to tree `68f04360a4098fe02b9b28afc3e352e18d2d1402`. Lane 10 owns native
+qualification and publication. See the [integration handoff](engineering/parallel-r5/delivery/09-integration/handoff.json),
+[report](engineering/parallel-r5/delivery/09-integration/REPORT.md) and
+[activation matrix](engineering/parallel-r5/delivery/09-integration/feature-matrix.json).
+Audio/async and descriptor fixes use the ordinary guarded paths; IOCP remains
+experimental/default-off. Native-half lowering and the absent producer heap
+runtime are excluded from activation. No R5 release or measured FPS gain is claimed.
+Saved settings and the automatic 448 MiB report workflow remain unchanged.
+
+## Published campaign baseline
+
+**[Download the 84-patch baseline leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**
 from the [verified preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695),
 built from source `6e87875f4695522371f07fb1288ed39900d00cf8`.
 

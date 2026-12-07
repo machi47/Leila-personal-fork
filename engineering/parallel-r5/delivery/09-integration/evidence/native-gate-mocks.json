@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "kind": "runner-behavior-mocks-only",
+  "scriptUnderTest": "/workspace/scratch/a99d000ced24/Leila-personal-fork/scripts/test-r5-native.ps1",
+  "cases": 22,
+  "passed": 22,
+  "failed": 0,
+  "nativeTestsExecuted": 0,
+  "windowsQualified": false,
+  "gpuQualified": false,
+  "results": [
+    {
+      "name": "exact-count-success",
+      "status": "passed",
+      "expectedRefusal": false,
+      "observedRefusal": false,
+      "receiptStatus": "passed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": null
+    },
+    {
+      "name": "group-count-success",
+      "status": "passed",
+      "expectedRefusal": false,
+      "observedRefusal": false,
+      "receiptStatus": "passed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": null
+    },
+    {
+      "name": "zero-selection",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 1,
+      "errors": [],
+      "observedError": "R5 selector selected 0 tests; expected 1: mock::required"
+    },
+    {
+      "name": "over-selection",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 1,
+      "errors": [],
+      "observedError": "R5 selector selected 2 tests; expected 1: mock::required"
+    },
+    {
+      "name": "listing-failure",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 1,
+      "errors": [],
+      "observedError": "Cannot list required selector: mock::required"
+    },
+    {
+      "name": "list-throws",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 1,
+      "errors": [],
+      "observedError": "Injected listing exception"
+    },
+    {
+      "name": "ignored",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "nonzero-exit",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "failed-result",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "missing-summary",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "wrong-run-count",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "run-throws",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "Injected execution exception"
+    },
+    {
+      "name": "validator-unavailable",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "adapter-skipped",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "device-unavailable",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "heap-skipped",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "ambiguous-summary",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "failed-state-zero-count",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "embedded-summary",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "failed",
+      "mockCalls": 2,
+      "errors": [],
+      "observedError": "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+    },
+    {
+      "name": "duplicate-manifest",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "not-written",
+      "mockCalls": 0,
+      "errors": [],
+      "observedError": "Invalid, duplicate or zero-count R5 native selector: mock-crate//mock::required"
+    },
+    {
+      "name": "zero-count-manifest",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "not-written",
+      "mockCalls": 0,
+      "errors": [],
+      "observedError": "Invalid, duplicate or zero-count R5 native selector: mock-crate//mock::required"
+    },
+    {
+      "name": "empty-manifest",
+      "status": "passed",
+      "expectedRefusal": true,
+      "observedRefusal": true,
+      "receiptStatus": "not-written",
+      "mockCalls": 0,
+      "errors": [],
+      "observedError": "Invalid or empty R5 native manifest"
+    }
+  ]
+}

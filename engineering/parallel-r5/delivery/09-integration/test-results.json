@@ -1,0 +1,387 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "engineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "checks": [
+    {
+      "id": "input-lock",
+      "kind": "identity",
+      "command": "python scripts/validate-r5-inputs.py",
+      "expected": {
+        "inputs": 8,
+        "files": 114
+      },
+      "actual": {
+        "inputs": 8,
+        "files": 114
+      },
+      "result": "passed",
+      "log": "evidence/input-validation.json",
+      "limitations": [
+        "Identity/ownership validation does not confer readiness on original partial receipts."
+      ]
+    },
+    {
+      "id": "input-validator",
+      "kind": "portable-gate",
+      "command": "python scripts/test-r5-inputs.py",
+      "expected": 8,
+      "actual": 8,
+      "result": "passed",
+      "log": "evidence/input-validator-tests.txt",
+      "limitations": []
+    },
+    {
+      "id": "frozen-reconstruction",
+      "kind": "source-reconstruction",
+      "command": "pwsh -File scripts/prepare-candidate.ps1 -OutputDirectory <fresh-baseline>",
+      "expected": 84,
+      "actual": 84,
+      "result": "passed",
+      "log": "evidence/baseline-reconstruction.json",
+      "limitations": []
+    },
+    {
+      "id": "fresh-reconstruction",
+      "kind": "source-reconstruction",
+      "command": "pwsh -File scripts/prepare-candidate.ps1 -OutputDirectory <fresh-candidate>",
+      "expected": 106,
+      "actual": 106,
+      "result": "passed",
+      "log": "evidence/fresh-reconstruction.json",
+      "limitations": []
+    },
+    {
+      "id": "shader-suite",
+      "kind": "portable-production",
+      "command": "cargo test --locked --offline -p leila-shader --lib -- --skip legacy_mul_forms_are_exact",
+      "expected": {
+        "passed": 375,
+        "failed": 0,
+        "ignored": 8,
+        "filteredOut": 1
+      },
+      "actual": {
+        "passed": 375,
+        "failed": 0,
+        "ignored": 8,
+        "filteredOut": 1
+      },
+      "result": "passed",
+      "log": "evidence/shader/combined-results.json",
+      "limitations": [
+        "Eight existing ignored tests remain ignored.",
+        "Unchanged exhaustive legacy_mul_forms_are_exact remains explicitly filtered, not counted as passing.",
+        "No DXIL or GPU execution."
+      ]
+    },
+    {
+      "id": "audio-async-modules",
+      "kind": "portable-production-module",
+      "command": "python tests/run-portable-audio-async.py --engine <candidate> --output <scratch>",
+      "expected": {
+        "passed": 58,
+        "failed": 0,
+        "ignored": 0,
+        "filteredOut": 0
+      },
+      "actual": {
+        "passed": 58,
+        "failed": 0,
+        "ignored": 0,
+        "filteredOut": 0
+      },
+      "result": "passed",
+      "log": "evidence/audio-async/validation.json",
+      "limitations": [
+        "Actual source modules and codec; export-table/address-log/OOM-report adapters replace unrelated Windows HLE surface.",
+        "Not native Windows HLE execution.",
+        "Original execution receipt is retained unchanged from central commit aaea899 before final docs/notices-only0106. All recorded audio/async/codec and lockfile source hashes match final68f04360; see evidence/source-binding.json."
+      ]
+    },
+    {
+      "id": "descriptor-helper",
+      "kind": "portable-production-helper",
+      "command": "rustc --edition=2024 --test crates/leila-gpu/src/descriptor/host/deferred.rs -o <scratch> && <scratch>",
+      "expected": 8,
+      "actual": 8,
+      "result": "passed",
+      "log": "evidence/descriptor/deferred-tests.txt",
+      "limitations": [],
+      "finalTreeRepeat": "evidence/descriptor/final-summary.json"
+    },
+    {
+      "id": "descriptor-workloads",
+      "kind": "portable-production-component",
+      "command": "python tests/run-descriptor-evidence.py <candidate> --output <scratch>",
+      "expected": 35,
+      "actual": 35,
+      "result": "passed",
+      "log": "evidence/descriptor/summary.json",
+      "limitations": [
+        "Seven bounded workloads, five repetitions; baseline is global queue partition reference only.",
+        "Dense single-heap candidate slower and larger; no FPS inference."
+      ],
+      "finalTreeRepeat": "evidence/descriptor/final-summary.json"
+    },
+    {
+      "id": "native-gate-mocks",
+      "kind": "portable-gate",
+      "command": "pwsh -File scripts/test-r5-native-gate-mocks.ps1 -RepoRoot <repo> -TestOutputDirectory <scratch>",
+      "expected": {
+        "checks": 22,
+        "nativeTests": 0
+      },
+      "actual": {
+        "checks": 22,
+        "nativeTests": 0
+      },
+      "result": "passed",
+      "log": "evidence/native-gate-mocks.json",
+      "limitations": []
+    },
+    {
+      "id": "native-selector-source",
+      "kind": "static-inventory",
+      "command": "Compare native-tests.json selectors to actual source test functions/attributes",
+      "expected": {
+        "selectors": 59,
+        "tests": 68
+      },
+      "actual": {
+        "selectors": 59,
+        "tests": 68
+      },
+      "result": "passed-source-only",
+      "log": "evidence/native-selector-source-review.json",
+      "limitations": [
+        "Windows test enumeration/execution still required."
+      ]
+    },
+    {
+      "id": "lane06-reference",
+      "kind": "research-model",
+      "command": "node reference_model.js",
+      "expected": {
+        "fixturePairs": 16,
+        "outcomes": 32
+      },
+      "actual": {
+        "fixturePairs": 16,
+        "outcomes": 32
+      },
+      "result": "passed",
+      "log": "evidence/research/lane06-reference.json",
+      "limitations": []
+    },
+    {
+      "id": "lane06-coalescing",
+      "kind": "research-model",
+      "command": "node coalescing_model.js",
+      "expected": {
+        "positive": 10,
+        "adverse": 7
+      },
+      "actual": {
+        "positive": 10,
+        "adverse": 7
+      },
+      "result": "passed",
+      "log": "evidence/research/lane06-coalescing.json",
+      "limitations": []
+    },
+    {
+      "id": "lane08-contracts",
+      "kind": "research-model",
+      "command": "node contract_tests/check.cjs",
+      "expected": 83,
+      "actual": 83,
+      "result": "passed",
+      "log": "evidence/research/lane08-contracts.txt",
+      "limitations": []
+    },
+    {
+      "id": "lane07-half-oracle",
+      "kind": "research-oracle",
+      "command": "node oracle/half.mjs",
+      "expected": {
+        "unary": 65536,
+        "midpoints": 253952,
+        "arithmetic": 280576,
+        "expandedRne": 70144,
+        "ternary": 21298
+      },
+      "actual": {
+        "unary": 65536,
+        "midpoints": 253952,
+        "arithmetic": 280576,
+        "expandedRne": 70144,
+        "ternary": 21298
+      },
+      "result": "passed",
+      "log": "evidence/research/half-oracle.txt",
+      "limitations": [
+        "Arithmetic NaN class equality is not raw payload/exception proof."
+      ]
+    },
+    {
+      "id": "lane07-eligibility",
+      "kind": "research-oracle",
+      "command": "node oracle/eligibility.mjs",
+      "expected": {
+        "explicit": 32,
+        "absentFacts": 20
+      },
+      "actual": {
+        "explicit": 32,
+        "absentFacts": 20
+      },
+      "result": "passed",
+      "log": "evidence/research/half-eligibility.txt",
+      "limitations": []
+    },
+    {
+      "id": "lane01-reference",
+      "kind": "excluded-prototype-model",
+      "command": "node reference/feed.cjs",
+      "expected": 22,
+      "actual": 22,
+      "result": "passed-reference-only",
+      "log": "evidence/research/lane01-reference.json",
+      "limitations": [
+        "No production heap implementation is included or qualified."
+      ]
+    },
+    {
+      "id": "final-bench",
+      "kind": "windows-target-typecheck",
+      "command": "/workspace/scratch/88fdb2ddc0d7/crash-investigation/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo check --locked -j1 -p leila -p leila-gpu -p leila-hle --tests --features bench-remote,blake3/pure --target x86_64-pc-windows-msvc --config target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]",
+      "expected": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "actual": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "result": "passed",
+      "log": "evidence/windows/windows-final-bench-check.txt",
+      "limitations": [
+        "blake3/pure enabled",
+        "Cargo mimalloc build-script/link override used because native MSVC C/ASM toolchain unavailable",
+        "No native linking, Windows test execution, GPU or game execution"
+      ]
+    },
+    {
+      "id": "final-diagnostics",
+      "kind": "windows-target-typecheck",
+      "command": "/workspace/scratch/88fdb2ddc0d7/crash-investigation/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo check --locked -j1 -p leila -p leila-gpu -p leila-hle --tests --features diagnostics,record,blake3/pure --target x86_64-pc-windows-msvc --config target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]",
+      "expected": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "actual": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "result": "passed",
+      "log": "evidence/windows/windows-final-diagnostics-check.txt",
+      "limitations": [
+        "blake3/pure enabled",
+        "Cargo mimalloc build-script/link override used because native MSVC C/ASM toolchain unavailable",
+        "No native linking, Windows test execution, GPU or game execution"
+      ]
+    },
+    {
+      "id": "required-native-candidate",
+      "kind": "native-Windows",
+      "command": "pwsh scripts/test-r5-native.ps1 -EngineDirectory <candidate> -ResultPath <receipt>",
+      "expected": {
+        "selectors": 59,
+        "tests": 68
+      },
+      "actual": {
+        "selectors": 0,
+        "tests": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json",
+      "limitations": [
+        "No Windows execution host in this session. Lane10 must execute with normal native dependencies, strict DXIL and all earlier gates."
+      ]
+    },
+    {
+      "id": "native-half-hardware",
+      "kind": "native-GPU",
+      "command": "emit::valu_tests::native_half_packed_hardware_required --exact --ignored",
+      "expected": {
+        "tests": 1,
+        "pairedCases": 78,
+        "dispatches": 156
+      },
+      "actual": {
+        "tests": 0,
+        "pairedCases": 0,
+        "dispatches": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json",
+      "limitations": [
+        "Activation excluded; bounded suite does not establish full-domain qualification."
+      ]
+    },
+    {
+      "id": "native-half-warp",
+      "kind": "native-GPU",
+      "command": "emit::valu_tests::native_half_packed_warp_required --exact --ignored",
+      "expected": {
+        "tests": 1,
+        "pairedCases": 78,
+        "dispatches": 156
+      },
+      "actual": {
+        "tests": 0,
+        "pairedCases": 0,
+        "dispatches": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json",
+      "limitations": [
+        "No WARP capability probe executed in this session; availability is unknown."
+      ]
+    },
+    {
+      "id": "radeon-gameplay",
+      "kind": "target-hardware",
+      "command": "Matched fixed-workload route on Ryzen7800X3D/RX7900XT",
+      "expected": null,
+      "actual": 0,
+      "result": "not-run",
+      "log": "feature-matrix.json",
+      "limitations": [
+        "No title capture, cutscene reproduction, GPU timing or FPS result."
+      ]
+    },
+    {
+      "id": "linux-full-hle",
+      "kind": "unsupported-platform-build-attempt",
+      "command": "cargo test --locked -p leila-hle --lib on Linux",
+      "result": "failed",
+      "expected": {
+        "exitCode": 0
+      },
+      "actual": {
+        "cargoExitCode": 101,
+        "diagnosticErrorRecords": 146,
+        "executedTests": 0
+      },
+      "log": "evidence/audio-async/linux-full-hle-failure.jsonl",
+      "sha256": "3e3a0116e4378b7d15860e96c1259a6ea8702be352c6df5e7a52c4b78af546e7",
+      "limitations": [
+        "Existing leila-gpu Windows import surface prevents full Linux HLE build. Not a Windows-target failure. Separate actual source-module harness passes58; Windows-target checks pass with disclosed typecheck-only overrides."
+      ]
+    }
+  ],
+  "noNativeExecutionClaim": true,
+  "timedOutChecks": []
+}

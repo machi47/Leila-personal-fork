@@ -5,6 +5,42 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
+## R5 integration source — native qualification pending
+
+The integration branch contains **106 ordered patches**, reconstructed from a
+fresh directory by the production PowerShell preparation script to exactly
+`68f04360a4098fe02b9b28afc3e352e18d2d1402`. All eight immutable worker handoffs,
+114 delivery files, hashes, namespaces and Git-parsed source paths were checked.
+Their original partial receipts remain unchanged. The full
+[integration report](engineering/parallel-r5/delivery/09-integration/REPORT.md),
+[test results](engineering/parallel-r5/delivery/09-integration/test-results.json)
+and [activation matrix](engineering/parallel-r5/delivery/09-integration/feature-matrix.json)
+state the accepted scope and exclusions.
+
+Executed portable checks: 375 shader tests passed (8 existing ignored and one
+unchanged exhaustive oracle explicitly filtered); 58 actual audio/async module
+tests passed; 8 descriptor helper tests and 35 asserted component workloads
+passed. Research models/oracles were rerun. The immutable-input validator has
+8 passing regression tests and the native gate has 22 passing mock refusal tests
+(zero native executions). Required native setup can no longer silently return
+a passing descriptor result; new standalone/chain half gates require DXIL.
+
+The final Windows-target Rust checks cover production/test targets and the
+diagnostics/record helper, with `blake3/pure` and a mimalloc build-script/link
+override in Linux. They establish type correctness, not native linking,
+Windows test execution, DXIL validation, Radeon/gameplay or a released EXE.
+The unchanged native C/ASM configuration and all existing native gates remain
+required in CI, plus 59 R5 selectors covering exactly 68 tests. Lane 10 owns
+those native runs, packaging and publication.
+
+Audio/async and descriptor fixes use ordinary guarded production paths. IOCP
+is experimental/default-off. Half representation and semantic cache wiring are
+integrated, but native-half lowering has no qualification receipt and remains
+disabled. Producer-fed heap runtime is excluded because lane 01 supplied no
+production patch/attachment. Saved settings and all launcher/performance-kit
+source files are byte-identical to the campaign anchor. No crash cure or FPS
+gain is established. Published baseline evidence below remains historical.
+
 ## Published 84-patch Windows GUI
 
 **The complete new GUI `leila.exe` is built, verified and published from source

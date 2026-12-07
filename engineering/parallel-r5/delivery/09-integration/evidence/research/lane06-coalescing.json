@@ -1,0 +1,247 @@
+{
+  "results": [
+    {
+      "id": "adjacent-independent-blocks",
+      "pass": true,
+      "actual": {
+        "out": {
+          "a": "z:abc",
+          "b": "b:def"
+        },
+        "reads": 1,
+        "bytes": 6
+      },
+      "expected": {
+        "out": {
+          "a": "z:abc",
+          "b": "b:def"
+        },
+        "reads": 1,
+        "bytes": 6
+      },
+      "adversePolicy": "merge_codec",
+      "adverseRejected": true,
+      "adverse": {
+        "out": {
+          "a": "z:abcdef",
+          "b": "z:abcdef"
+        },
+        "reads": 1,
+        "bytes": 6
+      }
+    },
+    {
+      "id": "numeric-handle-recycled",
+      "pass": true,
+      "actual": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:XYZ"
+        },
+        "reads": 2,
+        "bytes": 6
+      },
+      "expected": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:XYZ"
+        },
+        "reads": 2,
+        "bytes": 6
+      },
+      "adversePolicy": "handle_only",
+      "adverseRejected": true,
+      "adverse": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:def"
+        },
+        "reads": 1,
+        "bytes": 6
+      }
+    },
+    {
+      "id": "short-merged-fallback",
+      "pass": true,
+      "actual": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:def"
+        },
+        "reads": 3,
+        "bytes": 11
+      },
+      "expected": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:def"
+        },
+        "reads": 3,
+        "bytes": 11
+      },
+      "adversePolicy": "publish_short",
+      "adverseRejected": true,
+      "adverse": {
+        "out": {
+          "a": "z:abc",
+          "b": "short"
+        },
+        "reads": 1,
+        "bytes": 5
+      }
+    },
+    {
+      "id": "cancel-before-admission",
+      "pass": true,
+      "actual": {
+        "out": {
+          "a": "cancelled",
+          "b": "z:def"
+        },
+        "reads": 1,
+        "bytes": 3
+      },
+      "expected": {
+        "out": {
+          "a": "cancelled",
+          "b": "z:def"
+        },
+        "reads": 1,
+        "bytes": 3
+      },
+      "adversePolicy": "ignore_cancel",
+      "adverseRejected": true,
+      "adverse": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:def"
+        },
+        "reads": 1,
+        "bytes": 6
+      }
+    },
+    {
+      "id": "dependency-and-mutable-refusal",
+      "pass": true,
+      "actual": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:def",
+          "c": "z:ghi"
+        },
+        "reads": 3,
+        "bytes": 9
+      },
+      "expected": {
+        "out": {
+          "a": "z:abc",
+          "b": "z:def",
+          "c": "z:ghi"
+        },
+        "reads": 3,
+        "bytes": 9
+      },
+      "adversePolicy": null,
+      "adverseRejected": null,
+      "adverse": null
+    },
+    {
+      "id": "prefetch-reserve-demand",
+      "pass": true,
+      "actual": {
+        "admitted": [
+          "s"
+        ],
+        "cache": 4,
+        "demandFits": true,
+        "visible": [],
+        "notices": []
+      },
+      "expected": {
+        "admitted": [
+          "s"
+        ],
+        "cache": 4,
+        "demandFits": true,
+        "visible": [],
+        "notices": []
+      },
+      "adversePolicy": "prefetch_starve",
+      "adverseRejected": true,
+      "adverse": {
+        "admitted": [
+          "s",
+          "t"
+        ],
+        "cache": 9,
+        "demandFits": false,
+        "visible": [],
+        "notices": []
+      }
+    },
+    {
+      "id": "prefetch-no-publication",
+      "pass": true,
+      "actual": {
+        "admitted": [
+          "s"
+        ],
+        "cache": 4,
+        "demandFits": true,
+        "visible": [],
+        "notices": []
+      },
+      "expected": {
+        "admitted": [
+          "s"
+        ],
+        "cache": 4,
+        "demandFits": true,
+        "visible": [],
+        "notices": []
+      },
+      "adversePolicy": "prefetch_publish",
+      "adverseRejected": true,
+      "adverse": {
+        "admitted": [
+          "s"
+        ],
+        "cache": 4,
+        "demandFits": true,
+        "visible": [
+          "s"
+        ],
+        "notices": [
+          "s"
+        ]
+      }
+    },
+    {
+      "id": "two-consumers-different-queues",
+      "pass": true,
+      "actual": false,
+      "expected": false,
+      "adversePolicy": "last_fence",
+      "adverseRejected": true,
+      "adverse": true
+    },
+    {
+      "id": "all-consumers-done",
+      "pass": true,
+      "actual": true,
+      "expected": true,
+      "adversePolicy": null,
+      "adverseRejected": null,
+      "adverse": null
+    },
+    {
+      "id": "kernel-owns-despite-fences",
+      "pass": true,
+      "actual": false,
+      "expected": false,
+      "adversePolicy": null,
+      "adverseRejected": null,
+      "adverse": null
+    }
+  ]
+}

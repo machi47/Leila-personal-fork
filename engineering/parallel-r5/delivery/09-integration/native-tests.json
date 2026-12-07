@@ -1,0 +1,529 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "required": [
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::a_loop_skips_subframes_of_its_first_frame",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::xma_contexts_decode_into_their_output_rings",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::async_calls_complete_and_return_results",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::cleanup_waits_for_work_under_way",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_cancels_delayed_callbacks",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_cancels_what_is_queued",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_completes_once_running_callbacks_return",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_waiting_from_its_own_callback_returns",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "05-audio-async"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "09-integration"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "09-integration"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::dstorage::completion_io::tests",
+      "expectedCount": 10,
+      "exact": false,
+      "features": "diagnostics",
+      "origin": "04-storage-io"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "02-descriptor-lifetimes"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "09-integration"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::native_half::tests::native_half_fail_closed_contract_and_identity",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "03-native-half"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "09-integration"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_standalone_dxil_required",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "09-integration"
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "",
+      "origin": "09-integration"
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants",
+      "expectedCount": 1,
+      "exact": true,
+      "features": "diagnostics",
+      "origin": "09-integration"
+    }
+  ],
+  "requiredTests": 68,
+  "requiredSelectors": 59,
+  "executionStatus": "not-run-on-Windows",
+  "existingGates": "All earlier selectors remain in windows-candidate.yml unchanged; reused compiled-once harness.",
+  "activationGates": [
+    {
+      "feature": "native-half-lowering",
+      "status": "excluded-semantic-prerequisites-unresolved",
+      "selectors": [
+        {
+          "selector": "emit::valu_tests::native_half_packed_hardware_required",
+          "command": "cargo test --locked -p leila-shader --lib emit::valu_tests::native_half_packed_hardware_required -- --exact --ignored --nocapture",
+          "expectedTests": 1,
+          "actualTests": 0,
+          "expectedPairedCases": 78,
+          "expectedDispatches": 156,
+          "actualPairedCases": 0,
+          "actualDispatches": 0,
+          "environment": "Windows SM 6.6 OPTIONS4 native16 hardware; DXIL validator",
+          "result": "not-run"
+        },
+        {
+          "selector": "emit::valu_tests::native_half_packed_warp_required",
+          "command": "cargo test --locked -p leila-shader --lib emit::valu_tests::native_half_packed_warp_required -- --exact --ignored --nocapture",
+          "expectedTests": 1,
+          "actualTests": 0,
+          "expectedPairedCases": 78,
+          "expectedDispatches": 156,
+          "actualPairedCases": 0,
+          "actualDispatches": 0,
+          "environment": "Windows SM 6.6 OPTIONS4 native16 warp; DXIL validator",
+          "result": "not-run"
+        }
+      ],
+      "note": "These bounded GPU suites require actual identified OPTIONS4 SM6.6 hardware/WARP separately. They do not alone establish full-domain NaN/exception or guest-mode parity. No override can activate production."
+    },
+    {
+      "feature": "storage-iocp-default",
+      "status": "disabled-until-native-qualification",
+      "requirements": [
+        "Actual pending and immediate completion, cancellation races, close/drain and real submission failure parity",
+        "End-to-end decode/publication parity with existing destination semantics",
+        "Dispatcher terminal fault retention/liveness and bounded retained memory"
+      ]
+    },
+    {
+      "feature": "producer-heap",
+      "status": "excluded-no-production-packet",
+      "requiredTests": null
+    }
+  ]
+}

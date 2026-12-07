@@ -1,0 +1,141 @@
+{
+  "scope": "Actual production Rust helper, Linux system allocator; global queue reference reproduces its previous partition operation only. End-to-end workload timing and allocator peaks include validation vectors. No D3D12, guest memory, Windows or title execution.",
+  "sourceSha256": "d51d699980c446203ba9d0a79dc462b0005e0833c9035e7a910ddb7ec0f1c44b",
+  "standaloneTests": 8,
+  "workloads": {
+    "64-heaps-baseline-queue-reference": {
+      "repetitions": 5,
+      "medianNanoseconds": 41626707,
+      "allocations": [
+        2498,
+        2498,
+        2498,
+        2498,
+        2498
+      ],
+      "peakAdditionalLiveBytes": [
+        7397376,
+        7397376,
+        7397376,
+        7397376,
+        7397376
+      ],
+      "checkedRecordsPerRepetition": 64000
+    },
+    "64-heaps-production": {
+      "repetitions": 5,
+      "medianNanoseconds": 4531553,
+      "allocations": [
+        1345,
+        1345,
+        1345,
+        1345,
+        1345
+      ],
+      "peakAdditionalLiveBytes": [
+        4805248,
+        4805248,
+        4805248,
+        4805248,
+        4805248
+      ],
+      "checkedRecordsPerRepetition": 64000
+    },
+    "one-heap-baseline-queue-reference": {
+      "repetitions": 5,
+      "medianNanoseconds": 4505323,
+      "allocations": [
+        47,
+        47,
+        47,
+        47,
+        47
+      ],
+      "peakAdditionalLiveBytes": [
+        7340032,
+        7340032,
+        7340032,
+        7340032,
+        7340032
+      ],
+      "checkedRecordsPerRepetition": 64000
+    },
+    "one-heap-production": {
+      "repetitions": 5,
+      "medianNanoseconds": 5271425,
+      "allocations": [
+        34,
+        34,
+        34,
+        34,
+        34
+      ],
+      "peakAdditionalLiveBytes": [
+        9412816,
+        9412816,
+        9412816,
+        9412816,
+        9412816
+      ],
+      "checkedRecordsPerRepetition": 64000
+    },
+    "production-cancellation-and-detached-leases": {
+      "repetitions": 5,
+      "medianNanoseconds": 3213606,
+      "allocations": [
+        540,
+        540,
+        540,
+        540,
+        540
+      ],
+      "peakAdditionalLiveBytes": [
+        589064,
+        589064,
+        589064,
+        589064,
+        589064
+      ],
+      "checkedRecordsPerRepetition": 1500
+    },
+    "production-four-producers": {
+      "repetitions": 5,
+      "medianNanoseconds": 6628820,
+      "allocations": [
+        52,
+        52,
+        52,
+        52,
+        52
+      ],
+      "peakAdditionalLiveBytes": [
+        1071180,
+        1071180,
+        1071180,
+        1071180,
+        1071180
+      ],
+      "checkedRecordsPerRepetition": 5333
+    },
+    "production-hot-slot": {
+      "repetitions": 5,
+      "medianNanoseconds": 1702798,
+      "allocations": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "peakAdditionalLiveBytes": [
+        768,
+        768,
+        768,
+        768,
+        768
+      ],
+      "checkedRecordsPerRepetition": 64000
+    }
+  },
+  "allWorkloadsCompletedWithAssertions": true
+}

@@ -1,0 +1,98 @@
+From 01f19bee0f66fa647c82c5af7cdac135bfdd2cf9 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 11:43:26 -0700
+Subject: [PATCH] Record R5 source attribution and explicit activation
+ boundaries
+
+---
+ THIRD-PARTY-NOTICES.txt    | 20 +++++++++++++++++
+ docs/round5-integration.md | 46 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 66 insertions(+)
+ create mode 100644 docs/round5-integration.md
+
+diff --git a/THIRD-PARTY-NOTICES.txt b/THIRD-PARTY-NOTICES.txt
+index b81d1e8..cd90cdc 100644
+--- a/THIRD-PARTY-NOTICES.txt
++++ b/THIRD-PARTY-NOTICES.txt
+@@ -1,6 +1,26 @@
+ Third-party notices
+ ===================
+ 
++Round 5 audio/async implementation provenance
++-------------------------------------------
++
++The host-owned XMA carry and generation-safe async work in
++crates/leila-hle/src/modules/audio.rs and xasync.rs adapt mechanisms discussed
++and implemented by the LARP contributors, against this fork's existing Leila
++implementation and ownership protections:
++
++  https://github.com/larpcity/larp/pull/722
++  merge 29ba7abf82bbf37dc6797fbd1c85cd5e14c0f7b8
++  https://github.com/larpcity/larp/pull/1742
++  merge 0a9cc063e22c7750a5e9cd95660e731af85bbf5f
++
++The pinned LARP source includes the GNU General Public License, version 3;
++the existing Leila GPL-3.0-or-later package declarations and full LICENSE remain.
++Original notices below are preserved. The round adds no vendored dependency,
++proprietary title asset, game binary, driver binary or copied title shader.
++Its standalone shader kernels and bounded fixtures are self-authored tests.
++
++
+ 
+ crates/leila-formats/src/texture.rs: texture layouts follow AMD's address library (addrlib), as shipped in Mesa.
+ 
+diff --git a/docs/round5-integration.md b/docs/round5-integration.md
+new file mode 100644
+index 0000000..39fea4a
+--- /dev/null
++++ b/docs/round5-integration.md
+@@ -0,0 +1,46 @@
++# Round 5 integrated source
++
++This engine extends frozen tree `b0823df7f44df05c771124b520a733542162b979`.
++The launcher repository's ordered, SHA-256-checked recipe and lane-09 handoff
++are authoritative for the resulting tree, exact source commits and test status.
++All eight original delivery packets remain immutable in their merge ancestry.
++
++## Production selection
++
++- Audio carry uses a bounded host map and a 16-byte guest marker. Accepted
++  carries survive capacity pressure; refused saves retain the decoder flush
++  path. Released source allocations invalidate their generation's records.
++  Decode remains serialized; only bounded ring-block steps release locks.
++- Async admission, result consumption and callback reservation are scoped to
++  the retained call generation. Existing provider/queue cleanup remains owned.
++- Descriptor deferred work is tied to its heap owner and generation. Retired
++  callbacks refuse before dereferencing guest handles. Slot/resource retirement
++  is one transaction; detached leases preserve original completion order.
++- `LEILA_DSTORAGE_IOCP=1` is experimental and default-off. Eligible compressed
++  file sources retain request, source scratch, kernel OVERLAPPED, file and
++  staging owners through actual completion, decoding and destination landing.
++  Unsupported/admission-refused paths use synchronous execution. A terminal
++  port failure retains uncertain kernel owners and can prevent close progress.
++- Native half representation, serialization and proof-gated lowering are
++  integrated. Production lowering remains disabled: no qualified guest/device
++  proof is installed. Original FP32 and legacy half arithmetic remain selected.
++  Device capability alone does not enable lowering. Full semantic identity is
++  carried through shader/cache/PSO translation. Standalone helpers stay legacy.
++- The producer-fed heap is excluded. Lane 01 supplied no production patch or
++  shared adapter. Existing typed-SRV, Shadow, mapping/CPU-write and queue paths
++  remain; there is no partial hook installation and no heap-5 reclassification.
++
++## Evidence and acceptance
++
++The launcher retains Series X/4K/FSR/FG selections, installation and save paths,
++automatic shader preparation and periodic/final/crash report handling. The
++existing report cap is 448 MiB. New status/counters use the existing shader
++evidence and five-second storage log. No per-frame collector or upload is added.
++
++Native ownership and DXIL selectors are required with exact nonzero counts in
++the compiled-once Windows harness. Missing setup cannot pass a required test.
++Portable shader and production-module tests do not substitute for native
++Windows, D3D12, Radeon or game execution. Native-half GPU qualification remains
++separate while its activation is excluded. No cutscene repair or FPS result is
++claimed. See `engineering/parallel-r5/delivery/09-integration/REPORT.md` in the
++launcher repository for complete failures, exclusions and component evidence.
+-- 
+2.56.1
+

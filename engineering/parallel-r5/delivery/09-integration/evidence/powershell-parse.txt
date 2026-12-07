@@ -1,0 +1,3 @@
+Parsed scripts/test-r5-native.ps1
+Parsed scripts/test-r5-native-gate-mocks.ps1
+Parsed scripts/native-test-helpers.ps1

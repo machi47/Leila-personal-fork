@@ -1,0 +1,284 @@
+From aaea89940a04f252a9ca4a6887a9a9d4bae8bbed Mon Sep 17 00:00:00 2001
+From: Leila R5 Integration <r5-integration@leila.invalid>
+Date: Mon, 7 Dec 2026 11:40:12 -0700
+Subject: [PATCH] Repair half optimizer refusal and require explicit DXIL and
+ cache identity gates
+
+---
+ crates/leila-gpu/src/shader_cache.rs          | 71 +++++++++++++++++++
+ .../src/emit/bitcode/native_half_tests.rs     | 64 +++++++++++++++++
+ crates/leila-shader/src/emit/bitcode/opt.rs   | 23 +++---
+ crates/leila-shader/src/emit/valu_tests.rs    | 12 +++-
+ 4 files changed, 161 insertions(+), 9 deletions(-)
+
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index 5563928..b5525d2 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -407,6 +407,7 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
+ }
+ 
+ fn evidence_configuration() -> serde_json::Value {
++    let native_half = native_half_configuration();
+     let switches: std::collections::BTreeMap<_,_> = KEYED.into_iter().map(|name| {
+         let value=std::env::var_os(name).map(|s|s.to_string_lossy().chars().take(128).collect::<String>());
+         (name,value)
+@@ -416,6 +417,13 @@ fn evidence_configuration() -> serde_json::Value {
+         "hostSettings":leila_shader::emit::host_settings(),"shaderOpt":leila_shader::emit::shader_opt(),
+         "loopLimit":leila_shader::emit::loop_limit(),"groupSync":leila_shader::emit::group_sync(),
+         "explicitKeyedSwitches":switches,
++        "nativeHalf": {
++            "contract":leila_shader::emit::NATIVE_HALF_CONTRACT,
++            "requested":native_half.requested,"qualified":native_half.may_lower(),
++            "deviceSupported":native_half.device.supported,"shaderModel":native_half.device.shader_model,
++            "qualificationPresent":native_half.qualification.is_some(),"guestProofPresent":native_half.guest.is_some(),
++            "semanticIdentity":blake3::hash(&native_half.identity()).to_hex().to_string()
++        },
+         "origin":"observed shader_variant_as result after disk cache, single-flight sharing and verified replacement selection",
+         "timingScope":"CPU duration of the translation/cache call, including waiting; not shader GPU execution time"
+     })
+@@ -791,6 +799,69 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn native_half_full_configuration_partitions_cache_and_linked_variants() {
++        use leila_shader::emit::{NativeHalfConfig, NativeHalfDevice, NativeHalfGuest, NativeHalfQualification};
++        // Synthetic test data only; production has no qualification provider.
++        let c = NativeHalfConfig {
++            requested: true,
++            device: NativeHalfDevice { supported: true, shader_model: 0x66, identity: [1; 32] },
++            qualification: Some(NativeHalfQualification {
++                version: leila_shader::emit::NATIVE_HALF_CONTRACT,
++                device_identity: [1; 32], receipt: [2; 32],
++                native_validated: 3, legacy_bit_parity: 3, nan_bits_and_exceptions: 3,
++            }),
++            guest: Some(NativeHalfGuest {
++                program: [3; 32], entry_mode: Some(0x2c0), exceptions_unobservable: true, receipt: [4; 32],
++            }),
++        };
++        let q = c.qualification.unwrap();
++        let g = c.guest.unwrap();
++        let variants = [
++            NativeHalfConfig::default(),
++            NativeHalfConfig { requested: false, ..c },
++            NativeHalfConfig { device: NativeHalfDevice { supported: false, ..c.device }, ..c },
++            NativeHalfConfig { device: NativeHalfDevice { shader_model: 0x65, ..c.device }, ..c },
++            NativeHalfConfig { device: NativeHalfDevice { identity: [9; 32], ..c.device }, ..c },
++            NativeHalfConfig { qualification: None, ..c },
++            NativeHalfConfig { qualification: Some(NativeHalfQualification { version: q.version + 1, ..q }), ..c },
++            NativeHalfConfig { qualification: Some(NativeHalfQualification { device_identity: [9; 32], ..q }), ..c },
++            NativeHalfConfig { qualification: Some(NativeHalfQualification { receipt: [9; 32], ..q }), ..c },
++            NativeHalfConfig { qualification: Some(NativeHalfQualification { native_validated: 1, ..q }), ..c },
++            NativeHalfConfig { qualification: Some(NativeHalfQualification { legacy_bit_parity: 1, ..q }), ..c },
++            NativeHalfConfig { qualification: Some(NativeHalfQualification { nan_bits_and_exceptions: 1, ..q }), ..c },
++            NativeHalfConfig { guest: None, ..c },
++            NativeHalfConfig { guest: Some(NativeHalfGuest { program: [9; 32], ..g }), ..c },
++            NativeHalfConfig { guest: Some(NativeHalfGuest { entry_mode: None, ..g }), ..c },
++            NativeHalfConfig { guest: Some(NativeHalfGuest { entry_mode: Some(0x2cc), ..g }), ..c },
++            NativeHalfConfig { guest: Some(NativeHalfGuest { exceptions_unobservable: false, ..g }), ..c },
++            NativeHalfConfig { guest: Some(NativeHalfGuest { receipt: [9; 32], ..g }), ..c },
++        ];
++        let native_key = build_with_native_half(c);
++        for changed in variants {
++            let key = build_with_native_half(changed);
++            assert_ne!(native_key, key, "the complete semantic configuration must partition disk cache and PSO identity");
++            for (link, masked) in [
++                (None, false), (None, true),
++                (Some(MeshLink::Pixel { masked: false }), false),
++                (Some(MeshLink::Pixel { masked: true }), false),
++                (Some(MeshLink::Mesh(None)), false),
++                (Some(MeshLink::Mesh(Some(b"linked pixel bytes"))), false),
++            ] {
++                assert_ne!(variant_key(native_key, link.as_ref(), masked), variant_key(key, link.as_ref(), masked));
++            }
++        }
++        // The explicit immutable configuration, not ambient thread state, keys
++        // the actual translator closure. Nested work cannot silently rekey it.
++        leila_shader::emit::with_native_half_config(NativeHalfConfig::default(), || {
++            assert_eq!(build_with_native_half(c), native_key);
++        });
++        leila_shader::emit::with_native_half_config(c, || {
++            assert_eq!(build_with_native_half(c), native_key);
++            assert_ne!(build_with_native_half(NativeHalfConfig::default()), native_key);
++        });
++    }
++
+     fn shader() -> HostShader {
+         HostShader {
+             ray_queries: Default::default(),
+diff --git a/crates/leila-shader/src/emit/bitcode/native_half_tests.rs b/crates/leila-shader/src/emit/bitcode/native_half_tests.rs
+index e695e95..8d24115 100644
+--- a/crates/leila-shader/src/emit/bitcode/native_half_tests.rs
++++ b/crates/leila-shader/src/emit/bitcode/native_half_tests.rs
+@@ -138,3 +138,67 @@ fn native_half_rejects_width_changing_bitcast() {
+     let h = m.half();
+     m.cast(b, Cast::Bitcast, x, h);
+ }
++
++fn standalone_half_module(passes: u32) -> Vec<u8> {
++    use super::super::shader::Shader;
++    let mut s = Shader::new(false);
++    s.threads = Some([1, 1, 1]);
++    s.user_data = 1;
++    let (b, i32t, f32t) = (s.entry, s.t.i32, s.t.f32);
++    let ud = s.user_data_handle();
++    let uav = s.root_uav_handle(0);
++    let zero = s.m.i32(0);
++    let cb = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, &[ud, zero]);
++    let input = s.m.extract(b, cb, 0);
++    let lo = s.m.unpack_half(b, input, false);
++    let hi = s.m.unpack_half(b, input, true);
++    let half_ty = s.m.half();
++    let extended = s.m.cast(b, Cast::FpExt, lo, f32t);
++    let narrowed = s.m.cast(b, Cast::FpTrunc, extended, half_ty);
++    let sum = s.m.bin(b, Bin::Add, narrowed, hi);
++    let product = s.m.bin(b, Bin::Mul, sum, hi);
++    let packed = s.m.pack_halves(b, [sum, product]);
++    let undef = s.m.undef(i32t);
++    let mask = s.m.i8(1);
++    let align = s.m.i32(4);
++    s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140,
++        &[uav, zero, undef, packed, undef, undef, undef, mask, align]);
++    // Keep special raw constants observable independently of arithmetic.
++    for (i, bits) in [0, 0x8000, 0x0001, 0x7bff, 0x7c00, 0xfc00, 0x7e01, 0xfeff].into_iter().enumerate() {
++        let constant = s.m.f16(bits);
++        let raw = s.m.pack_halves(b, [constant, lo]);
++        let offset = s.m.i32((i as u32 + 1) * 4);
++        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140,
++            &[uav, offset, undef, raw, undef, undef, undef, mask, align]);
++    }
++    s.m.terminate(b, Term::Ret);
++    super::super::with_shader_opt(passes, || s.finish())
++}
++
++#[test]
++fn native_half_standalone_requirements_before_after_optimizer() {
++    for passes in [0, opt::MODULE] {
++        let dxil = standalone_half_module(passes);
++        let container = crate::Container::parse(&dxil).expect("standalone container");
++        let features = u64::from_le_bytes(container.part(crate::FourCC::SFI0).unwrap().data.try_into().unwrap());
++        assert_ne!(features & 0x4_0000, 0, "native low precision requirement must survive optimization");
++        let bitcode = &dxil[dxil.windows(4).position(|w| w == b"BC\xc0\xde").unwrap()..];
++        let records = read_records(bitcode);
++        assert!(records.iter().any(|(b, code, _)| *b == 17 && *code == 10), "real half type must survive");
++    }
++}
++
++#[cfg(windows)]
++#[test]
++fn native_half_standalone_dxil_required() {
++    use super::super::validator::Validator;
++    let path = Validator::default_path();
++    let mut validator = Validator::load(path.as_deref())
++        .expect("native-half representation gate requires the DXIL validator");
++    for passes in [0, opt::MODULE] {
++        let mut dxil = standalone_half_module(passes);
++        let signature = dxil[4..20].to_vec();
++        validator.validate(&mut dxil).expect("standalone native-half DXIL validation");
++        assert_eq!(&dxil[4..20], signature, "DXIL container hash");
++    }
++}
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index 63ea1ac..f1fc6fe 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -530,12 +530,15 @@ impl Module {
+     }
+ 
+     pub(crate) fn float_k(&self, v: V) -> Option<f32> {
+-        if self.types[self.type_of(v).0 as usize] == TypeDef::Half { return None; }
+         let (v, cast) = match v {
+-            V::Inst(i) => match self.insts.get(i as usize)?.op {
+-                Op::Cast(Cast::Bitcast, x) => (x, true),
+-                _ => return None,
+-            },
++            V::Inst(i) => {
++                let inst = self.insts.get(i as usize)?;
++                if self.types.get(inst.ty.0 as usize)? == &TypeDef::Half { return None; }
++                match inst.op {
++                    Op::Cast(Cast::Bitcast, x) => (x, true),
++                    _ => return None,
++                }
++            }
+             _ => (v, false),
+         };
+         let V::Const(i) = v else { return None };
+@@ -550,16 +553,18 @@ impl Module {
+     }
+ 
+     pub(crate) fn bounded(&self, v: V, depth: u32) -> Option<f32> {
+-        // Bounds below assume FP32 exponent range; never apply to FP16.
+-        if self.types[self.type_of(v).0 as usize] == TypeDef::Half { return None; }
+         if let Some(k) = self.float_k(v) {
+             return k.is_finite().then(|| k.abs().max(1e-30).log2().ceil());
+         }
+         let V::Inst(i) = v else { return None };
++        let inst = self.insts.get(i as usize)?;
++        // Bounds below assume FP32 exponent range; never apply to FP16.
++        // Preserve the optimizer's refusal of malformed value indices.
++        if self.types.get(inst.ty.0 as usize)? == &TypeDef::Half { return None; }
+         let depth = depth.checked_sub(1)?;
+         let of = |v: V| self.bounded(v, depth);
+         let held = |b: f32| (b < 126.0).then_some(b);
+-        match &self.insts[i as usize].op {
++        match &inst.op {
+             Op::Cast(Cast::UiToFp | Cast::SiToFp, _) => Some(32.0),
+             Op::Cast(Cast::Bitcast, x) => match *x {
+                 V::Inst(j) => match self.insts[j as usize].op {
+@@ -7809,6 +7814,8 @@ mod tests {
+         assert_eq!(k.m.int_k(V::Const(u32::MAX)), None);
+         assert_eq!(k.m.float_k(V::Const(u32::MAX)), None);
+         assert_eq!(k.m.float_k(V::Inst(u32::MAX)), None);
++        assert_eq!(k.m.bounded(V::Const(u32::MAX), 4), None);
++        assert_eq!(k.m.bounded(V::Inst(u32::MAX), 4), None);
+         assert_eq!(k.m.int_bits(Ty(u32::MAX)), None);
+     }
+ 
+diff --git a/crates/leila-shader/src/emit/valu_tests.rs b/crates/leila-shader/src/emit/valu_tests.rs
+index 2d2bc02..33a6c9f 100644
+--- a/crates/leila-shader/src/emit/valu_tests.rs
++++ b/crates/leila-shader/src/emit/valu_tests.rs
+@@ -234,6 +234,8 @@ fn native_half_strict_dispatch(warp: bool) {
+         let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).expect("DXGI factory");
+         let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(luid).expect("selected adapter");
+         let desc = adapter.GetDesc1().expect("adapter description");
++        let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
++        assert_eq!(software, warp, "native-half receipt must describe the actual hardware/WARP backend; check LEILA_WARP");
+         let driver = adapter.CheckInterfaceSupport(&ID3D12Device::IID).ok();
+         let name = String::from_utf16_lossy(&desc.Description[..desc.Description.iter().position(|&x| x == 0).unwrap_or(desc.Description.len())]);
+         let log = format!("adapter={name:?} vendor={:04x} device={:04x} luid={:08x}:{:08x} driver={driver:?} warp={warp} sm={:#x} options4=true", desc.VendorId, desc.DeviceId, luid.HighPart, luid.LowPart, model.HighestShaderModel.0);
+@@ -358,6 +360,9 @@ fn native_half_packed_warp_required() { native_half_strict_dispatch(true); }
+ #[test]
+ fn native_half_adjacent_chain_and_unknown_mode_fallback() {
+     use super::native_half::{fixture_config, NativeHalfDevice};
++    let path = validator::Validator::default_path();
++    let mut strict = validator::Validator::load(path.as_deref())
++        .expect("native-half chain gate requires the DXIL validator");
+     let device = NativeHalfDevice { supported: true, shader_model: 0x66, identity: [1; 32] };
+     let a = native_half_pk(0x0f, 3, 1, 2, 0, 3);
+     let b = native_half_pk(0x10, 0, 3, 2, 0, 3);
+@@ -382,7 +387,7 @@ fn native_half_adjacent_chain_and_unknown_mode_fallback() {
+         (shader,counts,census)
+     };
+     let (candidate,adj,adj_census) = build(&adjacent,Some(0x2c0),true);
+-    let (_,sep,sep_census) = build(&separated,Some(0x2c0),true);
++    let (separated_shader,sep,sep_census) = build(&separated,Some(0x2c0),true);
+     assert_eq!(adj[0],2);
+     assert_eq!(sep[0],2);
+     assert!(adj_census.counts[3] < sep_census.counts[3], "adjacent chain should eliminate unpack bitcasts");
+@@ -392,6 +397,11 @@ fn native_half_adjacent_chain_and_unknown_mode_fallback() {
+     assert_eq!(rejected[3],2);
+     assert_eq!(unknown.dxil,legacy.dxil, "unknown mode must keep legacy bytes");
+     assert_ne!(candidate.dxil,legacy.dxil);
++    for shader in [candidate, separated_shader, unknown, legacy] {
++        let mut bytes = shader.dxil.clone();
++        strict.validate(&mut bytes).expect("native-half chain DXIL validation");
++        assert_eq!(&bytes[4..20], &shader.dxil[4..20], "DXIL container hash");
++    }
+ }
+ 
+ fn run_cases(
+-- 
+2.56.1
+

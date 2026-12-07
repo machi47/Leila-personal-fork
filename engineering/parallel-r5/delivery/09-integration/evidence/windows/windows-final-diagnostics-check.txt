@@ -1,0 +1,50 @@
+    Checking leila-core v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-core)
+   Compiling leila-shader v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-shader)
+   Compiling leila-gpu v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-gpu)
+warning: variants `FpTrunc` and `FpExt` are never constructed
+  --> crates/leila-shader/src/emit/bitcode.rs:95:5
+   |
+87 | pub(crate) enum Cast {
+   |                 ---- variants in this enum
+...
+95 |     FpTrunc = 7,
+   |     ^^^^^^^
+96 |     FpExt = 8,
+   |     ^^^^^
+   |
+   = note: `Cast` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `leila-shader` (lib) generated 1 warning
+    Checking leila-pipeline v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-pipeline)
+warning: associated function `start` is never used
+   --> crates/leila-gpu/src/bench.rs:317:19
+    |
+316 | impl Bench {
+    | ---------- associated function in this implementation
+317 |     pub(crate) fn start(path: &Path, now: Instant) -> io::Result<Bench> {
+    |                   ^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `pack` is never used
+   --> crates/leila-gpu/src/texture/upload_plan.rs:186:15
+    |
+186 | pub(super) fn pack(
+    |               ^^^^
+
+warning: `leila-gpu` (lib) generated 2 warnings
+    Checking leila-loader v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-loader)
+    Checking leila-hle v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-hle)
+warning: function `execute` is never used
+    --> crates/leila-hle/src/modules/dstorage.rs:2160:4
+     |
+2160 | fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
+     |    ^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `leila-hle` (lib) generated 1 warning
+   Compiling leila v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/apps/leila)
+    Checking leila-game v2.0.0 (/workspace/scratch/a99d000ced24/audit-heap-descriptor/combined-check/crates/leila-game)
+    Finished `dev` profile [unoptimized] target(s) in 1m 55s

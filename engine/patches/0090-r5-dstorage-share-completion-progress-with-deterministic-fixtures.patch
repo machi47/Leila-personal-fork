@@ -1,0 +1,199 @@
+From 5963b32c637cb99c2e537aa095f07c7385916d19 Mon Sep 17 00:00:00 2001
+From: Leila lane 04 <lane04@leila.invalid>
+Date: Mon, 7 Dec 2026 17:30:00 +0000
+Subject: [PATCH] dstorage: share completion progress with deterministic
+ fixtures
+
+---
+ .../src/modules/dstorage/completion_io.rs     | 130 +++++++++++-------
+ 1 file changed, 83 insertions(+), 47 deletions(-)
+
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io.rs b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+index 837bf4b..e0feac5 100644
+--- a/crates/leila-hle/src/modules/dstorage/completion_io.rs
++++ b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+@@ -130,6 +130,29 @@ struct Pending {
+ unsafe impl Send for Pending {}
+ 
+ enum Outcome { Complete, Error(HRESULT), Fallback }
++
++/// Shared by the Win32 dispatcher and deterministic completion fixtures.
++/// Only a fully initialized prefix advances; errors never expose its tail.
++#[derive(Debug, PartialEq, Eq)]
++enum ReadStep { More, Complete, Error(HRESULT), Retry(Duration) }
++
++fn read_step(done: &mut usize, tries: &mut u32, len: usize, result: Result<usize, u32>) -> ReadStep {
++    match result {
++        Ok(0) | Err(ERROR_HANDLE_EOF) => ReadStep::Error(END_OF_FILE),
++        Ok(n) if n > (len - *done).min(1 << 30) => ReadStep::Error(INVALID_DATA),
++        Ok(n) => {
++            *done += n;
++            if *done == len { ReadStep::Complete } else { ReadStep::More }
++        }
++        Err(error) if *tries == READ_RETRIES =>
++            ReadStep::Error(from_win32(&std::io::Error::from_raw_os_error(error as i32))),
++        Err(_) => {
++            let delay = Duration::from_millis(1 << *tries);
++            *tries += 1;
++            ReadStep::Retry(delay)
++        }
++    }
++}
+ impl Pending {
+     fn cancelled(&self) -> bool { self.job.completion.as_ref().unwrap().cancelled() }
+     fn ready(self: Box<Self>, outcome: Outcome) -> Ready {
+@@ -249,7 +272,11 @@ impl Backend {
+         Ok(file)
+     }
+ 
+-    pub(super) fn prepare(&self, mut ready: Ready) -> Option<Ready> {
++    pub(super) fn prepare(&self, ready: Ready) -> Option<Ready> {
++        self.prepare_with(ready, |len| Scratch::overwritten(len, Purpose::Compressed))
++    }
++
++    fn prepare_with(&self, mut ready: Ready, allocate: impl FnOnce(usize) -> Result<Scratch, HRESULT>) -> Option<Ready> {
+         let preparing = Instant::now();
+         if !self.healthy.load(Ordering::Acquire) { return Some(ready); }
+         // Preserve original BCPack availability/error ordering before reading.
+@@ -267,7 +294,7 @@ impl Backend {
+         };
+         let handle = file.as_raw_handle() as usize;
+         let len = ready.job.request.source_size as usize;
+-        let buffer = match Scratch::overwritten(len, Purpose::Compressed) {
++        let buffer = match allocate(len) {
+             Ok(buffer) if buffer.bytes.capacity() <= Scratch::capacity(len) => buffer,
+             Ok(_) | Err(_) => {
+                 ready.source = Some(Err(E_OUTOFMEMORY));
+@@ -319,20 +346,29 @@ impl Backend {
+         self.scheduler.work.notify_one();
+     }
+ 
+-    fn failed(&self, mut pending: Box<Pending>, error: u32, retries: &mut Vec<Box<Pending>>) {
++    fn advance(&self, mut pending: Box<Pending>, result: Result<usize, u32>, issued: &mut Issued, retries: &mut Vec<Box<Pending>>) {
+         if pending.cancelled() {
+             self.publish(pending.ready(Outcome::Fallback));
+-        } else if error == ERROR_HANDLE_EOF {
+-            self.publish(pending.ready(Outcome::Error(END_OF_FILE)));
+-        } else if pending.tries == READ_RETRIES {
+-            self.publish(pending.ready(Outcome::Error(from_win32(&std::io::Error::from_raw_os_error(error as i32)))));
+-        } else {
+-            tracing::warn!(error, seq = pending.job.seq, done = pending.done, tries = pending.tries,
+-                "dstorage IOCP read failed; retry without occupying a decoder");
+-            pending.due = Instant::now() + Duration::from_millis(1 << pending.tries);
+-            pending.tries += 1;
+-            leila_gpu::kernel_will_write(pending.buffer.as_ptr() as usize + pending.done, pending.buffer.len() - pending.done);
+-            retries.push(pending);
++            return;
++        }
++        if !self.healthy.load(Ordering::Acquire) {
++            // A port fault may have cancelled this otherwise live request.
++            // Only after actual drain is ordinary synchronous fallback safe.
++            self.publish(pending.ready(Outcome::Fallback));
++            return;
++        }
++        let len = pending.buffer.len();
++        match read_step(&mut pending.done, &mut pending.tries, len, result) {
++            ReadStep::More => self.issue(pending, issued, retries),
++            ReadStep::Complete => self.publish(pending.ready(Outcome::Complete)),
++            ReadStep::Error(hr) => self.publish(pending.ready(Outcome::Error(hr))),
++            ReadStep::Retry(delay) => {
++                tracing::warn!(?result, seq = pending.job.seq, done = pending.done, tries = pending.tries,
++                    "dstorage IOCP read failed; retry without occupying a decoder");
++                pending.due = Instant::now() + delay;
++                leila_gpu::kernel_will_write(pending.buffer.as_ptr() as usize + pending.done, len - pending.done);
++                retries.push(pending);
++            }
+         }
+     }
+ 
+@@ -363,7 +399,7 @@ impl Backend {
+         if ok == 0 {
+             let error = unsafe { GetLastError() };
+             if error != ERROR_IO_PENDING {
+-                self.failed(pending, error, retries);
++                self.advance(pending, Err(error), issued, retries);
+                 return;
+             }
+         }
+@@ -388,20 +424,7 @@ impl Backend {
+                     self.issue(pending, &mut issued, &mut retries);
+                 } else { i += 1; }
+             }
+-            for (&identity, flight) in &mut issued {
+-                if !flight.cancel_sent && (flight.control.cancelled() || !self.healthy.load(Ordering::Acquire)) {
+-                    flight.cancel_sent = true;
+-                    let ok = unsafe { CancelIoEx(flight.handle as HANDLE, identity as *const OVERLAPPED) };
+-                    if ok == 0 {
+-                        let error = unsafe { GetLastError() };
+-                        if error != ERROR_NOT_FOUND {
+-                            tracing::warn!(error, "dstorage IOCP cancellation refused; retaining owner until actual completion");
+-                        }
+-                    }
+-                    // ERROR_NOT_FOUND can mean completion is already queued.
+-                    // Neither success nor failure releases kernel ownership.
+-                }
+-            }
++            self.cancel_issued(&mut issued);
+             let timeout = retries.iter().map(|p| p.due.saturating_duration_since(Instant::now())
+                 .as_millis().saturating_add(1).min(POLL_MS as u128) as u32).min().unwrap_or(POLL_MS);
+             let (mut count, mut key, mut ov) = (0, 0usize, std::ptr::null_mut());
+@@ -419,25 +442,38 @@ impl Backend {
+                 }
+                 continue;
+             }
+-            let Some(flight) = issued.remove(&(ov as usize)) else {
+-                self.healthy.store(false, Ordering::Release);
+-                tracing::error!("dstorage IOCP received an unknown request identity; refusing new reads");
+-                continue;
+-            };
+-            // Only actual completion recovers the issued owner.
+-            let mut pending = ManuallyDrop::into_inner(flight.owner);
+-            if pending.cancelled() {
+-                self.publish(pending.ready(Outcome::Fallback));
+-            } else if ok == 0 {
+-                self.failed(pending, error, &mut retries);
+-            } else if count == 0 {
+-                self.publish(pending.ready(Outcome::Error(END_OF_FILE)));
+-            } else if count as usize > (pending.buffer.len() - pending.done).min(1 << 30) {
+-                self.publish(pending.ready(Outcome::Error(INVALID_DATA)));
+-            } else {
+-                pending.done += count as usize;
+-                self.issue(pending, &mut issued, &mut retries);
++            self.packet(ov, if ok == 0 { Err(error) } else { Ok(count as usize) }, &mut issued, &mut retries);
++        }
++    }
++
++    fn cancel_issued(&self, issued: &mut Issued) {
++        for (&identity, flight) in issued {
++            if !flight.cancel_sent && (flight.control.cancelled() || !self.healthy.load(Ordering::Acquire)) {
++                flight.cancel_sent = true;
++                let ok = unsafe { CancelIoEx(flight.handle as HANDLE, identity as *const OVERLAPPED) };
++                if ok == 0 {
++                    let error = unsafe { GetLastError() };
++                    if error != ERROR_NOT_FOUND {
++                        tracing::warn!(error, "dstorage IOCP cancellation refused; retaining owner until actual completion");
++                    }
++                }
++                // ERROR_NOT_FOUND can mean the packet is already queued.
++                // Neither success nor failure releases kernel ownership.
+             }
+         }
+     }
++
++    fn packet(&self, ov: *mut OVERLAPPED, result: Result<usize, u32>, issued: &mut Issued, retries: &mut Vec<Box<Pending>>) {
++        let Some(flight) = issued.remove(&(ov as usize)) else {
++            self.healthy.store(false, Ordering::Release);
++            tracing::error!("dstorage IOCP received an unknown request identity; refusing new reads");
++            return;
++        };
++        // Only actual completion recovers the issued owner.
++        self.advance(ManuallyDrop::into_inner(flight.owner), result, issued, retries);
++    }
+ }
++
++#[cfg(test)]
++#[path = "completion_io_tests.rs"]
++mod tests;
+-- 
+2.56.1
+

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "command": "pwsh -NoProfile -File scripts/prepare-candidate.ps1 -OutputDirectory <fresh-nonexistent-directory>",
+  "method": "Fresh copy of engine/base-d, verify full patch inventory/SHA-256, git init/add/commit and ordered git am using the production PowerShell script; no private engine source used",
+  "patchCount": 106,
+  "expectedTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "actualTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "testedEngineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "worktreeClean": true,
+  "original84PatchEntriesUnchanged": true,
+  "freshFileCount": 584,
+  "log": "evidence/fresh-reconstruction.txt",
+  "logSha256": "c7ef9319737a6f9b94dba8197a060db89334e9c54f00c0b105a70a6853a13faa"
+}

@@ -1,0 +1,164 @@
+From 85ee1bc3aa9d5e12ec3ca21d738ac15996b9eab2 Mon Sep 17 00:00:00 2001
+From: Leila integration audit <integration-audit@leila.invalid>
+Date: Mon, 7 Dec 2026 11:39:51 -0700
+Subject: [PATCH] Preserve saved XMA carries under capacity pressure and verify
+ non-silent tails
+
+---
+ crates/leila-hle/src/modules/audio.rs | 106 ++++++++++++++++++++++++--
+ 1 file changed, 99 insertions(+), 7 deletions(-)
+
+diff --git a/crates/leila-hle/src/modules/audio.rs b/crates/leila-hle/src/modules/audio.rs
+index 34ccd66..b9128ee 100644
+--- a/crates/leila-hle/src/modules/audio.rs
++++ b/crates/leila-hle/src/modules/audio.rs
+@@ -144,6 +144,11 @@ fn heap_free(ptr: *mut u8) {
+     };
+     heap.by_apu.remove(&block.apu);
+     heap.give_back(block.apu, block.apu + block.layout.size() as u32);
++    // Copied markers require their original allocation generation to remain
++    // live. Reclaim those now-invalid records before recycling its address.
++    lock(&CARRIES).kept.retain(|_, carry| {
++        carry.source_apu != block.apu || carry.source_generation != block.generation
++    });
+     drop(heap);
+     unsafe { std::alloc::dealloc(ptr, block.layout) };
+ }
+@@ -377,13 +382,16 @@ struct Carries {
+ 
+ impl Carries {
+     fn issue(&mut self, carry: KeptCarry) -> Option<u64> {
++        // A successful save suppressed the old decoder's flush. Evicting it
++        // would silently lose its overlap if the next context arrives later.
++        // Refuse the new save instead, so its existing flush fallback runs.
++        if self.kept.len() >= CARRIES_KEPT {
++            return None;
++        }
+         let id = self.next;
+         // Never wrap or reset, even at shape-context teardown.
+         self.next = id.checked_add(1)?;
+         self.kept.insert(id, carry);
+-        while self.kept.len() > CARRIES_KEPT {
+-            self.kept.pop_first();
+-        }
+         Some(id)
+     }
+ }
+@@ -451,7 +459,8 @@ fn save_carry(context: Context, decoder: &xma::Decoder) -> bool {
+     };
+     let mut carries = lock(&CARRIES);
+     let Some(id) = carries.issue(KeptCarry { channels, source_apu, source_generation, carry }) else {
+-        // An exhausted identity space is permanent refusal, never an ABA.
++        // Full capacity or exhausted identities refuse before committing a
++        // marker. Existing records remain valid; the caller flushes this tail.
+         unsafe { ptr.write_bytes(0, CARRY_MARK_BYTES) };
+         return false;
+     };
+@@ -1623,18 +1632,101 @@ mod tests {
+         let decoder = xma::Decoder::new(1, 48_000);
+         let make = || KeptCarry { channels: 1, source_apu: 1,
+             source_generation: 1, carry: decoder.carry() };
+-        for id in 1..=CARRIES_KEPT as u64 + 1 {
++        for id in 1..=CARRIES_KEPT as u64 {
+             assert_eq!(carries.issue(make()), Some(id));
+         }
+         assert_eq!(carries.kept.len(), CARRIES_KEPT);
+-        assert!(!carries.kept.contains_key(&1));
+-        assert!(carries.kept.contains_key(&(CARRIES_KEPT as u64 + 1)));
++        assert_eq!(carries.issue(make()), None);
++        assert!(carries.kept.contains_key(&1), "a saved overlap cannot be evicted");
++        assert!(carries.kept.contains_key(&(CARRIES_KEPT as u64)));
++        carries.kept.clear();
+         carries.next = u64::MAX - 1;
+         assert_eq!(carries.issue(make()), Some(u64::MAX - 1));
+         assert_eq!(carries.issue(make()), None);
+         assert_eq!(carries.issue(make()), None);
+     }
+ 
++    #[test]
++    fn r5_non_silent_carry_roundtrip_preserves_exact_pcm() {
++        let _serial = lock(&CONTEXT_TESTS);
++        for channels in [1usize, 2] {
++            let samples: Vec<i16> = (0..xma::FRAME_SAMPLES / 2 * channels)
++                .map(|i| [-32768, 32767, -17013, 0, 1, -1, 8193][i % 7])
++                .collect();
++            let carry = xma::Carry { block_len: [256, 128], samples: samples.clone() };
++            let mut decoder = xma::Decoder::new(channels, 48_000);
++            assert!(decoder.resume(&carry));
++            let (mut source, mut source_apu) = (std::ptr::null_mut(), 0);
++            let (mut copied, mut copied_apu) = (std::ptr::null_mut(), 0);
++            assert_eq!(ApuAlloc(&mut source, &mut source_apu, 256, 128, 2), S_OK);
++            assert_eq!(ApuAlloc(&mut copied, &mut copied_apu, 256, 128, 2), S_OK);
++            let mut words = [0u32; 16];
++            let context = Context(words.as_mut_ptr());
++            context.set(8, source_apu);
++            assert!(save_carry(context, &decoder));
++            unsafe { std::ptr::copy_nonoverlapping(source.cast::<u8>(), copied.cast::<u8>(), CARRY_MARK_BYTES) };
++            context.set(8, copied_apu);
++            let mut resumed = resume_carry(context, channels, 48_000).unwrap();
++            assert_eq!(resumed.carry().block_len, decoder.carry().block_len);
++            let (mut original, mut restored) = (Vec::new(), Vec::new());
++            decoder.flush(&mut original);
++            resumed.flush(&mut restored);
++            assert_eq!(original, samples);
++            assert_eq!(restored, samples, "host marker must preserve the complete non-silent tail");
++            assert!(resume_carry(context, channels, 48_000).is_none());
++            ApuFree(source);
++            ApuFree(copied);
++        }
++    }
++
++    #[test]
++    fn r5_full_carry_map_preserves_old_tail_and_flushes_new_tail() {
++        let _serial = lock(&CONTEXT_TESTS);
++        let samples: Vec<i16> = (0..xma::FRAME_SAMPLES / 2)
++            .map(|i| if i % 2 == 0 { 15017 } else { -9013 })
++            .collect();
++        let carry = xma::Carry { block_len: [256, 128], samples: samples.clone() };
++        let mut decoder = xma::Decoder::new(1, 48_000);
++        assert!(decoder.resume(&carry));
++        let (mut source, mut source_apu) = (std::ptr::null_mut(), 0);
++        let (mut copied, mut copied_apu) = (std::ptr::null_mut(), 0);
++        let (mut next, mut next_apu) = (std::ptr::null_mut(), 0);
++        assert_eq!(ApuAlloc(&mut source, &mut source_apu, 256, 128, 2), S_OK);
++        assert_eq!(ApuAlloc(&mut copied, &mut copied_apu, 256, 128, 2), S_OK);
++        assert_eq!(ApuAlloc(&mut next, &mut next_apu, 256, 128, 2), S_OK);
++        let mut words = [0u32; 16];
++        let context = Context(words.as_mut_ptr());
++        context.set(8, source_apu);
++        assert!(save_carry(context, &decoder));
++        unsafe { std::ptr::copy_nonoverlapping(source.cast::<u8>(), copied.cast::<u8>(), CARRY_MARK_BYTES) };
++        for _ in 0..CARRIES_KEPT {
++            if lock(&CARRIES).kept.len() == CARRIES_KEPT { break; }
++            assert!(save_carry(context, &decoder));
++        }
++        assert_eq!(lock(&CARRIES).kept.len(), CARRIES_KEPT);
++        context.set(8, next_apu);
++        let mut voice = Voice {
++            epoch: 0, decoder: Some(decoder), pcm: VecDeque::new(),
++            scratch: Vec::new(), skip: 0, ended: false,
++            trace: Trace {
++                since: Instant::now(), produced: 0, taken: 0, takes: 0,
++                partial_takes: 0, frames: 0, bad_frames: 0, peak: 0, ended_ms: None,
++            },
++        };
++        assert!(decode(context, &mut voice), "refused admission must expose the flushed tail");
++        assert!(voice.ended);
++        assert_eq!(voice.pcm.into_iter().collect::<Vec<_>>(), samples);
++        context.set(8, copied_apu);
++        let mut restored = resume_carry(context, 1, 48_000).expect("old carry must survive pressure");
++        let mut output = Vec::new();
++        restored.flush(&mut output);
++        assert_eq!(output, samples);
++        ApuFree(source);
++        assert!(lock(&CARRIES).kept.values().all(|carry| carry.source_apu != source_apu));
++        ApuFree(copied);
++        ApuFree(next);
++    }
++
+     #[test]
+     fn r5_carry_reallocation_and_context_release_invalidate() {
+         let _serial = lock(&CONTEXT_TESTS);
+-- 
+2.56.1
+

@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "lane": "09-integration",
+  "task": "native-half-integration-review",
+  "inputs": {
+    "03-native-half": "4a0ef63f7502c50f4f0fa0e333efbd2481121918",
+    "07-rdna-contracts": "c2acff2375260ca9b11565cab2ce012239e1fa90"
+  },
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "checks": {
+    "03-native-half": {
+      "payloadHashesVerified": 19,
+      "state": "partial"
+    },
+    "07-rdna-contracts": {
+      "payloadHashesVerified": 16,
+      "state": "partial"
+    }
+  },
+  "originAttachmentTree": "9dec281efacf55809f0e999052c3d0b5b95a9cb9",
+  "repairCommit": "91aad80bcc205df9acdcc311b9c609d66051133b",
+  "testedEngineTree": "a13b24fbc02d30a50fb04bbae3de017efe565d7d",
+  "portableShaderSuite": {
+    "command": "cargo test --locked -p leila-shader --lib -- --skip legacy_mul_forms_are_exact",
+    "execution": "Built library-test executable once via cargo test --locked -p leila-shader --lib native_half; reused exact target/debug/deps/leila_shader-7368bef354aea264 for full selector set.",
+    "passed": 375,
+    "failed": 0,
+    "ignored": 8,
+    "filtered": 1,
+    "seconds": 6.46,
+    "log": "shader-suite-final.log"
+  },
+  "nativeHalfPortable": {
+    "command": "cargo test --locked --offline -p leila-shader --lib native_half -- --nocapture",
+    "passed": 7,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 377,
+    "log": "native-half-tests-final.log"
+  },
+  "windowsRustCheck": {
+    "command": "cargo check --locked --offline -p leila-shader --tests --features blake3/pure --target x86_64-pc-windows-msvc",
+    "result": "pass",
+    "seconds": 13.34,
+    "log": "windows-shader-check-final.log",
+    "scope": "All shader Windows test bodies type-checked; no link, validator execution or dispatch."
+  },
+  "lane07Oracle": {
+    "command": "node oracle/half.mjs",
+    "result": "pass",
+    "counts": {
+      "unary": 65536,
+      "unaryNaNClass": 2046,
+      "arithmetic": 280576,
+      "expandedRne": 70144,
+      "legacyRtzMismatch": 31190,
+      "packed": 1024,
+      "counterexamples": 9,
+      "midpoints": 253952,
+      "cfg": 5
+    },
+    "ternary": 21298,
+    "log": "half-oracle.log"
+  },
+  "lane07Eligibility": {
+    "command": "node oracle/eligibility.mjs",
+    "result": "pass",
+    "explicit": 32,
+    "absence": 20,
+    "log": "eligibility-oracle.log"
+  },
+  "newRequiredSelectors": [
+    {
+      "package": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer",
+      "expectedCount": 1,
+      "portableResult": "pass"
+    },
+    {
+      "package": "leila-shader",
+      "selector": "emit::bitcode::native_half_tests::native_half_standalone_dxil_required",
+      "expectedCount": 1,
+      "nativeResult": "not-run",
+      "requires": "Windows DXIL validator; missing validator fails"
+    },
+    {
+      "package": "leila-gpu",
+      "selector": "shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants",
+      "expectedCount": 1,
+      "nativeResult": "not-run"
+    },
+    {
+      "package": "leila-shader",
+      "selector": "emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic",
+      "expectedCount": 1,
+      "portableResult": "pass"
+    }
+  ],
+  "activation": "Disabled in all production shader cache routes; no qualification/guest proof provider and requested=false. No hardware-performance claim.",
+  "remainingGates": [
+    "Actual standalone DXIL and chain validator execution",
+    "Actual GPU cache key test execution",
+    "Strict hardware/WARP raw-bit paired dispatch, separately identified",
+    "Full-domain arithmetic NaN payload, guest MODE and exception equivalence proof",
+    "Native compile-failure fallback and distinct legacy identity before any future activation"
+  ],
+  "warnings": [
+    "The existing exhaustive legacy_mul_forms_are_exact test remains explicitly filtered as in the frozen baseline; no pass claimed.",
+    "Standalone apps/leila translate/replay helpers retain default-disabled thread configuration and produce no qualified native variant. Their shared shader source fingerprint contains native-half module changes.",
+    "Full GPU compile-check/CI belongs to combined integration; this audit only checked shader Windows bodies."
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "anchorCommit": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "baselinePatchCount": 84,
+  "expectedTree": "b0823df7f44df05c771124b520a733542162b979",
+  "actualTree": "b0823df7f44df05c771124b520a733542162b979",
+  "reconstructedBaseCommit": "4a24aab702714cbdbb949265bdb0dcf5598163f7",
+  "method": "Initial execution of unchanged scripts/prepare-candidate.ps1 into fresh engine-integrated, then retain immutable84-patch engine parent before any lane application; independently confirmed parent tree after final reconstruction."
+}

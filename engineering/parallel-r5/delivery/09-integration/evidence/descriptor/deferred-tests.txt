@@ -1,0 +1,13 @@
+
+running 8 tests
+test tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work ... ok
+test tests::a_successfully_consumed_bake_lease_does_not_publish_twice ... ok
+test tests::completion_during_bake_lease_preserves_exact_fence_on_restore ... ok
+test tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore ... ok
+test tests::old_generation_is_rejected_before_poisoned_handle_read ... ok
+test tests::callback_upgraded_before_retirement_cannot_enqueue_after_it ... ok
+test tests::only_adjacent_exact_nonforced_new_later_is_coalesced ... ok
+test tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

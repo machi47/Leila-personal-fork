@@ -1,0 +1,350 @@
+{
+  "count": 16,
+  "passed": 16,
+  "failed": 0,
+  "checks": [
+    {
+      "id": "01-scene-cancel-pending",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            null
+          ]
+        ],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "bad_start",
+      "expected": "bad_start",
+      "pass": true
+    },
+    {
+      "id": "02-late-io-after-cancel",
+      "good": {
+        "reads": 1,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            null
+          ]
+        ],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "late_io_without_owner",
+      "expected": "late_io_without_owner",
+      "pass": true
+    },
+    {
+      "id": "03-file-handle-reuse",
+      "good": {
+        "reads": 1,
+        "decodes": 1,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            null
+          ]
+        ],
+        "observations": [
+          [
+            "cpu",
+            "v",
+            "cbaz"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_cpu_bytes",
+      "expected": "wrong_cpu_bytes",
+      "pass": true
+    },
+    {
+      "id": "04-fragmented-remap-retry",
+      "good": {
+        "reads": 1,
+        "decodes": 1,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [],
+        "observations": [
+          [
+            "cpu",
+            "v",
+            "cbaz"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "uninitialized_page",
+      "expected": "uninitialized_page",
+      "pass": true
+    },
+    {
+      "id": "05-partial-compressed-block",
+      "good": {
+        "reads": 1,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            "short"
+          ]
+        ],
+        "observations": [
+          [
+            "cpu",
+            "v",
+            "old"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_cpu_bytes",
+      "expected": "wrong_cpu_bytes",
+      "pass": true
+    },
+    {
+      "id": "06-notification-before-landing",
+      "good": {
+        "reads": 1,
+        "decodes": 1,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            null
+          ]
+        ],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_cpu_bytes",
+      "expected": "wrong_cpu_bytes",
+      "pass": true
+    },
+    {
+      "id": "07-out-of-order-completion",
+      "good": {
+        "reads": 2,
+        "decodes": 1,
+        "reserved": 0,
+        "peak": 8,
+        "notices": [
+          [
+            2,
+            "io"
+          ]
+        ],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "early_notification",
+      "expected": "early_notification",
+      "pass": true
+    },
+    {
+      "id": "08-physical-alias-generation",
+      "good": {
+        "reads": 1,
+        "decodes": 1,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            null
+          ]
+        ],
+        "observations": [
+          [
+            "alias",
+            "alias",
+            "cbaz"
+          ],
+          [
+            "alias",
+            "alias",
+            "cbaz"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_alias_bytes",
+      "expected": "wrong_alias_bytes",
+      "pass": true
+    },
+    {
+      "id": "09-discarded-draw",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "discarded_gpu_work",
+      "expected": "discarded_gpu_work",
+      "pass": true
+    },
+    {
+      "id": "10-late-material-mutation",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [
+          [
+            "gpu",
+            "b",
+            "new"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_gpu_bytes",
+      "expected": "wrong_gpu_bytes",
+      "pass": true
+    },
+    {
+      "id": "11-gpu-control-readback",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [
+          [
+            "cpu",
+            "v",
+            "gpu"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "gpu_read_before_fence",
+      "expected": "gpu_read_before_fence",
+      "pass": true
+    },
+    {
+      "id": "12-retirement-fence",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "premature_retire",
+      "expected": "premature_retire",
+      "pass": true
+    },
+    {
+      "id": "13-large-read-bypass",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "large_starvation",
+      "expected": "large_starvation",
+      "pass": true
+    },
+    {
+      "id": "14-immutable-reuse",
+      "good": {
+        "reads": 2,
+        "decodes": 1,
+        "reserved": 0,
+        "peak": 4,
+        "notices": [
+          [
+            1,
+            null
+          ]
+        ],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_cpu_bytes",
+      "expected": "wrong_cpu_bytes",
+      "pass": true
+    },
+    {
+      "id": "15-async-reused-block",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "async_generation",
+      "expected": "async_generation",
+      "pass": true
+    },
+    {
+      "id": "16-remap-between-record-submit",
+      "good": {
+        "reads": 0,
+        "decodes": 0,
+        "reserved": 0,
+        "peak": 0,
+        "notices": [],
+        "observations": [
+          [
+            "gpu",
+            "b",
+            "new"
+          ]
+        ],
+        "bypass": 0
+      },
+      "goodError": null,
+      "badError": "wrong_gpu_bytes",
+      "expected": "wrong_gpu_bytes",
+      "pass": true
+    }
+  ]
+}

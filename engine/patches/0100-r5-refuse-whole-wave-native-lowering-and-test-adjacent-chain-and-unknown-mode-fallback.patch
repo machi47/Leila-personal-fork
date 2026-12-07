@@ -1,0 +1,82 @@
+From 310906c252c8865a690028ce5ae14c68aff9d1dd Mon Sep 17 00:00:00 2001
+From: Leila R5 Lane 03 <lane03@leila.invalid>
+Date: Mon, 7 Dec 2026 18:00:00 +0000
+Subject: [PATCH] Refuse whole-wave native lowering and test adjacent chain and
+ unknown-mode fallback
+
+---
+ crates/leila-shader/src/emit/lower.rs      |  6 ++++
+ crates/leila-shader/src/emit/valu_tests.rs | 39 ++++++++++++++++++++++
+ 2 files changed, 45 insertions(+)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 70b7c99..74d4ae0 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -2201,7 +2201,13 @@ impl<'a> Lower<'a> {
+                         if whole_wave_side_effect(inst) {
+                             return Err(unsupported(inst.machine.offset, "a side effect in a whole-wave section"));
+                         }
++                        // Whole-wave lowering has special EXEC/SSA semantics; no native
++                        // half path or adjacent reuse is qualified inside that section.
++                        let program_ok = self.native_program_ok;
++                        self.native_program_ok = false;
++                        self.native_previous = None;
+                         self.section_inst(b, j, i);
++                        self.native_program_ok = program_ok;
+                         self.native_previous = None;
+                         if native_modes.is_some() {
+                             self.native_mode = round16::native_after(&p.blocks[b].insts[j], self.native_mode);
+diff --git a/crates/leila-shader/src/emit/valu_tests.rs b/crates/leila-shader/src/emit/valu_tests.rs
+index fc036ae..2d2bc02 100644
+--- a/crates/leila-shader/src/emit/valu_tests.rs
++++ b/crates/leila-shader/src/emit/valu_tests.rs
+@@ -355,6 +355,45 @@ fn native_half_packed_hardware_required() { native_half_strict_dispatch(false);
+ #[ignore = "requires WARP SM 6.6 native16 and DXIL validator"]
+ fn native_half_packed_warp_required() { native_half_strict_dispatch(true); }
+ 
++#[test]
++fn native_half_adjacent_chain_and_unknown_mode_fallback() {
++    use super::native_half::{fixture_config, NativeHalfDevice};
++    let device = NativeHalfDevice { supported: true, shader_model: 0x66, identity: [1; 32] };
++    let a = native_half_pk(0x0f, 3, 1, 2, 0, 3);
++    let b = native_half_pk(0x10, 0, 3, 2, 0, 3);
++    let mut adjacent = a.to_vec();
++    adjacent.extend(b);
++    let mut separated = a.to_vec();
++    // Unrelated guest instruction: no cross-site half reuse is allowed.
++    separated.push(vop1(0x001, 4, vgpr(1)));
++    separated.extend(b);
++    let build = |body: &[u32], mode: Option<u32>, enabled: bool| {
++        let _ = super::take_native_half_counts();
++        let shader = super::with_shader_opt(0, || super::census::counting(|| {
++            build_cs_configured(body,1,0,|p| {
++                if !enabled { return super::NativeHalfConfig::default(); }
++                let mut c = fixture_config(device,super::native_half_program_id(p));
++                c.guest.as_mut().unwrap().entry_mode = mode;
++                c
++            })
++        }));
++        let counts = super::take_native_half_counts();
++        let census = super::census::take(&shader.dxil).expect("nonzero census");
++        (shader,counts,census)
++    };
++    let (candidate,adj,adj_census) = build(&adjacent,Some(0x2c0),true);
++    let (_,sep,sep_census) = build(&separated,Some(0x2c0),true);
++    assert_eq!(adj[0],2);
++    assert_eq!(sep[0],2);
++    assert!(adj_census.counts[3] < sep_census.counts[3], "adjacent chain should eliminate unpack bitcasts");
++    let (unknown,rejected,_) = build(&adjacent,None,true);
++    let (legacy,_,_) = build(&adjacent,None,false);
++    assert_eq!(rejected[0],0);
++    assert_eq!(rejected[3],2);
++    assert_eq!(unknown.dxil,legacy.dxil, "unknown mode must keep legacy bytes");
++    assert_ne!(candidate.dxil,legacy.dxil);
++}
++
+ fn run_cases(
+     shader: &HostShader,
+     cases: &[[u32; 4]],
+-- 
+2.56.1
+

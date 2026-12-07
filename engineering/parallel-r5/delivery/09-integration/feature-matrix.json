@@ -1,0 +1,151 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "features": [
+    {
+      "id": "audio-carry",
+      "lanes": [
+        "05-audio-async"
+      ],
+      "implementedProductionPath": "Host-owned carry with checked source-allocation generation, bounded 1024-entry map and 16-byte guest marker; accepted carry preserved under capacity pressure.",
+      "default": "automatic on valid overlap",
+      "guard": "Nonzero aligned bounded marker, nonoverlap with declared input/output, current source generation, channel/one-consumer identity.",
+      "fallback": "Refused/invalid/new-full-table save uses existing flush or cold-start; never evicts already accepted carry to admit another.",
+      "portableEvidence": "19 actual audio module tests, including non-silent mono/stereo and full-table tails.",
+      "nativeEvidence": "Windows-target production/test typecheck; execution pending lane10.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "No arbitrary guest suballocation-size metadata beyond documented marker extent.",
+        "Copied markers whose original allocation was freed conservatively refuse."
+      ]
+    },
+    {
+      "id": "async-call-ownership",
+      "lanes": [
+        "05-audio-async"
+      ],
+      "implementedProductionPath": "Atomic Begin admission and exclusive GetResult claim; retained generation identity, provider lifetime and captured callback/queue reservation.",
+      "default": "automatic in existing APIs",
+      "guard": "Same retained Call owns claim, callback and conditional retirement; provider invocations occur outside map/state/busy locks.",
+      "fallback": "Retryable validation does not consume result; stale generations refuse; established queue termination fallback drains ownership.",
+      "portableEvidence": "39 actual async module tests covering admission/result races, reentrancy, cleanup and cancellation.",
+      "nativeEvidence": "Windows-target production/test typecheck; execution pending lane10.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "An arbitrary external provider completing only by a reused raw address cannot supply a missing generation identity."
+      ]
+    },
+    {
+      "id": "bounded-audio-pump",
+      "lanes": [
+        "05-audio-async"
+      ],
+      "implementedProductionPath": "Reusable PCM scratch; release/revalidate guards between bounded ring-block steps, parse to owned frames under heap guard.",
+      "default": "automatic; at most31 blocks per voice pass",
+      "guard": "Shape/voice epochs and retained allocation borrow; decoder remains serialized.",
+      "fallback": "Stop stale work and preserve existing codec/queue ownership.",
+      "portableEvidence": "Included in19 audio module tests.",
+      "nativeEvidence": "Windows-target production/test typecheck; execution pending lane10.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "No fully unlocked decode, no measured control-lock reduction or target crash reproduction."
+      ]
+    },
+    {
+      "id": "descriptor-lifetimes",
+      "lanes": [
+        "02-descriptor-lifetimes"
+      ],
+      "implementedProductionPath": "Heap-owned deferred queue, Weak lifetime callback and generation check before guest read; atomic slot/resource detachment; detached lease completion ordering.",
+      "default": "automatic; no split-retirement fallback",
+      "guard": "Retire gate before memory release; exact same-owner token/lease; only adjacent equivalent nonforced work coalesces.",
+      "fallback": "Reject stale/retired work, retain non-equivalent entries and normal resource ownership.",
+      "portableEvidence": "8 real helper tests and35 asserted component workloads, including4 producer threads.",
+      "nativeEvidence": "Windows-target production/test typecheck;16 exact required native selectors pending.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "Public release API still assumes allocation owners do not submit stale releases after slot reuse; no new per-allocation token.",
+        "Dense single-heap workload was slower and used more memory; no game speedup established."
+      ]
+    },
+    {
+      "id": "completion-storage",
+      "lanes": [
+        "04-storage-io"
+      ],
+      "implementedProductionPath": "Stable owned IOCP source requests; max16 owners spanning admission, kernel/retry/ready, decode and destination landing; existing decode/remap reuse.",
+      "default": "experimental, off; LEILA_DSTORAGE_IOCP=1 process-start opt-in only",
+      "guard": "Valid nonzero compressed file-backed Io::Handles sources; bounded staging; actual completion before kernel-owner release; CAS cancellation boundary before decode.",
+      "fallback": "Unsupported modes, startup/association/admission refusal use original synchronous path; claimed decode retains original publication/retirement semantics.",
+      "portableEvidence": "Source review and inherited synthetic model only; actual IOCP fixtures not executed.",
+      "nativeEvidence": "Windows-target production/test typecheck;10 new fixture selectors pending, existing round4/remap gates preserved.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "Real pending/immediate success, submission faults, cancellation/drain parity and memory/latency limits need native execution.",
+        "Unrecoverable port/panic fault retains uncertain issued owners and can strand close; default remains off."
+      ]
+    },
+    {
+      "id": "half-representation-and-cache",
+      "lanes": [
+        "03-native-half",
+        "07-rdna-contracts"
+      ],
+      "implementedProductionPath": "Real half IR types/constants/casts/serialization; selected-device OPTIONS4/shader-model query; immutable full-semantic cache/PSO variant; ordinary translator/preload invalidation.",
+      "default": "representation/cache wiring integrated; production emitter remains legacy",
+      "guard": "Explicit proof-gated immutable configuration shared by runtime, precompile, linked/masked and single-flight identities.",
+      "fallback": "Unknown/unsupported semantics retain original half lowering; title FP32 is unchanged. Standalone translation/replay helpers remain default-disabled.",
+      "portableEvidence": "375 shader tests passed, including raw-half encoding/bitcast domain and malformed-index regression; independent lane07 oracles passed.",
+      "nativeEvidence": "Windows-target source/test typecheck; strict standalone/chain DXIL and cache-key execution required by lane10.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "Changed shader source identity may trigger automatic compatible preparation; older prepared files are not promised reusable.",
+        "No compiler-failure fallback for an activated native variant is installed; native activation is excluded."
+      ]
+    },
+    {
+      "id": "native-half-lowering",
+      "lanes": [
+        "03-native-half",
+        "07-rdna-contracts"
+      ],
+      "implementedProductionPath": "Guarded packed ADD/MUL candidate plus native fixtures; no production qualification receipt installed.",
+      "default": "excluded from activation; no user/environment override",
+      "guard": "Known guest MODE and program identity, whole-domain raw-bit/exception parity, validated device/driver/validator proof for each operation.",
+      "fallback": "Legacy half lowering and FP32 operations unchanged.",
+      "portableEvidence": "Representation/admission/oracle coverage only; not full arithmetic/native qualification.",
+      "nativeEvidence": "not-executed; hardware/WARP activation selectors remain explicitly separate.",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "NaN payload/exception behavior, initial MODE, full legacy parity and native-compile failure policy are unresolved."
+      ]
+    },
+    {
+      "id": "producer-fed-heap",
+      "lanes": [
+        "01-producer-heap",
+        "06-rage-streaming",
+        "08-cnf-delta"
+      ],
+      "implementedProductionPath": "absent; lane01 provides no runtime patch or shared attachment",
+      "default": "excluded",
+      "guard": "No hooks or feed adapter installed.",
+      "fallback": "Existing baseline Shadow/CPU publication/typed-SRV and queue paths; heap5 behavior retained.",
+      "portableEvidence": "22 reference cases rerun; unintegrated staging prototype contains9 authored tests. Lane06/08 contract models also ran. None validates a production feed.",
+      "nativeEvidence": "none; no runtime implementation",
+      "hardwareGameEvidence": "not-run",
+      "risks": [
+        "Full all-or-none17 hook activation, immutable snapshots, mapping/CPU writer guards, staging allocation debt, Shadow authority, legal aliasing and actual consumer-fence proof remain absent."
+      ]
+    }
+  ],
+  "settingsAndReports": {
+    "profileChanged": false,
+    "launcherAndPerformanceKitByteIdenticalFiles": 76,
+    "archiveMaxBytes": 469762048,
+    "periodSeconds": 900,
+    "finalAndCrashRecovery": true,
+    "networkUpload": false
+  },
+  "noMeasuredFpsClaim": true
+}

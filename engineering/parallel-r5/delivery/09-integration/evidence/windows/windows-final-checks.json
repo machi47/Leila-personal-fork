@@ -1,0 +1,70 @@
+{
+  "sourceCommit": "01f19bee0f66fa647c82c5af7cdac135bfdd2cf9",
+  "engineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "environment": "Linux Rust 1.98.1 checking x86_64-pc-windows-msvc; one cargo job; debug and incremental disabled",
+  "limitations": [
+    "blake3/pure enabled",
+    "Cargo mimalloc build-script/link override used because native MSVC C/ASM toolchain unavailable",
+    "No native linking, Windows test execution, GPU or game execution"
+  ],
+  "checks": [
+    {
+      "name": "final-bench",
+      "command": [
+        "/workspace/scratch/88fdb2ddc0d7/crash-investigation/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "check",
+        "--locked",
+        "-j1",
+        "-p",
+        "leila",
+        "-p",
+        "leila-gpu",
+        "-p",
+        "leila-hle",
+        "--tests",
+        "--features",
+        "bench-remote,blake3/pure",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--config",
+        "target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]"
+      ],
+      "result": "passed",
+      "exitCode": 0,
+      "seconds": 97.174,
+      "executedTests": 0,
+      "validationKind": "Rust typecheck of production and test targets",
+      "log": "windows-final-bench-check.txt",
+      "sha256": "d9eb75a3600e85dcb4cb188b2498c6e1d33b141b6d875c060d77c728c9ad735d"
+    },
+    {
+      "name": "final-diagnostics",
+      "command": [
+        "/workspace/scratch/88fdb2ddc0d7/crash-investigation/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "check",
+        "--locked",
+        "-j1",
+        "-p",
+        "leila",
+        "-p",
+        "leila-gpu",
+        "-p",
+        "leila-hle",
+        "--tests",
+        "--features",
+        "diagnostics,record,blake3/pure",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--config",
+        "target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]"
+      ],
+      "result": "passed",
+      "exitCode": 0,
+      "seconds": 115.5,
+      "executedTests": 0,
+      "validationKind": "Rust typecheck of production and test targets",
+      "log": "windows-final-diagnostics-check.txt",
+      "sha256": "c137e66787e45fbd112c8bc14012cada4405379017513dd3fd35e7d7fabca2a7"
+    }
+  ]
+}

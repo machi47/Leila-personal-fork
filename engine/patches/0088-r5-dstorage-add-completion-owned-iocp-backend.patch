@@ -1,0 +1,462 @@
+From 92e466631864e956979fb4825bf049e29cf18463 Mon Sep 17 00:00:00 2001
+From: Leila lane 04 <lane04@leila.invalid>
+Date: Mon, 7 Dec 2026 17:30:00 +0000
+Subject: [PATCH] dstorage: add completion-owned IOCP backend
+
+---
+ .../src/modules/dstorage/completion_io.rs     | 443 ++++++++++++++++++
+ 1 file changed, 443 insertions(+)
+ create mode 100644 crates/leila-hle/src/modules/dstorage/completion_io.rs
+
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io.rs b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+new file mode 100644
+index 0000000..837bf4b
+--- /dev/null
++++ b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+@@ -0,0 +1,443 @@
++//! Completion-driven owned compressed-source reads. The kernel never sees
++//! guest memory; only a decoder worker can retire a Job and publish its marks.
++use super::*;
++use std::cell::UnsafeCell;
++use std::mem::ManuallyDrop;
++use std::os::windows::io::AsRawHandle;
++use std::sync::Arc;
++use std::sync::atomic::AtomicU8;
++use std::time::{Duration, Instant};
++use windows_sys::Win32::Foundation::{
++    CloseHandle, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_NOT_FOUND,
++    GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
++};
++use windows_sys::Win32::Storage::FileSystem::{
++    FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
++    ReadFile, ReOpenFile,
++};
++use windows_sys::Win32::System::IO::{
++    CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
++    PostQueuedCompletionStatus,
++};
++
++pub(super) const MAX_OWNERS: usize = 16;
++const PRE_DECODE: u8 = 0;
++const CANCELLED: u8 = 1;
++const DECODING: u8 = 2;
++const POLL_MS: u32 = 50;
++
++pub(super) struct Control(AtomicU8);
++impl Control {
++    fn new() -> Self { Self(AtomicU8::new(PRE_DECODE)) }
++    pub(super) fn cancel(&self) -> bool {
++        self.0.compare_exchange(PRE_DECODE, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
++    }
++    pub(super) fn cancelled(&self) -> bool { self.0.load(Ordering::Acquire) == CANCELLED }
++    pub(super) fn claim_decode(&self) -> bool {
++        self.0.compare_exchange(PRE_DECODE, DECODING, Ordering::AcqRel, Ordering::Acquire).is_ok()
++    }
++}
++
++struct Active {
++    lane: u64,
++    seq: u64,
++    tag: u64,
++    control: Arc<Control>,
++}
++
++/// Under the scheduler mutex. A permit spans submission, pending I/O, retry,
++/// ready source AND decode/landing. Completion alone never releases admission.
++pub(super) struct Scheduling {
++    active: Vec<Active>,
++    ready: VecDeque<Ready>,
++}
++
++impl Scheduling {
++    pub(super) fn new() -> Result<Self, HRESULT> {
++        let mut active = Vec::new();
++        let mut ready = VecDeque::new();
++        active.try_reserve_exact(MAX_OWNERS).map_err(|_| E_OUTOFMEMORY)?;
++        ready.try_reserve_exact(MAX_OWNERS).map_err(|_| E_OUTOFMEMORY)?;
++        Ok(Self { active, ready })
++    }
++    pub(super) fn full(&self) -> bool { self.active.len() >= MAX_OWNERS }
++    pub(super) fn admit(&mut self, lane: u64, seq: u64, tag: u64) -> Arc<Control> {
++        assert!(!self.full());
++        let control = Arc::new(Control::new());
++        self.active.push(Active { lane, seq, tag, control: control.clone() });
++        control
++    }
++    pub(super) fn cancel(&self, lane: u64, mask: u64, value: u64) -> usize {
++        self.active.iter().filter(|a| a.lane == lane && a.tag & mask == value && a.control.cancel()).count()
++    }
++    pub(super) fn finish(&mut self, lane: u64, seq: u64) {
++        if let Some(i) = self.active.iter().position(|a| a.lane == lane && a.seq == seq) {
++            self.active.swap_remove(i);
++        }
++    }
++    pub(super) fn pop_ready(&mut self) -> Option<Ready> { self.ready.pop_front() }
++    pub(super) fn push_ready(&mut self, ready: Ready) {
++        assert!(self.active.iter().any(|a| a.lane == ready.job.lane && a.seq == ready.job.seq));
++        assert!(self.ready.len() < MAX_OWNERS);
++        self.ready.push_back(ready);
++    }
++}
++
++pub(super) struct Ready {
++    pub(super) job: Job,
++    pub(super) started: Instant,
++    pub(super) traced: Option<Traced>,
++    // None means original synchronous execution, NOT empty source bytes.
++    pub(super) source: Option<Result<Scratch, HRESULT>>,
++    pub(super) preparation: Duration,
++}
++
++pub(super) fn eligible(request: &Request) -> bool {
++    // Preserve explicit native DLL/direct/one/legacy overlapped choices.
++    if request.options & !(ZLIB | BCPACK | PAGE_DESTINATION) != 0
++        || request.options & (ZLIB | BCPACK) == 0
++        || request.source.is_null() || request.destination.is_null()
++        || request.source_size == 0
++        || request.offset.checked_add(u64::from(request.source_size)).is_none()
++    { return false; }
++    let files = &unsafe { &*request.source.cast::<Instance<File>>() }.state.files;
++    files.io == Io::Handles
++}
++
++struct Port(HANDLE);
++// The handle supports concurrent posts/associations/dequeue. The port is closed
++// only when the last process-lifetime owner is gone.
++unsafe impl Send for Port {}
++unsafe impl Sync for Port {}
++impl Drop for Port {
++    fn drop(&mut self) { unsafe { CloseHandle(self.0) }; }
++}
++
++struct Pending {
++    overlapped: UnsafeCell<OVERLAPPED>,
++    buffer: Scratch,
++    handle: usize,
++    job: Job,
++    started: Instant,
++    traced: Option<Traced>,
++    preparation: Duration,
++    done: usize,
++    tries: u32,
++    due: Instant,
++}
++// A Box move cannot relocate the OVERLAPPED or the Vec allocation. The
++// dispatcher does not touch either while the kernel owns them.
++unsafe impl Send for Pending {}
++
++enum Outcome { Complete, Error(HRESULT), Fallback }
++impl Pending {
++    fn cancelled(&self) -> bool { self.job.completion.as_ref().unwrap().cancelled() }
++    fn ready(self: Box<Self>, outcome: Outcome) -> Ready {
++        let Pending { buffer, job, started, traced, preparation, .. } = *self;
++        let source = match outcome {
++            Outcome::Complete => Some(Ok(buffer)),
++            Outcome::Error(hr) => { drop(buffer); Some(Err(hr)) }
++            Outcome::Fallback => { drop(buffer); None }
++        };
++        Ready { job, started, traced, source, preparation }
++    }
++}
++
++// Cancellation inspects only metadata, never references kernel memory.
++// Unexpected unwinding intentionally leaks issued owners instead of freeing
++// memory the kernel may still access. Queue close remains fail-closed.
++struct InFlight {
++    owner: ManuallyDrop<Box<Pending>>,
++    handle: usize,
++    control: Arc<Control>,
++    cancel_sent: bool,
++}
++type Issued = HashMap<usize, InFlight>;
++
++pub(super) struct Backend {
++    port: Port,
++    scheduler: &'static Scheduler,
++    inbox: Mutex<VecDeque<Box<Pending>>>,
++    healthy: AtomicBool,
++    wake_pending: AtomicBool,
++}
++
++static BACKEND: OnceLock<Option<Arc<Backend>>> = OnceLock::new();
++
++pub(super) fn initialize(scheduler: &'static Scheduler) -> Option<Scheduling> {
++    // Opt in until native qualification; do not change the launcher profile.
++    if !std::env::var("LEILA_DSTORAGE_IOCP").is_ok_and(|v| v.trim() == "1") { return None; }
++    let scheduling = match Scheduling::new() {
++        Ok(v) => v,
++        Err(hr) => { tracing::warn!(hr, "dstorage IOCP admission allocation failed; synchronous fallback"); return None; }
++    };
++    let backend = BACKEND.get_or_init(|| match Backend::start(scheduler) {
++        Ok(backend) => Some(backend),
++        Err(error) => { tracing::warn!(%error, "dstorage IOCP initialization failed; synchronous fallback"); None }
++    });
++    backend.as_ref()?;
++    tracing::info!(max_owners = MAX_OWNERS, "dstorage IOCP enabled for owned compressed file sources (LEILA_DSTORAGE_IOCP)");
++    Some(scheduling)
++}
++
++pub(super) fn wake() {
++    if let Some(Some(backend)) = BACKEND.get() { backend.wake(); }
++}
++
++/// Return an immediate ready/fallback job or transfer ownership to the
++/// dispatcher. No ReadFile wait occurs on the submitting decoder worker.
++pub(super) fn dispatch(job: Job, started: Instant, traced: Option<Traced>) -> Option<Ready> {
++    let ready = Ready { job, started, traced, source: None, preparation: Duration::ZERO };
++    if ready.job.completion.as_ref().is_none_or(|c| c.cancelled()) { return Some(ready); }
++    let Some(Some(backend)) = BACKEND.get() else { return Some(ready); };
++    backend.prepare(ready)
++}
++
++// Fallible allocation before any pointer is kernel-visible. Box uses the same
++// global allocator/layout on drop.
++fn try_box(value: Pending) -> Result<Box<Pending>, Pending> {
++    let ptr = unsafe { std::alloc::alloc(std::alloc::Layout::new::<Pending>()) }.cast::<Pending>();
++    if ptr.is_null() { return Err(value); }
++    unsafe { ptr.write(value); Ok(Box::from_raw(ptr)) }
++}
++
++impl Backend {
++    pub(super) fn start(scheduler: &'static Scheduler) -> std::io::Result<Arc<Self>> {
++        let handle = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
++        if handle.is_null() { return Err(std::io::Error::last_os_error()); }
++        let port = Port(handle);
++        let mut inbox = VecDeque::new();
++        let mut issued = HashMap::new();
++        let mut retries = Vec::new();
++        let oom = |_| std::io::Error::from_raw_os_error(14);
++        inbox.try_reserve_exact(MAX_OWNERS).map_err(oom)?;
++        issued.try_reserve(MAX_OWNERS).map_err(oom)?;
++        retries.try_reserve_exact(MAX_OWNERS).map_err(oom)?;
++        let backend = Arc::new(Self {
++            port, scheduler, inbox: Mutex::new(inbox),
++            healthy: AtomicBool::new(true), wake_pending: AtomicBool::new(false),
++        });
++        let worker = backend.clone();
++        std::thread::Builder::new().name("dstorage IOCP".into()).spawn(move || {
++            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(issued, retries)));
++            worker.healthy.store(false, Ordering::Release);
++            if outcome.is_err() {
++                tracing::error!("dstorage IOCP dispatcher unwound; issued owners intentionally retained; refusing new asynchronous work");
++            }
++            while let Some(pending) = worker.pop_inbox() {
++                worker.publish(pending.ready(Outcome::Fallback));
++            }
++        })?;
++        Ok(backend)
++    }
++
++    fn attach(&self, first: &std::fs::File) -> Result<std::fs::File, HRESULT> {
++        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
++        let handle = unsafe { ReOpenFile(first.as_raw_handle(), GENERIC_READ, share, FILE_FLAG_OVERLAPPED) };
++        if handle == INVALID_HANDLE_VALUE {
++            let error = std::io::Error::last_os_error();
++            tracing::warn!(%error, "dstorage IOCP ReOpenFile failed; synchronous fallback for this file");
++            return Err(from_win32(&error));
++        }
++        let file = unsafe { std::fs::File::from_raw_handle(handle) };
++        let associated = unsafe { CreateIoCompletionPort(handle, self.port.0, 0, 0) };
++        if associated != self.port.0 {
++            let error = std::io::Error::last_os_error();
++            tracing::warn!(%error, "dstorage IOCP file association failed; synchronous fallback for this file");
++            return Err(from_win32(&error));
++        }
++        Ok(file)
++    }
++
++    pub(super) fn prepare(&self, mut ready: Ready) -> Option<Ready> {
++        let preparing = Instant::now();
++        if !self.healthy.load(Ordering::Acquire) { return Some(ready); }
++        // Preserve original BCPack availability/error ordering before reading.
++        if ready.job.request.options & BCPACK != 0 {
++            if let Err(hr) = bcpack_tables() {
++                ready.source = Some(Err(hr));
++                ready.preparation = preparing.elapsed();
++                return Some(ready);
++            }
++        }
++        let files = &unsafe { &*ready.job.request.source.cast::<Instance<File>>() }.state.files;
++        let file = match files.completion_file.get_or_init(|| self.attach(&files.first)) {
++            Ok(file) => file,
++            Err(_) => { ready.preparation = preparing.elapsed(); return Some(ready); }
++        };
++        let handle = file.as_raw_handle() as usize;
++        let len = ready.job.request.source_size as usize;
++        let buffer = match Scratch::overwritten(len, Purpose::Compressed) {
++            Ok(buffer) if buffer.bytes.capacity() <= Scratch::capacity(len) => buffer,
++            Ok(_) | Err(_) => {
++                ready.source = Some(Err(E_OUTOFMEMORY));
++                ready.preparation = preparing.elapsed();
++                return Some(ready);
++            }
++        };
++        let pending = Pending {
++            overlapped: UnsafeCell::new(OVERLAPPED::default()), buffer, handle,
++            job: ready.job, started: ready.started, traced: ready.traced,
++            preparation: preparing.elapsed(), done: 0, tries: 0, due: preparing,
++        };
++        let pending = match try_box(pending) {
++            Ok(pending) => pending,
++            Err(Pending { job, started, traced, buffer, preparation, .. }) => {
++                drop(buffer);
++                return Some(Ready { job, started, traced, preparation, source: Some(Err(E_OUTOFMEMORY)) });
++            }
++        };
++        {
++            let mut inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
++            if !self.healthy.load(Ordering::Acquire) || inbox.len() >= MAX_OWNERS {
++                return Some(pending.ready(Outcome::Fallback));
++            }
++            inbox.push_back(pending);
++        }
++        self.wake();
++        None
++    }
++
++    pub(super) fn wake(&self) {
++        if !self.wake_pending.swap(true, Ordering::AcqRel) {
++            if unsafe { PostQueuedCompletionStatus(self.port.0, 0, 0, std::ptr::null_mut()) } == 0 {
++                self.wake_pending.store(false, Ordering::Release);
++                tracing::warn!(error = %std::io::Error::last_os_error(), "dstorage IOCP wake failed; bounded poll will service inbox");
++            }
++        }
++    }
++
++    fn pop_inbox(&self) -> Option<Box<Pending>> {
++        self.inbox.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
++    }
++
++    fn publish(&self, ready: Ready) {
++        // No inbox/issued lock held. Completion never finishes the Job, writes
++        // destination pages, invokes a decoder or publishes a title mark.
++        let mut lanes = self.scheduler.lock();
++        lanes.completion.as_mut().expect("IOCP scheduling owner").push_ready(ready);
++        self.scheduler.work.notify_one();
++    }
++
++    fn failed(&self, mut pending: Box<Pending>, error: u32, retries: &mut Vec<Box<Pending>>) {
++        if pending.cancelled() {
++            self.publish(pending.ready(Outcome::Fallback));
++        } else if error == ERROR_HANDLE_EOF {
++            self.publish(pending.ready(Outcome::Error(END_OF_FILE)));
++        } else if pending.tries == READ_RETRIES {
++            self.publish(pending.ready(Outcome::Error(from_win32(&std::io::Error::from_raw_os_error(error as i32)))));
++        } else {
++            tracing::warn!(error, seq = pending.job.seq, done = pending.done, tries = pending.tries,
++                "dstorage IOCP read failed; retry without occupying a decoder");
++            pending.due = Instant::now() + Duration::from_millis(1 << pending.tries);
++            pending.tries += 1;
++            leila_gpu::kernel_will_write(pending.buffer.as_ptr() as usize + pending.done, pending.buffer.len() - pending.done);
++            retries.push(pending);
++        }
++    }
++
++    fn issue(&self, mut pending: Box<Pending>, issued: &mut Issued, retries: &mut Vec<Box<Pending>>) {
++        if pending.cancelled() || !self.healthy.load(Ordering::Acquire) {
++            self.publish(pending.ready(Outcome::Fallback));
++            return;
++        }
++        if pending.done == pending.buffer.len() {
++            self.publish(pending.ready(Outcome::Complete));
++            return;
++        }
++        let remaining = pending.buffer.len() - pending.done;
++        let offset = pending.job.request.offset + pending.done as u64;
++        let len = remaining.min(1 << 30) as u32;
++        let ov = pending.overlapped.get();
++        unsafe {
++            ov.write(OVERLAPPED::default());
++            (*ov).Anonymous.Anonymous.Offset = offset as u32;
++            (*ov).Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
++        }
++        let pointer = unsafe { pending.buffer.bytes.as_mut_ptr().add(pending.done) };
++        let handle = pending.handle;
++        let control = pending.job.completion.as_ref().unwrap().clone();
++        // No FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: immediate success and
++        // ERROR_IO_PENDING both generate a packet.
++        let ok = unsafe { ReadFile(handle as HANDLE, pointer, len, std::ptr::null_mut(), ov) };
++        if ok == 0 {
++            let error = unsafe { GetLastError() };
++            if error != ERROR_IO_PENDING {
++                self.failed(pending, error, retries);
++                return;
++            }
++        }
++        // Only the dispatcher dequeues, so it cannot consume a packet before
++        // insertion. The map is reserved before admission.
++        let old = issued.insert(ov as usize, InFlight {
++            owner: ManuallyDrop::new(pending), handle, control, cancel_sent: false,
++        });
++        assert!(old.is_none(), "duplicate kernel request identity");
++    }
++
++    fn run(&self, mut issued: Issued, mut retries: Vec<Box<Pending>>) {
++        loop {
++            while let Some(pending) = self.pop_inbox() {
++                self.issue(pending, &mut issued, &mut retries);
++            }
++            let now = Instant::now();
++            let mut i = 0;
++            while i < retries.len() {
++                if retries[i].cancelled() || retries[i].due <= now || !self.healthy.load(Ordering::Acquire) {
++                    let pending = retries.swap_remove(i);
++                    self.issue(pending, &mut issued, &mut retries);
++                } else { i += 1; }
++            }
++            for (&identity, flight) in &mut issued {
++                if !flight.cancel_sent && (flight.control.cancelled() || !self.healthy.load(Ordering::Acquire)) {
++                    flight.cancel_sent = true;
++                    let ok = unsafe { CancelIoEx(flight.handle as HANDLE, identity as *const OVERLAPPED) };
++                    if ok == 0 {
++                        let error = unsafe { GetLastError() };
++                        if error != ERROR_NOT_FOUND {
++                            tracing::warn!(error, "dstorage IOCP cancellation refused; retaining owner until actual completion");
++                        }
++                    }
++                    // ERROR_NOT_FOUND can mean completion is already queued.
++                    // Neither success nor failure releases kernel ownership.
++                }
++            }
++            let timeout = retries.iter().map(|p| p.due.saturating_duration_since(Instant::now())
++                .as_millis().saturating_add(1).min(POLL_MS as u128) as u32).min().unwrap_or(POLL_MS);
++            let (mut count, mut key, mut ov) = (0, 0usize, std::ptr::null_mut());
++            let ok = unsafe { GetQueuedCompletionStatus(self.port.0, &mut count, &mut key, &mut ov, timeout) };
++            let error = if ok == 0 { unsafe { GetLastError() } } else { 0 };
++            if ov.is_null() {
++                if ok != 0 {
++                    self.wake_pending.store(false, Ordering::Release);
++                } else if error != WAIT_TIMEOUT {
++                    if self.healthy.swap(false, Ordering::AcqRel) {
++                        tracing::error!(error, "dstorage IOCP dequeue failed; refusing new reads and retaining issued owners");
++                    }
++                    // Fail closed but continue trying to drain the port.
++                    std::thread::sleep(Duration::from_millis(POLL_MS as u64));
++                }
++                continue;
++            }
++            let Some(flight) = issued.remove(&(ov as usize)) else {
++                self.healthy.store(false, Ordering::Release);
++                tracing::error!("dstorage IOCP received an unknown request identity; refusing new reads");
++                continue;
++            };
++            // Only actual completion recovers the issued owner.
++            let mut pending = ManuallyDrop::into_inner(flight.owner);
++            if pending.cancelled() {
++                self.publish(pending.ready(Outcome::Fallback));
++            } else if ok == 0 {
++                self.failed(pending, error, &mut retries);
++            } else if count == 0 {
++                self.publish(pending.ready(Outcome::Error(END_OF_FILE)));
++            } else if count as usize > (pending.buffer.len() - pending.done).min(1 << 30) {
++                self.publish(pending.ready(Outcome::Error(INVALID_DATA)));
++            } else {
++                pending.done += count as usize;
++                self.issue(pending, &mut issued, &mut retries);
++            }
++        }
++    }
++}
+-- 
+2.56.1
+

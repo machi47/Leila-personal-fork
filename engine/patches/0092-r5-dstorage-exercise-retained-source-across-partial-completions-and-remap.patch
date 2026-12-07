@@ -1,0 +1,121 @@
+From 1fa0066bff5dd246ad9c09a81fd1070857a10ad7 Mon Sep 17 00:00:00 2001
+From: Leila lane 04 <lane04@leila.invalid>
+Date: Mon, 7 Dec 2026 17:30:00 +0000
+Subject: [PATCH] dstorage: exercise retained source across partial completions
+ and remap
+
+---
+ .../modules/dstorage/completion_io_tests.rs   | 100 ++++++++++++++++++
+ 1 file changed, 100 insertions(+)
+
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs b/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
+index cf40e76..55cb781 100644
+--- a/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
++++ b/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
+@@ -521,3 +521,103 @@ fn native_allocation_failure_and_cached_association_fallback() {
+     assert_eq!(fallback, plain);
+     assert_eq!(s.lock().staged, 0);
+ }
++
++#[test]
++fn fake_prepared_partial_read_reuses_decode_through_fragmented_remap() {
++    use crate::modules::xmem;
++    let pages: Vec<usize> = (0..4).map(|_| {
++        let (mut page, mut count) = (0, 1);
++        assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut count, &mut page), 1);
++        page
++    }).collect();
++    for &page in &pages {
++        xmem::page_window(&[page], 0, PAGE).unwrap().bytes().fill(0xcc);
++    }
++    let len = PAGE + 100;
++    let plain = vec![9; PAGE + 17];
++    let bytes = packed(&plain);
++    let (_dir, file) = file_with(&bytes);
++    let mut list = [pages[0], pages[1]];
++    assert!(xmem::page_window(&list, 0, len).is_none());
++    let at = list.as_mut_ptr();
++    let r = Request {
++        options: ZLIB | PAGE_DESTINATION,
++        destination: at.cast(), page_offset: 0, destination_size: len as u32,
++        source: file.cast(), offset: 0, source_size: bytes.len() as u32,
++        intermediate_size: 0, tag: 1, name: std::ptr::null(),
++    };
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    let array = status_array(1);
++    enqueue(&mut l, 0, r);
++    mark(&mut l, 0, array, 0);
++    l.submit(0, false);
++    let mut fake = Fake::new();
++    let id = fake.issue(l.start().unwrap());
++    let reserved = l.staged;
++    assert!(reserved >= Scratch::capacity(bytes.len()) as u64);
++    assert_eq!(release(file), 1);
++    let split = bytes.len() / 2;
++    assert_eq!(fake.complete(&mut l, id, Ok(&bytes[..split])), Some(ReadStep::More));
++    assert!(l.completion.as_ref().unwrap().ready.is_empty());
++    assert_eq!(l.staged, reserved);
++    assert_eq!(fake.complete(&mut l, id, Ok(&bytes[split..])), Some(ReadStep::Complete));
++    let Ready { job, source, .. } = l.completion.as_mut().unwrap().pop_ready().unwrap();
++    let source = source.unwrap().unwrap();
++    assert!(job.completion.as_ref().unwrap().claim_decode());
++    let mut calls = 0;
++    let result = into_destination_mode(&job.request, len, |out| {
++        calls += 1;
++        assert_eq!(l.staged, reserved);
++        assert_eq!(status_result(array, 0), E_PENDING);
++        let written = inflate(&source, out)?;
++        unsafe { at.cast::<[usize; 2]>().write_volatile([pages[2], pages[3]]) };
++        Ok(written)
++    }, false);
++    assert_eq!(result, Ok(()));
++    assert_eq!(calls, 1);
++    assert_eq!(l.staged, reserved);
++    assert_eq!(status_result(array, 0), E_PENDING);
++    drop(source);
++    l.finish(job, result);
++    assert_eq!(l.staged, 0);
++    assert_eq!(status_result(array, 0), S_OK);
++    for pair in pages.chunks_exact(2) {
++        assert!(xmem::page_window(&pair[..1], 0, PAGE).unwrap().bytes().iter().all(|b| *b == 9));
++        let mut suffix = xmem::page_window(&pair[1..], 0, 100).unwrap();
++        assert_eq!(&suffix.bytes()[..17], &[9; 17]);
++        assert_eq!(&suffix.bytes()[17..], &[0xcc; 83]);
++    }
++    assert_eq!(xmem::XMemFreePhysicalPages(pages.len(), pages.as_ptr()), 1);
++    assert_eq!(release(array), 0);
++}
++
++#[test]
++fn fake_cancel_after_admission_before_kernel_submission() {
++    let plain = vec![0x27; 4096];
++    let bytes = packed(&plain);
++    let (_dir, file) = file_with(&bytes);
++    let mut out = vec![0xcc; plain.len()];
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    let array = status_array(1);
++    enqueue(&mut l, 0, request(file, &mut out, 0, bytes.len(), 1));
++    mark(&mut l, 0, array, 0);
++    l.submit(0, false);
++    let job = l.start().unwrap();
++    let reservation = job.staging;
++    assert_eq!(release(file), 1);
++    assert_eq!(l.cancel(0, u64::MAX, 1), 1);
++    assert_eq!(l.staged, reservation);
++    assert_eq!(status_result(array, 0), E_PENDING);
++    let Ready { job, source, .. } = dispatch(job, Instant::now(), None).unwrap();
++    assert!(source.is_none());
++    let result = complete_source(&job, source);
++    l.finish(job, result);
++    assert_eq!(result, Ok(()));
++    assert_eq!(l.staged, 0);
++    assert!(l.completion.as_ref().unwrap().active.is_empty());
++    assert_eq!(status_result(array, 0), S_OK);
++    assert!(out.iter().all(|v| *v == 0xcc));
++    assert_eq!(release(array), 0);
++}
+-- 
+2.56.1
+

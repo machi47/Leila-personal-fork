@@ -1,0 +1,846 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "09-integration",
+  "state": "ready",
+  "readiness": "candidate-ready-for-lane10-independent-native-qualification-with-explicit-exclusions",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {
+    "01-producer-heap": "98fa48a1c778b7704b5bf4ef12d8daf78fddf8e9",
+    "02-descriptor-lifetimes": "63681a449f3eafc209570fae7d10992e3fe6981f",
+    "03-native-half": "4a0ef63f7502c50f4f0fa0e333efbd2481121918",
+    "04-storage-io": "1e45a78f6af30850109a9d6ba140d33b4e0108f3",
+    "05-audio-async": "21b0c1b8a09bdc27bb39f74003fb0fefd5a6da7b",
+    "06-rage-streaming": "cd0bdae10142877f7c4556416f2e7739d7b82444",
+    "07-rdna-contracts": "c2acff2375260ca9b11565cab2ce012239e1fa90",
+    "08-cnf-delta": "06b0f96fdc0eff69de78bff03ec371edb6b5e7d4"
+  },
+  "originalInputStates": {
+    "01-producer-heap": "partial",
+    "02-descriptor-lifetimes": "partial",
+    "03-native-half": "partial",
+    "04-storage-io": "partial",
+    "05-audio-async": "partial",
+    "06-rage-streaming": "partial",
+    "07-rdna-contracts": "partial",
+    "08-cnf-delta": "partial"
+  },
+  "orderedPatchCount": 106,
+  "baselinePatchCount": 84,
+  "orderedPatches": [
+    {
+      "path": "../../../../engine/patches/0085-r5-keep-xma-overlap-carry-host-owned-and-retain-frame-scratch.patch",
+      "repositoryPath": "engine/patches/0085-r5-keep-xma-overlap-carry-host-owned-and-retain-frame-scratch.patch",
+      "sha256": "5fbce0d69660f57f7115e30e43eabcb616fb5b9902798b80acc22faac372b3bf"
+    },
+    {
+      "path": "../../../../engine/patches/0086-r5-linearize-async-admission-and-result-ownership-by-call-generation.patch",
+      "repositoryPath": "engine/patches/0086-r5-linearize-async-admission-and-result-ownership-by-call-generation.patch",
+      "sha256": "31506c15e4a7549d2d8ee4b54cf59665ab8d29ac7d52efc920b19e89e199c8ba"
+    },
+    {
+      "path": "../../../../engine/patches/0087-r5-bound-xma-pump-steps-and-scope-heap-borrows.patch",
+      "repositoryPath": "engine/patches/0087-r5-bound-xma-pump-steps-and-scope-heap-borrows.patch",
+      "sha256": "a6cfe40a346b2a42d3750c315a00d85d8e188a54b772fe7933f9b422bdef3b9f"
+    },
+    {
+      "path": "../../../../engine/patches/0088-r5-dstorage-add-completion-owned-iocp-backend.patch",
+      "repositoryPath": "engine/patches/0088-r5-dstorage-add-completion-owned-iocp-backend.patch",
+      "sha256": "c6d3f79765d1e6665d968db3eb16bf163986ae3b448b4ef18c4f6b6324c143ff"
+    },
+    {
+      "path": "../../../../engine/patches/0089-r5-dstorage-preserve-job-ownership-and-publish-only-after-decode-landing.patch",
+      "repositoryPath": "engine/patches/0089-r5-dstorage-preserve-job-ownership-and-publish-only-after-decode-landing.patch",
+      "sha256": "f6f8471c1b2c92d14001c7cbae1cd314ddfd35569495634ddeea60219e7c2900"
+    },
+    {
+      "path": "../../../../engine/patches/0090-r5-dstorage-share-completion-progress-with-deterministic-fixtures.patch",
+      "repositoryPath": "engine/patches/0090-r5-dstorage-share-completion-progress-with-deterministic-fixtures.patch",
+      "sha256": "8c50111ab26ec94c7bf1c08aa896c377655b589d85cbf76603cb5a842710283b"
+    },
+    {
+      "path": "../../../../engine/patches/0091-r5-dstorage-deterministic-ownership-and-native-temporary-file-iocp-fixtures.patch",
+      "repositoryPath": "engine/patches/0091-r5-dstorage-deterministic-ownership-and-native-temporary-file-iocp-fixtures.patch",
+      "sha256": "d8b9249b5eb77f2b7a636e68fbf2eabd226410bfe742992f78c5b81ce2e378b9"
+    },
+    {
+      "path": "../../../../engine/patches/0092-r5-dstorage-exercise-retained-source-across-partial-completions-and-remap.patch",
+      "repositoryPath": "engine/patches/0092-r5-dstorage-exercise-retained-source-across-partial-completions-and-remap.patch",
+      "sha256": "fa212e31ec6a7dbb35794fc6d788c5e48eee903d66ba14044b6b061706873801"
+    },
+    {
+      "path": "../../../../engine/patches/0093-r5-descriptor-generation-owned-deferred-queue-and-lease-state.patch",
+      "repositoryPath": "engine/patches/0093-r5-descriptor-generation-owned-deferred-queue-and-lease-state.patch",
+      "sha256": "a5392d77d47c2ac0356d3a4231877e59ff55e7644d814ab457ce562ef0359d06"
+    },
+    {
+      "path": "../../../../engine/patches/0094-r5-descriptor-wire-generation-lifetime-atomic-retirement-and-heap-local-publication.patch",
+      "repositoryPath": "engine/patches/0094-r5-descriptor-wire-generation-lifetime-atomic-retirement-and-heap-local-publication.patch",
+      "sha256": "09d57712d13b55796cef7a2169057194568cad42843d84e9bb1451bd13b5bd18"
+    },
+    {
+      "path": "../../../../engine/patches/0095-r5-descriptor-preserve-completion-order-across-a-detached-bake-lease.patch",
+      "repositoryPath": "engine/patches/0095-r5-descriptor-preserve-completion-order-across-a-detached-bake-lease.patch",
+      "sha256": "dec6a546a7a3d7b71a36b56191dcaff63288de94acb4977d13b72ffa221b6efe"
+    },
+    {
+      "path": "../../../../engine/patches/0096-r5-represent-native-binary16-in-dxil-without-fp32-reinterpretation.patch",
+      "repositoryPath": "engine/patches/0096-r5-represent-native-binary16-in-dxil-without-fp32-reinterpretation.patch",
+      "sha256": "a237a8c0ed17790b1c455f934c03142b1979e8f9cab9d0a4d00d6cdbfac6a491"
+    },
+    {
+      "path": "../../../../engine/patches/0097-r5-gate-real-packed-half-add-mul-and-retain-proven-adjacent-half-ssa.patch",
+      "repositoryPath": "engine/patches/0097-r5-gate-real-packed-half-add-mul-and-retain-proven-adjacent-half-ssa.patch",
+      "sha256": "2717ed2d0ab69451a5fd7e8196427c5c7d458c7ca0f03c296acd2ec0baebd46a"
+    },
+    {
+      "path": "../../../../engine/patches/0098-r5-exercise-half-records-all-bitcasts-mode-joins-and-rejection-contracts.patch",
+      "repositoryPath": "engine/patches/0098-r5-exercise-half-records-all-bitcasts-mode-joins-and-rejection-contracts.patch",
+      "sha256": "5c5c881eea8bdd3daaead67d2a015a1fe43a038aa758e28da4515ee1145caecf"
+    },
+    {
+      "path": "../../../../engine/patches/0099-r5-validate-native-and-legacy-translated-packed-shaders-on-identical-guarded-buffers.patch",
+      "repositoryPath": "engine/patches/0099-r5-validate-native-and-legacy-translated-packed-shaders-on-identical-guarded-buffers.patch",
+      "sha256": "e179f19e33bddd3db65cdf4665720e2a965c12514fc0ef3dbe2b3ab464ab9bb9"
+    },
+    {
+      "path": "../../../../engine/patches/0100-r5-refuse-whole-wave-native-lowering-and-test-adjacent-chain-and-unknown-mode-fallback.patch",
+      "repositoryPath": "engine/patches/0100-r5-refuse-whole-wave-native-lowering-and-test-adjacent-chain-and-unknown-mode-fallback.patch",
+      "sha256": "12821836c17df2d76212197b31ef3b6e8fbbe3a3f7f40fb266641fed0e8f2c9f"
+    },
+    {
+      "path": "../../../../engine/patches/0101-r5-attach-actual-device-query-and-immutable-native-half-cache-configuration.patch",
+      "repositoryPath": "engine/patches/0101-r5-attach-actual-device-query-and-immutable-native-half-cache-configuration.patch",
+      "sha256": "bb4f64f04fff3089bdb1379a8c4ebe428b515d2ca8f61ddfa790d050ca6fd6b3"
+    },
+    {
+      "path": "../../../../engine/patches/0102-r5-preserve-saved-xma-carries-under-capacity-pressure-and-verify-non-silent-tails.patch",
+      "repositoryPath": "engine/patches/0102-r5-preserve-saved-xma-carries-under-capacity-pressure-and-verify-non-silent-tails.patch",
+      "sha256": "18ddad4118839f79153e46c15f76b304f74b30469b2774610203a6f0a24ec927"
+    },
+    {
+      "path": "../../../../engine/patches/0103-r5-count-iocp-ownership-outcomes-without-attributing-cancelled-decode-work.patch",
+      "repositoryPath": "engine/patches/0103-r5-count-iocp-ownership-outcomes-without-attributing-cancelled-decode-work.patch",
+      "sha256": "8cca744bce9b15aa3d5966d1150c74f1fca7d59953d66315dcc1d62a2b00a3ad"
+    },
+    {
+      "path": "../../../../engine/patches/0104-r5-require-actual-native-descriptor-and-memory-retirement-test-setup.patch",
+      "repositoryPath": "engine/patches/0104-r5-require-actual-native-descriptor-and-memory-retirement-test-setup.patch",
+      "sha256": "f59d9dbb7af5b5f8eb65cb79ea1d0f6a3fb61f58c4841b08ab5d720b9ebc9eb2"
+    },
+    {
+      "path": "../../../../engine/patches/0105-r5-repair-half-optimizer-refusal-and-require-explicit-dxil-and-cache-identity-gates.patch",
+      "repositoryPath": "engine/patches/0105-r5-repair-half-optimizer-refusal-and-require-explicit-dxil-and-cache-identity-gates.patch",
+      "sha256": "41380cd623be1cd3949b5a5fc898bad1e1307d32cebc52fe701f636722074bcc"
+    },
+    {
+      "path": "../../../../engine/patches/0106-r5-record-r5-source-attribution-and-explicit-activation-boundaries.patch",
+      "repositoryPath": "engine/patches/0106-r5-record-r5-source-attribution-and-explicit-activation-boundaries.patch",
+      "sha256": "d1579c6af0c3cba30ef63b090954a34f759faa317aa99bd3ca9cbc3c352f135f"
+    }
+  ],
+  "patchPathRule": "Relative to this lane delivery directory, including explicit parents for integration-owned global patches. The complete106-entry recipe is performance-provenance.json at repository root.",
+  "integrationAttachments": [],
+  "appliedSharedAttachments": [
+    {
+      "origin": "03-native-half/integration/0001-capability-cache.patch",
+      "integratedAs": "engine/patches/0101-r5-attach-actual-device-query-and-immutable-native-half-cache-configuration.patch",
+      "additionalRepairs": "0105",
+      "status": "implemented; production lowering disabled"
+    }
+  ],
+  "touchedEnginePaths": [
+    "THIRD-PARTY-NOTICES.txt",
+    "crates/leila-gpu/src/descriptor.rs",
+    "crates/leila-gpu/src/descriptor/host.rs",
+    "crates/leila-gpu/src/descriptor/host/deferred.rs",
+    "crates/leila-gpu/src/host.rs",
+    "crates/leila-gpu/src/shader_cache.rs",
+    "crates/leila-hle/src/modules/audio.rs",
+    "crates/leila-hle/src/modules/dstorage.rs",
+    "crates/leila-hle/src/modules/dstorage/completion_io.rs",
+    "crates/leila-hle/src/modules/dstorage/completion_io_tests.rs",
+    "crates/leila-hle/src/modules/xasync.rs",
+    "crates/leila-shader/src/emit/bitcode.rs",
+    "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+    "crates/leila-shader/src/emit/bitcode/opt.rs",
+    "crates/leila-shader/src/emit/lower.rs",
+    "crates/leila-shader/src/emit/lower/round16.rs",
+    "crates/leila-shader/src/emit/mod.rs",
+    "crates/leila-shader/src/emit/native_half.rs",
+    "crates/leila-shader/src/emit/shader.rs",
+    "crates/leila-shader/src/emit/valu_tests.rs",
+    "docs/round5-integration.md"
+  ],
+  "testedEngineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "reconstructedEngineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "tests": [
+    {
+      "id": "input-lock",
+      "kind": "identity",
+      "command": "python scripts/validate-r5-inputs.py",
+      "expected": {
+        "inputs": 8,
+        "files": 114
+      },
+      "actual": {
+        "inputs": 8,
+        "files": 114
+      },
+      "result": "passed",
+      "log": "evidence/input-validation.json",
+      "limitations": [
+        "Identity/ownership validation does not confer readiness on original partial receipts."
+      ]
+    },
+    {
+      "id": "input-validator",
+      "kind": "portable-gate",
+      "command": "python scripts/test-r5-inputs.py",
+      "expected": 8,
+      "actual": 8,
+      "result": "passed",
+      "log": "evidence/input-validator-tests.txt",
+      "limitations": []
+    },
+    {
+      "id": "frozen-reconstruction",
+      "kind": "source-reconstruction",
+      "command": "pwsh -File scripts/prepare-candidate.ps1 -OutputDirectory <fresh-baseline>",
+      "expected": 84,
+      "actual": 84,
+      "result": "passed",
+      "log": "evidence/baseline-reconstruction.json",
+      "limitations": []
+    },
+    {
+      "id": "fresh-reconstruction",
+      "kind": "source-reconstruction",
+      "command": "pwsh -File scripts/prepare-candidate.ps1 -OutputDirectory <fresh-candidate>",
+      "expected": 106,
+      "actual": 106,
+      "result": "passed",
+      "log": "evidence/fresh-reconstruction.json",
+      "limitations": []
+    },
+    {
+      "id": "shader-suite",
+      "kind": "portable-production",
+      "command": "cargo test --locked --offline -p leila-shader --lib -- --skip legacy_mul_forms_are_exact",
+      "expected": {
+        "passed": 375,
+        "failed": 0,
+        "ignored": 8,
+        "filteredOut": 1
+      },
+      "actual": {
+        "passed": 375,
+        "failed": 0,
+        "ignored": 8,
+        "filteredOut": 1
+      },
+      "result": "passed",
+      "log": "evidence/shader/combined-results.json",
+      "limitations": [
+        "Eight existing ignored tests remain ignored.",
+        "Unchanged exhaustive legacy_mul_forms_are_exact remains explicitly filtered, not counted as passing.",
+        "No DXIL or GPU execution."
+      ]
+    },
+    {
+      "id": "audio-async-modules",
+      "kind": "portable-production-module",
+      "command": "python tests/run-portable-audio-async.py --engine <candidate> --output <scratch>",
+      "expected": {
+        "passed": 58,
+        "failed": 0,
+        "ignored": 0,
+        "filteredOut": 0
+      },
+      "actual": {
+        "passed": 58,
+        "failed": 0,
+        "ignored": 0,
+        "filteredOut": 0
+      },
+      "result": "passed",
+      "log": "evidence/audio-async/validation.json",
+      "limitations": [
+        "Actual source modules and codec; export-table/address-log/OOM-report adapters replace unrelated Windows HLE surface.",
+        "Not native Windows HLE execution.",
+        "Original execution receipt is retained unchanged from central commit aaea899 before final docs/notices-only0106. All recorded audio/async/codec and lockfile source hashes match final68f04360; see evidence/source-binding.json."
+      ]
+    },
+    {
+      "id": "descriptor-helper",
+      "kind": "portable-production-helper",
+      "command": "rustc --edition=2024 --test crates/leila-gpu/src/descriptor/host/deferred.rs -o <scratch> && <scratch>",
+      "expected": 8,
+      "actual": 8,
+      "result": "passed",
+      "log": "evidence/descriptor/deferred-tests.txt",
+      "limitations": [],
+      "finalTreeRepeat": "evidence/descriptor/final-summary.json"
+    },
+    {
+      "id": "descriptor-workloads",
+      "kind": "portable-production-component",
+      "command": "python tests/run-descriptor-evidence.py <candidate> --output <scratch>",
+      "expected": 35,
+      "actual": 35,
+      "result": "passed",
+      "log": "evidence/descriptor/summary.json",
+      "limitations": [
+        "Seven bounded workloads, five repetitions; baseline is global queue partition reference only.",
+        "Dense single-heap candidate slower and larger; no FPS inference."
+      ],
+      "finalTreeRepeat": "evidence/descriptor/final-summary.json"
+    },
+    {
+      "id": "native-gate-mocks",
+      "kind": "portable-gate",
+      "command": "pwsh -File scripts/test-r5-native-gate-mocks.ps1 -RepoRoot <repo> -TestOutputDirectory <scratch>",
+      "expected": {
+        "checks": 22,
+        "nativeTests": 0
+      },
+      "actual": {
+        "checks": 22,
+        "nativeTests": 0
+      },
+      "result": "passed",
+      "log": "evidence/native-gate-mocks.json",
+      "limitations": []
+    },
+    {
+      "id": "native-selector-source",
+      "kind": "static-inventory",
+      "command": "Compare native-tests.json selectors to actual source test functions/attributes",
+      "expected": {
+        "selectors": 59,
+        "tests": 68
+      },
+      "actual": {
+        "selectors": 59,
+        "tests": 68
+      },
+      "result": "passed-source-only",
+      "log": "evidence/native-selector-source-review.json",
+      "limitations": [
+        "Windows test enumeration/execution still required."
+      ]
+    },
+    {
+      "id": "lane06-reference",
+      "kind": "research-model",
+      "command": "node reference_model.js",
+      "expected": {
+        "fixturePairs": 16,
+        "outcomes": 32
+      },
+      "actual": {
+        "fixturePairs": 16,
+        "outcomes": 32
+      },
+      "result": "passed",
+      "log": "evidence/research/lane06-reference.json",
+      "limitations": []
+    },
+    {
+      "id": "lane06-coalescing",
+      "kind": "research-model",
+      "command": "node coalescing_model.js",
+      "expected": {
+        "positive": 10,
+        "adverse": 7
+      },
+      "actual": {
+        "positive": 10,
+        "adverse": 7
+      },
+      "result": "passed",
+      "log": "evidence/research/lane06-coalescing.json",
+      "limitations": []
+    },
+    {
+      "id": "lane08-contracts",
+      "kind": "research-model",
+      "command": "node contract_tests/check.cjs",
+      "expected": 83,
+      "actual": 83,
+      "result": "passed",
+      "log": "evidence/research/lane08-contracts.txt",
+      "limitations": []
+    },
+    {
+      "id": "lane07-half-oracle",
+      "kind": "research-oracle",
+      "command": "node oracle/half.mjs",
+      "expected": {
+        "unary": 65536,
+        "midpoints": 253952,
+        "arithmetic": 280576,
+        "expandedRne": 70144,
+        "ternary": 21298
+      },
+      "actual": {
+        "unary": 65536,
+        "midpoints": 253952,
+        "arithmetic": 280576,
+        "expandedRne": 70144,
+        "ternary": 21298
+      },
+      "result": "passed",
+      "log": "evidence/research/half-oracle.txt",
+      "limitations": [
+        "Arithmetic NaN class equality is not raw payload/exception proof."
+      ]
+    },
+    {
+      "id": "lane07-eligibility",
+      "kind": "research-oracle",
+      "command": "node oracle/eligibility.mjs",
+      "expected": {
+        "explicit": 32,
+        "absentFacts": 20
+      },
+      "actual": {
+        "explicit": 32,
+        "absentFacts": 20
+      },
+      "result": "passed",
+      "log": "evidence/research/half-eligibility.txt",
+      "limitations": []
+    },
+    {
+      "id": "lane01-reference",
+      "kind": "excluded-prototype-model",
+      "command": "node reference/feed.cjs",
+      "expected": 22,
+      "actual": 22,
+      "result": "passed-reference-only",
+      "log": "evidence/research/lane01-reference.json",
+      "limitations": [
+        "No production heap implementation is included or qualified."
+      ]
+    },
+    {
+      "id": "final-bench",
+      "kind": "windows-target-typecheck",
+      "command": "/workspace/scratch/88fdb2ddc0d7/crash-investigation/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo check --locked -j1 -p leila -p leila-gpu -p leila-hle --tests --features bench-remote,blake3/pure --target x86_64-pc-windows-msvc --config target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]",
+      "expected": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "actual": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "result": "passed",
+      "log": "evidence/windows/windows-final-bench-check.txt",
+      "limitations": [
+        "blake3/pure enabled",
+        "Cargo mimalloc build-script/link override used because native MSVC C/ASM toolchain unavailable",
+        "No native linking, Windows test execution, GPU or game execution"
+      ]
+    },
+    {
+      "id": "final-diagnostics",
+      "kind": "windows-target-typecheck",
+      "command": "/workspace/scratch/88fdb2ddc0d7/crash-investigation/rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo check --locked -j1 -p leila -p leila-gpu -p leila-hle --tests --features diagnostics,record,blake3/pure --target x86_64-pc-windows-msvc --config target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]",
+      "expected": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "actual": {
+        "exitCode": 0,
+        "nativeTests": 0
+      },
+      "result": "passed",
+      "log": "evidence/windows/windows-final-diagnostics-check.txt",
+      "limitations": [
+        "blake3/pure enabled",
+        "Cargo mimalloc build-script/link override used because native MSVC C/ASM toolchain unavailable",
+        "No native linking, Windows test execution, GPU or game execution"
+      ]
+    },
+    {
+      "id": "required-native-candidate",
+      "kind": "native-Windows",
+      "command": "pwsh scripts/test-r5-native.ps1 -EngineDirectory <candidate> -ResultPath <receipt>",
+      "expected": {
+        "selectors": 59,
+        "tests": 68
+      },
+      "actual": {
+        "selectors": 0,
+        "tests": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json",
+      "limitations": [
+        "No Windows execution host in this session. Lane10 must execute with normal native dependencies, strict DXIL and all earlier gates."
+      ]
+    },
+    {
+      "id": "native-half-hardware",
+      "kind": "native-GPU",
+      "command": "emit::valu_tests::native_half_packed_hardware_required --exact --ignored",
+      "expected": {
+        "tests": 1,
+        "pairedCases": 78,
+        "dispatches": 156
+      },
+      "actual": {
+        "tests": 0,
+        "pairedCases": 0,
+        "dispatches": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json",
+      "limitations": [
+        "Activation excluded; bounded suite does not establish full-domain qualification."
+      ]
+    },
+    {
+      "id": "native-half-warp",
+      "kind": "native-GPU",
+      "command": "emit::valu_tests::native_half_packed_warp_required --exact --ignored",
+      "expected": {
+        "tests": 1,
+        "pairedCases": 78,
+        "dispatches": 156
+      },
+      "actual": {
+        "tests": 0,
+        "pairedCases": 0,
+        "dispatches": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json",
+      "limitations": [
+        "No WARP capability probe executed in this session; availability is unknown."
+      ]
+    },
+    {
+      "id": "radeon-gameplay",
+      "kind": "target-hardware",
+      "command": "Matched fixed-workload route on Ryzen7800X3D/RX7900XT",
+      "expected": null,
+      "actual": 0,
+      "result": "not-run",
+      "log": "feature-matrix.json",
+      "limitations": [
+        "No title capture, cutscene reproduction, GPU timing or FPS result."
+      ]
+    },
+    {
+      "id": "linux-full-hle",
+      "kind": "unsupported-platform-build-attempt",
+      "command": "cargo test --locked -p leila-hle --lib on Linux",
+      "result": "failed",
+      "expected": {
+        "exitCode": 0
+      },
+      "actual": {
+        "cargoExitCode": 101,
+        "diagnosticErrorRecords": 146,
+        "executedTests": 0
+      },
+      "log": "evidence/audio-async/linux-full-hle-failure.jsonl",
+      "sha256": "3e3a0116e4378b7d15860e96c1259a6ea8702be352c6df5e7a52c4b78af546e7",
+      "limitations": [
+        "Existing leila-gpu Windows import surface prevents full Linux HLE build. Not a Windows-target failure. Separate actual source-module harness passes58; Windows-target checks pass with disclosed typecheck-only overrides."
+      ]
+    }
+  ],
+  "activation": {
+    "audio-carry": "automatic on valid overlap",
+    "async-call-ownership": "automatic in existing APIs",
+    "bounded-audio-pump": "automatic; at most31 blocks per voice pass",
+    "descriptor-lifetimes": "automatic; no split-retirement fallback",
+    "completion-storage": "experimental, off; LEILA_DSTORAGE_IOCP=1 process-start opt-in only",
+    "half-representation-and-cache": "representation/cache wiring integrated; production emitter remains legacy",
+    "native-half-lowering": "excluded from activation; no user/environment override",
+    "producer-fed-heap": "excluded"
+  },
+  "fallback": {
+    "audio-carry": "Refused/invalid/new-full-table save uses existing flush or cold-start; never evicts already accepted carry to admit another.",
+    "async-call-ownership": "Retryable validation does not consume result; stale generations refuse; established queue termination fallback drains ownership.",
+    "bounded-audio-pump": "Stop stale work and preserve existing codec/queue ownership.",
+    "descriptor-lifetimes": "Reject stale/retired work, retain non-equivalent entries and normal resource ownership.",
+    "completion-storage": "Unsupported modes, startup/association/admission refusal use original synchronous path; claimed decode retains original publication/retirement semantics.",
+    "half-representation-and-cache": "Unknown/unsupported semantics retain original half lowering; title FP32 is unchanged. Standalone translation/replay helpers remain default-disabled.",
+    "native-half-lowering": "Legacy half lowering and FP32 operations unchanged.",
+    "producer-fed-heap": "Existing baseline Shadow/CPU publication/typed-SRV and queue paths; heap5 behavior retained."
+  },
+  "excludedComponents": [
+    {
+      "lane": "01-producer-heap",
+      "component": "all producer-fed GPU heap runtime",
+      "reason": "No production core/adapter packet. Whole hooks/snapshot/Shadow/queue/typed-SRV system absent; not a bounded integration repair."
+    },
+    {
+      "lane": "03-native-half",
+      "component": "production native-half lowering activation",
+      "reason": "Guest MODE/full-domain NaN/exception parity, selected-device native proof and native compilation-failure fallback unresolved; no qualification token is installed."
+    },
+    {
+      "lane": "04-storage-io",
+      "component": "default IOCP activation",
+      "reason": "Actual Windows pending/immediate/failure/cancellation/drain and liveness/memory qualification absent."
+    },
+    {
+      "lane": "05-audio-async",
+      "component": "fully unlocked codec decode",
+      "reason": "Complete retained guest context and input-replacement epoch contract absent; bounded serialized pump retained."
+    }
+  ],
+  "nativeTestsRequired": {
+    "selectors": 59,
+    "tests": 68,
+    "manifest": "native-tests.json",
+    "allPriorRequiredGatesPreserved": true,
+    "executedHere": 0
+  },
+  "risks": [
+    "Windows-target checks used blake3/pure and mimalloc build-script/link override; native linking/test/DXIL execution remains lane10 work.",
+    "Producer-fed heap production system absent; excluded instead of treating reference/prototype code as runtime.",
+    "Native-half guest MODE, full-domain NaN/exception/legacy parity and native compiler-failure fallback unresolved; activation excluded.",
+    "Experimental IOCP terminal port/dispatcher failure may retain uncertain kernel owners and strand close; default remains off.",
+    "Descriptor heap generation is not a per-allocation token for arbitrary stale caller releases.",
+    "Fully unlocked audio decode lacks complete retained guest input/context epoch contract and is excluded.",
+    "Full Linux HLE Cargo attempt failed on the existing Windows GPU surface; portable actual-module fixture is separately scoped.",
+    "Eight existing shader tests ignored and one unchanged exhaustive oracle filtered; no claim they executed.",
+    "No user-title crash reproduction, Radeon/game performance, target GPU parity or FPS gain."
+  ],
+  "workflowPreserved": {
+    "launcherAndPerformanceKitFilesByteIdentical": 76,
+    "seriesX4kFsrFgSavedSettings": true,
+    "installationAndSaves": true,
+    "autoShaderPreparation": true,
+    "periodicSeconds": 900,
+    "archiveCapBytes": 469762048,
+    "finalAndCrashRecovery": true,
+    "networkUploadAdded": false
+  },
+  "productionDependenciesChanged": false,
+  "cargoLockfilesChanged": false,
+  "releasePublished": false,
+  "performanceBranchMovedByLane09": false,
+  "publisherLane": "10-release",
+  "artifacts": [
+    {
+      "path": "REPORT.md",
+      "sha256": "5afb8d6dee74e1592cb110b3b2348cd66354ae4ceaa5a0cdc73cee9dab022140",
+      "bytes": 15905
+    },
+    {
+      "path": "evidence/audio-async/linux-full-hle-failure.jsonl",
+      "sha256": "3e3a0116e4378b7d15860e96c1259a6ea8702be352c6df5e7a52c4b78af546e7",
+      "bytes": 402930
+    },
+    {
+      "path": "evidence/audio-async/tests.txt",
+      "sha256": "5f1ceb3f6fc9fdb67afcf1dd184bb7f7b62f8a4c746231032325d1703fcf188c",
+      "bytes": 4809
+    },
+    {
+      "path": "evidence/audio-async/validation.json",
+      "sha256": "a4317a0b67a8f8d2be116f78dfafdd652ed0a0c69eab7ade2ca8fe190cfde066",
+      "bytes": 3385
+    },
+    {
+      "path": "evidence/baseline-reconstruction.json",
+      "sha256": "64a775abb671909f53bf4d5cd5603dfa0b58280d99c096125a55c03c159c5a17",
+      "bytes": 632
+    },
+    {
+      "path": "evidence/descriptor/deferred-tests.txt",
+      "sha256": "ceab70f90738d3816a97537490eee12a920bcde85b20d42787c10cce2d5befe3",
+      "bytes": 742
+    },
+    {
+      "path": "evidence/descriptor/final-deferred-tests.txt",
+      "sha256": "4e63ee558e909356974cc5abce69377c38e23bd1205b478d5d7506eeb56a4c5d",
+      "bytes": 742
+    },
+    {
+      "path": "evidence/descriptor/final-summary.json",
+      "sha256": "13309bc0e32748dbc8f60cd25af36e40bfa23207b5bdd63e41befd8cf635b16c",
+      "bytes": 3400
+    },
+    {
+      "path": "evidence/descriptor/final-workload.jsonl",
+      "sha256": "cea32b9af38877609f95262d51a7aafadf74a69c9389e701d946a2a05e352b52",
+      "bytes": 5391
+    },
+    {
+      "path": "evidence/descriptor/summary.json",
+      "sha256": "41086534616b3d8334f21a41c4dcc94037c76e9722526578375051ac7ce7e33f",
+      "bytes": 3008
+    },
+    {
+      "path": "evidence/descriptor/workload.jsonl",
+      "sha256": "52ff819b25c01a2583dfbde6093d203aac56742d8fa7938693c3a46e991ee716",
+      "bytes": 5393
+    },
+    {
+      "path": "evidence/fresh-reconstruction.json",
+      "sha256": "8a92e8830cc3113b69c2ec840df87c38c15331f2f11e0e848c77d668a9e89f49",
+      "bytes": 776
+    },
+    {
+      "path": "evidence/fresh-reconstruction.txt",
+      "sha256": "c7ef9319737a6f9b94dba8197a060db89334e9c54f00c0b105a70a6853a13faa",
+      "bytes": 1223
+    },
+    {
+      "path": "evidence/input-validation.json",
+      "sha256": "111c0da73718d719ec9045ef1e5716ece035a83e56c57d54706ecf87dd5fcdcd",
+      "bytes": 5911
+    },
+    {
+      "path": "evidence/input-validator-tests.txt",
+      "sha256": "668a26012a1a3ec0473eeb1eee09c5ff558d553f655d074db3891b36958fc377",
+      "bytes": 1074
+    },
+    {
+      "path": "evidence/native-gate-mocks.json",
+      "sha256": "724c388202791b8faf70ac26b8d06ffcd3a03a682da6e07b70e66f6e188280ad",
+      "bytes": 6992
+    },
+    {
+      "path": "evidence/native-gate-mocks.txt",
+      "sha256": "02281ae44a6cf9d1207f29611955b0fcd61befee4d5475417ce3a2bdd52bac1b",
+      "bytes": 599
+    },
+    {
+      "path": "evidence/native-selector-source-review.json",
+      "sha256": "f5024ef36ddb1801b17ba4897f89d4180ff7f07b562dcd9fdf62a9431910dbf8",
+      "bytes": 18717
+    },
+    {
+      "path": "evidence/powershell-parse.txt",
+      "sha256": "d37cdb52b8c6f7fea171ebbbae2a4a00dab744d1276eceae024e826bdfe4099c",
+      "bytes": 118
+    },
+    {
+      "path": "evidence/preservation.json",
+      "sha256": "3d27d934d9de73078eb5fdc4252b38441536e7b9193007798aed79b0d2e533e7",
+      "bytes": 746
+    },
+    {
+      "path": "evidence/research/half-eligibility.txt",
+      "sha256": "9c263fc4e59334d3ceb4cf91b6c31fadd4a2401eaf2175b996bb87081efde6cc",
+      "bytes": 55
+    },
+    {
+      "path": "evidence/research/half-oracle.txt",
+      "sha256": "48cdbf93ad8339b4bf31614413f6a5b79fbfef69af4e03bd7c307ca9a505d905",
+      "bytes": 10358
+    },
+    {
+      "path": "evidence/research/lane01-reference.json",
+      "sha256": "b911772addb4069bbb7b8104fb3672f7c20a454698b5ced6d3f390322aa566ed",
+      "bytes": 2824
+    },
+    {
+      "path": "evidence/research/lane06-coalescing.json",
+      "sha256": "014e2e457094d60973daa30dd0e1d6fc6f0281350139a595a0dc15aba3646d48",
+      "bytes": 4777
+    },
+    {
+      "path": "evidence/research/lane06-reference.json",
+      "sha256": "3616f4e1342f5d3a832207b5b24e9a1b608729f1096f20100498f71937d6cdb8",
+      "bytes": 6941
+    },
+    {
+      "path": "evidence/research/lane08-contracts.txt",
+      "sha256": "72dec4dcd9f082f836b3707634a6bb9fd115908d4ddecea4b5a3b240ea12f96b",
+      "bytes": 2085
+    },
+    {
+      "path": "evidence/shader/combined-results.json",
+      "sha256": "9d5b323d016e6a577a93d09642658073693d9bafe7c33d33097e0b57616f8114",
+      "bytes": 9454
+    },
+    {
+      "path": "evidence/shader/combined-suite.txt",
+      "sha256": "d1bfb5171322697fc3a20504f9140b8f8c0339616f65d048b1d9d2d82fba235f",
+      "bytes": 33511
+    },
+    {
+      "path": "evidence/shader/review.json",
+      "sha256": "780a582159fe6a5bc17b8a0dead9d4873ea1d91a3b0c9e8c2b8032b3db03511c",
+      "bytes": 4269
+    },
+    {
+      "path": "evidence/shader/windows-shader-check.txt",
+      "sha256": "028758ad7d0e84085b4422e9019f368a0ffae7cdfb6fb978d92a5c0004837a72",
+      "bytes": 166
+    },
+    {
+      "path": "evidence/source-binding.json",
+      "sha256": "14f1f144e15e73d45b681eeb7cf32d2c425c01a7aaff5f210126e627d1147844",
+      "bytes": 1249
+    },
+    {
+      "path": "evidence/windows/windows-final-bench-check.txt",
+      "sha256": "d9eb75a3600e85dcb4cb188b2498c6e1d33b141b6d875c060d77c728c9ad735d",
+      "bytes": 3322
+    },
+    {
+      "path": "evidence/windows/windows-final-checks.json",
+      "sha256": "8e98e7c812acf90a99470cf662dba7a36bf5573a139d9e6fad1dbfd6421a5838",
+      "bytes": 2229
+    },
+    {
+      "path": "evidence/windows/windows-final-diagnostics-check.txt",
+      "sha256": "c137e66787e45fbd112c8bc14012cada4405379017513dd3fd35e7d7fabca2a7",
+      "bytes": 2471
+    },
+    {
+      "path": "feature-matrix.json",
+      "sha256": "6450559509a347bbf0c5f1f6e84b122a1bffdb8137a7ca54ecb808f880dd7426",
+      "bytes": 9049
+    },
+    {
+      "path": "inputs.lock.json",
+      "sha256": "2592fd2dcfa4bf6b30037b637802457103b746d9d2c59b815aaa5092ae3c2dd7",
+      "bytes": 30674
+    },
+    {
+      "path": "integration-ledger.json",
+      "sha256": "0191aa47b99c0196ff9aeaf4c9723aa1e8353d7ac581a48f1fc1a12174abd1c8",
+      "bytes": 19014
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "fb125c30d720211efeff4311494f5c0357a9fe1b595e712881b2124e3704edc2",
+      "bytes": 17366
+    },
+    {
+      "path": "test-results.json",
+      "sha256": "4216cc90e76c52ae1713e7a1fca7ab66f807d547d16547a504ae256df848da4e",
+      "bytes": 12279
+    },
+    {
+      "path": "tests/descriptor-workload.rs",
+      "sha256": "118d72fa34a52ab6015aab5dc686fe64a56bba217a49195186661c9f68927f1e",
+      "bytes": 6747
+    },
+    {
+      "path": "tests/run-descriptor-evidence.py",
+      "sha256": "425b84920a2a8abacdb3115f92bca2e021faa3566126a3485badbd9b3bc0a939",
+      "bytes": 2739
+    },
+    {
+      "path": "tests/run-portable-audio-async.py",
+      "sha256": "f5223c42e3e239af515377a15df6e9f273d94224d753bec18c01aeeaacf47d43",
+      "bytes": 6317
+    }
+  ]
+}

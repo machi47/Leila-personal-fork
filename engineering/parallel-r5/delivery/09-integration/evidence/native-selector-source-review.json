@@ -1,0 +1,724 @@
+{
+  "selectors": 59,
+  "expected_tests": 68,
+  "rows": [
+    {
+      "selector": "modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1586,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1629,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1731,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1765,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1564,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1504,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::a_loop_skips_subframes_of_its_first_frame",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1786,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1299,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1366,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::xma_contexts_decode_into_their_output_rings",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1435,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2127,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2158,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2195,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2241,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2279,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::async_calls_complete_and_return_results",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2366,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2319,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2462,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2542,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2670,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2759,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 2795,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::cleanup_waits_for_work_under_way",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3097,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::terminate_cancels_delayed_callbacks",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3074,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::terminate_cancels_what_is_queued",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3045,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::terminate_completes_once_running_callbacks_return",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3148,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3206,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::terminate_waiting_from_its_own_callback_returns",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3229,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/xasync.rs",
+          "line": 3359,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1650,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail",
+      "matches": [
+        {
+          "file": "crates/leila-hle/src/modules/audio.rs",
+          "line": 1683,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "modules::dstorage::completion_io::tests",
+      "found_tests": 10,
+      "expected": 10,
+      "file": "crates/leila-hle/src/modules/dstorage/completion_io_tests.rs"
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 318,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 332,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 354,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 366,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 380,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 395,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 411,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host/deferred.rs",
+          "line": 426,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 10064,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 10092,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 10120,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 11060,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 11134,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 11150,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor/host.rs",
+          "line": 11169,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/descriptor.rs",
+          "line": 2867,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+          "line": 72,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+          "line": 98,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+          "line": 134,
+          "attributes": [
+            "#[test]",
+            "#[should_panic(expected = \"invalid half cast\")]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/opt.rs",
+          "line": 3654,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/lower/round16.rs",
+          "line": 28,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::native_half::tests::native_half_fail_closed_contract_and_identity",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/native_half.rs",
+          "line": 193,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/valu_tests.rs",
+          "line": 361,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+          "line": 179,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_standalone_dxil_required",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+          "line": 193,
+          "attributes": [
+            "#[cfg(windows)]",
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic",
+      "matches": [
+        {
+          "file": "crates/leila-shader/src/emit/bitcode/opt.rs",
+          "line": 7812,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    },
+    {
+      "selector": "shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants",
+      "matches": [
+        {
+          "file": "crates/leila-gpu/src/shader_cache.rs",
+          "line": 803,
+          "attributes": [
+            "#[test]"
+          ]
+        }
+      ]
+    }
+  ],
+  "evidence_kind": "static selector/body review only; no native listing or execution",
+  "nativeTestsExecuted": 0,
+  "checks": {
+    "requiredSelectors": 59,
+    "requiredTests": 68,
+    "allExactFunctionsFoundExactlyOnce": true,
+    "groupCountMatches": true,
+    "requiredFunctionsAllTestAttributed": true,
+    "noRequiredFunctionIgnored": true,
+    "requiredDescriptorSetupUsesExpect": true,
+    "requiredDxilSetupUsesExpect": true,
+    "emptyShaderFeaturesValidForWindowsLibTests": true,
+    "olderStorageSelectorsRemainRequiredInWorkflow": true
+  }
+}

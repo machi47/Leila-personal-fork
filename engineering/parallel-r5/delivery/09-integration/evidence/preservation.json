@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "baseline": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "result": "passed",
+  "launcherAndPerformanceKitFilesByteIdentical": 76,
+  "baselineRecipeEntriesByteIdentical": 84,
+  "unchangedEnginePaths": [
+    "apps/leila/src/run.rs",
+    "apps/leila/src/play.rs",
+    "crates/leila-gpu/src/shadow.rs"
+  ],
+  "savedSettings": "All launcher/profile/installation/report source unchanged; user settings files were not accessed or mutated",
+  "automaticReports": {
+    "maxBytes": 469762048,
+    "intervalSeconds": 900,
+    "finalAndCrashRecoveryPreserved": true,
+    "networkUploadAdded": false
+  },
+  "producerHeap": "No core patch or attachment exists. Existing run/Shadow paths unchanged; no hook installation or heap5 change."
+}

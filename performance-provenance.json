@@ -67,7 +67,29 @@
     "792ccf35cde86a8be90dfc1130529a8d80814cd2",
     "6d11d62435ff8a6094c307d67587aefd59400308",
     "738618d3ad194571ada31996f18d82ee7d3b3b5d",
-    "e465e06cb003871c2181b6f0e14405aca4e6255f"
+    "e465e06cb003871c2181b6f0e14405aca4e6255f",
+    "e04b1c1ec66fb84909af3e496f616eaeb5d521c2",
+    "181f8a82eab504ff8924e1bf0ecc36d4686fd995",
+    "1ee315d66391fd7c06d8358e296fe92f953bc220",
+    "92e466631864e956979fb4825bf049e29cf18463",
+    "bbacb5897f7c8010cfd6a94a2ace8cf73d2e7d47",
+    "5963b32c637cb99c2e537aa095f07c7385916d19",
+    "23251165eae5d46b5bd0e63bacbfb977a0af6ef9",
+    "1fa0066bff5dd246ad9c09a81fd1070857a10ad7",
+    "5fdb34844b707a588102fc96eaf15892f63e9232",
+    "d9d4856a572f9a4252a0051d8a72a4c7fa821097",
+    "17bdd9e811541e114d12e78ff80aaa6de2c6e08c",
+    "d393229ec41e74d89f8c98408b82247dcf9f79f1",
+    "b21bb334a8ecb6fb0918334f759da3c8065f42f5",
+    "fe14dbb989a6b596407d3635b097cf6a82d41a24",
+    "7070fc22f3542d994c8fafd0e440668354c686e0",
+    "310906c252c8865a690028ce5ae14c68aff9d1dd",
+    "039b090fc5829304f1f8655df60f4ad7796c590d",
+    "85ee1bc3aa9d5e12ec3ca21d738ac15996b9eab2",
+    "87b87762d9e1ec914f6c2739756cd3cb6f5df007",
+    "c4593494011ecd477669894569cee663c1e10dc0",
+    "aaea89940a04f252a9ca4a6887a9a9d4bae8bbed",
+    "01f19bee0f66fa647c82c5af7cdac135bfdd2cf9"
   ],
   "baselinePatches": [
     {
@@ -407,17 +429,105 @@
     {
       "path": "engine/patches/0084-bound-native-cancellation-test-handoff-on-unwind.patch",
       "sha256": "80d75a43a5b117589defd5b3b8184f8eb17240ec480f54f4b87defaeca5419a3"
+    },
+    {
+      "path": "engine/patches/0085-r5-keep-xma-overlap-carry-host-owned-and-retain-frame-scratch.patch",
+      "sha256": "5fbce0d69660f57f7115e30e43eabcb616fb5b9902798b80acc22faac372b3bf"
+    },
+    {
+      "path": "engine/patches/0086-r5-linearize-async-admission-and-result-ownership-by-call-generation.patch",
+      "sha256": "31506c15e4a7549d2d8ee4b54cf59665ab8d29ac7d52efc920b19e89e199c8ba"
+    },
+    {
+      "path": "engine/patches/0087-r5-bound-xma-pump-steps-and-scope-heap-borrows.patch",
+      "sha256": "a6cfe40a346b2a42d3750c315a00d85d8e188a54b772fe7933f9b422bdef3b9f"
+    },
+    {
+      "path": "engine/patches/0088-r5-dstorage-add-completion-owned-iocp-backend.patch",
+      "sha256": "c6d3f79765d1e6665d968db3eb16bf163986ae3b448b4ef18c4f6b6324c143ff"
+    },
+    {
+      "path": "engine/patches/0089-r5-dstorage-preserve-job-ownership-and-publish-only-after-decode-landing.patch",
+      "sha256": "f6f8471c1b2c92d14001c7cbae1cd314ddfd35569495634ddeea60219e7c2900"
+    },
+    {
+      "path": "engine/patches/0090-r5-dstorage-share-completion-progress-with-deterministic-fixtures.patch",
+      "sha256": "8c50111ab26ec94c7bf1c08aa896c377655b589d85cbf76603cb5a842710283b"
+    },
+    {
+      "path": "engine/patches/0091-r5-dstorage-deterministic-ownership-and-native-temporary-file-iocp-fixtures.patch",
+      "sha256": "d8b9249b5eb77f2b7a636e68fbf2eabd226410bfe742992f78c5b81ce2e378b9"
+    },
+    {
+      "path": "engine/patches/0092-r5-dstorage-exercise-retained-source-across-partial-completions-and-remap.patch",
+      "sha256": "fa212e31ec6a7dbb35794fc6d788c5e48eee903d66ba14044b6b061706873801"
+    },
+    {
+      "path": "engine/patches/0093-r5-descriptor-generation-owned-deferred-queue-and-lease-state.patch",
+      "sha256": "a5392d77d47c2ac0356d3a4231877e59ff55e7644d814ab457ce562ef0359d06"
+    },
+    {
+      "path": "engine/patches/0094-r5-descriptor-wire-generation-lifetime-atomic-retirement-and-heap-local-publication.patch",
+      "sha256": "09d57712d13b55796cef7a2169057194568cad42843d84e9bb1451bd13b5bd18"
+    },
+    {
+      "path": "engine/patches/0095-r5-descriptor-preserve-completion-order-across-a-detached-bake-lease.patch",
+      "sha256": "dec6a546a7a3d7b71a36b56191dcaff63288de94acb4977d13b72ffa221b6efe"
+    },
+    {
+      "path": "engine/patches/0096-r5-represent-native-binary16-in-dxil-without-fp32-reinterpretation.patch",
+      "sha256": "a237a8c0ed17790b1c455f934c03142b1979e8f9cab9d0a4d00d6cdbfac6a491"
+    },
+    {
+      "path": "engine/patches/0097-r5-gate-real-packed-half-add-mul-and-retain-proven-adjacent-half-ssa.patch",
+      "sha256": "2717ed2d0ab69451a5fd7e8196427c5c7d458c7ca0f03c296acd2ec0baebd46a"
+    },
+    {
+      "path": "engine/patches/0098-r5-exercise-half-records-all-bitcasts-mode-joins-and-rejection-contracts.patch",
+      "sha256": "5c5c881eea8bdd3daaead67d2a015a1fe43a038aa758e28da4515ee1145caecf"
+    },
+    {
+      "path": "engine/patches/0099-r5-validate-native-and-legacy-translated-packed-shaders-on-identical-guarded-buffers.patch",
+      "sha256": "e179f19e33bddd3db65cdf4665720e2a965c12514fc0ef3dbe2b3ab464ab9bb9"
+    },
+    {
+      "path": "engine/patches/0100-r5-refuse-whole-wave-native-lowering-and-test-adjacent-chain-and-unknown-mode-fallback.patch",
+      "sha256": "12821836c17df2d76212197b31ef3b6e8fbbe3a3f7f40fb266641fed0e8f2c9f"
+    },
+    {
+      "path": "engine/patches/0101-r5-attach-actual-device-query-and-immutable-native-half-cache-configuration.patch",
+      "sha256": "bb4f64f04fff3089bdb1379a8c4ebe428b515d2ca8f61ddfa790d050ca6fd6b3"
+    },
+    {
+      "path": "engine/patches/0102-r5-preserve-saved-xma-carries-under-capacity-pressure-and-verify-non-silent-tails.patch",
+      "sha256": "18ddad4118839f79153e46c15f76b304f74b30469b2774610203a6f0a24ec927"
+    },
+    {
+      "path": "engine/patches/0103-r5-count-iocp-ownership-outcomes-without-attributing-cancelled-decode-work.patch",
+      "sha256": "8cca744bce9b15aa3d5966d1150c74f1fca7d59953d66315dcc1d62a2b00a3ad"
+    },
+    {
+      "path": "engine/patches/0104-r5-require-actual-native-descriptor-and-memory-retirement-test-setup.patch",
+      "sha256": "f59d9dbb7af5b5f8eb65cb79ea1d0f6a3fb61f58c4841b08ab5d720b9ebc9eb2"
+    },
+    {
+      "path": "engine/patches/0105-r5-repair-half-optimizer-refusal-and-require-explicit-dxil-and-cache-identity-gates.patch",
+      "sha256": "41380cd623be1cd3949b5a5fc898bad1e1307d32cebc52fe701f636722074bcc"
+    },
+    {
+      "path": "engine/patches/0106-r5-record-r5-source-attribution-and-explicit-activation-boundaries.patch",
+      "sha256": "d1579c6af0c3cba30ef63b090954a34f759faa317aa99bd3ca9cbc3c352f135f"
     }
   ],
-  "status": "84-patch candidate integrates generation-safe title-memory views, streaming cancellation and materialization reuse, shader control-flow work removal, and bounded first-use graphics-pipeline retention. Portable/component validation is recorded in the round-4 report. Exact native Windows build status is authoritative in each release candidate/native-replay metadata and VALIDATION.md. No Radeon/title/FPS validation is claimed. Native test handoffs are bounded on assertion unwind, with named and time-limited CI stages; target-game results remain unmeasured.",
+  "status": "106-patch R5 source integration candidate for lane10 independent Windows qualification. Audio/async and descriptor fixes use ordinary guarded paths; IOCP is experimental/default-off; native-half representation/cache foundations are integrated with production lowering disabled; producer-fed heap is excluded because no production packet exists. All eight original receipts remain partial and immutable. Portable source tests and Windows-target Rust checks are recorded in lane09 evidence; native execution, DXIL validation, GPU/game results and release publication remain pending.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
-  "forkBranch": "performance/7900xt-4k",
+  "forkBranch": "parallel/r5/09-integration",
   "reconstruction": {
     "archiveSha256": "c3fdb9bedbd2e01f4c3ec1367de9583af16ffa910816437d31234cc521247bff",
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "preparedEngineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -476,5 +586,26 @@
     "newTitleBinaryOffsets": false,
     "completeProducerHeapFeed": false,
     "targetHardwareMeasured": false
+  },
+  "round5": {
+    "campaign": "leila-r5-parallel-2026-12-07",
+    "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+    "anchorCommit": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+    "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+    "engineCommit": "01f19bee0f66fa647c82c5af7cdac135bfdd2cf9",
+    "orderedPatchCount": 106,
+    "baselineRecipePreserved": true,
+    "originalInputStates": "8 partial",
+    "report": "engineering/parallel-r5/delivery/09-integration/REPORT.md",
+    "inputsLock": "engineering/parallel-r5/delivery/09-integration/inputs.lock.json",
+    "nativeTests": "engineering/parallel-r5/delivery/09-integration/native-tests.json",
+    "normalRenderingProfileChanged": false,
+    "completeProducerHeapFeed": false,
+    "nativeHalfLoweringEnabled": false,
+    "storageIocpDefaultEnabled": false,
+    "nativeWindowsExecuted": false,
+    "targetHardwareMeasured": false,
+    "releasePublished": false,
+    "publisherLane": "10-release"
   }
 }

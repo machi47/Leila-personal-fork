@@ -1,0 +1,161 @@
+From 87b87762d9e1ec914f6c2739756cd3cb6f5df007 Mon Sep 17 00:00:00 2001
+From: Leila integration audit <integration-audit@leila.invalid>
+Date: Mon, 7 Dec 2026 11:39:51 -0700
+Subject: [PATCH] Count IOCP ownership outcomes without attributing cancelled
+ decode work
+
+---
+ crates/leila-hle/src/modules/dstorage.rs      | 33 +++++++++++++----
+ .../src/modules/dstorage/completion_io.rs     | 36 +++++++++++++++++++
+ .../modules/dstorage/completion_io_tests.rs   |  8 ++++-
+ 3 files changed, 69 insertions(+), 8 deletions(-)
+
+diff --git a/crates/leila-hle/src/modules/dstorage.rs b/crates/leila-hle/src/modules/dstorage.rs
+index 752bc5f..8703b0a 100644
+--- a/crates/leila-hle/src/modules/dstorage.rs
++++ b/crates/leila-hle/src/modules/dstorage.rs
+@@ -1261,21 +1261,32 @@ fn work(scheduler: &'static Scheduler) {
+ fn complete_source(job: &Job, source: Option<Result<Scratch, HRESULT>>) -> Result<(), HRESULT> {
+     // The CAS is the last cancellation boundary. Once claimed, preserve the
+     // original running-request semantics, including synchronous guest writes.
+-    if job.completion.as_ref().is_some_and(|c| !c.claim_decode()) {
+-        drop(source);
+-        Ok(())
+-    } else {
+-        execute_prepared(&job.request, || (), source)
++    if let Some(control) = &job.completion {
++        if matches!(&source, Some(Ok(_))) {
++            completion_io::source_completed();
++        }
++        if !control.claim_decode() {
++            if control.cancelled() { completion_io::cancelled_before_decode(); }
++            drop(source);
++            return Ok(());
++        }
++        if source.is_none() { completion_io::synchronous_fallback(); }
+     }
++    let result = execute_prepared(&job.request, || (), source);
++    if job.completion.is_some() && result.is_err() { completion_io::request_error(); }
++    result
+ }
+ 
+ impl Lanes {
+     fn count(&mut self, job: &Job, started: std::time::Instant, occupied: std::time::Duration) {
+         let (requests, bytes, busy) = &mut self.done;
+         *requests += 1;
+-        *bytes += u64::from(job.request.destination_size);
++        let cancelled = job.completion.as_ref().is_some_and(|c| c.cancelled());
++        // Cancellation retires an owned request but has produced no decoded
++        // destination bytes. Keep its occupied CPU time without inventing work.
++        if !cancelled { *bytes += u64::from(job.request.destination_size); }
+         *busy += occupied;
+-        if job.request.options & BCPACK != 0 {
++        if !cancelled && job.request.options & BCPACK != 0 {
+             self.bcpack.0 += u64::from(job.request.destination_size);
+             self.bcpack.1 += occupied;
+         }
+@@ -1300,6 +1311,7 @@ impl Lanes {
+                 }
+             }
+             let scratch = SCRATCH_LIVE.snapshot();
++            let iocp = completion_io::counters();
+             tracing::debug!(
+                 requests = *requests,
+                 mb_per_s = format_args!("{:.1}", *bytes as f64 / elapsed.as_secs_f64() / 1e6),
+@@ -1308,6 +1320,13 @@ impl Lanes {
+                 staging_waits = std::mem::take(&mut self.refused),
+                 staging_reserved = self.staged,
+                 staging_live_capacity_policy = self.live_staging,
++                iocp_enabled = self.completion.is_some(),
++                iocp_admitted_total = iocp.admitted,
++                iocp_sources_completed_total = iocp.sources_completed,
++                iocp_cancelled_before_decode_total = iocp.cancelled_before_decode,
++                iocp_synchronous_fallbacks_total = iocp.synchronous_fallbacks,
++                iocp_request_errors_total = iocp.request_errors,
++                iocp_peak_owners = iocp.peak_owners,
+                 scratch_compressed_live = scratch.compressed,
+                 scratch_decoded_live = scratch.decoded,
+                 scratch_destination_live = scratch.destination,
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io.rs b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+index e0feac5..6a16934 100644
+--- a/crates/leila-hle/src/modules/dstorage/completion_io.rs
++++ b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+@@ -26,6 +26,40 @@ const CANCELLED: u8 = 1;
+ const DECODING: u8 = 2;
+ const POLL_MS: u32 = 50;
+ 
++// Request-level process counters only. Read by the existing periodic storage
++// summary; no per-frame sampler, raw capture or separate reporting worker.
++static ADMITTED: AtomicU64 = AtomicU64::new(0);
++static SOURCES_COMPLETED: AtomicU64 = AtomicU64::new(0);
++static CANCELLED_BEFORE_DECODE: AtomicU64 = AtomicU64::new(0);
++static SYNCHRONOUS_FALLBACKS: AtomicU64 = AtomicU64::new(0);
++static REQUEST_ERRORS: AtomicU64 = AtomicU64::new(0);
++static PEAK_OWNERS: AtomicU64 = AtomicU64::new(0);
++
++pub(super) struct Counters {
++    pub admitted: u64,
++    pub sources_completed: u64,
++    pub cancelled_before_decode: u64,
++    pub synchronous_fallbacks: u64,
++    pub request_errors: u64,
++    pub peak_owners: u64,
++}
++
++pub(super) fn counters() -> Counters {
++    Counters {
++        admitted: ADMITTED.load(Ordering::Relaxed),
++        sources_completed: SOURCES_COMPLETED.load(Ordering::Relaxed),
++        cancelled_before_decode: CANCELLED_BEFORE_DECODE.load(Ordering::Relaxed),
++        synchronous_fallbacks: SYNCHRONOUS_FALLBACKS.load(Ordering::Relaxed),
++        request_errors: REQUEST_ERRORS.load(Ordering::Relaxed),
++        peak_owners: PEAK_OWNERS.load(Ordering::Relaxed),
++    }
++}
++
++pub(super) fn source_completed() { SOURCES_COMPLETED.fetch_add(1, Ordering::Relaxed); }
++pub(super) fn cancelled_before_decode() { CANCELLED_BEFORE_DECODE.fetch_add(1, Ordering::Relaxed); }
++pub(super) fn synchronous_fallback() { SYNCHRONOUS_FALLBACKS.fetch_add(1, Ordering::Relaxed); }
++pub(super) fn request_error() { REQUEST_ERRORS.fetch_add(1, Ordering::Relaxed); }
++
+ pub(super) struct Control(AtomicU8);
+ impl Control {
+     fn new() -> Self { Self(AtomicU8::new(PRE_DECODE)) }
+@@ -65,6 +99,8 @@ impl Scheduling {
+         assert!(!self.full());
+         let control = Arc::new(Control::new());
+         self.active.push(Active { lane, seq, tag, control: control.clone() });
++        ADMITTED.fetch_add(1, Ordering::Relaxed);
++        PEAK_OWNERS.fetch_max(self.active.len() as u64, Ordering::Relaxed);
+         control
+     }
+     pub(super) fn cancel(&self, lane: u64, mask: u64, value: u64) -> usize {
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs b/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
+index 55cb781..514a362 100644
+--- a/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
++++ b/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
+@@ -601,7 +601,9 @@ fn fake_cancel_after_admission_before_kernel_submission() {
+     let mut l = lanes(STAGING);
+     l.lanes.insert(0, Lane::new(0, 64));
+     let array = status_array(1);
+-    enqueue(&mut l, 0, request(file, &mut out, 0, bytes.len(), 1));
++    let mut r = request(file, &mut out, 0, bytes.len(), 1);
++    r.options |= BCPACK;
++    enqueue(&mut l, 0, r);
+     mark(&mut l, 0, array, 0);
+     l.submit(0, false);
+     let job = l.start().unwrap();
+@@ -613,6 +615,10 @@ fn fake_cancel_after_admission_before_kernel_submission() {
+     let Ready { job, source, .. } = dispatch(job, Instant::now(), None).unwrap();
+     assert!(source.is_none());
+     let result = complete_source(&job, source);
++    l.count(&job, Instant::now(), Duration::from_micros(7));
++    assert_eq!(l.done, (1, 0, Duration::from_micros(7)),
++        "cancelled ownership retirement retains CPU time but produces no destination bytes");
++    assert_eq!(l.bcpack, (0, Duration::ZERO), "cancellation must not invent BCPack work");
+     l.finish(job, result);
+     assert_eq!(result, Ok(()));
+     assert_eq!(l.staged, 0);
+-- 
+2.56.1
+

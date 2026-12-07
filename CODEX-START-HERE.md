@@ -1,5 +1,20 @@
 # Codex: start implementation here
 
+## R5 integration handoff
+
+For this campaign, start lane 10 from the exact committed
+`parallel/r5/09-integration` handoff. The candidate has 106 ordered patches and
+engine tree `68f04360a4098fe02b9b28afc3e352e18d2d1402`; all original 84 entries
+and worker receipts are preserved. Read
+`engineering/parallel-r5/delivery/09-integration/REPORT.md`, `inputs.lock.json`,
+`integration-ledger.json`, `feature-matrix.json`, `native-tests.json` and
+`test-results.json`. All eight incoming receipts were partial. Bounded repairs
+and actual portable execution are recorded; native Windows execution remains
+lane 10's gate. Do not infer production heap feeding or native-half activation
+from the presence of reference/prototype/test code. The R5 native manifest adds
+59 selectors covering 68 tests and reuses the compiled-once native harness;
+all prior required gates remain. Publish only after independent qualification.
+
 ## Assignment
 
 Continue the user's `machi47/Leila-personal-fork`, branch `performance/7900xt-4k`.

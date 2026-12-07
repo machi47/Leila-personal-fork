@@ -1,0 +1,92 @@
+{
+  "kind": "production source module harness",
+  "platform": "Linux x86_64",
+  "result": "passed",
+  "counts": {
+    "passed": 58,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filteredOut": 0
+  },
+  "expected": {
+    "passed": 58,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filteredOut": 0
+  },
+  "commands": [
+    [
+      "/workspace/scratch/88fdb2ddc0d7/crash-investigation/cargo/bin/cargo",
+      "build",
+      "--locked",
+      "--manifest-path",
+      "/workspace/scratch/a99d000ced24/engine-integrated/Cargo.toml",
+      "-p",
+      "leila-formats",
+      "-p",
+      "leila-core",
+      "--message-format=json"
+    ],
+    [
+      "/workspace/scratch/88fdb2ddc0d7/crash-investigation/cargo/bin/rustc",
+      "--edition=2024",
+      "--test",
+      "/workspace/scratch/a99d000ced24/audit-audio-storage/central-audio-async/portable_audio_async.rs",
+      "--extern",
+      "tracing=/workspace/scratch/a99d000ced24/audit-audio-storage/target/debug/deps/libtracing-4caa7c007029d9d6.rlib",
+      "--extern",
+      "leila_formats=/workspace/scratch/a99d000ced24/audit-audio-storage/target/debug/libleila_formats.rlib",
+      "-L",
+      "dependency=/workspace/scratch/a99d000ced24/audit-audio-storage/target/debug/deps",
+      "-o",
+      "/workspace/scratch/a99d000ced24/audit-audio-storage/central-audio-async/portable_audio_async_tests"
+    ],
+    [
+      "/workspace/scratch/a99d000ced24/audit-audio-storage/central-audio-async/portable_audio_async_tests",
+      "--test-threads=2"
+    ]
+  ],
+  "limitations": [
+    "Source-module execution only; full native Windows HLE compilation and runtime remain required.",
+    "Windows queue-wait and DirectStorage IOCP fixtures are not executed by this portable harness."
+  ],
+  "files": [
+    {
+      "path": "/workspace/scratch/a99d000ced24/engine-integrated/crates/leila-hle/src/modules/audio.rs",
+      "sha256": "75092a2315f708d9994bce44b486f0b9cfeeba728e59c7996402129a46f5b1a6"
+    },
+    {
+      "path": "/workspace/scratch/a99d000ced24/engine-integrated/crates/leila-hle/src/modules/xasync.rs",
+      "sha256": "58274d868cda468f05bcd27a6ec719996f35036e64eb51cdeec14eb98d7b1f11"
+    },
+    {
+      "path": "/workspace/scratch/a99d000ced24/engine-integrated/crates/leila-hle/src/modules/xgameruntime.rs",
+      "sha256": "1ad8ee4e71b7a330247895d24cba26b5edb0e54d7d45785a314afeb22322bb3b"
+    },
+    {
+      "path": "/workspace/scratch/a99d000ced24/engine-integrated/crates/leila-formats/src/xma.rs",
+      "sha256": "e4709d9c593d71ee2515e2645e667d62b38ad64af1678ef59113681e5dee0ed4"
+    },
+    {
+      "path": "/workspace/scratch/a99d000ced24/engine-integrated/Cargo.lock",
+      "sha256": "e569450f26618d97ef811b4b7beb2ab02d5a0e51113ad2e8ac16f407f0551be9"
+    },
+    {
+      "path": "/workspace/scratch/a99d000ced24/audit-audio-storage/central-audio-async/portable_audio_async.rs",
+      "sha256": "1780ccc1f375a126d7530b0712e680f40e61e10823c03590645cbef31cb89469"
+    },
+    {
+      "path": "/workspace/scratch/a99d000ced24/audit-audio-storage/central-audio-async/tests.log",
+      "sha256": "5f1ceb3f6fc9fdb67afcf1dd184bb7f7b62f8a4c746231032325d1703fcf188c"
+    }
+  ],
+  "engineCommit": "aaea89940a04f252a9ca4a6887a9a9d4bae8bbed",
+  "engineTree": "0cfb08962d6452b2f5186c190d7c8d4798fea4a5",
+  "requiredLane05SelectorsExecuted": 29,
+  "sourceModuleCounts": {
+    "audio": 19,
+    "xasync": 39
+  }
+}

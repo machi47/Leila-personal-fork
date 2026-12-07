@@ -1,0 +1,410 @@
+From 5fdb34844b707a588102fc96eaf15892f63e9232 Mon Sep 17 00:00:00 2001
+From: Leila lane 02 <lane02@invalid.example>
+Date: Mon, 7 Dec 2026 17:34:25 +0000
+Subject: [PATCH] Descriptor: generation-owned deferred queue and lease state
+
+---
+ .../leila-gpu/src/descriptor/host/deferred.rs | 391 ++++++++++++++++++
+ 1 file changed, 391 insertions(+)
+ create mode 100644 crates/leila-gpu/src/descriptor/host/deferred.rs
+
+diff --git a/crates/leila-gpu/src/descriptor/host/deferred.rs b/crates/leila-gpu/src/descriptor/host/deferred.rs
+new file mode 100644
+index 0000000..1a1a429
+--- /dev/null
++++ b/crates/leila-gpu/src/descriptor/host/deferred.rs
+@@ -0,0 +1,391 @@
++//! Deferred descriptor metadata is owned by exactly one HostHeap generation.
++//! The mutex serializes admission, list cancellation/completion and retirement.
++//! No COM objects, guest reads or callbacks are owned by the state itself.
++use std::collections::BTreeMap;
++use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct Flip {
++    pub(crate) after: u64,
++    pub(crate) heap_id: u64,
++    pub(crate) index: u32,
++    pub(crate) handle: u64,
++    pub(crate) key: u64,
++    pub(crate) late: Option<u64>,
++    pub(crate) force: bool,
++}
++
++// Count only refused publication/read attempts, not ordinary cancellation.
++pub(crate) static STALE_REFUSALS: AtomicU64 = AtomicU64::new(0);
++
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct Stats {
++    pub(crate) admitted: u64,
++    pub(crate) coalesced: u64,
++    pub(crate) cancelled: u64,
++    pub(crate) cleaned: usize,
++    pub(crate) contended: u64,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Phase {
++    Queued,
++    Taken(Option<u64>), // bake owns the lease; completion may arrive meanwhile
++}
++
++struct Entry {
++    origin: (usize, u64),
++    flip: Flip,
++    phase: Phase,
++}
++
++#[derive(Default)]
++struct State {
++    retired: bool,
++    next: u64,
++    ready: Vec<Flip>,
++    pending: BTreeMap<u64, Entry>,
++    // Only a consecutive, exactly identical non-forced new-later admission
++    // can be coalesced. Every other admission/transfer invalidates this tail.
++    tail: Option<Flip>,
++    stats: Stats,
++}
++
++pub(crate) struct Deferred {
++    generation: u64,
++    state: Mutex<State>,
++    contended: AtomicU64,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Admission {
++    Added,
++    Coalesced,
++    Retired,
++}
++
++pub(crate) struct PendingListFlip {
++    id: u64,
++    pub(crate) origin: (usize, u64),
++    flip: Flip,
++    owner: Weak<Deferred>,
++    armed: bool,
++}
++
++impl PendingListFlip {
++    pub(crate) fn index(&self) -> u32 { self.flip.index }
++    pub(crate) fn handle(&self) -> u64 { self.flip.handle }
++    pub(crate) fn key(&self) -> u64 { self.flip.key }
++}
++
++impl Drop for PendingListFlip {
++    fn drop(&mut self) {
++        if self.armed && let Some(owner) = self.owner.upgrade() {
++            owner.discard_taken(self.id);
++        }
++    }
++}
++
++pub(crate) struct PendingGuard {
++    owner: Weak<Deferred>,
++    id: u64,
++}
++
++impl PendingGuard {
++    pub(crate) fn complete(&self, after: u64) {
++        if let Some(owner) = self.owner.upgrade() {
++            owner.complete(self.id, after);
++        } else {
++            STALE_REFUSALS.fetch_add(1, Relaxed);
++        }
++    }
++}
++
++impl Drop for PendingGuard {
++    fn drop(&mut self) {
++        if let Some(owner) = self.owner.upgrade() {
++            owner.cancel(self.id);
++        }
++    }
++}
++
++impl Deferred {
++    pub(crate) fn new(generation: u64) -> Arc<Self> {
++        Arc::new(Self { generation, state: Mutex::default(), contended: AtomicU64::new(0) })
++    }
++
++    fn lock(&self) -> MutexGuard<'_, State> {
++        match self.state.try_lock() {
++            Ok(s) => s,
++            Err(TryLockError::Poisoned(e)) => e.into_inner(),
++            Err(TryLockError::WouldBlock) => {
++                self.contended.fetch_add(1, Relaxed);
++                self.state.lock().unwrap_or_else(|e| e.into_inner())
++            }
++        }
++    }
++
++    fn live(&self, s: &State, generation: u64) -> bool {
++        let live = !s.retired && generation == self.generation;
++        if !live { STALE_REFUSALS.fetch_add(1, Relaxed); }
++        live
++    }
++
++    // The caller still holds the owning HostHeap borrow (and, for registry
++    // lookups, its Heap registry read guard). This short additional gate makes
++    // generation validation and the raw descriptor-key read indivisible with
++    // retirement. Never call code acquiring other locks from `read`.
++    pub(crate) fn read_if_live<T>(&self, generation: u64, read: impl FnOnce() -> T) -> Option<T> {
++        let s = self.lock();
++        if !self.live(&s, generation) { return None; }
++        Some(read())
++    }
++
++    pub(crate) fn invalidate_tail(&self) { self.lock().tail = None; }
++
++    pub(crate) fn enqueue(&self, flip: Flip, new_later: bool) -> Admission {
++        let mut s = self.lock();
++        if !self.live(&s, flip.heap_id) { return Admission::Retired; }
++        if new_later && !flip.force && s.tail == Some(flip) {
++            s.stats.coalesced += 1;
++            return Admission::Coalesced;
++        }
++        s.ready.push(flip);
++        s.tail = (new_later && !flip.force).then_some(flip);
++        s.stats.admitted += 1;
++        Admission::Added
++    }
++
++    pub(crate) fn register(self: &Arc<Self>, origin: (usize, u64), flip: Flip) -> Option<PendingGuard> {
++        let mut s = self.lock();
++        if !self.live(&s, flip.heap_id) { return None; }
++        let id = s.next.checked_add(1)?;
++        s.next = id;
++        s.tail = None;
++        s.pending.insert(id, Entry { origin, flip, phase: Phase::Queued });
++        s.stats.admitted += 1;
++        Some(PendingGuard { owner: Arc::downgrade(self), id })
++    }
++
++    pub(crate) fn complete(&self, id: u64, after: u64) {
++        let mut s = self.lock();
++        if !self.live(&s, self.generation) { return; }
++        let Some(entry) = s.pending.get_mut(&id) else { return; };
++        match entry.phase {
++            Phase::Taken(None) => entry.phase = Phase::Taken(Some(after)),
++            Phase::Taken(Some(_)) => return,
++            Phase::Queued => {
++                let mut flip = s.pending.remove(&id).expect("entry under mutex").flip;
++                flip.after = after;
++                s.ready.push(flip);
++            }
++        }
++        s.tail = None;
++    }
++
++    fn cancel(&self, id: u64) {
++        let mut s = self.lock();
++        // The callback guard is also dropped after successful execution. Keep
++        // an already completed lease until bake either consumes or restores it.
++        if s.pending.get(&id).is_some_and(|e| matches!(e.phase, Phase::Queued | Phase::Taken(None))) {
++            s.pending.remove(&id);
++            s.tail = None;
++            s.stats.cancelled += 1;
++        }
++    }
++
++    fn discard_taken(&self, id: u64) {
++        let mut s = self.lock();
++        if s.pending.get(&id).is_some_and(|e| matches!(e.phase, Phase::Taken(_))) {
++            s.pending.remove(&id);
++            s.tail = None;
++        }
++    }
++
++    pub(crate) fn take_pending(self: &Arc<Self>) -> Vec<PendingListFlip> {
++        let mut s = self.lock();
++        if s.retired { return Vec::new(); }
++        let mut items = Vec::new();
++        for (&id, entry) in &mut s.pending {
++            if entry.phase != Phase::Queued { continue; }
++            entry.phase = Phase::Taken(None);
++            items.push(PendingListFlip { id, origin: entry.origin, flip: entry.flip,
++                owner: Arc::downgrade(self), armed: true });
++        }
++        if !items.is_empty() { s.tail = None; }
++        items
++    }
++
++    pub(crate) fn restore(self: &Arc<Self>, mut item: PendingListFlip) {
++        if !Weak::ptr_eq(&item.owner, &Arc::downgrade(self)) {
++            STALE_REFUSALS.fetch_add(1, Relaxed);
++            return;
++        }
++        let mut s = self.lock();
++        if !self.live(&s, item.flip.heap_id) { return; }
++        let Some(entry) = s.pending.get_mut(&item.id) else { return; };
++        match entry.phase {
++            Phase::Queued => return,
++            Phase::Taken(None) => entry.phase = Phase::Queued,
++            Phase::Taken(Some(after)) => {
++                let mut flip = s.pending.remove(&item.id).expect("entry under mutex").flip;
++                flip.after = after;
++                s.ready.push(flip);
++            }
++        }
++        // Disarm under lock: a later bake must not be cancelled by this item.
++        item.armed = false;
++        s.tail = None;
++    }
++
++    pub(crate) fn take_ready(&self, finished: u64) -> Vec<Flip> {
++        let mut s = self.lock();
++        if s.retired { return Vec::new(); }
++        let mut ready = Vec::new();
++        s.ready.retain(|f| {
++            if f.after <= finished { ready.push(*f); false } else { true }
++        });
++        if !ready.is_empty() { s.tail = None; }
++        ready
++    }
++
++    pub(crate) fn needs_settle(&self, finished: u64) -> bool {
++        let s = self.lock();
++        !s.retired && (s.pending.values().any(|e| e.phase == Phase::Queued)
++            || s.ready.iter().any(|f| f.after > finished))
++    }
++
++    pub(crate) fn retire(&self) -> Option<Stats> {
++        let mut s = self.lock();
++        if s.retired { return None; }
++        s.retired = true;
++        s.stats.cleaned = s.ready.len() + s.pending.len();
++        s.ready = Vec::new(); // release retained capacity even if callback upgraded Weak
++        s.pending.clear();
++        s.tail = None;
++        s.stats.contended = self.contended.load(Relaxed);
++        Some(s.stats)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn pending_key(&self, list: usize, index: u32) -> Option<(u64, u64)> {
++        self.lock().pending.iter().find(|(_, e)| e.origin.0 == list && e.flip.index == index)
++            .map(|(&id, e)| (id, e.flip.key))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::mpsc::sync_channel;
++    use std::time::Duration;
++
++    fn flip(generation: u64, after: u64, index: u32) -> Flip {
++        Flip { after, heap_id: generation, index, handle: 1, key: 42, late: Some(7), force: false }
++    }
++
++    #[test]
++    fn old_generation_is_rejected_before_poisoned_handle_read() {
++        let old = Deferred::new(1);
++        let new = Deferred::new(2);
++        assert_eq!(old.enqueue(flip(1, 0, 0), false), Admission::Added);
++        assert_eq!(old.retire().unwrap().cleaned, 1);
++        assert_eq!(new.enqueue(flip(1, 0, 0), false), Admission::Retired);
++        assert_eq!(new.read_if_live(1, || panic!("poisoned old guest handle")), None::<()>);
++        assert_eq!(old.read_if_live(1, || panic!("retired guest handle")), None::<()>);
++        assert_eq!(new.read_if_live(2, || 42), Some(42));
++        assert_eq!(new.enqueue(flip(2, 0, 0), false), Admission::Added);
++        assert_eq!(new.take_ready(0), vec![flip(2, 0, 0)]);
++    }
++
++    #[test]
++    fn callback_upgraded_before_retirement_cannot_enqueue_after_it() {
++        let old = Deferred::new(1);
++        let new = Deferred::new(2);
++        let weak = Arc::downgrade(&old);
++        let (up_tx, up_rx) = sync_channel(1);
++        let (go_tx, go_rx) = sync_channel(1);
++        let worker = std::thread::spawn(move || {
++            let owner = weak.upgrade().unwrap();
++            up_tx.send(()).unwrap();
++            go_rx.recv_timeout(Duration::from_secs(5)).unwrap();
++            owner.enqueue(flip(1, 0, 0), false)
++        });
++        up_rx.recv_timeout(Duration::from_secs(5)).unwrap();
++        old.retire().unwrap();
++        assert_eq!(new.enqueue(flip(2, 0, 0), false), Admission::Added);
++        go_tx.send(()).unwrap();
++        assert_eq!(worker.join().unwrap(), Admission::Retired);
++        assert!(old.take_ready(u64::MAX).is_empty());
++        assert_eq!(new.take_ready(0), vec![flip(2, 0, 0)]);
++    }
++
++    #[test]
++    fn reset_cancels_detached_item_and_restore_cannot_resurrect_it() {
++        let owner = Deferred::new(3);
++        let guard = owner.register((4, 5), flip(3, 0, 0)).unwrap();
++        let item = owner.take_pending().pop().unwrap();
++        drop(guard);
++        owner.restore(item);
++        assert!(!owner.needs_settle(0));
++        assert!(owner.take_pending().is_empty());
++        assert!(owner.take_ready(u64::MAX).is_empty());
++    }
++
++    #[test]
++    fn completion_during_bake_lease_preserves_exact_fence_on_restore() {
++        let owner = Deferred::new(3);
++        let guard = owner.register((4, 5), flip(3, 0, 0)).unwrap();
++        let item = owner.take_pending().pop().unwrap();
++        guard.complete(17);
++        guard.complete(18);
++        drop(guard);
++        owner.restore(item);
++        assert!(owner.take_ready(16).is_empty());
++        assert_eq!(owner.take_ready(17), vec![flip(3, 17, 0)]);
++        assert!(owner.take_ready(u64::MAX).is_empty());
++    }
++
++    #[test]
++    fn only_adjacent_exact_nonforced_new_later_is_coalesced() {
++        let owner = Deferred::new(1);
++        let a = flip(1, 4, 0);
++        let b = flip(1, 6, 0);
++        assert_eq!(owner.enqueue(a, true), Admission::Added);
++        assert_eq!(owner.enqueue(a, true), Admission::Coalesced);
++        assert_eq!(owner.enqueue(b, true), Admission::Added);
++        assert_eq!(owner.enqueue(a, true), Admission::Added);
++        let mut force = a; force.force = true;
++        assert_eq!(owner.enqueue(force, true), Admission::Added);
++        assert_eq!(owner.enqueue(force, true), Admission::Added);
++        assert_eq!(owner.take_ready(4), vec![a, a, force, force]);
++        assert_eq!(owner.take_ready(6), vec![b]);
++    }
++
++    #[test]
++    fn dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore() {
++        let old = Deferred::new(1);
++        let new = Deferred::new(2);
++        let guard = old.register((7, 8), flip(1, 0, 0)).unwrap();
++        let item = old.take_pending().pop().unwrap();
++        old.retire().unwrap();
++        new.restore(item);
++        guard.complete(9);
++        drop(old);
++        guard.complete(10);
++        assert!(new.take_pending().is_empty());
++        assert!(new.take_ready(u64::MAX).is_empty());
++    }
++
++    #[test]
++    fn a_successfully_consumed_bake_lease_does_not_publish_twice() {
++        let owner = Deferred::new(1);
++        let guard = owner.register((1, 2), flip(1, 0, 0)).unwrap();
++        let item = owner.take_pending().pop().unwrap();
++        guard.complete(9);
++        drop(item);
++        drop(guard);
++        assert!(owner.take_ready(u64::MAX).is_empty());
++    }
++}
+-- 
+2.56.1
+

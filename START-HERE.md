@@ -1,5 +1,15 @@
 # Leila 4K performance branch
 
+## R5 source candidate
+
+The `parallel/r5/09-integration` branch is the 106-patch source handoff for lane
+10's independent Windows qualification. Its [report](engineering/parallel-r5/delivery/09-integration/REPORT.md)
+records exact inputs, repairs, tests and exclusions. It has not published a new
+EXE. Native-half lowering and producer heap feeding are excluded; IOCP stays
+experimental/default-off. The ordinary GUI settings, installation and automatic
+reports retain their existing behavior. The release instructions below describe
+the published campaign baseline and remain available during qualification.
+
 This branch contains implemented changes for a Ryzen 7 7800X3D / RX 7900 XT
 20 GB / 64 GB Windows PC. The target remains Series X, **3840 × 2160 output,
 FSR Quality and Software RT**, with 60 rendered FPS and separately verified
@@ -9,7 +19,7 @@ cutscene-crash repair has been measured yet.
 ## Normal use: one launcher EXE
 
 The complete GUI `leila.exe` is built, verified and published at source
-`6e87875f4695522371f07fb1288ed39900d00cf8` with the current **84-patch recipe**.
+`6e87875f4695522371f07fb1288ed39900d00cf8` with its **84-patch recipe**.
 **[Download leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**
 from the [preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695).
 It includes the Round 4 changes and automatic live reports. The EXE is the only program you

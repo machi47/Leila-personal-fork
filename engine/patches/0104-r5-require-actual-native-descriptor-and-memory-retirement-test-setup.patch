@@ -1,0 +1,103 @@
+From c4593494011ecd477669894569cee663c1e10dc0 Mon Sep 17 00:00:00 2001
+From: Leila integration <integration@invalid.example>
+Date: Mon, 7 Dec 2026 11:39:06 -0700
+Subject: [PATCH] Require actual native descriptor and memory retirement test
+ setup
+
+---
+ crates/leila-gpu/src/descriptor.rs      | 19 +++++--------------
+ crates/leila-gpu/src/descriptor/host.rs | 19 +++++++------------
+ 2 files changed, 12 insertions(+), 26 deletions(-)
+
+diff --git a/crates/leila-gpu/src/descriptor.rs b/crates/leila-gpu/src/descriptor.rs
+index 11d66a9..d312521 100644
+--- a/crates/leila-gpu/src/descriptor.rs
++++ b/crates/leila-gpu/src/descriptor.rs
+@@ -2881,12 +2881,8 @@ mod safety_tests {
+             }
+         }
+ 
+-        let Some(host) = crate::host::host() else {
+-            return;
+-        };
+-        let Ok(list) = host.new_list() else {
+-            return;
+-        };
++        let host = crate::host::host().expect("native D3D12 host required for heap retirement");
++        let list = host.new_list().expect("native command list required for heap retirement");
+         let extended = Extended(
+             HeapDesc {
+                 kind: VIEWS_KIND,
+@@ -2905,11 +2901,9 @@ mod safety_tests {
+             S_OK
+         );
+         let mut h = HeapGuard(raw);
+-        let Some(host_heap) = heap(h.0).host() else {
+-            return;
+-        };
++        let host_heap = heap(h.0).host().expect("native descriptor heap required for heap retirement");
+         let key = std::ptr::from_ref(host_heap) as usize;
+-        if crate::memory::ready(
++        crate::memory::ready(
+             &list,
+             host_heap,
+             &[],
+@@ -2918,10 +2912,7 @@ mod safety_tests {
+             crate::memory::Use::Reads,
+             None,
+         )
+-        .is_none()
+-        {
+-            return;
+-        }
++        .expect("memory heap registration required for heap retirement");
+         assert!(crate::memory::has_heap(key));
+         assert_eq!(h.release_now(), 0);
+         assert!(!crate::memory::has_heap(key));
+diff --git a/crates/leila-gpu/src/descriptor/host.rs b/crates/leila-gpu/src/descriptor/host.rs
+index 776ad70..ded5cae 100644
+--- a/crates/leila-gpu/src/descriptor/host.rs
++++ b/crates/leila-gpu/src/descriptor/host.rs
+@@ -10062,10 +10062,8 @@ void main() {
+ 
+     #[test]
+     fn releasing_dynamic_slots_removes_only_their_resource_owners() {
+-        let (Some(host), Some(heap)) = (host(), HostHeap::new(false, 4)) else {
+-            eprintln!("no host descriptor heap; skipped");
+-            return;
+-        };
++        let host = host().expect("native D3D12 host required for slot-owner retirement");
++        let heap = HostHeap::new(false, 4).expect("native descriptor heap required for slot-owner retirement");
+         let (buffer, _) = host.upload_buffer(256).expect("upload buffer");
+         let first = heap.dynamic(2).expect("two dynamic slots");
+         for slot in [0, first, first + 1] {
+@@ -10093,10 +10091,8 @@ void main() {
+     #[test]
+     fn a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep() {
+         use std::sync::atomic::Ordering::Relaxed;
+-        let (Some(host), Some(heap)) = (host(), HostHeap::new(false, 4)) else {
+-            eprintln!("no host descriptor heap; skipped");
+-            return;
+-        };
++        let host = host().expect("native D3D12 host required for batch retirement");
++        let heap = HostHeap::new(false, 4).expect("native descriptor heap required for batch retirement");
+         let (buffer, _) = host.upload_buffer(256).expect("upload buffer");
+         let a = heap.dynamic(2).expect("two dynamic slots");
+         let b = heap.dynamic(3).expect("three dynamic slots");
+@@ -11075,10 +11071,9 @@ mod bake_flip_tests {
+             }
+         }
+ 
+-        let (Some(device), Some(host_heap)) = (host(), HostHeap::new_with(false, 1, Some(15), None)) else {
+-            eprintln!("no host adapter or descriptor heap; skipped");
+-            return;
+-        };
++        let device = host().expect("native D3D12 host required for stale descriptor publication");
++        let host_heap = HostHeap::new_with(false, 1, Some(15), None)
++            .expect("native descriptor heap required for stale descriptor publication");
+         let extended = Extended(
+             HeapDesc { kind: VIEWS_KIND, count: 1, flags: SHADER_VISIBLE, nodes: 1 },
+             Placement { address: 0, size: 0 },
+-- 
+2.56.1
+

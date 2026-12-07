@@ -1,0 +1,2 @@
+   Compiling leila-shader v2.0.0 (/workspace/scratch/a99d000ced24/audit-half/engine/crates/leila-shader)
+    Finished `dev` profile [unoptimized] target(s) in 13.34s

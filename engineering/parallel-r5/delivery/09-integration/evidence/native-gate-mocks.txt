@@ -1,0 +1,23 @@
+PASSED: exact-count-success
+PASSED: group-count-success
+PASSED: zero-selection
+PASSED: over-selection
+PASSED: listing-failure
+PASSED: list-throws
+PASSED: ignored
+PASSED: nonzero-exit
+PASSED: failed-result
+PASSED: missing-summary
+PASSED: wrong-run-count
+PASSED: run-throws
+PASSED: validator-unavailable
+PASSED: adapter-skipped
+PASSED: device-unavailable
+PASSED: heap-skipped
+PASSED: ambiguous-summary
+PASSED: failed-state-zero-count
+PASSED: embedded-summary
+PASSED: duplicate-manifest
+PASSED: zero-count-manifest
+PASSED: empty-manifest
+Mock-only checks: 22 passed; 0 failed; 0 native tests executed.
