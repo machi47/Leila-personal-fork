@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "state": "partial",
+  "productionActivation": false,
+  "entries": [
+    {
+      "subset": "raw half type/constants/casts/serialization",
+      "implemented": true,
+      "qualification": "uncompiled; native validation absent"
+    },
+    {
+      "subset": "packed v_pk_add_f16/v_pk_mul_f16 modifier-free VGPR",
+      "implemented": true,
+      "qualification": "conditional; no qualifying device/guest receipt; default off"
+    },
+    {
+      "subset": "adjacent SSA reuse",
+      "implemented": true,
+      "qualification": "conditional; Rust chain test unrun"
+    },
+    {
+      "subset": "FMA/FMAC/min/max, modifiers, unknown MODE, whole-wave, ordinary FP32",
+      "implemented": false,
+      "behavior": "legacy unchanged"
+    },
+    {
+      "subset": "numeric conversion sites outside packed path",
+      "implemented": false,
+      "behavior": "legacy unchanged"
+    },
+    {
+      "subset": "capability/cache wiring",
+      "implemented": true,
+      "qualification": "attachment, not compiled; no production receipt"
+    },
+    {
+      "subset": "native compilation failure retry and separate fallback identity",
+      "implemented": false,
+      "qualification": "required before future activation"
+    }
+  ],
+  "nativeValidation": {
+    "hardware": "not-run",
+    "warp": "not-run",
+    "dxil": "not-run",
+    "completedDispatches": 0
+  },
+  "fullEngineTreeVerified": false
+}

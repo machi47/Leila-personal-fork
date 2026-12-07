@@ -1,0 +1,216 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "03-native-half",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {
+    "07-rdna-contracts": "c2acff2375260ca9b11565cab2ce012239e1fa90"
+  },
+  "orderedPatches": [
+    {
+      "path": "patches/0001-half-representation.patch",
+      "sha256": "180db5dfabddbcc2c8a0330ad44e24659573dd8ef0aa00a1980634af5cff8d5f"
+    },
+    {
+      "path": "patches/0002-gated-packed-half.patch",
+      "sha256": "bfc5d1a8901dc701c88a8c3fb7dfbe0604b3a6cf576d79f68ecea7bfa4442b9d"
+    },
+    {
+      "path": "patches/0003-native-half-tests.patch",
+      "sha256": "ab91fb3a4f2d6517bda80fafa570363c9d82b5cad9a122f6cd869b66bc935803"
+    },
+    {
+      "path": "patches/0004-native-readback.patch",
+      "sha256": "0df266e79bccde174673782a8cf87245c8a4f7f31369c5c912d6cf20d3c2bdb8"
+    },
+    {
+      "path": "patches/0005-chain-boundary-tests.patch",
+      "sha256": "68917252fd99af8b7a97b9ecf4e357733d990935c862fd54457e044354fd7fe0"
+    }
+  ],
+  "integrationAttachments": [
+    {
+      "path": "integration/0001-capability-cache.patch",
+      "sha256": "a1a4b80e42de05b85b97e45dcc054263862be696086f93eca89e95d42ed4c4ec",
+      "targetPaths": [
+        "crates/leila-gpu/src/host.rs",
+        "crates/leila-gpu/src/shader_cache.rs"
+      ],
+      "after": [
+        "patches/0001-half-representation.patch",
+        "patches/0002-gated-packed-half.patch",
+        "patches/0003-native-half-tests.patch",
+        "patches/0004-native-readback.patch",
+        "patches/0005-chain-boundary-tests.patch"
+      ],
+      "purpose": "Actual OPTIONS4 and shader-model query; immutable device/guest/config/cache identity propagation; reconcile shared-file edits; no production activation.",
+      "applicationOrder": 1
+    }
+  ],
+  "touchedEnginePaths": [
+    "crates/leila-shader/src/emit/bitcode.rs",
+    "crates/leila-shader/src/emit/bitcode/opt.rs",
+    "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+    "crates/leila-shader/src/emit/shader.rs",
+    "crates/leila-shader/src/emit/lower.rs",
+    "crates/leila-shader/src/emit/lower/round16.rs",
+    "crates/leila-shader/src/emit/mod.rs",
+    "crates/leila-shader/src/emit/native_half.rs",
+    "crates/leila-shader/src/emit/valu_tests.rs"
+  ],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "SHA-256 checks of ordered baseline recipe",
+      "environment": "GitHub connector/V8",
+      "expected": 84,
+      "actual": 84,
+      "result": "pass",
+      "log": "evidence/baseline-replay.json"
+    },
+    {
+      "command": "Pinned lane07 artifact SHA-256 checks",
+      "environment": "GitHub connector/V8",
+      "expected": 16,
+      "actual": 16,
+      "result": "pass",
+      "log": "evidence/lane07-oracle-rerun.json"
+    },
+    {
+      "command": "Strict scoped source-hunk replay with preimage/postimage Git blob checks",
+      "environment": "GitHub connector/V8",
+      "expected": "all applicable hunks for touched existing files",
+      "actual": "all applicable hunks passed; full engine tree not reconstructed",
+      "result": "pass",
+      "log": "evidence/baseline-replay.json"
+    },
+    {
+      "command": "Pinned lane07 CPU oracle and eligibility modules; compare pinned packed fixtures",
+      "environment": "isolated V8; ESM export syntax removed",
+      "expected": "all committed oracle checks and 32 packed selector fixtures",
+      "actual": {
+        "unary": 65536,
+        "midpoint": 253952,
+        "binary": 280576,
+        "expandedRNE": 70144,
+        "ternary": 21298,
+        "packed": 1024,
+        "eligibility": 32,
+        "missingFacts": 20,
+        "pinnedPackedFixtures": 32
+      },
+      "result": "pass",
+      "log": "evidence/lane07-oracle-rerun.json"
+    },
+    {
+      "command": "git write-tree against required full prepared tree",
+      "environment": "complete engine checkout unavailable",
+      "expected": 1,
+      "actual": 0,
+      "result": "blocked",
+      "log": "evidence/toolchain.json"
+    },
+    {
+      "command": "Seven exact Rust selections in native-tests.json",
+      "environment": "Rust toolchain unavailable",
+      "expected": 7,
+      "actual": 0,
+      "result": "not-run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "Explicit ignored hardware native readback selection in native-tests.json",
+      "environment": "Windows/DXC/D3D12 Radeon unavailable",
+      "expected": {
+        "paired": 78,
+        "dispatches": 156
+      },
+      "actual": {
+        "paired": 0,
+        "dispatches": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "Explicit ignored WARP native readback selection in native-tests.json",
+      "environment": "Windows/DXC/D3D12 WARP unavailable",
+      "expected": {
+        "paired": 78,
+        "dispatches": 156
+      },
+      "actual": {
+        "paired": 0,
+        "dispatches": 0
+      },
+      "result": "not-run",
+      "log": "native-tests.json"
+    }
+  ],
+  "activation": "Disabled. Actual selected-device capabilities alone do not qualify native half; immutable reviewed device/driver/validator and guest-specific full-domain raw-bit/exception parity proofs are mandatory. Synthetic test proofs are cfg(test) only. No release override.",
+  "fallback": "All unknown or rejected semantics preserve legacy lowering; normal FP32 remains FP32. No production native compile-failure retry/separate legacy identity yet; required before future activation.",
+  "risks": [
+    "Lane07 handoff is partial; full-domain arithmetic NaN payload and exception behavior and actual legacy rounding remain unqualified.",
+    "Complete baseline tree and genuine local git-format-patch/git-am application were not verified. Patches were generated by exact scoped source reconstruction and hunk replay.",
+    "No Rust compilation, standalone DXIL validation, driver dispatch, native exhaustive unary tests, cache/PSO lifecycle validation or measured GPU performance.",
+    "Bounded readback suite and chain tests unrun; no claim of GPU instruction or FPS improvement.",
+    "Native compiler-failure retry policy, additional numeric conversion sites, FMA/FMAC/min/max and unsupported modifiers not implemented; production activation prohibited."
+  ],
+  "artifacts": [
+    {
+      "path": "REPORT.md",
+      "sha256": "d52adaaa0154c972ac3dab86903754ae34df5b92247752c99e4ddf8677639d37"
+    },
+    {
+      "path": "eligibility-matrix.json",
+      "sha256": "4c7966f56619b3cc1351f31fbdb0531765a5b47e27b398a57399fa8a4db770aa"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "732381e736196361a2d94c289e3fef7930e595813f6d6b6cba225ce2b3b36194"
+    },
+    {
+      "path": "evidence/representation-replay.json",
+      "sha256": "9367f74d7a85421097c5a3fc13dd973ad0efb48da6d259020a73b6d16956577d"
+    },
+    {
+      "path": "evidence/lowering-replay.json",
+      "sha256": "e4a281dc4d58e571a8a03bb4f96c8cbfdd5dbd3ff713efa78128c3bb99faed5a"
+    },
+    {
+      "path": "evidence/tests-replay.json",
+      "sha256": "3528561adbdae491e72019e12079b5abba1baebc2d045485011e6033ddf60400"
+    },
+    {
+      "path": "evidence/attachment-replay.json",
+      "sha256": "80659d16d3f127e9d8a9b65b09d3165375ecbf2c1d28e08c27624586f0cb61ba"
+    },
+    {
+      "path": "evidence/lane07-oracle-rerun.json",
+      "sha256": "bf7f963e9967ca2f701dba210f975ccc80df09c0f50ed1fa318ccc8b351da299"
+    },
+    {
+      "path": "evidence/readback-replay.json",
+      "sha256": "f4ea29aaf6ca8efa9a2653cc1a666a05eeea45e052192cc9a3c7be447349d656"
+    },
+    {
+      "path": "evidence/chain-replay.json",
+      "sha256": "32ac9c4c447ebf747a8f2b9b62e51d175ccf96362e54955c4fa8b9534ae4e083"
+    },
+    {
+      "path": "evidence/baseline-replay.json",
+      "sha256": "a1cbe0bba3bd0cd274712b6e60ec52f350bfc9795b959cfd273d94bb0f7ed895"
+    },
+    {
+      "path": "evidence/toolchain.json",
+      "sha256": "94c7e6122017a96b0910feed3feba21676c155b912807949faee4529e5eb35d0"
+    },
+    {
+      "path": "evidence/component-expansion.json",
+      "sha256": "feecc133a48693930ad20f3316b7815c01394ca14762866fb2cb3ce3f0f029cf"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "scope": "Static expansion analysis of actual Lower::packed16 and typed native candidate, no device measurement",
+  "legacyTypical": {
+    "sourceMasks": 4,
+    "sourceShifts": 2,
+    "legacyF16ToF32": 4,
+    "fp32Arithmetic": 2,
+    "legacyF32ToF16": 2,
+    "resultMasks": 2,
+    "packing": 2,
+    "total": 18
+  },
+  "nativeTypical": {
+    "sourceTruncs": 4,
+    "sourceBitcasts": 4,
+    "sourceShifts": 2,
+    "fp16Arithmetic": 2,
+    "resultBitcasts": 2,
+    "resultZExt": 2,
+    "packing": 2,
+    "total": 18
+  },
+  "assumptions": "One two-source packed ADD/MUL, low selects both low and high selects both high; four unique input half selections; preoptimization; excludes guard/write and identical source-word reads. No FMA or FP32 demotion. Adjacent chain can avoid two input truncations, two bitcasts and one high shift for each reused complete prior word; dead prior packing may then be removable. No measured result.",
+  "measurements": {
+    "dxilBytes": null,
+    "compileUs": null,
+    "gpuTimeNs": null,
+    "isa": null,
+    "vgprs": null,
+    "sgprs": null,
+    "spill": null,
+    "lds": null,
+    "occupancy": null,
+    "gameFps": null
+  },
+  "plannedNativeLog": "Strict tests log serialized bytes, existing operation mix, translation CPU wall time and shader hashes per matched pair. No GPU timestamps or Radeon ISA obtained; no efficient-control benchmark result."
+}

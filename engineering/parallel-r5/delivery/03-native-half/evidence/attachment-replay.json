@@ -1,0 +1,12 @@
+[
+  {
+    "path": "crates/leila-gpu/src/host.rs",
+    "old": "1ca721fdec894f95382395799def1a530b9abda1",
+    "sha": "c25d520ee729ab8fc3b3f1d9281b7bbeca0224d4"
+  },
+  {
+    "path": "crates/leila-gpu/src/shader_cache.rs",
+    "old": "deede032c8ea13037a7c6d8087a2f36c3123dc37",
+    "sha": "556392860803b66eb6582d5dc4e5b8cb9cbd8f48"
+  }
+]
