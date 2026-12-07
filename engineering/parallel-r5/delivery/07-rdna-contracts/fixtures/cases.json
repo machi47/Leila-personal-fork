@@ -1,0 +1,616 @@
+{
+  "schema": 1,
+  "examples": [
+    {
+      "id": "odd-tie",
+      "op": "add",
+      "a": 15361,
+      "b": 4096,
+      "rne": 15362,
+      "rtz": 15361
+    },
+    {
+      "id": "underflow-tie",
+      "op": "mul",
+      "a": 1,
+      "b": 14336,
+      "rne": 0,
+      "rtz": 0
+    },
+    {
+      "id": "subnormal",
+      "op": "mul",
+      "a": 1024,
+      "b": 14336,
+      "rne": 512,
+      "rtz": 512
+    },
+    {
+      "id": "overflow",
+      "op": "mul",
+      "a": 31743,
+      "b": 16384,
+      "rne": 31744,
+      "rtz": 31743
+    },
+    {
+      "id": "negative-zero",
+      "op": "mul",
+      "a": 32768,
+      "b": 15360,
+      "rne": 32768,
+      "rtz": 32768
+    },
+    {
+      "id": "fused-vs-unfused",
+      "a": 15361,
+      "b": 15359,
+      "c": 48128,
+      "fused": 4094,
+      "unfused": 0
+    },
+    {
+      "id": "output-ftz",
+      "a": 1024,
+      "b": 14336,
+      "preserve": 512,
+      "flush": 0
+    },
+    {
+      "id": "input-ftz",
+      "a": 1,
+      "b": 1,
+      "preserve": 2,
+      "flush": 0
+    },
+    {
+      "id": "overflow-mode",
+      "a": 31743,
+      "b": 16384,
+      "preserve": 31744,
+      "clamped": 31743
+    }
+  ],
+  "packedRows": [
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006779394,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        0,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154066434,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        4,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107311618,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        8,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006648322,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        12,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006812159,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        1,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154099199,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        5,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107344383,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        9,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006681087,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        13,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006780928,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        2,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154067968,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        6,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107313152,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        10,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006649856,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        14,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006779392,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        3,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3154066432,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        7,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1107311616,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        11,
+        0
+      ]
+    },
+    {
+      "op": "add",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1006648320,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        15,
+        0
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268505089,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        0,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415923201,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        4,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073811457,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        8,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 0,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221229569,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        12,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268537856,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        1,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415955968,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        5,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073844224,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        9,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 1,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221262336,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        13,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268517377,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        2,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415935489,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        6,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073823745,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        10,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 2,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221241857,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        14,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 0,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 268550144,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        3,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 1,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 2415968256,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        7,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 2,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 1073856512,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        11,
+        1
+      ]
+    },
+    {
+      "op": "mul",
+      "a": 3154131969,
+      "b": 1073745920,
+      "selLo": 3,
+      "selHi": 3,
+      "negLo": 0,
+      "negHi": 0,
+      "expected": 3221274624,
+      "inputWords": [
+        3154131969,
+        1073745920,
+        15,
+        1
+      ]
+    }
+  ],
+  "cfg": [
+    {
+      "left": 0,
+      "right": 3,
+      "expected": "unknown"
+    },
+    {
+      "left": 0,
+      "right": 0,
+      "expected": 0
+    },
+    {
+      "left": "default",
+      "right": 0,
+      "expected": "unknown"
+    },
+    {
+      "left": null,
+      "right": 0,
+      "expected": 0
+    },
+    {
+      "left": "unknown",
+      "right": 0,
+      "expected": "unknown"
+    }
+  ],
+  "notes": "Raw words little endian; fixture inputs are self-authored, not console binary encodings. Native expected is RNE preserve; legacy RTZ mismatch is intentionally a separate hypothesis."
+}
