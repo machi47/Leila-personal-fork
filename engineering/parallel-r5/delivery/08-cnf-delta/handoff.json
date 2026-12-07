@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "08-cnf-delta",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {},
+  "upstreamPins": {
+    "main": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+    "amd": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+    "v123": "eb85fe362f24b4c7379e20e68ad657e33910d0b6",
+    "xma722": "29ba7abf82bbf37dc6797fbd1c85cd5e14c0f7b8",
+    "async1742": "0a9cc063e22c7750a5e9cd95660e731af85bbf5f"
+  },
+  "orderedPatches": [],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "checkContracts(ledger, pinnedTables, typedFixtures, producerFixtures)",
+      "environment": "V8 tool isolate; exact checkContracts function serialized into contract_tests/check.cjs; fetched ledger/table and authored fixtures",
+      "expectedCount": 83,
+      "actualCount": 83,
+      "result": "pass",
+      "log": "evidence/check-results.json"
+    },
+    {
+      "command": "node contract_tests/check.cjs",
+      "environment": "portable Node CLI wrapper supplied; not separately executed",
+      "expectedCount": 83,
+      "actualCount": null,
+      "result": "not-run",
+      "log": "evidence/check-results.json"
+    },
+    {
+      "command": "inspect 84 ordered patch headers; replay exact-context hunks for descriptor/host.rs, descriptor.rs, shadow.rs, memory.rs",
+      "environment": "GitHub immutable source reads and V8 text hunk application",
+      "expectedCount": 53,
+      "actualCount": 53,
+      "result": "pass-focused-only",
+      "log": "evidence/check-results.json"
+    },
+    {
+      "command": "full private recipe SHA-256 verification and git-am reconstruction",
+      "environment": "not available: clone DNS failure and prepared tree endpoint 404",
+      "expectedCount": 84,
+      "actualCount": null,
+      "result": "not-run",
+      "log": "evidence/check-results.json"
+    },
+    {
+      "command": "Windows D3D12 native consumer tests and Radeon parity",
+      "environment": "unavailable; research only",
+      "expectedCount": null,
+      "actualCount": null,
+      "result": "not-run",
+      "log": "native-tests.json"
+    }
+  ],
+  "activation": "No production changes or activation in lane 08. Lane01 default off until full local exact reconstruction, all 17 entry guards and native parity/ownership gates; lane09 validates actual integration.",
+  "fallback": "Preserve existing conservative runtime path; no silent dropped announcements, unsafe aliases, guessed offsets or blanket CPU restoration of GPU-owned bytes. Refuse unsupported/incomplete producer-fed consumer admission.",
+  "risks": [
+    "Full expected engine tree and all patch hashes were not independently verified; only targeted source hunk replay. Lane09 must verify full frozen engine before adoption.",
+    "Checker is static and normalized synthetic model, not raw title ABI/producer timing or native GPU proof.",
+    "Actual alias barriers, GPU-only authority, async late suffix, material setter admission and allocation debt must be proved in production/native tests.",
+    "No measured Radeon/game FPS or crash reproduction; v1.2.3 validation NVIDIA Windows only.",
+    "No prerequisite worker completion required; no dependency lane pins."
+  ],
+  "artifacts": [
+    {
+      "path": "sources.json",
+      "sha256": "d55d00726e5bab6c89f001b7ccfc7af99dbcda822ead5a830ed164ec553dd708"
+    },
+    {
+      "path": "producer-contracts.json",
+      "sha256": "cf0b99343114c5150e0d0bf9bbb78903b9275c9a21b2f4eac226057914a60ef4"
+    },
+    {
+      "path": "evidence/pinned-tables.json",
+      "sha256": "e6e79611d54ccb14c3b7c98787d329d4ffa9007d9f32720b27e360e3a2a46ca6"
+    },
+    {
+      "path": "evidence/producer-extraction.txt",
+      "sha256": "391ac551c6559e82c296c66ec0193f436e381bfb22827d7d2e3e3da850a94800"
+    },
+    {
+      "path": "port-map.json",
+      "sha256": "62b21ebbf8640fd544afc6c3b3e6d27560fff54e212bb3ba07367c1a8cc4befd"
+    },
+    {
+      "path": "compatibility-matrix.md",
+      "sha256": "35086727ac5876e79701492cba040b6a7b038d10abd35f3e39f92eb3971a8b20"
+    },
+    {
+      "path": "typed-view-fixtures/cases.json",
+      "sha256": "f955f2160ed54ba9d8cf9874c1b6f0a599d70d0cfb03a5ed5572d6f9a8f98306"
+    },
+    {
+      "path": "contract_tests/producer-fixtures.json",
+      "sha256": "b185435dea3d0beca869bc192169701fe7fa403bbd78b4013015e01e999b1948"
+    },
+    {
+      "path": "contract_tests/check.cjs",
+      "sha256": "41a6d8ed35e40bc30e11050cbf446592171030e864aa0970bb093d71057c83b0"
+    },
+    {
+      "path": "evidence/check-results.json",
+      "sha256": "7d373bf7539dc5521a469a8eb860d78d69b3371418c86480208edb7ab5a27846"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "82de1663f2e7688a893fbc557d1459efa653c165e5ad30fe593f627218b3f6b9"
+    },
+    {
+      "path": "REPORT.md",
+      "sha256": "158ea062979074b1de2f3cfa245dd671ee49d9083336710303a3a6673cdb514f"
+    }
+  ]
+}
