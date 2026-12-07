@@ -1,0 +1,758 @@
+{
+  "schema": 1,
+  "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "expectedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "sourceClassificationPolicy": "Classification applies to claim, not merely source; source pin alone does not verify prepared tree.",
+  "sources": [
+    {
+      "id": "L00",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/performance-provenance.json",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "baselinePatches",
+        "performancePatches",
+        "preparedEngineTree"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Declared 84-patch recipe and expected tree, not independent checkout verification."
+    },
+    {
+      "id": "L01",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/base-d/crates/leila-hle/src/modules/dstorage.rs",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "open_file",
+        "Files::read_at",
+        "work",
+        "Lanes::start",
+        "Lanes::finish",
+        "Lane::flush",
+        "execute",
+        "read_source",
+        "read_into_buffer",
+        "into_destination",
+        "into_pages",
+        "page_list"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Base source inspection, particularly lines 1172–1380 and 2002–2169; use L02/L03 for subsequent changes, not base alone."
+    },
+    {
+      "id": "L02",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0045-reduce-directstorage-scratch-clearing-and-add-owned-decode-replay-with-exact-write-notices.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Scratch::overwritten",
+        "staging_bytes",
+        "read_source",
+        "into_destination_mode",
+        "into_pages",
+        "write_prepared_pages",
+        "Decoded::fill",
+        "transfer::notice_length",
+        "transfer::write_mappings"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Versioned patch/report inspected, not independently reconstructed full engine tree."
+    },
+    {
+      "id": "L03",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0080-avoid-abandoned-and-repeated-streaming-materialization.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Lanes::start",
+        "Lanes::cancel",
+        "cancel_with_tag",
+        "into_destination_mode",
+        "into_pages",
+        "Decoded::get_or_fill",
+        "refresh_list",
+        "page_list"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Versioned patch/report inspected, not independently reconstructed full engine tree."
+    },
+    {
+      "id": "L04",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0081-make-title-physical-views-generation-safe.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "SectionIdentity::physical",
+        "Views::physical_at",
+        "title_memory_section_gone",
+        "visit_other_views",
+        "section_pages",
+        "current_cover",
+        "beside",
+        "beside_page",
+        "watch::stream_written",
+        "view_index::replace",
+        "view_index::remove"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Versioned patch/report inspected, not independently reconstructed full engine tree."
+    },
+    {
+      "id": "L05",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/base-d/crates/leila-gpu/src/host.rs",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Host::submit",
+        "Host::execute",
+        "send",
+        "wait_host_fence",
+        "retire",
+        "retire_resource",
+        "Batch::refresh_front",
+        "Batch::refresh_ahead",
+        "HostList::close"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Inspected base signatures, submit and retirement bodies; use L06/L07/L10 for changes. No independent final-file reconstruction."
+    },
+    {
+      "id": "L06",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0046-preserve-late-direct-srv-writes-through-submission-preparation.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "HostHeap::direct_table_reads",
+        "HostHeap::late_table_copies",
+        "descriptor::late_table_refreshes",
+        "QueueFlusher::title_writes",
+        "HostList::late_table_refreshes",
+        "Shadow::refresh_ranges"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Versioned patch/report inspected, not independently reconstructed full engine tree."
+    },
+    {
+      "id": "L07",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0055-preserve-sparse-shadow-reads-through-refresh-and-flight-dependency-planning.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "pending_refresh_spans",
+        "Batch::expand_refreshes",
+        "Batch::refresh_front",
+        "sparse_refresh::written_spans"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Versioned patch/report inspected, not independently reconstructed full engine tree."
+    },
+    {
+      "id": "L08",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/base-d/crates/leila-gpu/src/shadow.rs",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Shadow::refresh",
+        "Shadow::refresh_as",
+        "Shadow::read_side",
+        "Shadow::write_direct",
+        "changed_runs_with",
+        "Shadow::writes_pending_in"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Base symbol inspection; patch L06 adds refresh_ranges/metadata; no final-file reconstruction."
+    },
+    {
+      "id": "L09",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/base-d/crates/leila-gpu/src/heap_twin.rs",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "title_submits",
+        "needed",
+        "sync",
+        "sync_run",
+        "note_used",
+        "place"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Base bodies/signatures, do not infer this is a complete producer-fed heap."
+    },
+    {
+      "id": "L10",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0043-index-exact-placed-view-coverage-and-expose-erased-command-list-work.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "close_failures",
+        "empty_recoveries",
+        "placed-view coverage"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Versioned patch/report inspected, not independently reconstructed full engine tree."
+    },
+    {
+      "id": "L11",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/base-d/crates/leila-hle/src/modules/xasync.rs",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "XAsyncBegin",
+        "XAsyncGetResult",
+        "XAsyncCancel",
+        "complete_call",
+        "Call::cleanup",
+        "release"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Base lines 980–1020 and 1140–1218; lane 05 assignment confirms remaining boundaries at frozen baseline, not independently reconstructed."
+    },
+    {
+      "id": "L12",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/base-d/crates/leila-loader/src/prepare.rs",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "prepare",
+        "PreparedImage::patch",
+        "PreparedImage::original_hash"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Base source; original executable identity is hashed before mapped patches."
+    },
+    {
+      "id": "L13",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/CNF-LARP-COMPARISON.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "frameheap_view_finish_fill_items",
+        "FrameHeapGlobals.cards",
+        "heapfeed::feeding",
+        "frame_gpuqueue_discard_batch_items_q",
+        "frameheap_flip",
+        "gbuf_material_bind_instances_q"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Repository prior-art audit, not direct inspection of Larp by this lane. Lane 08 owns exact hook table verification."
+    },
+    {
+      "id": "L14",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/phase5-title-memory.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "stream_written",
+        "current_cover",
+        "view_index"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Repository report, historical component evidence not rerun here."
+    },
+    {
+      "id": "L15",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/round4-dstorage-materialization.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "cancel_with_tag",
+        "into_pages",
+        "page_list"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Repository report; 14 portable / 11 native selectors are prior results, not new tests."
+    },
+    {
+      "id": "L16",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/AUTOMATIC-DIAGNOSTICS.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "manifest.json",
+        "frame-summary.json",
+        "phase-state.json"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Schema/collector documentation, not a target session report."
+    },
+    {
+      "id": "L17",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "resources.json",
+        "commands.jsonl",
+        "coverage.json",
+        "analysis.json"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Collector policy; captured evidence may be partial and intrusive."
+    },
+    {
+      "id": "L18",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engine/patches/0031-document-automatic-frame-schema-and-verify-every-column.patch",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "frame_ms",
+        "copies_mb",
+        "copyback_mb",
+        "card_idle_ms",
+        "tex_refresh_read_mb",
+        "waited_card_ms"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Documented exact CSV field names; later L10 adds close/empty recovery fields."
+    },
+    {
+      "id": "L19",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/VALIDATION.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "84-patch Windows GUI",
+        "WARP replay unavailable"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Prior native run metadata, not this lane's test execution."
+    },
+    {
+      "id": "L20",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/parallel-r5/prompts/04-storage-io.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Files::read_at",
+        "read_overlapped",
+        "NativeFile::read",
+        "HeldFile",
+        "Lane::flush"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Frozen assignment records inspected starting points. No runtime changes authorized in lane 06."
+    },
+    {
+      "id": "L21",
+      "project": "Leila personal fork",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/74ab0c91b52e25231bab61e94c8d36bc3c43999f/engineering/parallel-r5/prompts/05-audio-async.md",
+      "revision": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "XAsyncBegin",
+        "XAsyncGetResult",
+        "complete_call",
+        "carry_bytes",
+        "save_carry",
+        "resume_carry"
+      ],
+      "classification": "Leila observed source/recipe evidence",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Frozen assignment documents remaining races; not game crash attribution."
+    },
+    {
+      "id": "O01",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/gta-streaming-five/include/Streaming.h",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "strStreamingModule::Remove",
+        "RemoveSlot",
+        "RemoveRef",
+        "GetDependencies",
+        "Manager::RequestObject",
+        "FindAllDependentsCustomPred"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Header of GTA V integration, not original RAGE implementation; do not transfer offsets or infer exact semantics of vtable declarations.",
+      "blob": "30a0dc7c12eae9d9c96926624b593515c7296c55"
+    },
+    {
+      "id": "O02",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/gta-streaming-five/src/PatchStreamingPreparation.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "ProcessRemoval",
+        "FailStreamingRequest",
+        "pgStreamerRead",
+        "CancelRequestWrap",
+        "CEntity_SetModelIdWrap",
+        "fwEntity_DtorWrap"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "FiveM modification for cache, failed requests and dependency tracking; not GTA VI nor stock GTA V semantics.",
+      "blob": "afe29129491b2dcb98f46541b52f47ad73951a38"
+    },
+    {
+      "id": "O03",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/gta-streaming-five/src/CfxCollection.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "CollectionData",
+        "origCfxCollection_AddStreamingFileByTag",
+        "origCfxCollection_BackoutStreamingTag",
+        "GetStreamingPackfileForEntry",
+        "rage__fiFile__OpenWrap",
+        "RemoveStreamingPackfileWrap"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Integration packfile indirection; no GTA VI handle/layout transplant.",
+      "blob": "867f0142ebc9db628f1c934e9cfdb4bd1da3aba5"
+    },
+    {
+      "id": "O04",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/gta-streaming-five/src/StreamingFreeTests.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "PageMap",
+        "datResourceMap",
+        "MakeDefragmentableHook",
+        "pgBaseDtorHook",
+        "GetStreamingModuleWithValidate"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Two page counts observed, not sufficient to label their classes or prove shared backing.",
+      "blob": "cf57b5cddd0ae8e8fb38d01c0bb8fcc4cc3c6dce"
+    },
+    {
+      "id": "O05",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/rage-allocator-five/include/sysAllocator.h",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "sysMemAllocator::Allocate",
+        "Free",
+        "GetAllocator",
+        "GetPointerOwner",
+        "GetSize",
+        "GetMemoryUsed"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Allocator declarations only; no guarantee containing allocation describes a suballocation.",
+      "blob": "cab348ca295984b73e1557a2a4ea940d3a4297e9"
+    },
+    {
+      "id": "O06",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/rage-allocator-five/src/sysAllocator.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "sysUseAllocator::operator new",
+        "sysUseAllocator::operator delete",
+        "GetAllocator"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Thread-local allocator selection, not a title GPU memory map.",
+      "blob": "7cce3b718a1a5958c0add8d929fd5574f6201e10"
+    },
+    {
+      "id": "O07",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/rage-scripting-rdr3/src/scrEngine.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "scrEngine::CreateThread",
+        "GetActiveThread",
+        "SetActiveThread",
+        "JustNoScript",
+        "ResetOwnedThreads",
+        "UnkScriptShutdown"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "RedM scheduler integration, not actual Rockstar bytecode interpreter implementation.",
+      "blob": "48c58e4fe1bfd0cfcf7258b538dad9100cc98c50"
+    },
+    {
+      "id": "O08",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/rage-scripting-rdr3/src/scrThread.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "CfxGtaThread::Run",
+        "Tick",
+        "Reset"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Script-thread wrapper, not render-thread or CPU instruction emulation.",
+      "blob": "84fa2b7154f518ccf0d47c9e55ba073d3993aec0"
+    },
+    {
+      "id": "O09",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/gta-streaming-five/src/ResourceChecks.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "WrapStreamingLoad",
+        "InsertStreamingModuleWrap"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Integration load callback; only a boundary analogue to CPU object construction.",
+      "blob": "18743e272fc0f9b4887a41bfa63777b05cf51405"
+    },
+    {
+      "id": "O10",
+      "project": "CitizenFX/FiveM or RedM",
+      "url": "https://github.com/citizenfx/fivem/blob/852875d7871f8d6c3c71efce8ea6759214e3fda1/code/components/gta-streaming-five/src/LoadOptimizations.cpp",
+      "revision": "852875d7871f8d6c3c71efce8ea6759214e3fda1",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "RequestObject",
+        "LoadObjectsNow"
+      ],
+      "classification": "observed older-title integration code",
+      "provenance": "Pinned connector file inspection",
+      "limitations": "Integration batching; comments about RDR3 are not direct RDR3 engine evidence.",
+      "blob": "ab8306665ceacc4ba49b441ac8e3df6417f2756b"
+    },
+    {
+      "id": "P01",
+      "project": "Microsoft DirectStorage desktop",
+      "url": "https://github.com/microsoft/DirectStorage/blob/1a68f632f0c88cb69d393b02343d0f5bddc932a7/Docs/DeveloperGuidance.md",
+      "revision": "1a68f632f0c88cb69d393b02343d0f5bddc932a7",
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Queues and Operations",
+        "Compressed Data Flow",
+        "CreateQueue1"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Pinned GitHub source read",
+      "limitations": "Desktop GDeflate/Zstd etc are not Xbox BCPack semantics; use console-specific contract for emulation.",
+      "blob": "3477a453ffc36760466d00db57eb9c5e70135b35"
+    },
+    {
+      "id": "P02",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/gaming/gdk/docs/features/console/storage/directstorage/directstorage-overview?view=gdk-2604",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Request properties",
+        "Notification",
+        "Decompression",
+        "Memory-to-memory decompression"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "Xbox only; no access to linked NDA guides. No automatic GDeflate substitution."
+    },
+    {
+      "id": "P03",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/dstorage/interfaces/idstoragequeuex/methods/idstoragequeuex_cancelrequestswithtag?view=gdk-2604",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "CancelRequestsWithTag"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "Archive page; successful cancellation differs from request to cancel."
+    },
+    {
+      "id": "P04",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "CancelIoEx",
+        "OVERLAPPED",
+        "ERROR_NOT_FOUND",
+        "ERROR_OPERATION_ABORTED"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "Host kernel contract, not guest DirectStorage status semantics."
+    },
+    {
+      "id": "P05",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/direct3d12/user-mode-heap-synchronization",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "queue Signal",
+        "queue Wait",
+        "copy queue state",
+        "multiple queue writers"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "D3D12 ordering and state, not evidence of game queue usage."
+    },
+    {
+      "id": "P06",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasyncbegin?view=gdk-2604",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "XAsyncBegin",
+        "XAsyncOp::Begin",
+        "identity"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "Provider Begin callback is synchronous; no internal generation design specified."
+    },
+    {
+      "id": "P07",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasyncgetresult?view=gdk-2604",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "XAsyncGetResult",
+        "identity",
+        "bufferUsed"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "Result association ends after successful retrieval; retryable errors not proof of consumption."
+    },
+    {
+      "id": "P08",
+      "project": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xtaskqueue/functions/xtaskqueueterminate?view=gdk-2604",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "XTaskQueueTerminate",
+        "XTaskQueueCloseHandle",
+        "XTaskQueueDispatch"
+      ],
+      "classification": "specified platform behavior",
+      "provenance": "Public documentation body inspected",
+      "limitations": "Cancellation callbacks still run; wait=true from dispatch can deadlock."
+    },
+    {
+      "id": "G01",
+      "project": "Rockstar Games GTA VI",
+      "url": "https://www.youtube.com/watch?v=VQRLujxTm3c",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Trailer 2 official description, May 6 2025"
+      ],
+      "classification": "direct public GTA VI evidence",
+      "provenance": "Official publisher description of PS5 in-game footage including gameplay and cutscenes",
+      "limitations": "Shows visible workload classes only, not Series X storage, heap layout, script scheduling, or PC compatibility internals."
+    },
+    {
+      "id": "G02",
+      "project": "Rockstar Games GTA VI",
+      "url": "https://www.youtube.com/watch?v=icy-lhqJhMQ",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Launch trailer official description, October 15 2026"
+      ],
+      "classification": "direct public GTA VI evidence",
+      "provenance": "Official publisher description of PS5 in-game footage",
+      "limitations": "No technical memory/streaming contract. No gameplay performance measurement made here."
+    },
+    {
+      "id": "G03",
+      "project": "Rockstar Games GTA VI",
+      "url": "https://www.rockstargames.com/newswire/article/4k138k8okkk483/grand-theft-auto-vi-an-extended-look-now-playing?pubDate=20261015",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Extended Look"
+      ],
+      "classification": "direct public GTA VI evidence unavailable beyond indexed description",
+      "provenance": "Opened public page; no readable body returned",
+      "limitations": "Excluded from architecture claims."
+    },
+    {
+      "id": "O11",
+      "project": "Rockstar North RDR2, SIGGRAPH 2019",
+      "url": "https://advances.realtimerendering.com/s2019/",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "Creating the Atmospheric World of Red Dead Redemption 2"
+      ],
+      "classification": "older-title technical presentation abstract",
+      "provenance": "Public conference program abstract; not inspected slide deck",
+      "limitations": "Only rendering-system data sharing, no resource-page lifetime or GTA VI ABI evidence; excluded from contract derivation."
+    },
+    {
+      "id": "O12",
+      "project": "Rockstar North GTA V, GDC",
+      "url": "https://www.gdcvault.com/play/1021165/The-Sound-of-Grand-Theft",
+      "revision": null,
+      "accessDate": "2026-12-07",
+      "symbols": [
+        "The Sound of Grand Theft Auto V"
+      ],
+      "classification": "older-title technical presentation abstract",
+      "provenance": "Public conference listing",
+      "limitations": "Audio/DSP context only; talk recording not inspected. No XMA carry inference."
+    }
+  ]
+}

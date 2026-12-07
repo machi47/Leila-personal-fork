@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "lane": "06-rage-streaming",
+  "newSelectors": [],
+  "status": "research only; no native tests run",
+  "requiredIntegrationChecks": [
+    {
+      "lane": "04",
+      "tests": [
+        "real temporary-file IOCP read parity and cancellation",
+        "stable OVERLAPPED until drain",
+        "short/EOF/submission failure",
+        "first-error ordered notifications",
+        "bounded fairness and remap"
+      ],
+      "selectors": "resolve exact new selectors from lane04 immutable handoff"
+    },
+    {
+      "lane": "01/02",
+      "tests": [
+        "missing hook/refusal and exact original hash",
+        "mapping generation, aliases, late descriptor writes",
+        "heap5 initialized instance extent, discard, multi-queue retirement",
+        "GPU control readback and fallback"
+      ],
+      "selectors": "resolve exact new selectors from lane01/02 immutable handoff"
+    },
+    {
+      "lane": "05",
+      "tests": [
+        "atomic Begin, exclusive GetResult, retry buffer, reentrant reuse, termination cleanup"
+      ],
+      "selectors": "resolve exact new selectors from lane05 immutable handoff"
+    },
+    {
+      "lane": "09",
+      "tests": [
+        "existing modules::dstorage::tests::round4 (11 tests prior baseline)",
+        "existing inplace::view_index::tests (5 prior baseline)",
+        "existing watch::tests::title_memory_streaming_write_publishes_every_overlapping_alias",
+        "existing watch::many_askers_tests::no_write_is_lost_when_faults_take_no_lock"
+      ],
+      "selectors": "preserve baseline and verify exact counts from current native manifests; no prior test result counted here"
+    }
+  ]
+}

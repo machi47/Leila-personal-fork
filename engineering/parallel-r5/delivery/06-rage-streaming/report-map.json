@@ -1,0 +1,301 @@
+{
+  "schema": 1,
+  "sourceIDs": [
+    "L16",
+    "L17",
+    "L18",
+    "L10",
+    "L01",
+    "L03"
+  ],
+  "actualSessionAvailable": false,
+  "notes": "No session ZIP was inspected in this lane. Report fields are sourced from the pinned schema/patches. Raw and live streams may be truncated; absent values are unknown. GPU BUSY/QUEUE EST is queue-empty estimate, not per-pass timing or additive CPU/GPU frame budget.",
+  "mappings": [
+    {
+      "file": "frame CSV",
+      "fields": [
+        "host_row",
+        "present",
+        "unix_us",
+        "elapsed_ms",
+        "frame_ms",
+        "title_presents",
+        "title_interval_ms",
+        "rows_lost"
+      ],
+      "hypotheses": [
+        "H01",
+        "H02",
+        "H08",
+        "H15"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Align independent stream excerpts by actual host row/time; host cadence isn't unique rendered/displayed FPS.",
+      "missing": "No exact per-request timeline or script scheduling correlation."
+    },
+    {
+      "file": "frame CSV",
+      "fields": [
+        "submit_before_prep_ms",
+        "prep_ms",
+        "copies_ms",
+        "copies_mb",
+        "tex_refresh_ms",
+        "tex_refresh_read_mb",
+        "copyback_ms",
+        "copyback_mb",
+        "waited_card_ms",
+        "card_sync_ms",
+        "card_check_ms"
+      ],
+      "hypotheses": [
+        "H06",
+        "H07",
+        "H08",
+        "H10"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Measure per-host-interval work and stalls; compare unchanged workload, not sum overlapping durations.",
+      "missing": "No exact per-range generations, CPU-only feed eligible bytes, producer hooks or fence dependency IDs."
+    },
+    {
+      "file": "frame CSV",
+      "fields": [
+        "draws",
+        "dispatches",
+        "dropped",
+        "drop_not_made",
+        "drop_refused",
+        "drop_left_out",
+        "drop_bind",
+        "drop_other",
+        "close_failures",
+        "empty_recoveries"
+      ],
+      "hypotheses": [
+        "H08",
+        "H09",
+        "H11"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Reject faster but incomplete workloads; verify same work and output.",
+      "missing": "No per-discard batch identity or full submitted-list fence graph."
+    },
+    {
+      "file": "frame CSV",
+      "fields": [
+        "tex_queue",
+        "tex_due",
+        "tex_due_layer_late",
+        "tex_due_title_late",
+        "tex_oldest_due_frames",
+        "tex_uploaded_mb",
+        "tex_streamed_out",
+        "lvl_requeued"
+      ],
+      "hypotheses": [
+        "H01",
+        "H02",
+        "H04",
+        "H14"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Demand backlog and texture delivery symptom; not direct disk wait.",
+      "missing": "No mapping from texture to storage request, codec, file or scene."
+    },
+    {
+      "file": "frame CSV",
+      "fields": [
+        "vram_used_mb",
+        "vram_budget_mb",
+        "shared_used_mb",
+        "shared_budget_mb",
+        "title_copies_mb",
+        "host_tex_copies_mb",
+        "staging_mb",
+        "proc_private_mb",
+        "sys_commit_left_mb",
+        "alloc_failed",
+        "upload_refused"
+      ],
+      "hypotheses": [
+        "H08",
+        "H12",
+        "H13",
+        "H14"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Pressure and duplication clues; sampled budget usage not proof of eviction or peak owned bytes.",
+      "missing": "No source/decoded/landing per-stage capacity, eviction lifetime or allocation generation."
+    },
+    {
+      "file": "runtime stdout/stderr",
+      "fields": [
+        "dstorage: last ... s",
+        "requests",
+        "busy_workers",
+        "reading_workers",
+        "staging_waits",
+        "waiting",
+        "bcpack_workers",
+        "native_staging_attempts_total",
+        "native_staging_successes_total",
+        "native_staging_fallbacks_total",
+        "guest_win32_reads_total"
+      ],
+      "hypotheses": [
+        "H01",
+        "H03",
+        "H05",
+        "H12",
+        "H14"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Existing debug log counters from inspected L01; availability depends on log level and later recipe. L02/L03 add policy/remap details. Compare aggregate worker wait; not request correlation.",
+      "missing": "Exact IOCP completion timestamps, cancellations by phase, source identity, partial read bytes, ready-decode depth, peak owned capacity absent or not established."
+    },
+    {
+      "file": "runtime stdout/stderr",
+      "fields": [
+        "dstorage: a destination's page list changed during the write; written to its new pages too",
+        "eager_replay",
+        "offset",
+        "len"
+      ],
+      "hypotheses": [
+        "H04",
+        "H06"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "L03 explicit remap trace, if emitted. Existing write notice path not title layout proof.",
+      "missing": "Request-local identity and every remap generation/landing count not guaranteed."
+    },
+    {
+      "file": "phase-state.json",
+      "fields": [],
+      "hypotheses": [
+        "H01",
+        "H02",
+        "H15",
+        "H17"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Independent active phase/thread/detail snapshots and inclusive CPU duration; no call stack or precise script VM attribution.",
+      "missing": "Exact native stack and request/block generation missing."
+    },
+    {
+      "file": "resources.json / commands.jsonl / coverage.json / metadata.json / analysis.json",
+      "fields": [
+        "wireHex",
+        "live_fps_comparison_valid",
+        "live_fps_acceptance_eligible"
+      ],
+      "hypotheses": [
+        "H07",
+        "H08",
+        "H09",
+        "H10",
+        "H11",
+        "H16",
+        "H18"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Selected exact operands and payloads, only when complete coverage; replay validity/output parity separate. Initial elapsed trigger may sample menu or intro.",
+      "missing": "Not whole-title CPU/mapping trace, descriptor binding doesn't prove actual shader access, no producer hook coverage."
+    },
+    {
+      "file": "manifest.json / frame-summary.json / metadata.json / collection.json",
+      "fields": [
+        "report_kind",
+        "session_still_running",
+        "terminal"
+      ],
+      "hypotheses": [
+        "H01",
+        "H08",
+        "H15"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Identity, archive omissions, bounded aggregate and live non-atomic checkpoint; distinguish crash versus forced stop.",
+      "missing": "No target session supplied; exact build/settings and coverage unavailable."
+    },
+    {
+      "file": "GPU queue estimate / frame CSV",
+      "fields": [
+        "card_idle_ms",
+        "card_idle_behind_ms",
+        "card_idle_open_ms"
+      ],
+      "hypotheses": [
+        "H01",
+        "H08",
+        "H10",
+        "H17"
+      ],
+      "classification": "documented current collector field, not observed target value",
+      "interpretation": "Queue-empty estimate overlaps CPU waits. Sampled completed GPU queries locate observed hot hashes, not exclusive pass time.",
+      "missing": "No calibrated per-pass GPU timings, hardware counters or driver ISA from this field."
+    }
+  ],
+  "requiredNewEvidence": [
+    {
+      "id": "R1",
+      "owner": "04",
+      "fields": [
+        "queueID",
+        "sequence",
+        "request generation",
+        "file object generation",
+        "offset",
+        "requested source size",
+        "actual read bytes",
+        "codec options",
+        "admission/source issue/completion/decode begin/end/landing/terminal timestamps",
+        "cancel phase",
+        "status marker sequence",
+        "capacity held"
+      ],
+      "reason": "Separate read latency, decode CPU and landing; count partial/late completions, coalescing eligibility."
+    },
+    {
+      "id": "R2",
+      "owner": "01/02",
+      "fields": [
+        "mapping allocation generation",
+        "physical interval",
+        "producer event id",
+        "snapshot version/extent",
+        "late mutation",
+        "descriptor heap generation",
+        "command-list id",
+        "discard",
+        "fallback reason",
+        "copy and consumer fence IDs/values"
+      ],
+      "reason": "Distinguish real coverage from missing announcement and stale owner."
+    },
+    {
+      "id": "R3",
+      "owner": "05",
+      "fields": [
+        "async block address hashed locally",
+        "operation generation",
+        "provider begin/result/cleanup counts",
+        "termination phase"
+      ],
+      "reason": "Discriminate stale async result/cleanup without exposing personal data."
+    },
+    {
+      "id": "R4",
+      "owner": "09",
+      "fields": [
+        "exact title original hash",
+        "lane08 table hash",
+        "output parity",
+        "same-work gate",
+        "trace omission counts"
+      ],
+      "reason": "Activation and performance qualification; no inferred gameplay claim."
+    }
+  ]
+}

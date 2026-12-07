@@ -1,0 +1,503 @@
+{
+  "schema": 1,
+  "hypotheses": [
+    {
+      "id": "H01",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Source waits monopolize eligible compressed-file decode workers during streaming bursts.",
+      "leilaFunctions": [
+        "dstorage::work",
+        "Files::read_at",
+        "read_overlapped",
+        "dstorage::execute",
+        "read_source"
+      ],
+      "priorEvidence": [
+        "L01",
+        "L02",
+        "L20",
+        "P01",
+        "P02"
+      ],
+      "competingExplanation": "Decode CPU or memory landing rather than storage latency dominates.",
+      "predictedObservableSignature": "Busy and reading workers rise together, ready decode backlog remains nonempty; completion backend reduces decoder blocked duration with same bytes/errors.",
+      "falsifier": "Matched route shows negligible source wait or decode workers already saturated independent of reads.",
+      "confidenceRationale": "High for mechanism, unknown target incidence.",
+      "owningLane": "04",
+      "fixtures": [
+        "07",
+        "13"
+      ],
+      "decision": "implementation now; bounded IOCP only"
+    },
+    {
+      "id": "H02",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Scene transitions abandon queued demand before file acquisition.",
+      "leilaFunctions": [
+        "Lanes::cancel",
+        "cancel_with_tag",
+        "Lanes::start",
+        "Lane::flush"
+      ],
+      "priorEvidence": [
+        "L03",
+        "O02",
+        "P03"
+      ],
+      "competingExplanation": "Transition is compute/audio/provider dominated; cancellation tags absent.",
+      "predictedObservableSignature": "Canceled pending request count rises at transitions with fewer reads/decodes while notification sequence remains identical.",
+      "falsifier": "No matching pending tags during transition; no pending work removed.",
+      "confidenceRationale": "Medium analogy, high cancellation semantics.",
+      "owningLane": "04",
+      "fixtures": [
+        "01",
+        "02",
+        "07"
+      ],
+      "decision": "already implemented pending cancel; preserve"
+    },
+    {
+      "id": "H03",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Running cancel races retain kernel ownership beyond logical scene demand.",
+      "leilaFunctions": [
+        "Lanes::finish",
+        "dstorage::work",
+        "HeldFile",
+        "cancel_with_tag"
+      ],
+      "priorEvidence": [
+        "L01",
+        "L03",
+        "P03",
+        "P04"
+      ],
+      "competingExplanation": "Running requests complete before any cancel.",
+      "predictedObservableSignature": "Cancel-to-completion latency, retained bytes and one terminal event; aborted and successful completions both possible.",
+      "falsifier": "All canceled requests proven not started; no pending kernel operations in target workload.",
+      "confidenceRationale": "High safety; unknown incidence.",
+      "owningLane": "04",
+      "fixtures": [
+        "02"
+      ],
+      "decision": "implementation now"
+    },
+    {
+      "id": "H04",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Fragmented landing/remap may repeat physical writes while decoded bytes remain immutable.",
+      "leilaFunctions": [
+        "into_destination_mode",
+        "into_pages",
+        "Decoded::get_or_fill",
+        "write_prepared_pages",
+        "transfer::write_mappings"
+      ],
+      "priorEvidence": [
+        "L02",
+        "L03",
+        "O04"
+      ],
+      "competingExplanation": "Contiguous mappings dominate or decode itself fails.",
+      "predictedObservableSignature": "Page-list change logs, multiple landings but one owned fill for fragmented-first request.",
+      "falsifier": "Native fixture counters >1 fill for same retained successful decoded buffer; or no remaps observed on route.",
+      "confidenceRationale": "High existing mechanism, low target frequency confidence.",
+      "owningLane": "04",
+      "fixtures": [
+        "04",
+        "05"
+      ],
+      "decision": "already implemented lazy reuse"
+    },
+    {
+      "id": "H05",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "File generation and range identity are needed before merging adjacent reads or reusing decoded data.",
+      "leilaFunctions": [
+        "open_file",
+        "Files::read_at",
+        "read_source",
+        "Scratch::overwritten",
+        "Lanes::finish"
+      ],
+      "priorEvidence": [
+        "L01",
+        "L02",
+        "O03",
+        "P02",
+        "P04"
+      ],
+      "competingExplanation": "All file handles immutable and never recycled during title session.",
+      "predictedObservableSignature": "Repeated adjacent offsets within same live file object, verified content/codec identity, fewer host reads but same per-request results.",
+      "falsifier": "Same numeric handle returns different data, short coalesced read crosses a failed range, or late cancellation changes result.",
+      "confidenceRationale": "High guard necessity, unknown coalescing opportunity.",
+      "owningLane": "04",
+      "fixtures": [
+        "03",
+        "05",
+        "14"
+      ],
+      "decision": "eligible only with strict guard"
+    },
+    {
+      "id": "H06",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Memory aliases and reused section handles make virtual-address-only upload or shadow caches stale.",
+      "leilaFunctions": [
+        "inplace::section_pages",
+        "inplace::current_cover",
+        "inplace::visit_other_views",
+        "watch::stream_written"
+      ],
+      "priorEvidence": [
+        "L04",
+        "L14",
+        "O04",
+        "P05"
+      ],
+      "competingExplanation": "Allocation generations never change on the sampled route.",
+      "predictedObservableSignature": "Remap/generation changes and alias write notices before consumer; unchanged bytes within still-live old generation.",
+      "falsifier": "Different mapping generation shares cached bytes without revalidation; alias oracle mismatch.",
+      "confidenceRationale": "High source evidence for safety; incidence unmeasured.",
+      "owningLane": "01",
+      "fixtures": [
+        "08",
+        "16"
+      ],
+      "decision": "already implemented alias index; new feed must inherit"
+    },
+    {
+      "id": "H07",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "CPU construction and material mutation may occur after storage status and prior to actual submission.",
+      "leilaFunctions": [
+        "descriptor::late_table_refreshes",
+        "HostHeap::direct_table_reads",
+        "HostHeap::late_table_copies",
+        "HostList::late_table_refreshes",
+        "Host::submit"
+      ],
+      "priorEvidence": [
+        "L06",
+        "O01",
+        "O02",
+        "O09"
+      ],
+      "competingExplanation": "All relevant descriptors immutable once recording begins.",
+      "predictedObservableSignature": "Same-frame direct SRV slot writes after record; refresh new owner prior to prepare; changed payload observable.",
+      "falsifier": "No late writes in capture or producer hooks proved to cover every mutation; stale draw on canary disproves coverage.",
+      "confidenceRationale": "High known late-SRV boundary, low specific GTA VI material frequency.",
+      "owningLane": "01/02",
+      "fixtures": [
+        "10",
+        "16"
+      ],
+      "decision": "guarded producer feed; preserve late handshake"
+    },
+    {
+      "id": "H08",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Producer-announced heap feed can replace repeated discovery/copy scans for CPU-only covered ranges.",
+      "leilaFunctions": [
+        "Shadow::refresh",
+        "Shadow::refresh_ranges",
+        "changed_runs_with",
+        "Batch::expand_refreshes",
+        "Host::submit",
+        "heap_twin::sync"
+      ],
+      "priorEvidence": [
+        "L05",
+        "L06",
+        "L07",
+        "L08",
+        "L09",
+        "L13"
+      ],
+      "competingExplanation": "Most shadow work is GPU-owned readback or unannounced changes; upload cost increases.",
+      "predictedObservableSignature": "Lower shadow-read/compared/copied bytes and prep_ms at identical draws, descriptor values and image output.",
+      "falsifier": "Any unannounced write, remap, missing producer placement or unsupported ownership; no scan reduction after fallback costs.",
+      "confidenceRationale": "High mechanism plausibility; title hook table and coverage unresolved.",
+      "owningLane": "01/08/09",
+      "fixtures": [
+        "09",
+        "10",
+        "16"
+      ],
+      "decision": "eligible behind exact-build, full producer coverage and validation guard"
+    },
+    {
+      "id": "H09",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Frame-list discard invalidates unsubmitted consumer association without allowing in-flight backing reclamation.",
+      "leilaFunctions": [
+        "Host::submit",
+        "HostList::close",
+        "Host::execute",
+        "host::retire_resource"
+      ],
+      "priorEvidence": [
+        "L05",
+        "L10",
+        "L13",
+        "P05"
+      ],
+      "competingExplanation": "No discarded/erased batches on the workload.",
+      "predictedObservableSignature": "Discarded batch issues no GPU work; close/empty recovery excluded from throughput acceptance.",
+      "falsifier": "Dropped/erased work appears in candidate or a submitted backing reused before fence.",
+      "confidenceRationale": "High safety requirement, unknown discard rates.",
+      "owningLane": "01/09",
+      "fixtures": [
+        "09",
+        "12"
+      ],
+      "decision": "implementation now ownership"
+    },
+    {
+      "id": "H10",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "GPU-written counters/control buffers create actual CPU visibility edges that cannot be replaced by CPU-only producer snapshots.",
+      "leilaFunctions": [
+        "Shadow::read_side",
+        "Shadow::writes_pending_in",
+        "pending_refresh_spans",
+        "Host::submit",
+        "wait_host_fence"
+      ],
+      "priorEvidence": [
+        "L05",
+        "L07",
+        "L08",
+        "P05"
+      ],
+      "competingExplanation": "Most captured readback is redundant or accesses unrelated ranges.",
+      "predictedObservableSignature": "CPU readback occurs after actual producer fence and exact written span; copyback bytes correlate with waits.",
+      "falsifier": "CPU observes stale GPU version when suppressing fence/readback; no GPU-written control data found in route.",
+      "confidenceRationale": "High correctness boundary, unknown workload share.",
+      "owningLane": "01/09",
+      "fixtures": [
+        "11",
+        "12"
+      ],
+      "decision": "reject blanket readback removal"
+    },
+    {
+      "id": "H11",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Physical retirement requires all actual GPU consumers, not a storage completion or merely COM ownership.",
+      "leilaFunctions": [
+        "host::retire",
+        "host::retire_resource",
+        "Host::execute",
+        "wait_host_fence"
+      ],
+      "priorEvidence": [
+        "L05",
+        "L09",
+        "P05",
+        "P02"
+      ],
+      "competingExplanation": "Single queue with monotonic completion can prove existing retirement sufficient.",
+      "predictedObservableSignature": "Copy/graphics/compute fence identities and retention lengths; no staging overwrite until all consumers complete.",
+      "falsifier": "Resource byte mismatch with equal numeric fence from wrong queue or missing owner.",
+      "confidenceRationale": "High safety.",
+      "owningLane": "01/09",
+      "fixtures": [
+        "12"
+      ],
+      "decision": "implementation now; require multi-consumer tests"
+    },
+    {
+      "id": "H12",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Fitting-request bypass can starve large requests without explicit drain budget.",
+      "leilaFunctions": [
+        "Lanes::start",
+        "Lanes::fits",
+        "Lanes::finish"
+      ],
+      "priorEvidence": [
+        "L01",
+        "L03",
+        "L15"
+      ],
+      "competingExplanation": "Priority mix contains no blocked large winners.",
+      "predictedObservableSignature": "Repeated fitting small starts bounded at four while winner blocked; large begins after capacity drain.",
+      "falsifier": "Fifth bypass under same blocked episode or no progress after finite in-flight drain.",
+      "confidenceRationale": "High baseline policy; no wall-clock guarantee.",
+      "owningLane": "04",
+      "fixtures": [
+        "13"
+      ],
+      "decision": "already implemented; preserve"
+    },
+    {
+      "id": "H13",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Cross-request immutable decode cache might save CPU only where byte identity and lifetime are independently established.",
+      "leilaFunctions": [
+        "read_source",
+        "execute",
+        "Decoded::get_or_fill",
+        "Scratch::overwritten"
+      ],
+      "priorEvidence": [
+        "L01",
+        "L02",
+        "L03",
+        "P02"
+      ],
+      "competingExplanation": "No repeated blocks after title cache; content modified or cache overhead exceeds decode.",
+      "predictedObservableSignature": "Same immutable source range+codec+size digest appears multiple requests; decoded cache hits reduce fills with bounded capacity.",
+      "falsifier": "Any output mismatch, unverified source modification, zero reuse or larger memory peak under pressure.",
+      "confidenceRationale": "Medium mechanism, low target reuse confidence.",
+      "owningLane": "04/09",
+      "fixtures": [
+        "03",
+        "05",
+        "14"
+      ],
+      "decision": "needs target report; request-local reuse already exists"
+    },
+    {
+      "id": "H14",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Bounded source prefetch could hide latency only when it does not occupy demand-reserved capacity or write guest destinations.",
+      "leilaFunctions": [
+        "Lanes::start",
+        "Lanes::finish",
+        "read_source",
+        "staging_bytes",
+        "cancel_with_tag"
+      ],
+      "priorEvidence": [
+        "L01",
+        "L02",
+        "L03",
+        "P01",
+        "P02",
+        "O02"
+      ],
+      "competingExplanation": "Title already issues adequate lookahead, prefetch increases cancellation or pressure.",
+      "predictedObservableSignature": "Demand latency falls, speculative bytes and cancellation bounded, unchanged visible notification order and guest contents.",
+      "falsifier": "Demand starvation, unused speculative bytes under transition, or no read wait reduction.",
+      "confidenceRationale": "Low without target traces; guard necessity high.",
+      "owningLane": "04/09",
+      "fixtures": [
+        "01",
+        "13"
+      ],
+      "decision": "needs target report"
+    },
+    {
+      "id": "H15",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Recycled XAsyncBlock address can cross scene generation and admit stale result cleanup.",
+      "leilaFunctions": [
+        "XAsyncBegin",
+        "XAsyncGetResult",
+        "complete_call",
+        "Call::cleanup",
+        "release"
+      ],
+      "priorEvidence": [
+        "L11",
+        "L21",
+        "P06",
+        "P07",
+        "P08"
+      ],
+      "competingExplanation": "Crash originates elsewhere, no block reuse during scene transition.",
+      "predictedObservableSignature": "Same address with distinct generations, exactly one provider result claim/cleanup per generation.",
+      "falsifier": "Late release removes new call, duplicate OP_GET_RESULT, or retry error consumes result; target crash not attributed absent stack.",
+      "confidenceRationale": "High source race, unknown title frequency.",
+      "owningLane": "05",
+      "fixtures": [
+        "15"
+      ],
+      "decision": "implementation now"
+    },
+    {
+      "id": "H16",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "CPU instance lists in heap 5 need exact producer completion and mapping coverage; not a blanket GPU-owned exclusion.",
+      "leilaFunctions": [
+        "Shadow::refresh_ranges",
+        "Host::submit",
+        "inplace::current_cover",
+        "heap_twin::title_submits"
+      ],
+      "priorEvidence": [
+        "L04",
+        "L05",
+        "L09",
+        "L13"
+      ],
+      "competingExplanation": "Exact lane 08 table differs for supported build or producer coverage incomplete.",
+      "predictedObservableSignature": "Lane 08 proves table/cards and finish-fill hook, observed list bytes before consumption, no stale tail or unannounced write.",
+      "falsifier": "Exact title identity mismatch, absent hook, any GPU/CPU alternating ownership not represented.",
+      "confidenceRationale": "Medium based on fork audit; table authority lane 08.",
+      "owningLane": "01/08",
+      "fixtures": [
+        "10",
+        "11",
+        "16"
+      ],
+      "decision": "guarded; exact table prerequisite"
+    },
+    {
+      "id": "H17",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "RAGE script VM workload may influence demand indirectly, not justify instruction emulation or render submission changes.",
+      "leilaFunctions": [
+        "leila_loader::prepare",
+        "XAsyncBegin",
+        "dstorage::enqueue_request",
+        "Host::submit"
+      ],
+      "priorEvidence": [
+        "L12",
+        "O07",
+        "O08",
+        "G01"
+      ],
+      "competingExplanation": "Script scheduler not on critical path; streaming/render workers dominate.",
+      "predictedObservableSignature": "Independent script scheduling evidence would precede request bursts, not be inferred from graphics stalls alone.",
+      "falsifier": "No script-specific data in report; no mechanism to connect script tick to host wait; reject based on GPU BUSY.",
+      "confidenceRationale": "Low GTA VI inference; strong conceptual separation.",
+      "owningLane": "09",
+      "fixtures": [],
+      "decision": "needs target report; no script rewrite"
+    },
+    {
+      "id": "H18",
+      "classification": "GTA VI inference / target-workload hypothesis (not a measured fact)",
+      "claim": "Page classes and resource dependency ownership may lead to shared object bytes outliving one title reference.",
+      "leilaFunctions": [
+        "inplace::visit_other_views",
+        "Shadow::refresh",
+        "host::retire_resource",
+        "descriptor::late_table_refreshes"
+      ],
+      "priorEvidence": [
+        "O01",
+        "O02",
+        "O04",
+        "O05",
+        "L04",
+        "L06"
+      ],
+      "competingExplanation": "Title resources independent; apparent shared memory is only allocator overlap.",
+      "predictedObservableSignature": "Distinct resource IDs or VAs refer to same allocation generation/physical interval; deleting one does not invalidate surviving owner.",
+      "falsifier": "No shared physical identities; free at one owner invalidates surviving read; older page counts cannot classify GTA VI allocations.",
+      "confidenceRationale": "Medium older evidence; actual GTA VI layout unknown.",
+      "owningLane": "01/02/09",
+      "fixtures": [
+        "08",
+        "12"
+      ],
+      "decision": "guarded; no layout transplant"
+    }
+  ]
+}
