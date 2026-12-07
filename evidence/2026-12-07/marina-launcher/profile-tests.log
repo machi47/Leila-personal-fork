@@ -1,0 +1,18 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running unittests lib.rs (<TARGET>/debug/deps/leila_fork_profile_tests-38b3bf8b6acc8d56)
+
+running 5 tests
+test fork_profile::tests::missing_or_low_memory_does_not_select_the_personal_profile ... ok
+test fork_profile::tests::reading_an_existing_custom_config_does_not_apply_recommendations ... ok
+test fork_profile::tests::recognizes_reported_hardware_without_matching_other_cards ... ok
+test fork_profile::tests::recommendation_is_a_coherent_4k_quality_two_frame_profile ... ok
+test fork_profile::tests::recommendation_preserves_independent_user_controls ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests leila_fork_profile_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

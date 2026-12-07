@@ -1,0 +1,16 @@
+✔ a launch during the debounce interval first saves the latest visible choice (2.607737ms)
+✔ writes never overlap and the launch barrier includes a newer edit during an in-flight save (7.776403ms)
+✔ old save responses and status refreshes cannot clobber current options (0.502395ms)
+✔ a no-op launch barrier cannot replay a saved View after a folder or shader refresh (0.300193ms)
+✔ a failed write blocks launch and is retained for a successful explicit retry (6.972858ms)
+✔ failure of an older write blocks every waiter and retries the newest choice (7.107924ms)
+✔ starter-dialog choice uses the same queue after an older options write (1.224826ms)
+✔ rapid edits coalesce to the final choice and snapshots cannot be mutated by callers (0.617507ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 999.740011

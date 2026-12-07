@@ -5,10 +5,9 @@ import logo from "../assets/logo.png";
 import { LaunchCard } from "../components/LaunchCard";
 import { QuickSettings } from "../components/QuickSettings";
 import { DiagnosticsState, Options, Progress, Report, Status, View } from "../lib/api";
+import { requestedUpscalingLabel } from "../lib/graphicsLabels";
 
 const heroArt = Object.values(import.meta.glob<string>("../assets/local/hero.*", { eager: true, query: "?url", import: "default" }))[0];
-
-const UPSCALER: Record<string, string> = { off: "Native", dlaa: "DLAA", quality: "DLSS Quality", balanced: "DLSS Balanced", performance: "DLSS Performance" };
 
 const rise = (delay: number) => ({ initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.6, delay, type: "spring" as const } });
 
@@ -113,7 +112,7 @@ export function Play({
 
       <motion.div className="home-strip" {...rise(0.2)}>
         <Stat icon={<Gamepad2 size={16} />} value={hasBuild ? "Added" : "Not added"} label="Your build" sub={hasBuild ? "Change it in the Library" : "Add it in the Library"} tone={hasBuild ? "good" : "warn"} onClick={onLibrary} />
-        <Stat icon={<Gauge size={16} />} value={preset} label="Graphics" sub={`${o.console === "series-x" ? "Series X" : "Series S"} / ${UPSCALER[o.dlss] ?? o.dlss}`} onClick={onSettings} />
+        <Stat icon={<Gauge size={16} />} value={preset} label="Requested graphics" sub={`${o.console === "series-x" ? "Series X" : "Series S"} / ${requestedUpscalingLabel(o, report?.specs.gpu)}`} onClick={onSettings} />
         <Stat icon={<ListChecks size={16} />} value="Check" label="Prerequisites" sub="Drivers, runtime, memory and space" onClick={onPrerequisites} />
       </motion.div>
       <section className="diagnostics-status" aria-live="polite">

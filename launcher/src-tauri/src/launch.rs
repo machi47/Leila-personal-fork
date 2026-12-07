@@ -280,6 +280,8 @@ pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
     set("LEILA_LAUNCHER", "1".into());
     set("LEILA_FIRST_START_PRELOAD", "0".into());
     set("LEILA_FILL_TITLE", "1".into());
+    // This controls the title's slow-load watchdog, not Windows GPU recovery.
+    set("LEILA_TITLE_WATCHDOG", if o.watchdog_off { "0".into() } else { "1".into() });
     set("LEILA_TEXTURE_DIRTY_MIPS", if o.texture_dirty_mips { "1".into() } else { "0".into() });
     for key in ["LEILA_TEXTURE_DIRTY_PARTS", "LEILA_TEXTURE_SOURCE_SPANS", "LEILA_TEXTURE_LOCAL_MAPPING", "LEILA_TEXTURE_SELECTIVE_UPLOADS", "LEILA_TEXTURE_ROW_BANDS"] {
         set(key, if o.texture_dirty_mips { "1".into() } else { "0".into() });
@@ -1351,7 +1353,13 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
     }
 
     emit_progress(app, "settings", "Applying your settings", String::new(), 0, 0);
-    let _ = game_settings::apply(&cfg.data_dir(), &cfg.options);
+    let applied = game_settings::apply(&cfg.data_dir(), &cfg.options);
+    checkpoint(app, shared, capture, "game_settings_apply", match &applied {
+        Ok(count) => json!({"phase":"before_launch", "matchedValues":count,
+            "note":"Counts existing XML values updated; zero can mean the title has not created its settings file. This does not prove the game consumed every requested setting."}),
+        Err(error) => json!({"phase":"before_launch", "error":error}),
+    });
+    applied.map_err(|error| format!("The game settings file could not be updated: {error}"))?;
 
     let version = engine::version().unwrap_or_default();
     let translator = engine::translator().unwrap_or_default();
@@ -1399,7 +1407,13 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
     }
     emit_progress(app, "game", "Starting the game", String::new(), 0, 0);
     play(app, shared, &cfg, &specs, &game_dir, capture, process)?;
-    let _ = game_settings::apply(&cfg.data_dir(), &cfg.options);
+    match game_settings::apply(&cfg.data_dir(), &cfg.options) {
+        Ok(count) => checkpoint(app, shared, capture, "game_settings_apply", json!({"phase":"after_exit", "matchedValues":count})),
+        Err(error) => {
+            checkpoint(app, shared, capture, "game_settings_apply", json!({"phase":"after_exit", "error":error}));
+            capture_error(app, shared, format!("The game closed, but its settings file could not be updated: {error}"));
+        }
+    }
     Ok(())
 }
 
@@ -1511,6 +1525,16 @@ mod tests {
             assert_eq!(values["LEILA_BVH_BUILDER"], builder);
             assert_eq!(values["LEILA_HW_RT"], "0");
             assert_eq!(values["LEILA_RT_HARDWARE"], "0");
+        }
+    }
+
+    #[test]
+    fn slow_load_watchdog_choice_reaches_the_engine_explicitly() {
+        let mut cfg = Config::default();
+        for (off, value) in [(true, "0"), (false, "1")] {
+            cfg.options.watchdog_off = off;
+            let args = play_args(&cfg, &specs("NVIDIA GeForce RTX 4070"), Path::new("game.exe"));
+            assert!(args.windows(2).any(|pair| pair[0] == "--set" && pair[1] == format!("LEILA_TITLE_WATCHDOG={value}")));
         }
     }
 

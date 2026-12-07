@@ -20,6 +20,7 @@ latest ZIP for attaching to chat.
 - [Implementation handoff and 22 engineering tasks](WINDOWS-PERFORMANCE-HANDOFF.md)
 - [Automatic one-file diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md)
 - [Screenshot-based source priorities](engineering/SCREENSHOT-PRIORITIES.md)
+- [December 7 marina crash and launcher corrections](engineering/MARINA-CRASH-2026-12-07.md)
 - [Current validation and measured limits](VALIDATION.md)
 - [Round 4 implemented streaming, memory and shader changes](engineering/IMPLEMENTATION-ROUND-4.md)
 
@@ -78,7 +79,7 @@ Leila does not include the game or any of its files. You need your own copy.
 **Launcher**
 
 - One portable exe, no installer.
-- Starting settings picked for your PC, so the first start already looks and runs its best.
+- Suggested starting settings based on your hardware, including this fork's 7800X3D / RX 7900 XT profile. Existing saved choices are retained.
 - Quick settings on the Play page: graphics, upscaling, frame generation and frame rate, one click each.
 - NVIDIA DLSS on RTX cards, AMD FSR upscaling and FSR frame generation on every other card.
 - DLSS frame generation on RTX 30 cards through [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker), set up for you (experimental).
@@ -93,7 +94,7 @@ Leila does not include the game or any of its files. You need your own copy.
 - **F1**: save export and import, key bindings, the frame rate line and the stats panel.
 - Story saves also written as readable JSON.
 - Ray-traced lighting for fast PCs (off by default).
-- Fixes for AMD cards: no driver crash when the pipeline cache loads, no device resets from copy work.
+- AMD pipeline-cache and copy-work stability changes. The reported GPU hangs remain under investigation; see the linked crash analyses.
 - Leila's name and icon on the game window and the taskbar.
 
 ## Requirements

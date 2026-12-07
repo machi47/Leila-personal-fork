@@ -104,6 +104,11 @@ def prepare(folder: Path, source: str, repository: str, run_id: str) -> str:
 2. Download and open this release's leila.exe using the same Windows account.
 3. Keep your existing game folder and installation location, then press Play.
 
+For the personal 7800X3D / RX 7900 XT profile, Settings > Your PC > Use
+suggested settings now selects Series X, 4K FSR Quality, FSR 2x generation
+and a 60 rendered-FPS cap. Existing saved choices remain until you apply it.
+The cap does not guarantee that the game can render 60 FPS.
+
 The EXE contains the updated runtime and report helper. You do not need a
 terminal, Codex, compiler, access token or separate helper download. This update
 does not require unpacking or rebuilding the game. If shader translation changed
@@ -138,8 +143,13 @@ limit is 448 MiB, and the latest two live reports are kept per session.
 - Preserve automatic frame, phase, shader and replay capture requests through engine startup by passing explicit launcher-owned settings.
 - Enable GPU command breadcrumbs before device creation, while keeping the release runtime and shader translator feature set unchanged.
 - Preserve complete retained one-MiB log segments when the shared report budget permits, and distinguish requested capture from confirmed recorder startup.
+- Correct recommendations for the personal 7800X3D / RX 7900 XT hardware: Series X, 4K FSR Quality, FSR 2x frame generation, 60 rendered-FPS cap, and the existing RT-off graphics profile. Existing saved choices are preserved until Recommended is applied.
+- Serialize settings saves and wait for the latest choice before Launch or Build shaders; report failed writes instead of launching with a stale selection.
+- Label FSR Quality and requested generation accurately, expose 30/60/unlocked rendered-frame caps, and connect the title slow-load watchdog option to its engine setting.
+- Record game-settings application results and prevent concurrent settings writes from overwriting active-run shader receipts.
 
-This corrects missing evidence found in the first cutscene-skip crash report.
+This corrects missing evidence and launcher defects found while investigating
+the cutscene-skip and later marina gameplay crash reports.
 It does not claim that the GPU hang itself has been repaired. The capture
 transport correction does not require a different shader feature set, and
 existing compatible shader caches are retained.
@@ -164,7 +174,7 @@ implementation report is in `engineering/IMPLEMENTATION-ROUND-4.md`.
 - [Windows build and checks](https://github.com/{repository}/actions/runs/{run_id})
 - Native Windows CPU and DXIL checks passed.
 - Software WARP shader replay: **{native['status']}**.
-- Actual Radeon/game performance remains unmeasured. This preview does not promise 60/120 FPS.
+- Actual Radeon/game performance of this candidate remains unmeasured. This preview does not promise 60/120 FPS or a repaired GPU hang.
 - `leila.exe` SHA-256: `{sha256}`
 
 The JSON/validation attachments record the build; **leila.exe is the only program

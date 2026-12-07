@@ -3,6 +3,7 @@ mod diagnostics;
 mod download;
 mod engine;
 mod evidence;
+mod fork_profile;
 mod game_settings;
 mod launch;
 mod launch_log;
@@ -99,10 +100,19 @@ fn set_install_dir(path: String, shared: State<Arc<Shared>>) -> Result<View, Str
 
 #[tauri::command]
 fn save_options(options: Options, shared: State<Arc<Shared>>) -> Result<View, String> {
+    // Serialize config load/save with folder changes and launch ownership. A run
+    // saves shader receipts from its own snapshot, so concurrent option writes
+    // would otherwise overwrite either those receipts or the user's choices.
+    let busy = shared.busy.lock().unwrap_or_else(|e| e.into_inner());
+    if *busy {
+        return Err("Wait for the current run to finish before changing settings.".into());
+    }
     let mut cfg = Config::load();
     cfg.options = options;
     cfg.save()?;
-    let _ = game_settings::apply(&cfg.data_dir(), &cfg.options);
+    game_settings::apply(&cfg.data_dir(), &cfg.options)
+        .map_err(|error| format!("Launcher settings were saved, but the game settings file could not be updated: {error}"))?;
+    drop(busy);
     Ok(view(&shared))
 }
 
@@ -112,6 +122,9 @@ fn preset(name: String) -> Graphics {
 }
 
 fn suited(mut o: Options) -> Options {
+    if system::personal_target(specs()) {
+        return fork_profile::apply(o);
+    }
     let e = report().estimate;
     o.preset = e.preset.clone();
     o.graphics = Graphics::preset(&e.preset);
@@ -131,7 +144,9 @@ fn first_start() {
     }
     let mut cfg = Config::default();
     cfg.options = suited(cfg.options);
-    let _ = cfg.save();
+    if let Err(error) = cfg.save() {
+        eprintln!("Could not save initial launcher settings: {error}");
+    }
 }
 
 #[tauri::command]
@@ -181,9 +196,14 @@ fn stop(app: AppHandle, shared: State<Arc<Shared>>) -> Result<(), String> {
 
 #[tauri::command]
 fn preload_again(shared: State<Arc<Shared>>) -> Result<View, String> {
+    let busy = shared.busy.lock().unwrap_or_else(|e| e.into_inner());
+    if *busy {
+        return Err("Wait for the current run to finish before resetting shader preparation.".into());
+    }
     let mut cfg = Config::load();
     cfg.preloaded = None;
     cfg.save()?;
+    drop(busy);
     Ok(view(&shared))
 }
 

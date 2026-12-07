@@ -4,6 +4,7 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import logo from "../assets/logo.png";
 import { Graphics, Options, Report, View } from "../lib/api";
+import { requestedUpscalingLabel } from "../lib/graphicsLabels";
 
 const TABS = [
   { id: "pc", name: "Your PC", icon: Cpu },
@@ -105,6 +106,7 @@ export function Settings({
   const set = (patch: Partial<Options>) => onChange({ ...o, ...patch });
   const setG = (patch: Partial<Graphics>) => onChange({ ...o, preset: "custom", graphics: { ...g, ...patch } });
   const e = report?.estimate;
+  const fpsScale = Math.max(60, Math.ceil((e?.measured?.high ?? 0) / 30) * 30);
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const [modError, setModError] = useState<string | null>(null);
   const pickMod = async () => {
@@ -145,7 +147,7 @@ export function Settings({
                   </div>
                   {e && (
                     <>
-                      <Card title="Performance" description={e.basis}>
+                      <Card title="Rendered frame rate" description={e.basis}>
                         <div className="perf">
                           <div className="perf-head">
                             <strong>{e.fps}</strong>
@@ -154,19 +156,19 @@ export function Settings({
                           <div className="perf-meter">
                             {e.measured && (
                               <>
-                                <span className="perf-span" style={{ left: `${(Math.min(e.measured.low, 30) / 30) * 100}%`, width: `${((Math.min(e.measured.high, 30) - Math.min(e.measured.low, 30)) / 30) * 100}%` }} />
-                                <span className="perf-mark" style={{ left: `${(Math.min(e.measured.median, 30) / 30) * 100}%` }} />
+                                <span className="perf-span" style={{ left: `${(Math.min(e.measured.low, fpsScale) / fpsScale) * 100}%`, width: `${((Math.min(e.measured.high, fpsScale) - Math.min(e.measured.low, fpsScale)) / fpsScale) * 100}%` }} />
+                                <span className="perf-mark" style={{ left: `${(Math.min(e.measured.median, fpsScale) / fpsScale) * 100}%` }} />
                               </>
                             )}
-                            {[0, 10, 20, 30].map((n) => (
-                              <i key={n} style={{ left: `${(n / 30) * 100}%` }}>
+                            {[0, fpsScale / 3, 2 * fpsScale / 3, fpsScale].map((n) => (
+                              <i key={n} style={{ left: `${(n / fpsScale) * 100}%` }}>
                                 {n}
                               </i>
                             ))}
                           </div>
                           {e.measured ? (
                             <p className="perf-sub">
-                              Last run: usually {e.measured.low.toFixed(0)} to {e.measured.high.toFixed(0)} fps.
+                              Last measured run: usually {e.measured.low.toFixed(0)} to {e.measured.high.toFixed(0)} rendered FPS.
                             </p>
                           ) : (
                             <p className="perf-sub">Play once to see your real frame rate here.</p>
@@ -176,7 +178,7 @@ export function Settings({
                           <Sparkles size={15} /> Use suggested settings
                         </button>
                         <span className="perf-suggest">
-                          {e.preset} graphics, {e.console === "series-x" ? "Series X" : "Series S"} profile, {e.dlss === "off" ? "game upscaling" : `DLSS ${e.dlss}`}
+                          {e.preset} graphics, {e.console === "series-x" ? "Series X" : "Series S"} profile, {requestedUpscalingLabel({ ...o, dlss: e.dlss }, gpu)}
                         </span>
                       </Card>
                       <div className="settings-two">
@@ -233,7 +235,7 @@ export function Settings({
                         />
                       </Row>
                     )}
-                    <Row title="DLSS" hint={rtx ? "Quality is the best balance." : "Needs an NVIDIA RTX card. This card uses AMD FSR upscaling instead."}>
+                    <Row title="DLSS" hint={rtx ? "Quality is the best balance." : gpu ? `${requestedUpscalingLabel(o, gpu)} is requested on this card. DLSS requires an NVIDIA RTX card.` : "Checking which upscaling path this card supports."}>
                       <Choice
                         value={rtx ? o.dlss : "off"}
                         disabled={!rtx}
@@ -259,7 +261,7 @@ export function Settings({
                       title="Frame generation"
                       hint={
                         !rtx
-                          ? "AMD FSR frame generation, 2x."
+                          ? "Requests AMD FSR frame generation at 2×. Diagnostics identify the provider used during play."
                           : rtx30
                           ? "On an RTX 30, DLSS uses a community mod Leila sets up for you (experimental). FSR 3 needs DLSS on."
                           : "DLSS needs an RTX 30 or newer. FSR 3 needs DLSS on."
@@ -281,8 +283,8 @@ export function Settings({
                         <Choice value={o.frameGenX} onChange={(v) => set({ frameGenX: v })} options={[{ value: 2, label: "2x" }, { value: 3, label: "3x", disabled: !rtx50 }, { value: 4, label: "4x", disabled: !rtx50 }]} />
                       </Row>
                     )}
-                    <Row title="Frame pacing" hint="The game runs at 30 fps at most.">
-                      <Choice value={o.fpsCap === 30 ? 30 : 0} onChange={(v) => set({ fpsCap: v })} options={[{ value: 30, label: "Steady 30" }, { value: 0, label: "Unlocked" }]} />
+                    <Row title="Rendered frame cap" hint="Caps base frames. Generated frames are separate; a cap does not guarantee that frame rate.">
+                      <Choice value={o.fpsCap} onChange={(v) => set({ fpsCap: v })} options={[{ value: 30, label: "30 FPS" }, { value: 60, label: "60 FPS" }, { value: 0, label: "Unlocked" }]} />
                     </Row>
                   </Card>
                   <Card title="Picture">

@@ -36,6 +36,8 @@ try {
     $env:RUSTUP_TOOLCHAIN = '1.98.1'
     & cargo test --locked --manifest-path (Join-Path $root 'launcher/src-tauri/src/capture_transport/portable-tests/Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'Launcher capture transport tests failed.' }
+    & cargo test --locked --manifest-path (Join-Path $root 'launcher/src-tauri/src/fork_profile/portable-tests/Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'Personal fork profile tests failed.' }
     & (Join-Path $PSScriptRoot 'build.ps1')
     $exe = Join-Path $root 'target/launcher/release/leila.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'The full launcher build did not produce leila.exe.' }

@@ -131,6 +131,8 @@ Push-Location $launcher
 try {
     npm ci
     if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+    node --test tests/settings-save-queue.test.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Launcher settings save/launch ordering tests failed' }
     npm run release
     if ($LASTEXITCODE -ne 0) { throw 'launcher build failed' }
 }

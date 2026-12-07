@@ -10,6 +10,7 @@ import { Prerequisites } from "./components/Prerequisites";
 import { Screen, SideRail } from "./components/SideRail";
 import { TitleBar } from "./components/TitleBar";
 import { api, onDiagnostics, onProgress, onStatus, DiagnosticsState, Options, Progress, Report, Status, View } from "./lib/api";
+import { SettingsSaveQueue, SavedSettings } from "./lib/settings-save-queue";
 import { Library } from "./screens/Library";
 import { Play } from "./screens/Play";
 import { Settings } from "./screens/Settings";
@@ -19,9 +20,18 @@ export default function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [screen, setScreen] = useState<Screen>("play");
   const [status, setStatus] = useState<Status>({ state: "idle", message: "Ready" });
+  const statusRef = useRef(status);
+  const updateStatus = useCallback((next: Status) => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsState>({ revision: 0, recording: false, finalizing: false, archivePath: null, error: null, recoveryPending: false });
+  const diagnosticsRef = useRef(diagnostics);
   const updateDiagnostics = useCallback((next: DiagnosticsState) => {
-    setDiagnostics((current) => next.revision >= current.revision ? next : current);
+    if (next.revision >= diagnosticsRef.current.revision) {
+      diagnosticsRef.current = next;
+      setDiagnostics(next);
+    }
   }, []);
   const [focused, setFocused] = useState(() => document.hasFocus());
   useEffect(() => {
@@ -41,31 +51,73 @@ export default function App() {
   const [credits, setCredits] = useState(false);
   const [notice, setNotice] = useState("");
   const saveTimer = useRef<number | undefined>(undefined);
+  const [settingsSaves] = useState(() => new SettingsSaveQueue<Options, View>(api.saveOptions));
+  const viewRef = useRef<View | null>(null);
+  const viewRequest = useRef(0);
+  const acceptedSaveRevision = useRef(0);
+  const optionIntent = useRef(0);
+  const actionPending = useRef(false);
 
-  const refresh = useCallback(() => api.state().then(setView), []);
+  const acceptView = useCallback((next: View) => {
+    const merged = settingsSaves.reconcile(next);
+    viewRef.current = merged;
+    setView(merged);
+  }, [settingsSaves]);
+
+  const acceptSaved = useCallback((saved: SavedSettings<View> | undefined) => {
+    if (saved && saved.revision === settingsSaves.version && saved.revision > acceptedSaveRevision.current) {
+      // Invalidate state reads started before this successful write completed.
+      acceptedSaveRevision.current = saved.revision;
+      viewRequest.current += 1;
+      acceptView(saved.result);
+    }
+  }, [acceptView, settingsSaves]);
+
+  const cancelSaveTimer = useCallback(() => {
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+  }, []);
+
+  const flushSettings = useCallback(async () => {
+    cancelSaveTimer();
+    acceptSaved(await settingsSaves.flush());
+  }, [acceptSaved, cancelSaveTimer, settingsSaves]);
+
+  const refresh = useCallback(async () => {
+    const request = ++viewRequest.current;
+    try {
+      const next = await api.state();
+      if (request === viewRequest.current) acceptView(next);
+    } catch (error) {
+      setNotice(String(error));
+    }
+  }, [acceptView]);
 
   useEffect(() => {
-    refresh();
-    api.report().then(setReport);
-    api.diagnostics().then(updateDiagnostics).catch((error) => setDiagnostics((current) => ({ ...current, error: String(error) })));
+    void refresh();
+    void api.report().then(setReport).catch((error) => setNotice(String(error)));
+    void api.diagnostics().then(updateDiagnostics).catch((error) => updateDiagnostics({ ...diagnosticsRef.current, error: String(error) }));
     const offs = [
       onProgress(setProgress),
       onDiagnostics(updateDiagnostics),
       onStatus((s) => {
-        setStatus(s);
+        updateStatus(s);
         if (s.state === "idle" || s.state === "error") {
           setProgress(null);
-          refresh();
+          void refresh();
         }
       }),
     ];
+    offs.forEach((registration) => { void registration.catch((error) => setNotice(String(error))); });
     const block = (e: MouseEvent) => e.preventDefault();
     document.addEventListener("contextmenu", block, true);
     return () => {
-      offs.forEach((p) => p.then((off) => off()));
+      offs.forEach((p) => { void p.then((off) => off()).catch(() => {}); });
       document.removeEventListener("contextmenu", block, true);
     };
-  }, [refresh, updateDiagnostics]);
+  }, [refresh, updateDiagnostics, updateStatus]);
+
+  useEffect(() => cancelSaveTimer, [cancelSaveTimer]);
 
   useEffect(() => {
     if (!notice) return;
@@ -73,37 +125,66 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [notice]);
 
-  const changeOptions = (options: Options) => {
-    if (!view) return;
-    setView({ ...view, config: { ...view.config, options } });
-    window.clearTimeout(saveTimer.current);
+  const operationBusy = () => actionPending.current || statusRef.current.state === "preparing" || statusRef.current.state === "running"
+    || diagnosticsRef.current.recording || diagnosticsRef.current.finalizing || viewRef.current?.busy === true;
+
+  const changeOptions = (options: Options): boolean => {
+    const current = viewRef.current;
+    if (!current) return false;
+    if (operationBusy()) {
+      setNotice("Wait for the current operation to finish before changing settings.");
+      return false;
+    }
+    optionIntent.current += 1;
+    settingsSaves.update(options);
+    acceptView(current);
+    cancelSaveTimer();
     saveTimer.current = window.setTimeout(() => {
-      api.saveOptions(options).then(setView).catch((e) => setNotice(String(e)));
+      saveTimer.current = undefined;
+      void flushSettings().catch((error) => setNotice(`Settings could not be saved: ${String(error)}`));
     }, 350);
+    return true;
   };
 
   const pickBuild = async () => {
+    if (operationBusy()) return;
+    actionPending.current = true;
+    optionIntent.current += 1;
     setBuildError("");
-    const dir = await open({ directory: true, title: "Choose the folder with the game files and the exe" });
-    if (typeof dir !== "string") return;
     try {
-      setView(await api.setGameDir(dir));
+      const dir = await open({ directory: true, title: "Choose the folder with the game files and the exe" });
+      if (typeof dir !== "string") return;
+      await flushSettings();
+      viewRequest.current += 1;
+      const next = await api.setGameDir(dir);
+      viewRequest.current += 1;
+      acceptView(next);
       setAddBuild(false);
       setNotice("Build added. You're ready to launch.");
     } catch (e) {
       setBuildError(String(e));
+    } finally {
+      actionPending.current = false;
     }
   };
 
   const pickDirectory = async () => {
-    const dir = await open({ directory: true, title: "Where should Leila keep the engine, shaders and game data?" });
-    if (typeof dir !== "string") return;
+    if (operationBusy()) return;
+    actionPending.current = true;
+    optionIntent.current += 1;
     try {
+      const dir = await open({ directory: true, title: "Where should Leila keep the engine, shaders and game data?" });
+      if (typeof dir !== "string") return;
+      await flushSettings();
+      viewRequest.current += 1;
       const v = await api.setInstallDir(dir);
-      setView(v);
+      viewRequest.current += 1;
+      acceptView(v);
       setNotice(`Leila now installs to ${v.config.installDir}`);
     } catch (e) {
       setNotice(String(e));
+    } finally {
+      actionPending.current = false;
     }
   };
 
@@ -111,55 +192,99 @@ export default function App() {
 
   const answerStarter = async (yes: boolean) => {
     const then = starterAsk;
+    const current = viewRef.current;
+    if (!then || !current || operationBusy()) return;
     setStarterAsk(null);
-    if (!view) return;
-    window.clearTimeout(saveTimer.current);
-    setView(await api.saveOptions({ ...view.config.options, starterPipelines: yes }));
-    if (then === "launch") void startLaunch();
-    if (then === "build") void startBuild();
+    if (changeOptions({ ...current.config.options, starterPipelines: yes })) await startAction(then);
   };
 
   const launch = async () => {
-    if (view && view.config.options.starterPipelines == null) return setStarterAsk("launch");
-    await startLaunch();
+    if (!viewRef.current || operationBusy()) return;
+    if (viewRef.current.config.options.starterPipelines == null) return setStarterAsk("launch");
+    await startAction("launch");
   };
 
   const buildShaders = async () => {
-    if (view && view.config.options.starterPipelines == null) return setStarterAsk("build");
-    await startBuild();
+    if (!viewRef.current || operationBusy()) return;
+    if (viewRef.current.config.options.starterPipelines == null) return setStarterAsk("build");
+    await startAction("build");
   };
 
-  const startLaunch = async () => {
-    setStatus({ state: "preparing", message: "Getting ready" });
-    setProgress({ stage: "start", label: "Getting ready", detail: "", current: 0, total: 0 });
+  const startAction = async (kind: "launch" | "build") => {
+    if (operationBusy()) return;
+    actionPending.current = true;
+    // A delayed preset/recommendation response cannot apply after this launch.
+    optionIntent.current += 1;
+    cancelSaveTimer();
+    updateStatus({ state: "preparing", message: "Saving settings" });
+    setProgress({ stage: "start", label: "Saving settings", detail: "", current: 0, total: 0 });
     try {
-      await api.launch();
+      await settingsSaves.afterSave(async (saved) => {
+        acceptSaved(saved);
+        const message = kind === "launch" ? "Getting ready" : "Building shaders";
+        updateStatus({ state: "preparing", message });
+        setProgress({ stage: "start", label: message, detail: "", current: 0, total: 0 });
+        await (kind === "launch" ? api.launch() : api.buildShaders());
+      });
     } catch (e) {
-      setStatus({ state: "error", message: String(e) });
-    }
-  };
-
-  const startBuild = async () => {
-    setStatus({ state: "preparing", message: "Building shaders" });
-    setProgress({ stage: "start", label: "Building shaders", detail: "", current: 0, total: 0 });
-    try {
-      await api.buildShaders();
-    } catch (e) {
-      setStatus({ state: "error", message: String(e) });
+      const message = settingsSaves.dirty ? `Settings could not be saved: ${String(e)}` : String(e);
+      updateStatus({ state: "error", message });
+      setProgress(null);
+      setNotice(message);
+    } finally {
+      actionPending.current = false;
     }
   };
 
   const applyPreset = async (name: string) => {
-    if (!view) return;
-    const graphics = await api.preset(name);
-    const o = view.config.options;
-    const max = name === "max" ? { console: "series-s", dlss: o.dlss === "off" ? "off" : "ultraperformance", frameGen: "off", rayTracing: false, waterLight: false } : o.dlss === "ultraperformance" ? { dlss: "performance" } : {};
-    changeOptions({ ...o, preset: name, graphics, ...max });
+    if (operationBusy()) {
+      setNotice("Wait for the current operation to finish before changing settings.");
+      return;
+    }
+    const intent = ++optionIntent.current;
+    try {
+      const graphics = await api.preset(name);
+      if (intent !== optionIntent.current || !viewRef.current) return;
+      const o = viewRef.current.config.options;
+      const max = name === "max" ? { console: "series-s", dlss: o.dlss === "off" ? "off" : "ultraperformance", frameGen: "off", rayTracing: false, waterLight: false } : o.dlss === "ultraperformance" ? { dlss: "performance" } : {};
+      changeOptions({ ...o, preset: name, graphics, ...max });
+    } catch (error) {
+      setNotice(String(error));
+    }
   };
 
   const applyRecommended = async () => {
-    changeOptions(await api.recommended());
-    setNotice("Suggested settings applied");
+    if (operationBusy()) {
+      setNotice("Wait for the current operation to finish before changing settings.");
+      return;
+    }
+    const intent = ++optionIntent.current;
+    try {
+      await flushSettings();
+      const options = await api.recommended();
+      if (intent !== optionIntent.current) return;
+      if (changeOptions(options)) setNotice("Suggested settings applied");
+    } catch (error) {
+      setNotice(String(error));
+    }
+  };
+
+  const preloadAgain = async () => {
+    if (operationBusy()) return;
+    actionPending.current = true;
+    optionIntent.current += 1;
+    try {
+      await flushSettings();
+      viewRequest.current += 1;
+      const next = await api.preloadAgain();
+      viewRequest.current += 1;
+      acceptView(next);
+      setNotice("Shaders will be preloaded on the next launch");
+    } catch (error) {
+      setNotice(String(error));
+    } finally {
+      actionPending.current = false;
+    }
   };
 
   return (
@@ -212,7 +337,7 @@ export default function App() {
                       onChange={changeOptions}
                       onPreset={(n) => void applyPreset(n)}
                       onRecommended={() => void applyRecommended()}
-                      onPreloadAgain={() => void api.preloadAgain().then(setView).then(() => setNotice("Shaders will be preloaded on the next launch"))}
+                      onPreloadAgain={() => void preloadAgain()}
                       onOpen={(w) => void api.openFolder(w).catch((e) => setNotice(String(e)))}
                       onCredits={() => setCredits(true)}
                     />
@@ -241,7 +366,7 @@ export default function App() {
             progress={progress}
             onClose={() => {
               setPrereqs(false);
-              refresh();
+              void refresh();
             }}
           />
         )}
