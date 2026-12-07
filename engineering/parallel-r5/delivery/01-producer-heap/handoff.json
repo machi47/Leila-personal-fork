@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "01-producer-heap",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {
+    "02-descriptor-lifetimes": "63681a449f3eafc209570fae7d10992e3fe6981f",
+    "06-rage-streaming": "cd0bdae10142877f7c4556416f2e7739d7b82444",
+    "08-cnf-delta": "06b0f96fdc0eff69de78bff03ec371edb6b5e7d4"
+  },
+  "dependencyStates": {
+    "02-descriptor-lifetimes": "partial",
+    "06-rage-streaming": "partial",
+    "08-cnf-delta": "partial"
+  },
+  "orderedPatches": [],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "Compare two pinned upstream hook tables against lane08 exact metadata",
+      "environment": "GitHub connector/V8",
+      "expectedCount": 36,
+      "actualCount": 36,
+      "result": "pass-source-metadata-only",
+      "log": "evidence/upstream-guard-check.json"
+    },
+    {
+      "command": "run() from reference/feed.cjs, exact serialized function bodies",
+      "environment": "V8 isolate, isolated reference",
+      "expectedCount": 22,
+      "actualCount": 22,
+      "result": "pass-reference-only",
+      "log": "evidence/reference-results.json"
+    },
+    {
+      "command": "node reference/feed.cjs",
+      "environment": "CLI not separately executed",
+      "expectedCount": 22,
+      "actualCount": 0,
+      "result": "not-run",
+      "log": "evidence/reference-results.json"
+    },
+    {
+      "command": "rustc --edition=2024 --test prototype/staging.rs -o staging-tests && ./staging-tests",
+      "environment": "Rust compiler unavailable",
+      "expectedCount": 9,
+      "actualCount": 0,
+      "result": "not-run",
+      "log": "native-tests.json"
+    },
+    {
+      "command": "Fresh engine/base-d plus 84 SHA-256 checked git-am patches; compare exact tree",
+      "environment": "Direct Git DNS failure; prepared tree 404",
+      "expectedCount": 84,
+      "actualCount": 0,
+      "result": "blocked",
+      "log": "evidence/prerequisites.json"
+    },
+    {
+      "command": "Native Windows engine/descriptor integration, Radeon/game parity and production measurements",
+      "environment": "No production implementation, no Windows adapter",
+      "expectedCount": null,
+      "actualCount": 0,
+      "result": "not-run",
+      "log": "native-tests.json"
+    }
+  ],
+  "activation": "None. No engine patch, shared attachment or runtime setting changed. Prototype and reference are not eligible for promotion.",
+  "fallback": "Leave released baseline intact. No feed activated; never silently continue after a dropped publication.",
+  "risks": [
+    "All three prerequisite handoffs partial; frozen recipe not independently reconstructed.",
+    "Rust staging candidate uncompiled and not wired: native D3D12 adapter, mapping and CPU-writer guard, Shadow, Host and descriptor integration absent.",
+    "Uncertain-flight retention intentionally leaks on terminal fault; validated stop/drain and bounded native lifecycle required.",
+    "Reference only, no true concurrency, raw ABI, GPU-only readback or legal alias state proof.",
+    "Dependency artifact SHA-256 recheck interrupted; no full payload verification claim.",
+    "No production performance or crash/FPS claim."
+  ],
+  "artifacts": [
+    {
+      "path": "reference/feed.cjs",
+      "sha256": "29d6a9a225f30b72ca595443c2a4c6ff923487719d79ac7b2177d856b937f509"
+    },
+    {
+      "path": "prototype/staging.rs",
+      "sha256": "9af67ca8d351f66048ba3e96c3c6e3fcd375f5f78f70ef6d14c4dfe761dd4825"
+    },
+    {
+      "path": "evidence/reference-results.json",
+      "sha256": "b911772addb4069bbb7b8104fb3672f7c20a454698b5ced6d3f390322aa566ed"
+    },
+    {
+      "path": "evidence/upstream-guard-check.json",
+      "sha256": "b3f2d3ca5a974340b7380b9ac5c792bfdc907c96d23518ca003bff7471ca7e6d"
+    },
+    {
+      "path": "REPORT.md",
+      "sha256": "79d80e61d1d00f6d3400c6fd937df98518b82991510a8818527beae2957f9151"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "ba8beef00fd574b877f68d639a9b0b51fd850e8de81b8a819f32bdb1c404cc76"
+    },
+    {
+      "path": "evidence/prerequisites.json",
+      "sha256": "85c4eb7091df32899c3cea0087a911c06938f1c600d8136aac748a5ebc59cfd8"
+    }
+  ]
+}

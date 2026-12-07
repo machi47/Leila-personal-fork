@@ -1,0 +1,110 @@
+{
+  "scope": "Executable single-threaded reference with actual owned bytes, deliberately conservative CPU-observed completion and static mapping model; not Rust/D3D12, not production measurements.",
+  "tests": [
+    {
+      "name": "unknown executable identity",
+      "pass": true
+    },
+    {
+      "name": "every required entry guard is mandatory",
+      "pass": true
+    },
+    {
+      "name": "partial placement and relocation failure",
+      "pass": true
+    },
+    {
+      "name": "initial publication ordered with later writes before activation",
+      "pass": true
+    },
+    {
+      "name": "owned snapshot independent of mutable title bytes",
+      "pass": true
+    },
+    {
+      "name": "overlap preserves publication order and exact extent",
+      "pass": true
+    },
+    {
+      "name": "heap4 exclusion and heap5 instance publication",
+      "pass": true
+    },
+    {
+      "name": "heap5 unknown publisher fails closed",
+      "pass": true
+    },
+    {
+      "name": "layer writes through same physical identity and generation",
+      "pass": true
+    },
+    {
+      "name": "staging wraps only after observed copy completion",
+      "pass": true
+    },
+    {
+      "name": "allocation failure cannot admit consumer or discard prefix",
+      "pass": true
+    },
+    {
+      "name": "uncertain copy signal retains upload and owner",
+      "pass": true
+    },
+    {
+      "name": "wrong completion cannot retire copy",
+      "pass": true
+    },
+    {
+      "name": "wait failure cannot retire in-flight owner",
+      "pass": true
+    },
+    {
+      "name": "consumer waits for its exact copy epoch",
+      "pass": true
+    },
+    {
+      "name": "recorded earlier consumer prevents later version overwrite",
+      "pass": true
+    },
+    {
+      "name": "graphics and compute independently retain prior bytes",
+      "pass": true
+    },
+    {
+      "name": "discard affects only unsubmitted claim",
+      "pass": true
+    },
+    {
+      "name": "remap and generation reuse require all readers and staged copies retired",
+      "pass": true
+    },
+    {
+      "name": "12-byte typed views: direct only on grid; no placed alias",
+      "pass": true
+    },
+    {
+      "name": "multi-frame differential with cutscene-like remaps and overlapping publications",
+      "pass": true
+    },
+    {
+      "name": "sparse workload differential parity",
+      "pass": true
+    }
+  ],
+  "passed": 22,
+  "failed": 0,
+  "workload": {
+    "size": 16384,
+    "frames": 256,
+    "bytesPerPublication": 32,
+    "baselineFullScanBytes": 4194304,
+    "baselineChangedBytes": 8192,
+    "referenceSnapshotBytes": 8192,
+    "referenceCopyBytes": 8192,
+    "referenceCopySubmissions": 256,
+    "arenaBytes": 32768,
+    "arenaAllocations": 1,
+    "metadataSlots": 8,
+    "peakSlotsIncludingInitialization": 4,
+    "parity": true
+  }
+}

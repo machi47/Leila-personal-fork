@@ -1,0 +1,1032 @@
+{
+  "scope": "Independent immutable AMD/main hook-table metadata check against lane08; not actual title executable entry/relocation validation.",
+  "expected": 36,
+  "actual": 36,
+  "passed": 36,
+  "checks": [
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "enqueue_lists",
+      "expected": {
+        "rva": 2769616,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 2769616,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "enqueue_batch",
+      "expected": {
+        "rva": 6321456,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 6321456,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "discard_batch",
+      "expected": {
+        "rva": 2056496,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 2056496,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "kick",
+      "expected": {
+        "rva": 357120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 357120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "end_phase_submit",
+      "expected": {
+        "rva": 395136,
+        "entry": [
+          86,
+          83,
+          72,
+          131,
+          236,
+          40
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 395136,
+        "entry": [
+          86,
+          83,
+          72,
+          131,
+          236,
+          40
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "kick_async",
+      "expected": {
+        "rva": 607328,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 607328,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "flip",
+      "expected": {
+        "rva": 40338608,
+        "entry": [
+          15,
+          182,
+          5,
+          77,
+          94,
+          19,
+          5
+        ],
+        "ripRelative": [
+          3
+        ]
+      },
+      "actual": {
+        "rva": 40338608,
+        "entry": [
+          15,
+          182,
+          5,
+          77,
+          94,
+          19,
+          5
+        ],
+        "ripRelative": [
+          3
+        ]
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "writeback",
+      "expected": {
+        "rva": 82097776,
+        "entry": [
+          72,
+          141,
+          68,
+          10,
+          255
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 82097776,
+        "entry": [
+          72,
+          141,
+          68,
+          10,
+          255
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_create",
+      "expected": {
+        "rva": 83453600,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83453600,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_set_param",
+      "expected": {
+        "rva": 83454096,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83454096,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_copy_param",
+      "expected": {
+        "rva": 19400896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 19400896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_set_texture",
+      "expected": {
+        "rva": 83257776,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83257776,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_rebuild_textures",
+      "expected": {
+        "rva": 38381456,
+        "entry": [
+          85,
+          65,
+          87,
+          65,
+          86
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 38381456,
+        "entry": [
+          85,
+          65,
+          87,
+          65,
+          86
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_bind",
+      "expected": {
+        "rva": 81431504,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 81431504,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "record_rebuild",
+      "expected": {
+        "rva": 83097152,
+        "entry": [
+          65,
+          86,
+          86,
+          87,
+          83
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83097152,
+        "entry": [
+          65,
+          86,
+          86,
+          87,
+          83
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "drawpacket_build",
+      "expected": {
+        "rva": 56245120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 56245120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "view_finish",
+      "expected": {
+        "rva": 202896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 202896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "guard-and-heap-exclusion",
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "enqueue_lists",
+      "expected": {
+        "rva": 2769616,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 2769616,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "enqueue_batch",
+      "expected": {
+        "rva": 6321456,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 6321456,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "discard_batch",
+      "expected": {
+        "rva": 2056496,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 2056496,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "kick",
+      "expected": {
+        "rva": 357120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 357120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "end_phase_submit",
+      "expected": {
+        "rva": 395136,
+        "entry": [
+          86,
+          83,
+          72,
+          131,
+          236,
+          40
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 395136,
+        "entry": [
+          86,
+          83,
+          72,
+          131,
+          236,
+          40
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "kick_async",
+      "expected": {
+        "rva": 607328,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 607328,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          86
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "flip",
+      "expected": {
+        "rva": 40338608,
+        "entry": [
+          15,
+          182,
+          5,
+          77,
+          94,
+          19,
+          5
+        ],
+        "ripRelative": [
+          3
+        ]
+      },
+      "actual": {
+        "rva": 40338608,
+        "entry": [
+          15,
+          182,
+          5,
+          77,
+          94,
+          19,
+          5
+        ],
+        "ripRelative": [
+          3
+        ]
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "writeback",
+      "expected": {
+        "rva": 82097776,
+        "entry": [
+          72,
+          141,
+          68,
+          10,
+          255
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 82097776,
+        "entry": [
+          72,
+          141,
+          68,
+          10,
+          255
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_create",
+      "expected": {
+        "rva": 83453600,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83453600,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_set_param",
+      "expected": {
+        "rva": 83454096,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83454096,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_copy_param",
+      "expected": {
+        "rva": 19400896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 19400896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_set_texture",
+      "expected": {
+        "rva": 83257776,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83257776,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          84
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_rebuild_textures",
+      "expected": {
+        "rva": 38381456,
+        "entry": [
+          85,
+          65,
+          87,
+          65,
+          86
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 38381456,
+        "entry": [
+          85,
+          65,
+          87,
+          65,
+          86
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "material_bind",
+      "expected": {
+        "rva": 81431504,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 81431504,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "record_rebuild",
+      "expected": {
+        "rva": 83097152,
+        "entry": [
+          65,
+          86,
+          86,
+          87,
+          83
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 83097152,
+        "entry": [
+          65,
+          86,
+          86,
+          87,
+          83
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "drawpacket_build",
+      "expected": {
+        "rva": 56245120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 56245120,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "view_finish",
+      "expected": {
+        "rva": 202896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "actual": {
+        "rva": 202896,
+        "entry": [
+          65,
+          87,
+          65,
+          86,
+          65,
+          85
+        ],
+        "ripRelative": []
+      },
+      "pass": true
+    },
+    {
+      "ref": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+      "blob": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+      "key": "guard-and-heap-exclusion",
+      "pass": true
+    }
+  ]
+}
