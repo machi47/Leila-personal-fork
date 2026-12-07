@@ -6,13 +6,16 @@ Normal Play in the full fork launcher now requests actual shader and host-GPU
 workload evidence, then packages the retained evidence into the same report as
 the frame, phase, process and crash records. There is no account token, automatic
 upload, manual capture hotkey or separate profiler installation in this path.
-After the game exits, the launcher runs the bundled analysis helper and finishes
-one ZIP. **Show diagnostics** reveals that file. Stop ends the game; another
-Stop during analysis cancels the current helper and preserves the available data.
+The first background ZIP is requested **15 minutes after game startup**, then
+approximately every 15 minutes while playing. **Show diagnostics** reveals the
+latest published ZIP without ending the session. After the game exits, the
+launcher runs the bundled analysis helper and produces a separate final ZIP.
+Stop ends the game; another Stop during analysis cancels the helper and preserves
+the available data.
 
 The finished attachment limit is **448 MiB (469,762,048 bytes)**, including the
-ZIP directory. This replaces the earlier arbitrary 16 MiB report policy. It is
-a project budget with headroom below 512 million bytes, not a promise about
+ZIP directory, for both live and final reports. It is a project budget with
+headroom below 512 million bytes, not a promise about
 every chat client's current attachment or processing limits. Actual reports can
 be much smaller. Payload space is 440 MiB; the manifest has a separate bounded
 allowance. Binary data is streamed through a 128 KiB buffer during packaging.
@@ -20,6 +23,46 @@ allowance. Binary data is streamed through a 128 KiB buffer during packaging.
 This work retains and exports evidence. It does not itself establish an FPS
 increase, a repaired cutscene transition or faithful whole-game replay. Current
 test/build results are in [../VALIDATION.md](../VALIDATION.md).
+
+## One GUI EXE, existing installation
+
+The normal user path is a matching GUI `leila.exe` from the fork's
+[Releases page](https://github.com/machi47/Leila-personal-fork/releases): close
+the prior launcher/game, open the new EXE under the same Windows account, keep
+the existing game and installation folders, and press Play. The runtime and
+analysis helper are bundled and installed automatically. No terminal, Codex,
+compiler, separate helper download or game unpack/rebuild is required. This
+describes the implemented release workflow; it does not assert that a new
+matching native build or release is already ready.
+
+Configuration remains at `%APPDATA%\Leila\config.json`; the default installation
+is `%LOCALAPPDATA%\Leila`, with a saved custom location reused. Keep the existing
+cache. A translator identity change automatically invokes compatible shader
+preparation. The capture/report additions after the 63-patch checkpoint do not
+change that translator identity and do not themselves force another preload.
+See [automatic diagnostics](AUTOMATIC-DIAGNOSTICS.md) for the normal-use steps and
+the separate developer-only build instructions.
+
+## Live reports and final reports
+
+A single background packaging worker preserves gameplay, process ownership and
+the active session state. Missed intervals coalesce instead of queuing jobs.
+Live ZIP manifests identify `live_snapshot`, a still-running session, partial
+stream excerpts and the absence of a cross-file atomic checkpoint. Completed
+shader files are eligible immediately. Raw replay groups additionally require
+the recorder's published completion marker and matching coverage sizes; a
+changing binary member removes the entire group. Unfinished trailing log lines
+are omitted where present.
+
+The report interval packages available evidence; it does not take a new GPU
+snapshot or run replay analysis every 15 minutes. The initial workload recorder
+described below still has its separate 15-second trigger. After exit, the live
+worker is cancelled/drained before helper analysis and final publication.
+
+The newest two live ZIPs per session are retained, with at most 16 valid live
+reports across sessions, alongside eight completed final sessions. A failed
+publication leaves the previous report available and collection active. The
+final ZIP uses its own filename and preserves the normal exit/recovery flow.
 
 ## Shader evidence is separate from ordinary compilation
 
@@ -37,7 +80,8 @@ a cold cache or label the ordinary cache as a new capability.
 | Source analysis and per-operation counts | Inspect console-stage metadata, declared wave/register information and decoded operation composition. These are not driver ISA, measured occupancy or register spills. |
 | Publication, admission, queue, I/O and analysis status | Distinguish complete code from metadata-only failures and dropped observations. Translation-call CPU duration includes cache/wait work; it is not shader GPU duration. |
 
-The exporter admits at most 1,024 distinct identities, 128 MiB of binary payload,
+The shader exporter has its own component allowance, separate from the 448 MiB
+ZIP limit: at most 1,024 distinct identities, 128 MiB of binary payload,
 16 MiB per individual binary and 4,096 binary files. Its producer queue holds
 at most 32 records / 64 MiB. Admission is nonblocking and binary copies occur
 only after admission. The writer analyzes and publishes off-thread, checkpoints
@@ -114,7 +158,9 @@ If normal analysis cannot finish, the report includes the actual error/state.
 Launcher-start recovery packages saved evidence after recorded owners have
 exited; it does not silently claim to have rerun analysis. An analysis report
 already saved before the interruption is retained with its recorded status.
-No archive is declared ready while owned writers or a still-live helper remain.
+A final session ZIP is not declared ready while owned writers or a still-live
+helper remain. Live ZIPs deliberately coexist with gameplay/output writers;
+their independent ZIP writer must finish before that file is published.
 
 ## What the attachment enables next
 
@@ -131,6 +177,11 @@ can address a concrete missing capture path. It does not imply that ordinary
 shader compilation was newly discovered or that the whole game's source has
 been recovered.
 
+The [CNF/Larp comparison](CNF-LARP-COMPARISON.md) identifies prior-art questions
+and existing Leila overlap. Its proposed architectural experiments still need
+their own implementation and equivalent-work validation; they are not imported
+optimizations or measured gains in this collector.
+
 ## Source map and validation
 
 - Launcher policy and helper lifecycle: `launcher/src-tauri/src/evidence.rs`,
@@ -145,6 +196,8 @@ been recovered.
 
 Portable tests exercise byte-exact shader retention, concurrent admission/drain,
 binary/JSON bounds, corruption/coverage checks, whole-group ZIP admission,
-source changes during packaging, symlink exclusions and recovered reports.
+source changes during packaging, symlink exclusions and recovered reports. Live
+report tests cover the 15-minute schedule, active ownership, concurrent writes,
+completion gating, failed publication, retention and a separate final exit ZIP.
 Native Windows compilation/packaging and actual Radeon game capture are separate
 validation gates; see the current release record before treating an EXE as ready.

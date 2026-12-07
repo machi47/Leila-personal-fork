@@ -1,18 +1,72 @@
-# Automatic diagnostics: normal Play, one report
+# Automatic diagnostics: normal Play, live and exit reports
 
 The full fork launcher starts a local capture automatically when the user starts
-a game. No profiling hotkey, shell command, GitHub account or access token is
-required during play. The launcher finalizes a bounded ZIP after normal exit,
-abnormal exit or Stop. Its **Show diagnostics** button reveals the finished
-archive. A game hang is captured while it persists; Stop ends the session.
+a game. The first background ZIP is requested **15 minutes after the game
+starts**, then approximately every 15 minutes while it remains running. Each
+published ZIP is independently shareable and capped at **448 MiB**. The launcher
+also creates a separate final ZIP after normal exit, abnormal exit or Stop and
+its post-run analysis. **Show diagnostics** reveals the latest published file
+and stays usable during gameplay. No profiling hotkey, terminal, Codex session,
+GitHub account or access token is required to collect these reports.
+
+This page documents implemented source and the packaged-release workflow. It
+does not certify that a matching EXE has been published. Check
+[../VALIDATION.md](../VALIDATION.md) for the exact build and release status.
+
+## Use the packaged launcher
+
+1. Close the existing Leila launcher and game.
+2. From the fork's [Releases page](https://github.com/machi47/Leila-personal-fork/releases),
+   download the GUI `leila.exe` for a release explicitly containing automatic
+   live reports. Earlier checkpoint binaries do not gain later source changes.
+3. Open that EXE under the same Windows account. Keep the existing game folder
+   and installation location, then press **Play**.
+4. Keep playing. Use **Show diagnostics** whenever a live report is available,
+   or collect the separate exit report after the run. Drop the ZIP into chat.
+
+The GUI EXE contains both the runtime and analysis helper. Play installs their
+bundled updates automatically; the user does not build source, download a
+separate helper, unpack the game again or rebuild game files.
+
+The saved configuration is `%APPDATA%\Leila\config.json`. It selects the existing
+installation, whose default is `%LOCALAPPDATA%\Leila`; a previously selected
+custom installation is reused. Its cache and game-data directories remain in
+that installation. Keep them. If the translator identity changes, normal Play
+automatically prepares compatible shaders. The capture/report changes after the
+63-patch checkpoint leave that translator identity unchanged, so those changes
+alone do not request a new shader preload. This is separate from the routine
+installation of the newer runtime/helper.
+
+## Live publication and recovery
+
+A live ZIP contains a metadata checkpoint, bounded live stream excerpts and
+completed evidence available during its packaging window. Its manifest says
+`report_kind: live_snapshot`, `session_still_running: true` and `terminal: false`.
+It does not change the active session record, child-process identities or
+recording state. Packaging runs on one background worker, without owning the
+game/Stop locks. Missed intervals coalesce; they do not queue overlapping ZIP
+jobs. A packaging failure preserves the previously published report.
+
+Live stream excerpts are marked `live_partial`; trailing unfinished lines are
+removed where present. Files do not represent one atomic instant across the
+whole engine. Raw replay groups wait for the recorder's published completion
+metadata and matching coverage sizes. Changing members remove the entire binary
+group. The 15-minute ZIP interval does not trigger another intrusive GPU capture
+or run a replay helper while gameplay continues.
+
+After gameplay ends, the periodic worker is cancelled/drained before the normal
+helper and final-report path. The final ZIP is distinct from the live ZIPs. A
+game hang can still yield live reports while process monitoring remains active;
+Stop ends the game when a final report is wanted.
 
 If both launcher and runtime terminate before finalization, the next launcher
 start recovers eligible saved sessions. Live processes and uncertain process
 identities preserve their files rather than being assumed dead. If a previous
-game process is still present, **Stop engine and finish report** lets the user
-end that runtime and retry recovery without Task Manager. Nothing is killed
-automatically. A final archive
-is not exposed while its writer is still active.
+game runtime or analysis helper is still present, **Stop engine and finish
+report** lets the user end it and retry recovery. Deferred finalization can also
+recover in the same launcher once it verifies that its children and output
+writers stopped. Other live or uncertain identities remain protected. Nothing
+is killed automatically. An unfinished ZIP is never exposed as a published file.
 
 The automatic workload-evidence extension is described in
 [AUTOMATIC-WORKLOAD-EVIDENCE.md](AUTOMATIC-WORKLOAD-EVIDENCE.md). It now retains
@@ -30,24 +84,9 @@ gates and full packaging. The new collector has its own native build gate;
 The [109-item crosswalk](SPACE-CHECKLIST-CROSSWALK.md) keeps the original capture
 and performance requests visible. [NEXT-OPTIMIZATIONS.md](NEXT-OPTIMIZATIONS.md)
 contains 32 additional proposals, including escalation from a persistent phase
-to bounded native stack evidence.
-
-## Build the version that contains the feature
-
-Use the complete `performance/7900xt-4k` branch. On Windows, install Git,
-Rust/rustup, Node.js and Visual Studio C++ Build Tools with a Windows SDK. From
-the repository root:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-capture.ps1
-```
-
-This verifies the ordered patch manifest, uses Rust 1.98.1, builds the patched
-runtime plus the separate evidence-analysis helper and packages both inside the updated launcher. Run
-`target/launcher/release/leila.exe` and use Launch normally. The existing
-downloaded upstream EXE does not acquire this feature just because the GitHub
-source changed. The engine-only `build-performance.ps1` remains useful for
-baseline/candidate comparisons, but does not build this launcher UI.
+to bounded native stack evidence. The [CNF/Larp source comparison](CNF-LARP-COMPARISON.md)
+records additional architectural investigations and existing overlap; it is not
+a claim that another project's runtime or reported FPS gains were imported.
 
 ## What is retained
 
@@ -83,8 +122,8 @@ exact large integer counters.
 
 ## Bounded recording and reporting
 
-The **finished ZIP hard limit is 448 MiB (469,762,048 bytes)**, including its
-central directory. This replaces the previous arbitrary 16 MiB report policy.
+The **finished ZIP hard limit is 448 MiB (469,762,048 bytes)** for both live and
+exit reports, including the central directory.
 Payload space is 440 MiB. Normal logs/summaries retain a separate 14 MiB allowance;
 structured evidence has a 64 MiB total allowance / 16 MiB per file. The manifest
 has a 4 MiB limit. Complete binary members are streamed and hashed through a
@@ -120,8 +159,13 @@ Launcher stdout/stderr readers are independent, bounded and created before a
 child receives a pipe. They keep draining if a log write fails, and final
 draining is bounded when inherited handles remain open. Rotation summaries
 identify ordering, discarded bytes, errors and completion. Oversized lines do
-not grow an unbounded progress parser. Completed reports have eight-session
-retention; live/uncertain captures are preserved for recovery.
+not grow an unbounded progress parser. Retention keeps the newest two live ZIPs
+per session, up to 16 valid live ZIPs across sessions, and the existing eight
+completed final sessions. One ZIP being packaged can temporarily add storage.
+Old live ZIPs are retired only after publication, and session retirement also
+cleans its recognized live reports. If old files cannot be retired, additional
+snapshot growth is stopped rather than discarding the latest usable report.
+Live/uncertain capture source directories remain protected for recovery.
 
 Normal Play retains bounded pipeline sampling alongside existing card-meter
 list totals and now enables the initial workload recorder and shader exporter.
@@ -184,8 +228,9 @@ not treated as exited.
 
 Only known diagnostic filenames and the validated title crash-log path are
 collected. Recovery metadata cannot supply arbitrary source paths. Symlink/
-reparse sources and unexpected files are excluded. Game assets, saves and full
-memory dumps are outside the archive. Known directory roots and common
+reparse sources and unexpected files are excluded. Uncaptured game archives,
+saves and full process-memory dumps are outside the archive; selected captured
+GPU resource bytes and shader code can contain title data. Known directory roots and common
 credential patterns are redacted; arbitrary log text cannot be guaranteed
 anonymous. The application performs no GitHub commit or network upload.
 
@@ -193,6 +238,24 @@ Temporary archive files use `.partial`; publication follows ZIP finalization,
 flush, size validation and rename. File retention operates only on recognized
 completed diagnostics sessions and known files, not on game data or arbitrary
 folders.
+
+## Developer-only build workflow
+
+The following commands are for building or validating the fork, not for the
+normal packaged-EXE workflow above. Use the complete `performance/7900xt-4k`
+branch. On Windows, install Git, Rust/rustup, Node.js and Visual Studio C++ Build
+Tools with a Windows SDK, then run from the repository root:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-capture.ps1
+```
+
+This verifies the ordered patch manifest, uses Rust 1.98.1 and builds the
+runtime, analysis helper and GUI launcher. The resulting
+`target/launcher/release/leila.exe` embeds the two runtime executables.
+`build-performance.ps1` is a separate developer tool for baseline/candidate
+engine comparisons; it does not build the launcher UI. Build instructions do not
+establish that this source has passed native checks or been published.
 
 ## Implementation map
 
@@ -203,9 +266,11 @@ folders.
   `bench/phases.rs` and `cardmeter.rs`: frame schema, bounded recorder, independent
   phases and producer-fence GPU sampling.
 - `launcher/src-tauri/src/diagnostics.rs`: session records, bounded extraction,
-  metadata, archive cap, structured JSON redaction, recovery, safe sources and retention.
+  metadata, archive cap, nonterminal snapshots, structured JSON redaction,
+  recovery, safe sources and retention.
 - `launcher/src-tauri/src/launch.rs`: Play/Stop/process lifecycle integration,
-  output rings, process sampling and capture status.
+  the background 15-minute report scheduler, output rings, process sampling and
+  capture status.
 - `launcher/src-tauri/src/system.rs`: allowlisted driver metadata.
 - `launcher/src/{App.tsx,lib/api.ts,screens/Play.tsx}`: recording/status and
   report-reveal UI; no gameplay setting changes are required for capture.
@@ -215,6 +280,9 @@ folders.
 Current test counts and exact evidence live in [../VALIDATION.md](../VALIDATION.md)
 and `evidence/2026-12-06/automatic-diagnostics/`. Native acceptance must exercise a
 normal exit, cutscene crash, Stop during a hang, launcher termination/restart,
-and a long run that rotates files, then inspect the single completed archive.
-Verify that opening the report button selects the ZIP and that selected game
-settings and rendered output remain identical.
+and a long run spanning multiple 15-minute publications and file rotations.
+Inspect both live and final ZIPs. Verify that Show diagnostics remains usable
+while playing, later publication failure preserves the earlier report, and the
+game's requested settings and rendered output remain identical. Portable tests
+cover these publication/ownership contracts; native UI, timing and Radeon
+gameplay acceptance remain separate.

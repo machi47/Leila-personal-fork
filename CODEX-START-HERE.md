@@ -8,6 +8,37 @@ Target Ryzen 7 7800X3D / RX 7900 XT 20 GB / 64 GB RAM, Windows 11, Series X,
 separately measured 120 displayed FPS with 2× FG. Preserve the requested image
 quality and do source work; measurements prioritize and validate the work.
 
+## User delivery contract
+
+The user wants a downloadable **GUI `leila.exe`**, opened under the same Windows
+account against the existing installation and game folder. Do not make a
+terminal, Codex session, compiler, manual capture control or token part of normal
+use. The EXE bundles the runtime and analysis helper; Play installs their updates.
+It does not require another game unpack or rebuild.
+
+The saved configuration is `%APPDATA%\Leila\config.json`; the default installation
+is `%LOCALAPPDATA%\Leila`, and a saved custom path is reused. Preserve its cache
+and game data. Normal shader preparation follows translator identity. A changed
+translator causes automatic compatible preparation; the capture/report additions
+after the 63-patch checkpoint leave that identity unchanged and do not themselves
+force a new preload.
+
+Normal Play requests its first background ZIP after **15 minutes**, then about
+every 15 minutes while playing, plus a separate final ZIP after exit and local
+analysis. Each finished ZIP is capped at **448 MiB**. Show diagnostics must stay
+usable during gameplay; a later publication failure must preserve the previous
+file. Live publication keeps the active session/process ownership intact, marks
+concurrent stream excerpts partial and admits only completed raw evidence groups.
+It does not run GPU replay or trigger another intrusive GPU snapshot every
+15 minutes. Retain the latest two live ZIPs per session, at most 16 across
+sessions, alongside eight completed final sessions.
+
+The release workflow and implemented source are distinct from an available
+validated binary. Check `VALIDATION.md` and the matching release metadata before
+giving the user a download; do not substitute an older artifact or claim a
+pending native build passed. Developer build commands below are for maintaining
+the fork, not steps the user must perform to collect evidence.
+
 Read these current records before editing:
 
 1. `performance-provenance.json` and `VALIDATION.md`: authoritative patch/tree
@@ -22,12 +53,15 @@ Read these current records before editing:
 4. `WINDOWS-PERFORMANCE-HANDOFF.md`: contracts, source entry points, build and
    measurement protocol. Read the relevant phase-two/phase-three/phase-four reports
    under `engineering/`, also retained in resolved-engine `docs/`.
+5. [CNF/Larp source comparison](engineering/CNF-LARP-COMPARISON.md): pinned
+   prior-art differences, existing overlap and next experiments. This audit does
+   not import another runtime or transfer its reported FPS results to this fork.
 
 `ASYNC-FG-DESIGN.md` preserves the original design and baseline source audit. Its
 historical assertions that async flags/ownership/fixtures are absent are
 superseded by the implemented source. Do not reimplement work already integrated.
 
-## Establish the exact source and executable
+## Developer workflow: establish the exact source and executable
 
 Inspect status and preserve unrelated changes. The upstream input is
 `82424d15e4933df258169c953ff1a9598ddd549a`; the original baseline comprises 20
@@ -35,8 +69,8 @@ patches. The candidate is every additional ordered, hash-checked manifest entry.
 Do not hard-code a candidate patch count or build only `engine/base-d`.
 
 On Windows, `scripts/build-auto-capture.ps1` builds the full updated launcher and
-embeds the manifest's engine. Normal Play then records one bounded report;
-Show diagnostics reveals it after exit/crash/Stop. For isolated engine A/B work,
+embeds the manifest's engine and helper. Normal Play then publishes bounded live
+and final reports without further user setup. For isolated engine A/B work,
 `scripts/build-performance.ps1 -Variant Both` retains separate baseline/candidate
 sources, binaries, logs and manifests. A changed GitHub source tree does not
 change the user's installed executable.
@@ -50,8 +84,10 @@ measured FPS gain follows from that result.
 
 The current source adds [automatic workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md):
 actual original/host shader payloads, bounded raw resource/command capture,
-readable exact operands, a separate local analysis helper and one streamed
-448 MiB attachment. This is separate from ordinary shader compilation/preload.
+readable exact operands, a separate local analysis helper, background 15-minute
+ZIPs and a final exit ZIP, each capped at 448 MiB. Each attachment contains the
+retained payloads and explicitly reports missing coverage. This is separate from
+ordinary shader compilation/preload.
 Read `VALIDATION.md` for the new collector's exact native result. Initial capture
 selection is elapsed-time based, not adaptive hotspot selection; capture
 instrumentation makes the live session ineligible for FPS acceptance. Do not
@@ -67,7 +103,7 @@ promote structurally incomplete or output-divergent replay into a performance cl
 | Runtime/storage | Immutable HLE lookup, initialized scratch reuse, RAII live capacity accounting, separate opt-in staging reservations/decode replay and exact success/conservative failure write notices. | General hot-shim replacement, shared CPU admission, completion-driven file I/O and complete codec/native-workspace budgeting remain open. |
 | Descriptors/settings | Same-frame synchronous late writes to direct read-only buffer SRVs retain owners and refresh before preparation; F1 preserves external exclusions and saved controls across restart. | Background raw writes, UAV/CBV cases, arbitrary cross-frame list reuse and native settings/descriptor tests remain open. |
 | Modifications | Exact-build manifests, transactional non-executable data edits, declared DLL/shader payload contracts and read-only equal-length outer-file overlays. | No optimized title shader, arbitrary instruction detour, RPF9 internal-resource layer or host-ready immutable-asset cache is supplied. |
-| Evidence | 119-column bounded frame recording, independent phases/process samples, producer-fence sampled GPU retirement, close/empty-recovery counters, original/host shader bytes, exact workload operands/resources, guarded local analysis and one 448 MiB ZIP/recovery flow. | No actual game trace, repaired cutscene crash, measured capture overhead or 60/120 result is established. |
+| Evidence | 119-column bounded frame recording, independent phases/process samples, producer-fence sampled GPU retirement, close/empty-recovery counters, original/host shader bytes, exact workload operands/resources, guarded post-run analysis, nonterminal 15-minute ZIPs and a separate exit/recovery ZIP, each capped at 448 MiB. | No actual game trace, repaired cutscene crash, measured capture overhead or 60/120 result is established. |
 
 The main launcher and capture kit expose independent default-off texture,
 readback-join and async-FG experiments. `-TextureDirtyMips` in the kit selects all
@@ -81,13 +117,14 @@ ordinary paths by default. Shader lowering retains independent restoration
 switches; do not confuse those changes with the controlled texture/readback
 experiments. Round 3 lists exact activation and conservative fallbacks.
 
-## First working session
+## First developer working session
 
 1. Build or identify the correct current candidate and retain the baseline.
    Run focused semantic/concurrency checks; require actual Windows DXIL/device
    completion where the test needs it. Do not count a compiled GPU test as run.
 2. Reproduce the cutscene transition using normal Play and the same source save.
-   Retrieve the automatic ZIP. Correlate phase/thread/frame identity, child exit,
+   Retrieve a live ZIP while the game remains running, or the final exit ZIP.
+   Correlate phase/thread/frame identity, child exit,
    provider errors and available crash/device-removal evidence. A phase snapshot
    is not a native call stack, and an engine-rendered cutscene need not activate
    the movie-plane detector.
@@ -154,3 +191,6 @@ baseline and independent experiment controls. Continue authorized work to a
 reviewable result. If a required input is inaccessible, name the precise missing
 item and finish useful work that does not depend on it. A validated 60-real /
 120-displayed result remains the goal; generating more code does not prove it.
+For user delivery, complete the matching native build/release gates and provide
+the single packaged GUI EXE. The user should be able to press Play and obtain
+periodic and final reports without running these developer workflows.

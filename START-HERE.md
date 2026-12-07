@@ -6,13 +6,52 @@ FSR Quality and Software RT**, with 60 rendered FPS and separately verified
 2× frame generation toward 120 displayed FPS. No target-game FPS gain or
 cutscene-crash repair has been measured yet.
 
-**Start a development session with [CODEX-START-HERE.md](CODEX-START-HERE.md).**
+## Normal use: one launcher EXE
+
+The implemented user workflow is one GUI `leila.exe` from this fork's
+[Releases page](https://github.com/machi47/Leila-personal-fork/releases).
+Use a release explicitly containing the automatic live-report feature.
+[VALIDATION.md](VALIDATION.md) records which exact source has passed native
+checks and been published; this page does not claim that the new release is
+already ready.
+
+1. Close the existing Leila launcher and game, then open the matching release's
+   `leila.exe` under the same Windows account.
+2. Keep the existing game folder and installation location, then press **Play**.
+3. Keep playing. A background ZIP is requested after **15 minutes**, then about
+   every 15 minutes. **Show diagnostics** reveals the latest published ZIP while
+   the game is still running. Drop that file into chat whenever useful.
+4. After exit, crash or Stop, the launcher finishes its local analysis and writes
+   a separate final ZIP. Every live or final ZIP is capped at **448 MiB**.
+
+There is no terminal, Codex session, compiler, access token or manual capture
+control in this workflow. The GUI EXE embeds the runtime and helper, and Play
+installs their updates automatically. The game does not need to be unpacked or
+rebuilt again.
+
+The same-account configuration at `%APPDATA%\Leila\config.json` selects the
+existing installation. Its default is `%LOCALAPPDATA%\Leila`; saved custom
+locations are reused. Keep the cache and game-data directories. If a translator
+identity changes, Play automatically prepares compatible shaders. The
+capture/report additions after the 63-patch checkpoint leave that identity
+unchanged, so those additions alone do not request another shader preload.
+
+Live reports retain completed evidence and bounded partial stream excerpts;
+they do not stop the game or run GPU replay. A failed publication keeps the
+previous report available. Retention keeps the latest two live ZIPs per session,
+up to 16 across sessions, plus the existing eight completed final sessions.
+The 15-minute reporting interval does not trigger another intrusive GPU capture.
+
+**Developers: start an implementation session with [CODEX-START-HERE.md](CODEX-START-HERE.md).**
 The [complete 109-item checklist](engineering/SPACE-CHECKLIST-CROSSWALK.md)
 accounts for the earlier requests without dropping open work. The
 [implementation matrix](engineering/IMPLEMENTATION-ROUND-2.md) tracks the formal
 tickets; [32 further source-grounded proposals](engineering/NEXT-OPTIMIZATIONS.md)
 define the next opportunities. The detailed source contracts and commands remain
 in [WINDOWS-PERFORMANCE-HANDOFF.md](WINDOWS-PERFORMANCE-HANDOFF.md).
+The [CNF/Larp source comparison](engineering/CNF-LARP-COMPARISON.md) adds
+architectural investigations while distinguishing prior art from changes already
+implemented in this fork.
 
 ## What is implemented
 
@@ -42,12 +81,11 @@ The new collector's native build is tracked separately in [VALIDATION.md](VALIDA
 The manifest identifies the exact ordered source recipe; a prior binary does
 not contain subsequent source changes.
 
-## Normal Play with automatic diagnostics
+## Evidence and current validation
 
-The full launcher records a bounded session automatically. After exit, crash or
-Stop, **Show diagnostics** selects one ZIP capped at 448 MiB. Recovery on the next
-launcher start preserves incomplete sessions and uncertain process identities.
-No account token, manual profiling hotkey or automatic upload is required.
+The full launcher records automatically and publishes live and final reports
+as described above. Recovery preserves incomplete sessions and uncertain
+process identities. Nothing is uploaded automatically.
 
 The report contains the 119-column frame stream, bounded logs and process
 samples, an independent phase snapshot, exact build/settings identity and
@@ -59,7 +97,15 @@ session is not a performance acceptance run. Sampled GPU queries retire against 
 fences. Archive completeness, trace coverage and a valid performance comparison
 are separate judgments; erased command lists invalidate equivalent-work gains.
 
-Build the full launcher on Windows:
+See [automatic diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md) for contents,
+limits, interpretation and Windows lifecycle acceptance. The earlier artifact
+linked above is a prior checkpoint, not a binary containing these later changes.
+
+## Developer-only: build the full launcher
+
+The normal user downloads the packaged GUI EXE. For source development, install
+Git, Rust/rustup, Node.js and Visual Studio C++ Build Tools with a Windows SDK,
+then run from the repository root:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-capture.ps1
@@ -67,10 +113,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-cap
 
 Run `target/launcher/release/leila.exe`. This builds the GUI and embeds the
 manifest's candidate engine. The upstream EXE already downloaded is a separate
-binary. See [automatic diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md) for
-contents, limits, interpretation and Windows lifecycle acceptance.
+binary. This is a build procedure, not a claim that native validation completed.
 
-## Build both engines on Windows
+## Developer-only: build both engines on Windows
 
 Install Git, Rust/rustup and Visual Studio C++ Build Tools with a Windows SDK.
 From this repository's root:
@@ -86,7 +131,7 @@ uses every additional entry in `performance-provenance.json`. Node is needed for
 the GUI launcher build. `engine/base-d` is only the vendored input to patch
 application, not the complete candidate.
 
-## Exercise the prepared changes
+## Developer-only: controlled performance experiments
 
 Open `performance-kit/Run-Leila-Performance.cmd` and select the built **CLI
 runtime**, game directory, source save/data directory and AMD SDK directory.

@@ -56,7 +56,8 @@
     "1b1c7864a43ae04e658b568ff2ddd8e5f4b2bd62",
     "4ce8ca96f86643456cbaa9f810832a9bf6670a36",
     "279cb8d682b40c85e5e528dbea79cf74c1698dcf",
-    "a8dd9677ea322c6b8759713eaa460432d47dad28"
+    "a8dd9677ea322c6b8759713eaa460432d47dad28",
+    "d7e2bfa33c15df3548135cf5fa8d5c630253f992"
   ],
   "baselinePatches": [
     {
@@ -352,9 +353,13 @@
     {
       "path": "engine/patches/0073-keep-the-clzero-invalid-page-fixture-reserved-during-its-assertion.patch",
       "sha256": "e4aa840eb9c1a819a93bb5a4b9591709fcc72b558716f8a1a8d19158fb8fa335"
+    },
+    {
+      "path": "engine/patches/0074-use-an-unreusable-unmapped-address-for-windows-refusal-fixtures.patch",
+      "sha256": "ba7e3a7cd7beada5387dd945990d45a4a4451192e0c4f6c1cc3681cb9208e016"
     }
   ],
-  "status": "Automatic 15-minute and final 448 MiB reports with actual original/host shader bytes, bounded workload capture and guarded local replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release-promotion (13) gates passed. Previous native checkpoint failed a parallel CLZERO test-address lifetime race; fixture is corrected without weakening assertions. Exact new native Windows build pending. No Radeon/title/FPS validation.",
+  "status": "Automatic 15-minute and final 448 MiB reports with shader/workload bytes and guarded replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release-promotion (13) gates passed. Prior73-patch Windows checkpoint failed a test-only reserved-page assertion; patch74 uses a verified permanently unallocatable MEM_FREE address without changing production lazy-commit behavior. Exact new Windows build pending; no Radeon/title/FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -362,7 +367,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "6b81d2f104c3a4c1b6a4853e459faa1f0b984e94",
+  "preparedEngineTree": "8a61f748401bb77c6b0c93657b9e39d62bcf2cd1",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,

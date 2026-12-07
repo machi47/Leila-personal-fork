@@ -20,8 +20,8 @@
       "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 11917,
-      "sha256": "11e8e63c6908ab373e4ce0a970377b3b6537111ad8a221c11a69a9b645a0c05f"
+      "bytes": 14528,
+      "sha256": "812377cf79464d6e4052e1f0f58fbaef743a83d7ef56b61414a14fabb6c80ecb"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -36,12 +36,12 @@
       "sha256": "a3291559373035a49d171bf4c198779acea3f3498016b78852b3b1a5f1d3fb6b"
     },
     "START-HERE.md": {
-      "bytes": 6356,
-      "sha256": "17ca6be20bacd07cf844dab469141dfcd9db150b1a9dd2fa6acfd51ed0331a0f"
+      "bytes": 8959,
+      "sha256": "dac9e302fd376bf0fa11f336b2de22178fcd8dad955ce93de4b8141ee961dbf4"
     },
     "VALIDATION.md": {
-      "bytes": 12365,
-      "sha256": "2f2e359aa18951d1034e00d89dd61d49f8f0cbcd3cde942d3e6b5f6b3605775e"
+      "bytes": 13073,
+      "sha256": "10508b0188b918b971a310da1bf3bdc4e70fe49a6c722b34dbc50a0ef0c39086"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2171,21 +2171,25 @@
       "bytes": 2270,
       "sha256": "e4aa840eb9c1a819a93bb5a4b9591709fcc72b558716f8a1a8d19158fb8fa335"
     },
+    "engine/patches/0074-use-an-unreusable-unmapped-address-for-windows-refusal-fixtures.patch": {
+      "bytes": 5219,
+      "sha256": "ba7e3a7cd7beada5387dd945990d45a4a4451192e0c4f6c1cc3681cb9208e016"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
     },
     "engineering/AUTOMATIC-DIAGNOSTICS.md": {
-      "bytes": 14656,
-      "sha256": "2fc84953fa28859ae3c75fec09634d133ee71c7db7986711d0e116f57e7d9a3c"
+      "bytes": 19032,
+      "sha256": "a3788a84b147647bae2f99c52f63da5a1af5a80d19eb32aa431dc5df69c28ca9"
     },
     "engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md": {
-      "bytes": 10252,
-      "sha256": "3bc2bfe040a9fa91463fbefccd22542ed35450a2edfa3ce8f404617a5e13e684"
+      "bytes": 13439,
+      "sha256": "ab705838fd4b8bb37f550c7305e5dbb33b25b6e968ec9ddd50743eff5084cba2"
     },
     "engineering/CNF-LARP-COMPARISON.md": {
-      "bytes": 12755,
-      "sha256": "8b9713d9fbacc37c26f54f087d09a61e0e43cc496d6a8e611d9b8cbe1c2c6621"
+      "bytes": 19981,
+      "sha256": "4fb166dd5223b0598c4b428d7c5d3a24e0fa656f79eeabf34f92cdb5a382f387"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
@@ -2338,6 +2342,10 @@
     "evidence/2026-12-06/automatic-diagnostics/validation-summary.json": {
       "bytes": 664,
       "sha256": "34c38f7c2786e8c2f68ad88e8a9812019a99618e84e32af5ac999a3f564012bd"
+    },
+    "evidence/2026-12-06/automatic-evidence/windows-73-loader-fixture-failure.txt": {
+      "bytes": 3854,
+      "sha256": "a8c75af65a52ff1bdc5a77ade7163644eed78c3aac01c9769ca03222504f7fb2"
     },
     "evidence/2026-12-06/capture-rt-profile/test-output.txt": {
       "bytes": 281,
@@ -2960,8 +2968,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 19134,
-      "sha256": "a6555e21965f7b5881a61838e77ab7b97e639b33010d00e464e91ee81cb6807d"
+      "bytes": 19397,
+      "sha256": "5a9e9b165e3eb5d5b2e10bc6c7774f35a5db11c24ecbce4cd39c90e589a2d140"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,

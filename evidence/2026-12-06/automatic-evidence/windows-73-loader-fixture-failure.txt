@@ -1,0 +1,40 @@
+Run: https://github.com/machi47/Leila-personal-fork/actions/runs/47741112592
+Source: 1b864f0119d8460016618b80ef6b2accc00fc456
+Job: 146372260250
+Scope: loader-stage excerpt from the GitHub job log; prior formats tests passed (110 tests).
+Outcome: STATUS_ACCESS_VIOLATION before new GPU/evidence compilation.
+Cause found by source review: patch0073 supplied MEM_RESERVE to zero_through_fault after removing the fixture VEH. The production routine intentionally admits MEM_RESERVE for title lazy commit. Preserve that behavior and use a verified never-allocatable MEM_FREE address for the invalid-input assertion.
+
+2026-12-07T03:19:09.9230774Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_loader-c1c754e19a9bdce5.exe)
+2026-12-07T03:19:09.9303133Z
+2026-12-07T03:19:09.9303642Z running 102 tests
+2026-12-07T03:19:09.9313767Z test callhook::tests::a_call_is_recognised_by_its_bytes ... ok
+2026-12-07T03:19:09.9315261Z test cbv_align::tests::detour_code_jumps_there_and_back ... ok
+2026-12-07T03:19:09.9316303Z test callhook::tests::a_redirected_call_runs_the_routine_then_the_target_with_the_same_registers ... ok
+2026-12-07T03:19:09.9317192Z test callhook::tests::an_entry_hook_sees_the_arguments_and_the_return ... ok
+2026-12-07T03:19:09.9319474Z test cbv_align::tests::the_heap_is_all_or_none ... ok
+2026-12-07T03:19:09.9321380Z test cbv_align::tests::places_in_bounds_only ... ok
+2026-12-07T03:19:09.9322919Z test cbv_align::tests::the_pool_places_change_one_by_one ... ok
+2026-12-07T03:19:09.9323741Z test console_insn::decode::tests::decodes_the_console_only_instructions ... ok
+2026-12-07T03:19:09.9324520Z test console_insn::decode::tests::sse4a_bit_fields ... ok
+2026-12-07T03:19:09.9326855Z test console_insn::tests::a_loop_the_stub_cannot_take_reserves_no_room ... ok
+2026-12-07T03:19:09.9332734Z test console_insn::tests::clzero_loops_far_apart_are_each_replaced ... ok
+2026-12-07T03:19:09.9333597Z test console_insn::tests::an_sse4a_instruction_becomes_sse2 ... ok
+2026-12-07T03:19:09.9334420Z test console_insn::tests::a_wait_faults_once_and_the_page_keeps_its_protection ... ok
+2026-12-07T03:19:09.9335715Z test console_insn::tests::a_clzero_loop_becomes_plain_stores ... ok
+2026-12-07T03:19:09.9337942Z test console_insn::tests::wait_instructions_are_replaced_inside_sixteen_aligned_bytes ... ok
+2026-12-07T03:19:09.9340342Z test console_insn::tests::late_faults_resume_only_through_the_exact_installed_replacement ... ok
+2026-12-07T03:19:09.9341224Z test crash::tests::a_breakpoint_is_reported_with_its_bytes ... ok
+2026-12-07T03:19:09.9341918Z test crash::tests::a_clwb_at_the_end_of_a_page_is_decoded ... ok
+2026-12-07T03:19:09.9344546Z test crash::tests::clwb_loops ... ok
+2026-12-07T03:19:09.9362796Z error: test failed, to rerun pass `-p leila-loader --lib`
+2026-12-07T03:19:09.9363348Z
+2026-12-07T03:19:09.9363453Z Caused by:
+2026-12-07T03:19:09.9364152Z   process didn't exit successfully: `D:\a\_temp\leila-tests\debug\deps\leila_loader-c1c754e19a9bdce5.exe` (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)
+2026-12-07T03:19:09.9374865Z note: test exited abnormally; to see the full output pass --no-capture to the harness.
+2026-12-07T03:19:10.1116208Z [31;1mException: [0mD:\a\_temp\65067c4b-900d-4b1e-a47b-2cabcc9fadf2.ps1:16[0m
+2026-12-07T03:19:10.1117147Z [31;1m[0m[36;1mLine |[0m
+2026-12-07T03:19:10.1118195Z [31;1m[0m[36;1m[36;1m  16 | [0m   if ($LASTEXITCODE -ne 0) { [36;1mthrow 'Native CPU tests failed'[0m }[0m
+2026-12-07T03:19:10.1119118Z [31;1m[0m[36;1m[36;1m[0m[36;1m[0m[36;1m     | [31;1m                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~[0m
+2026-12-07T03:19:10.1119980Z [31;1m[0m[36;1m[36;1m[0m[36;1m[0m[36;1m[31;1m[31;1m[36;1m     | [31;1mNative CPU tests failed[0m
+2026-12-07T03:19:10.1355761Z ##[error]Process completed with exit code 1.

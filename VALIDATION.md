@@ -5,7 +5,7 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The preceding 63-patch Windows build succeeded. The current 73-patch source
+**The preceding 63-patch Windows build succeeded. The current 74-patch source
 adds automatic workload evidence and reports during play; its native Windows
 build is pending. No game FPS gain or repaired cutscene crash has been measured.**
 
@@ -34,8 +34,17 @@ failed in the loader CPU suite. The CLZERO invalid-page test released its
 address before emulation, allowing another parallel fixture to reuse that
 address. Patch 0073 keeps the reservation while decommitting its contents and
 releases it only after the original refusal assertion. No assertion was removed
-and tests remain parallel. This correction and the new GPU modules still need
-the next native Windows result.
+and tests remain parallel. That first correction was itself wrong: the
+[73-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47741112592)
+passed the breakpoint fixture and all 110 formats tests, then exited with
+`STATUS_ACCESS_VIOLATION`. The runtime deliberately admits reserved pages so the
+title's fault handler can commit them; this fixture had already removed its
+handler. The follow-up uses a verified `MEM_FREE` address below Windows' minimum
+application allocation address, which another parallel fixture cannot reuse.
+Production lazy-commit handling and all existing guard/byte assertions remain.
+The [recorded failure](evidence/2026-12-06/automatic-evidence/windows-73-loader-fixture-failure.txt)
+is retained; the next native run must validate the corrected fixture and new
+GPU modules.
 
 The new Windows workflow checks both the ordinary runtime and diagnostics
 helper, requires real WARP execution of the live-device capture-timeout test,

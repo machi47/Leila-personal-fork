@@ -1,0 +1,101 @@
+From d7e2bfa33c15df3548135cf5fa8d5c630253f992 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 6 Dec 2026 20:21:34 -0700
+Subject: [PATCH] Use an unreusable unmapped address for Windows refusal
+ fixtures
+
+---
+ crates/leila-loader/Cargo.toml          |  1 +
+ crates/leila-loader/src/console_insn.rs | 34 +++++++++++++++++++------
+ crates/leila-loader/src/crash.rs        |  2 +-
+ 3 files changed, 28 insertions(+), 9 deletions(-)
+
+diff --git a/crates/leila-loader/Cargo.toml b/crates/leila-loader/Cargo.toml
+index 2b57ecf..4dbe6b5 100644
+--- a/crates/leila-loader/Cargo.toml
++++ b/crates/leila-loader/Cargo.toml
+@@ -25,6 +25,7 @@ windows-sys = { workspace = true, features = [
+     "Win32_System_LibraryLoader",
+     "Win32_System_Memory",
+     "Win32_System_Performance",
++    "Win32_System_SystemInformation",
+     "Win32_System_Threading",
+ ] }
+ 
+diff --git a/crates/leila-loader/src/console_insn.rs b/crates/leila-loader/src/console_insn.rs
+index 506de14..89bfa42 100644
+--- a/crates/leila-loader/src/console_insn.rs
++++ b/crates/leila-loader/src/console_insn.rs
+@@ -10,6 +10,26 @@ use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
+ 
+ const CONTINUE_EXECUTION: i32 = -1;
+ 
++#[cfg(test)]
++pub(crate) fn unmapped_test_address() -> usize {
++    use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
++    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
++    // Below the first permitted application address, so a parallel allocation
++    // cannot turn this invalid destination into another test's live memory.
++    const ADDRESS: usize = 0x1000;
++    unsafe {
++        let mut system: SYSTEM_INFO = std::mem::zeroed();
++        GetSystemInfo(&mut system);
++        assert!(ADDRESS + 64 <= system.lpMinimumApplicationAddress as usize);
++        let mut region: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
++        assert_eq!(VirtualQuery(ADDRESS as *const _, &mut region, size_of_val(&region)), size_of_val(&region));
++        assert_eq!(region.State, MEM_FREE, "the invalid-address fixture must be unmapped");
++        assert!(region.BaseAddress as usize <= ADDRESS);
++        assert!(region.RegionSize >= ADDRESS + 64 - region.BaseAddress as usize);
++    }
++    ADDRESS
++}
++
+ fn remembers() -> bool {
+     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     *ON.get_or_init(|| std::env::var_os("LEILA_CLZERO_ASK").is_none_or(|v| v != "1"))
+@@ -728,7 +748,7 @@ mod tests {
+         use windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
+         use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler};
+         use windows_sys::Win32::System::Memory::{
+-            MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
++            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+         };
+         static GUARDED: AtomicUsize = AtomicUsize::new(0);
+         static OPENED: AtomicUsize = AtomicUsize::new(0);
+@@ -786,15 +806,13 @@ mod tests {
+ 
+             RemoveVectoredExceptionHandler(handler);
+             GUARDED.store(0, Relaxed);
+-            // Keep this address reserved while testing the unmapped destination.
+-            // Releasing it first lets a parallel test reuse it, and emulation could
+-            // legitimately zero that other test's newly committed page.
+-            assert_ne!(VirtualFree(page as *mut _, 4096, MEM_DECOMMIT), 0);
++            assert_ne!(VirtualFree(page as *mut _, 0, MEM_RELEASE), 0);
++            // Reserved pages intentionally enter the game's lazy-commit fault
++            // path. Use a verified, unreusable MEM_FREE address for refusal.
+             let mut context: CONTEXT = std::mem::zeroed();
+             context.Rip = code as u64 + 16;
+-            context.Rax = page as u64;
+-            assert_eq!(emulate(&mut context), 0, "a clzero on decommitted memory");
+-            assert_ne!(VirtualFree(page as *mut _, 0, MEM_RELEASE), 0);
++            context.Rax = unmapped_test_address() as u64;
++            assert_eq!(emulate(&mut context), 0, "a clzero on unmapped memory");
+             VirtualFree(code as *mut _, 0, MEM_RELEASE);
+         }
+     }
+diff --git a/crates/leila-loader/src/crash.rs b/crates/leila-loader/src/crash.rs
+index 9041e07..c94f36c 100644
+--- a/crates/leila-loader/src/crash.rs
++++ b/crates/leila-loader/src/crash.rs
+@@ -956,7 +956,7 @@ mod tests {
+         assert_eq!(memory_at(base + 0x2008), "a guard page");
+         assert_eq!(memory_at(base + 0x3008), "no access");
+         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+-        assert_eq!(memory_at(base + 8), "nothing mapped there");
++        assert_eq!(memory_at(crate::console_insn::unmapped_test_address() + 8), "nothing mapped there");
+         assert_eq!(memory_at(0), "nothing mapped there");
+         assert_eq!(memory_at(usize::MAX), "outside the address space");
+         let code = memory_at(memory_at_names_what_an_access_hit as *const () as usize);
+-- 
+2.56.1
+
