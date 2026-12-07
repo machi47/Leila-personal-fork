@@ -37,7 +37,9 @@ windows = { version = "0.62", features = [
 winreg = "0.55"
 
 [profile.release]
-lto = true
-codegen-units = 1
+# This profile builds only the GUI. The embedded runtime/helper retain their
+# separately defined fat-LTO, one-codegen-unit release profiles.
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "abort"

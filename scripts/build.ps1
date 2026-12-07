@@ -1,15 +1,41 @@
 param(
-    [switch]$SkipEngine
+    [switch]$SkipEngine,
+    [string]$PreparedSourceDirectory
 )
 $ErrorActionPreference = 'Continue'
 $PSDefaultParameterValues['*:ErrorAction'] = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$buildTimer = [Diagnostics.Stopwatch]::StartNew()
+
+function Invoke-TimedBuildStep {
+    param([string]$Name, [scriptblock]$Operation)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $completed = $false
+    Write-Host "[$([DateTime]::UtcNow.ToString('o'))] Starting $Name"
+    try {
+        & $Operation
+        $completed = $true
+    } finally {
+        $outcome = if ($completed) { 'completed' } else { 'failed' }
+        Write-Host ("[build timing] {0}: {1:N2} s ({2})" -f $Name, $timer.Elapsed.TotalSeconds, $outcome)
+    }
+}
+
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $engine = Join-Path $root 'engine'
 $launcher = Join-Path $root 'launcher'
 $out = Join-Path $launcher 'src-tauri\resources\engine'
 $target = Join-Path $root 'target'
-$src = Join-Path $target 'engine-src'
+$provenance = Get-Content -LiteralPath (Join-Path $root 'performance-provenance.json') -Raw | ConvertFrom-Json
+if ($PreparedSourceDirectory) {
+    $src = [IO.Path]::GetFullPath($PreparedSourceDirectory)
+} elseif ($env:LEILA_PREPARED_SOURCE) {
+    $src = [IO.Path]::GetFullPath($env:LEILA_PREPARED_SOURCE)
+} else {
+    # Keep each exact tree stable between local builds without deleting an old
+    # tree when patches change. Dirty selected trees are rejected by preparation.
+    $src = Join-Path (Join-Path $target 'prepared-engine') ([string]$provenance.preparedEngineTree)
+}
 $runtimeCopy = Join-Path $target 'leila-runtime.exe'
 $analysisCopy = Join-Path $target 'leila-analysis.exe'
 
@@ -18,33 +44,30 @@ $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:U
 $env:RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$rustupHome=rustup --remap-path-prefix=$src=leila --remap-path-prefix=$launcher=launcher -C link-arg=/PDBALTPATH:%_PDB%"
 
 if (-not $SkipEngine) {
-    if (Test-Path $src) { Remove-Item $src -Recurse -Force }
-    New-Item -ItemType Directory -Force $target | Out-Null
-    Copy-Item (Join-Path $engine 'base-d') $src -Recurse
+    Invoke-TimedBuildStep 'Verify prepared engine source' {
+        & (Join-Path $PSScriptRoot 'prepare-candidate.ps1') -OutputDirectory $src
+    }
     Push-Location $src
     try {
-        $git = @('-c', 'user.name=leila', '-c', 'user.email=leila@localhost', '-c', 'core.autocrlf=false')
-        git init --quiet
-        git @git add --all --force
-        git @git commit --quiet --message 'Base D'
-        if ($LASTEXITCODE -ne 0) { throw 'could not prepare the engine source' }
-        foreach ($patch in Get-ChildItem (Join-Path $engine 'patches') -Filter '*.patch' | Sort-Object Name) {
-            git @git am --quiet $patch.FullName
-            if ($LASTEXITCODE -ne 0) { git am --abort; throw "patch $($patch.Name) did not apply" }
-        }
         # The GUI and engine can each pass unit tests while their environment
         # contract is broken. Exercise the actual reconstructed startup scrub
         # with the launcher's managed --set controls before packaging a runtime.
-        & python (Join-Path $root 'scripts/test-capture-transport.py') --engine-source $src
-        if ($LASTEXITCODE -ne 0) { throw 'Launcher/engine capture startup contract failed' }
+        Invoke-TimedBuildStep 'Launcher/engine startup contract' {
+            & python (Join-Path $root 'scripts/test-capture-transport.py') --engine-source $src
+            if ($LASTEXITCODE -ne 0) { throw 'Launcher/engine capture startup contract failed' }
+        }
         $env:CARGO_TARGET_DIR = Join-Path $target 'engine'
-        cargo build --release --locked -p leila
-        if ($LASTEXITCODE -ne 0) { throw 'engine build failed' }
+        Invoke-TimedBuildStep 'Normal release engine (fat LTO)' {
+            cargo build --release --locked --timings -p leila
+            if ($LASTEXITCODE -ne 0) { throw 'engine build failed' }
+        }
         Copy-Item (Join-Path $target 'engine\release\leila.exe') $runtimeCopy -Force
         # Keep diagnostic replay in a separate helper. The normal game process
         # retains its existing feature set and does not enable debug layers.
-        cargo build --release --locked -p leila --features diagnostics
-        if ($LASTEXITCODE -ne 0) { throw 'evidence analysis helper build failed' }
+        Invoke-TimedBuildStep 'Diagnostics release helper (fat LTO)' {
+            cargo build --release --locked --timings -p leila --features diagnostics
+            if ($LASTEXITCODE -ne 0) { throw 'evidence analysis helper build failed' }
+        }
         Copy-Item (Join-Path $target 'engine\release\leila.exe') $analysisCopy -Force
         $replayHelp = @(& $analysisCopy replay --help 2>&1)
         if ($LASTEXITCODE -ne 0) { throw 'the evidence helper replay capability probe failed' }
@@ -54,6 +77,7 @@ if (-not $SkipEngine) {
     }
     finally { Pop-Location }
 
+    $packagingTimer = [Diagnostics.Stopwatch]::StartNew()
     New-Item -ItemType Directory -Force $out | Out-Null
     $built = Join-Path $target 'engine\release'
     Copy-Item $runtimeCopy (Join-Path $out 'leila.exe') -Force
@@ -104,6 +128,8 @@ if (-not $SkipEngine) {
             schema = 1
             sourceCommit = $sourceCommit
             sourceDirty = $sourceDirty
+            preparedEngineTree = $provenance.preparedEngineTree
+            engineBuildName = $env:LEILA_BUILD_NAME
             upstreamCommit = $provenance.upstreamCommit
             sourcePatches = @($provenance.baselinePatches) + @($provenance.performancePatches)
             executableSha256 = $hash
@@ -120,6 +146,7 @@ if (-not $SkipEngine) {
         }
         $buildManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $out 'performance-build.json') -Encoding UTF8
     }
+    Write-Host ("[build timing] Engine resources and manifest: {0:N2} s" -f $packagingTimer.Elapsed.TotalSeconds)
 }
 
 foreach ($f in 'leila.exe', 'leila-analysis.exe', 'engine.txt') {
@@ -129,12 +156,18 @@ foreach ($f in 'leila.exe', 'leila-analysis.exe', 'engine.txt') {
 $env:CARGO_TARGET_DIR = Join-Path $target 'launcher'
 Push-Location $launcher
 try {
-    npm ci
-    if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
-    node --test tests/settings-save-queue.test.mjs
-    if ($LASTEXITCODE -ne 0) { throw 'Launcher settings save/launch ordering tests failed' }
-    npm run release
-    if ($LASTEXITCODE -ne 0) { throw 'launcher build failed' }
+    Invoke-TimedBuildStep 'Launcher npm dependencies' {
+        npm ci
+        if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+    }
+    Invoke-TimedBuildStep 'Launcher settings ordering tests' {
+        node --test tests/settings-save-queue.test.mjs
+        if ($LASTEXITCODE -ne 0) { throw 'Launcher settings save/launch ordering tests failed' }
+    }
+    Invoke-TimedBuildStep 'Launcher release (thin LTO, 16 codegen units)' {
+        npm run release
+        if ($LASTEXITCODE -ne 0) { throw 'launcher build failed' }
+    }
 }
 finally { Pop-Location }
 
@@ -142,3 +175,4 @@ $exe = Join-Path $target 'launcher\release\leila.exe'
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 Write-Host "Built $exe"
 Write-Host "SHA-256 $sha"
+Write-Host ("[build timing] Full engine/launcher build: {0:N2} s" -f $buildTimer.Elapsed.TotalSeconds)
