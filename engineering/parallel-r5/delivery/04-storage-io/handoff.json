@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "04-storage-io",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "anchorCommit": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {},
+  "orderedPatches": [
+    {
+      "path": "patches/01-completion-backend.patch",
+      "sha256": "fca7312b14018eaca157382ff43a65e30c24da829f4fcc99d99576755d2a18cc"
+    },
+    {
+      "path": "patches/02-scheduler-codec-wiring.patch",
+      "sha256": "19b6eb1b10cbd99a911986b63491c156aafd7ce71c562b4b12f6b765badd1407"
+    },
+    {
+      "path": "patches/03-shared-completion-progress.patch",
+      "sha256": "4e6a2673f971302d76e4da87171800647cc5f1b3f2cba6012a0015bae1bb42b0"
+    },
+    {
+      "path": "patches/04-ownership-native-tests.patch",
+      "sha256": "e23452fae80c4ba62f17eb1b14e76e250fb518e48cdbef644689d8e817546853"
+    },
+    {
+      "path": "patches/05-partial-remap-admission-tests.patch",
+      "sha256": "98b91086cd642c0ae67f5b437efca2d0f73640ba03c2e3d185727fee2739ca06"
+    }
+  ],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [
+    "crates/leila-hle/src/modules/dstorage.rs",
+    "crates/leila-hle/src/modules/dstorage/completion_io.rs",
+    "crates/leila-hle/src/modules/dstorage/completion_io_tests.rs"
+  ],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "Strict context and Git blob replay of 0045,0080,0084 and all five lane patches via GitHub connector",
+      "environment": "Connector JavaScript, SHA-1/SHA-256 self-tested",
+      "expectedCount": 66,
+      "actualCount": 66,
+      "result": "pass-scoped-only",
+      "logPath": "evidence/scoped-validation.json"
+    },
+    {
+      "command": "python evidence/benchmark.py",
+      "environment": "Linux x86_64, Python 3.13.5, zlib 1.3.1, synthetic I/O deadlines",
+      "expectedCount": 12,
+      "actualCount": 12,
+      "result": "pass-component-model",
+      "logPath": "evidence/benchmark.json"
+    },
+    {
+      "command": "cargo test -p leila-hle --lib modules::dstorage::completion_io::tests -- --test-threads=1",
+      "environment": "Windows x86_64 MSVC (unavailable)",
+      "expectedCount": 10,
+      "actualCount": null,
+      "result": "not-run",
+      "logPath": "native-tests.json"
+    },
+    {
+      "command": "cargo test -p leila-hle --lib modules::dstorage::tests::round4 -- --test-threads=1",
+      "environment": "Windows x86_64 MSVC (unavailable)",
+      "expectedCount": 11,
+      "actualCount": null,
+      "result": "not-run",
+      "logPath": "native-tests.json"
+    },
+    {
+      "command": "cargo test -p leila-hle --lib modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written -- --exact --test-threads=1",
+      "environment": "Windows x86_64 MSVC (unavailable)",
+      "expectedCount": 1,
+      "actualCount": null,
+      "result": "not-run",
+      "logPath": "native-tests.json"
+    },
+    {
+      "command": "Full ordered hash-verified engine reconstruction, git-am and cargo build",
+      "environment": "Unavailable: GitHub DNS failure in execution container; no Rust toolchain or native runner",
+      "expectedCount": null,
+      "actualCount": null,
+      "result": "not-run",
+      "logPath": "evidence/scoped-validation.json"
+    }
+  ],
+  "activation": "Opt-in LEILA_DSTORAGE_IOCP=1 at process start, only valid nonzero file-backed compressed Io::Handles sources; default disabled pending native qualification. No launcher settings changed.",
+  "fallback": "Unset or LEILA_DSTORAGE_IOCP=0 and restart. Unsupported paths, explicit synchronous/native-DLL modes, initialization or association refusal retain original execution. Failed kernel drain retains issued owners and can strand close; do not free uncertain kernel memory.",
+  "risks": [
+    "No compilation or native test run; cannot assert functional readiness.",
+    "Entire 84-patch recipe and expected engine tree were not reconstructed; only scoped dstorage.rs patch chain verified. Mail-format patches assembled from exact source context rather than genuine git-format-patch export; integration must validate/re-export.",
+    "Unrecoverable dispatcher/port fault can strand active jobs/close; fail closed rather than release kernel-visible memory.",
+    "Real pending versus immediate-completion races, actual ReadFile submit faults, global allocation failure and native live capacity need qualification.",
+    "Component model is synthetic storage latency with real zlib, not native IOCP/game FPS. Higher in-flight payload memory is the measured trade-off."
+  ],
+  "artifacts": [
+    {
+      "path": "REPORT.md",
+      "sha256": "17a93676656a41462aa3be8aec25a10450b849ec20025d701b871fc7ececeb36"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "b73c7b0a7299255eb66d123811a8ebd2b12aac23ff38873243a8f27407d8d784"
+    },
+    {
+      "path": "evidence/scoped-validation.json",
+      "sha256": "b742d1d2cb81cfe0bc282302b943551a7d1baa84389e047b9746236f5b034274"
+    },
+    {
+      "path": "evidence/benchmark.py",
+      "sha256": "5c49f25e637fbe6380c869b675de90932d6965d7788e3adf8f01866cedf07c6f"
+    },
+    {
+      "path": "evidence/benchmark.json",
+      "sha256": "50cf781c61365e5999f702a660bad2d94d6c6b547a4c59c07fdbea6cbc0b4ca6"
+    }
+  ]
+}
