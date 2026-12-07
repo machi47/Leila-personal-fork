@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "lane": "08-cnf-delta",
+  "selectors": [],
+  "reason": "Research-only lane: no production Rust tests added, no invented selectors.",
+  "requiredForConsumer": [
+    {
+      "owner": "01",
+      "cases": [
+        "all 17 entry/ABI guards",
+        "17 pointer/range and timing cases",
+        "heap4 sentinel / heap5 producer",
+        "immutable staging failure, overlap, remap, both queues and actual fences",
+        "12-byte residues CPU/GPU, alias barrier, exact allocation failure, debug layer/GPU validation"
+      ]
+    },
+    {
+      "owner": "02",
+      "cases": [
+        "slot reuse after delayed release",
+        "heap address reuse with old generation",
+        "optional batch path",
+        "late direct SRV write"
+      ]
+    },
+    {
+      "owner": "05",
+      "cases": [
+        "16-byte carry, overlap copy, eviction, consume once",
+        "concurrent GetResult, cancel/reuse and terminated admission"
+      ]
+    },
+    {
+      "owner": "09",
+      "cases": [
+        "full exact recipe and engine tree",
+        "native differential and Radeon output"
+      ]
+    }
+  ],
+  "status": "not executed"
+}
