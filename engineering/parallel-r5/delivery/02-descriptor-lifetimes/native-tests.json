@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "lane": "02-descriptor-lifetimes",
+  "crate": "leila-gpu",
+  "selectors": [
+    "descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read",
+    "descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it",
+    "descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it",
+    "descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore",
+    "descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work",
+    "descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced",
+    "descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore",
+    "descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice",
+    "descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners",
+    "descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep",
+    "descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner",
+    "descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key",
+    "descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up",
+    "descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped",
+    "descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work"
+  ],
+  "groups": [
+    {
+      "name": "generation-state",
+      "selectors": [
+        "descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read",
+        "descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it",
+        "descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it",
+        "descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore",
+        "descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work",
+        "descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced",
+        "descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore",
+        "descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice"
+      ],
+      "expected": 8
+    },
+    {
+      "name": "native-descriptor",
+      "selectors": [
+        "descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners",
+        "descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep",
+        "descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner",
+        "descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key",
+        "descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up",
+        "descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped",
+        "descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work"
+      ],
+      "expected": 7
+    }
+  ],
+  "execution": {
+    "status": "not-run",
+    "actualExecuted": 0,
+    "reason": "Rust toolchain and Windows adapter unavailable",
+    "commandTemplate": "cargo test -p leila-gpu --lib <selector> -- --exact --nocapture",
+    "policy": "Use established native suite feature configuration. Require one selected and actually executed test per selector; zero selected or device-dependent skips are not passes."
+  }
+}

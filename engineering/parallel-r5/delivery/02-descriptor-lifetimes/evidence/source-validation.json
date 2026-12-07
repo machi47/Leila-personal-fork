@@ -1,0 +1,97 @@
+{
+  "scope": "Source-level validation only; no full engine reconstruction, compiler or native execution.",
+  "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "baselinePatchesInspected": 84,
+  "descriptorAffectingPatchHashesVerified": {
+    "0006": "23c8c505ce1be49a05292383ce42ff63bd95b588a052a6764e076932a58de629",
+    "0016": "525594b4e342697b93bdc73e0dbc777ffcb463e243732a9c897c141964e1b338",
+    "0018": "ef239c42db4670de23479f356bdeb08995f9384456ed1d161f4d0b411d40c000",
+    "0046": "644ec17bf6bec38154105065c50ddc1e36313edfb3f57fd73892e584ce683bc5",
+    "0076": "99b63b33850efa8c96c6ffe759c7253ddc408c30d1fd0cabd2024131160c1e52"
+  },
+  "strictHunkReplay": {
+    "expected": 26,
+    "actual": 26,
+    "status": "passed",
+    "scope": "patch 02 only, reconstructed descriptor.rs and descriptor/host.rs; not entire engine"
+  },
+  "localGitReplay": {
+    "command": "git am ../01-deferred-state.patch ../03-preserve-lease-order.patch",
+    "expected": 2,
+    "actual": 2,
+    "status": "passed",
+    "helperBlob": "dbd034a2cecd99ccbb621f6730d1c538e70d2326",
+    "scope": "new helper file in isolated scratch repository"
+  },
+  "blockers": [
+    "git ls-remote: Could not resolve host: github.com",
+    "command -v rustc and command -v cargo: absent",
+    "No Windows D3D12 runtime/adapter"
+  ],
+  "productionMeasurements": null,
+  "model": {
+    "scope": "Single-threaded deterministic JS model of isolated queue traversal; identical admitted stream, excludes coalescing, allocation accounting, locking, timing, native processing and actual concurrent producers.",
+    "results": [
+      {
+        "seed": 20903,
+        "heapCount": 1,
+        "rounds": 2000,
+        "arrivals": 12,
+        "admitted": 24000,
+        "drained": 17263,
+        "cancelled": 376,
+        "retired": 6315,
+        "peakLiveEntries": 67,
+        "remaining": 46,
+        "globalDrainVisits": 85790,
+        "heapLocalDrainVisits": 85790,
+        "ratio": 1
+      },
+      {
+        "seed": 20903,
+        "heapCount": 8,
+        "rounds": 2000,
+        "arrivals": 12,
+        "admitted": 24000,
+        "drained": 21509,
+        "cancelled": 396,
+        "retired": 1952,
+        "peakLiveEntries": 214,
+        "remaining": 143,
+        "globalDrainVisits": 249604,
+        "heapLocalDrainVisits": 31663,
+        "ratio": 7.883144364084262
+      },
+      {
+        "seed": 20903,
+        "heapCount": 32,
+        "rounds": 2000,
+        "arrivals": 12,
+        "admitted": 24000,
+        "drained": 21754,
+        "cancelled": 393,
+        "retired": 1395,
+        "peakLiveEntries": 538,
+        "remaining": 458,
+        "globalDrainVisits": 790384,
+        "heapLocalDrainVisits": 24383,
+        "ratio": 32.41537136529549
+      },
+      {
+        "seed": 51966,
+        "heapCount": 64,
+        "rounds": 2000,
+        "arrivals": 12,
+        "admitted": 24000,
+        "drained": 21377,
+        "cancelled": 383,
+        "retired": 1404,
+        "peakLiveEntries": 890,
+        "remaining": 836,
+        "globalDrainVisits": 1418427,
+        "heapLocalDrainVisits": 22691,
+        "ratio": 62.51055484553347
+      }
+    ]
+  }
+}
