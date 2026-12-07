@@ -25,7 +25,7 @@ The Leila paths below are relative to the reconstructed engine, not the launcher
 | Area | Verified Larp implementation | Verified Leila overlap | Remaining distinction |
 | --- | --- | --- | --- |
 | Graphics heap uploads | [heapfeed.rs][heapfeed] keeps one card buffer and feeds title-announced ranges, with copy-queue ordering. | `crates/leila-gpu/src/heap_twin.rs` offers an opt-in GPU-upload-heap twin using write-watch information. Shadow refresh also preserves sparse read intervals. | These use different write-discovery and synchronization contracts. Larp's title-event feed has not been ported. |
-| Title integration | [heap_events.rs][heap-events] translates build-specific detoured function arguments into exact written byte ranges. The feed refuses operation until required hooks are installed. | Existing title hooks and write tracking exist; there is no corresponding `heap_events` feed module in the inspected tree. | Hook coverage, build matching and ownership must be established before replacing write-watch/refresh behavior. |
+| Title integration | [heap_events.rs][heap-events] translates build-specific detoured function arguments into exact written byte ranges. All 17 production hook placements are required; an additional hit-record hook is optional diagnostics. | Existing title hooks and write tracking exist; there is no corresponding `heap_events` feed module in the inspected tree. Both projects identify the same supported original-executable hash, detailed below. | A matching supported hash is a starting point. Actual hook placement, announcement coverage and ownership must be established before replacing write-watch/refresh behavior. |
 | Sparse geometry / RT memory | [sparse.rs][sparse] uses reserved buffers with held spans, 64 KiB tile mappings and fence-delayed retirement. | `pagebuf.rs`, `tiles.rs` and `alias_rt.rs` already use reserved resources/tile mapping. | Sparse memory is already present as a category. Larp's particular geometry/BVH ownership and queue policy is not established as equivalent. |
 | Texture allocation | [texheap.rs][texheap] uses D3D12 Memory Allocator through a C++ shim, 64 MiB pools and separate small-alignment allocations. | `pool.rs` already has 64 MiB texture blocks, placed resources, separate small texture pools, memory-pressure handling and retirement. | No D3D12MA implementation was found. Replacing the allocator is not automatically a new pooling optimization. |
 | Repeated submission uploads | [host.rs][host] deduplicates open buffer-object uploads by object identity across one submission. | `host.rs` already tracks bound/refreshed/written identities and exact refresh spans. | Leila does not expose the same `take_open_uses` / `object_written` path. Map equivalent ownership and content generations before adding another deduplication layer. |
@@ -33,6 +33,31 @@ The Leila paths below are relative to the reconstructed engine, not the launcher
 | Pipeline creation / residency | [pipeline/make.rs][pipelines] persists identities of previously drawn graphics pipelines and selectively retains live PSOs with commit-headroom checks. | Pipeline disk caches, shared pending-work identity, priority/worker controls and driver-compiler guard already exist. | No corresponding `drawn-pipelines.txt` selective cross-run residency policy was found. Similar “keep” environment variable names in Leila can control workers rather than PSO residency. |
 | AMD shader / driver handling | [AMD shader lowering][amd-lower] contains vendor-specific coherence/fence and pixel heap-index workarounds. [AMD pipeline creation][amd-pipelines] contains compiler-fault handling and a default worker cap. | `pipeline/guard.rs` already catches the supported AMD compiler fault case. Shader lowering has substantial existing wave/resource analysis. | A complete per-workaround mapping is still required. The presence of a compiler guard does not establish every AMD shader workaround. |
 | Storage, shader arithmetic and refresh work | Larp release notes describe scratch reuse, fewer scans and other hot-path work. | This fork's documented changes include DirectStorage scratch/decode ownership, sparse refresh, texture row uploads, copy-plan reuse and exact shader arithmetic/BVH load reduction. | Overlapping goals do not imply identical source, identical coverage or additive speedups. See the existing phase 3/4 engineering notes and exact patches. |
+
+## Title identity and heap-feed prerequisites
+
+The pinned Larp [hook table][title-hooks] contains one supported executable identity. Its [known-build table][title-identity] and Leila's `crates/leila-game/src/lib.rs::KNOWN_BUILDS` both label this original-executable BLAKE3 as `Xbox Series master`:
+
+```text
+b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93
+```
+
+This establishes that the source tables target the same original executable. It does not establish that the user's running files have that identity or that Larp's mechanisms are integrated into Leila. Leila's `apps/leila/src/run.rs` prints `build <label> (<full hash>)` using `PreparedImage::original_hash`; `crates/leila-loader/src/prepare.rs` calculates that hash from the original executable bytes before Leila's mapped title patches. The screenshot's **`BUILD C8DA8A65` is different information**: `host/panel.rs::numbers` supplies `env!("LEILA_BUILD")`, the Leila engine build identifier. It cannot identify the title executable or prove hook compatibility.
+
+Larp's [heap-event installation][heap-events] requires these exact production hooks:
+
+| Required category | Function names in the pinned table |
+| --- | --- |
+| Enqueue and discard | `frame_gpuqueue_enqueue_lists`, `frame_gpuqueue_enqueue_batch`, `frame_gpuqueue_discard_batch_items_q` |
+| Graphics and compute submission | `gctx_kick_q`, `gctx_end_phase_submit`, `cctx_kick_async_q` |
+| Frame ownership and CPU write-back | `frameheap_flip`, `xmem_cache_writeback_range` |
+| Material constant/texture data | `gbuf_material_cb_instances_create_q`, `gbuf_material_set_cb_param_q`, `gbuf_material_copy_param_q`, `gbuf_material_set_texture_index_q`, `gbuf_material_rebuild_texture_indices_q`, `gbuf_material_bind_instances_q` |
+| Record and draw-packet production | `gpupool_record48_rebuild_q`, `drawpacket_build` |
+| View instance-list completion | `frameheap_view_finish_fill_items` |
+
+There are **17 required production placements plus one optional diagnostics hit-record-builder hook**, not 18 production requirements. [Installation runs before title execution][larp-run]. Each [detour][detour] checks the expected entry bytes and displaced-instruction metadata; failure stops installation and leaves the feed inactive. Already installed wrappers only call the original functions until activation. Successful placement is necessary but does not itself prove that every relevant write is announced.
+
+Before enabling this mechanism in the fork, runtime evidence must establish the full original-executable identity, all 17 checked placements, and readable coverage of the whole fed range by the runtime's current memory views. [heapfeed::feeding][heapfeed] refuses the feed if hooks or [title-view coverage][titleviews] are missing and falls back to separate host copies. `titleviews::shown` is valid only while mapping changes over the range are excluded. A correctness run must additionally establish producer-event coverage, alias/remap handling, exclusion of GPU-owned frame heaps 4/5, and copy-queue waits before consumers. Larp's `LARP_HEAP_CHECK` diagnostics compare announced bytes with title memory, but explicitly distinguish unannounced writes, unused portions of wide views and later-frame writes; a low mismatch count is not a proof of asynchronous ownership.
 
 ## Compiler, storage and audio: focused source audit
 
@@ -65,7 +90,7 @@ An upload fix mentioned in release notes is visible in pinned source, even thoug
 
 ## Highest-value next investigations
 
-1. **Map the GPU-heavy workload to exact shaders and resources.** The supplied screenshots show long GPU-busy measurements and software RT. Confirm the counter's timing scope, then use captured original shaders, actual translated DXIL, queue timings and exact variants to rank the expensive passes. Compare the relevant AMD branch paths and replacement shaders against Leila's existing lowering. An improvement to CPU submission cannot by itself eliminate GPU execution that remains on the frame's critical path.
+1. **Resolve the GPU/queue critical path.** The screenshot's `GPU BUSY`, renamed `GPU QUEUE EST` in this fork, is frame duration minus a queue-empty estimate. In Leila's `host/panel.rs`, the displayed value is `ms - idle`; `host.rs::card_clock_watch` observes a submitted fence completing and `card_sent` closes that observed empty interval at the next submission. This is not per-pass GPU execution time and does not establish that software RT, shader arithmetic or any particular GPU pass caused the reported duration. Keep it separate from the actual asynchronous GPU timestamp-query results (`card_lists_ms`, `card_sync_ms`, `card_check_ms`) and preserve their scope, delay and overlap; see the fork's [GPU timing implementation][queue-timing]. Use those measurements, captured original shaders, actual translated DXIL and exact variants to locate the critical path before choosing a shader, copy, synchronization or submission change. Compare the relevant AMD branch paths only after identifying the work they would affect.
 
 2. **Evaluate the title-event heap feed as a separate architectural experiment.** Start by inventorying Leila's existing title build hooks and matching every required Larp announcement category. The [title hook implementation][heap-events] covers write-back, frame flips, transient allocation/submission, material/record updates and other producer events. Hook installation must fail closed for an unknown build. Establish whether these events cover every relevant write, including writes from the compatibility layer itself.
 
@@ -100,3 +125,9 @@ This audit adds the missing prior-art comparison to the engineering backlog. It 
 [xma]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-formats/src/xma.rs
 [apu]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-hle/src/modules/apu.rs
 [dsp]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-hle/src/modules/dsp.rs
+[title-hooks]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-game/src/hooks.rs
+[title-identity]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-game/src/lib.rs
+[detour]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-loader/src/detour.rs
+[titleviews]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/crates/larp-gpu/src/titleviews.rs
+[larp-run]: https://github.com/larpcity/larp/blob/2d63cd79f312485381d2c45364ac6eadfc1e4515/apps/larp/src/run.rs
+[queue-timing]: https://github.com/machi47/Leila-personal-fork/blob/66be8ac16ff9994a9f826904ee32279e1c792f4c/engine/patches/0030-retire-gpu-queries-by-producer-fences-and-sample-hot-pipelines-automatically.patch
