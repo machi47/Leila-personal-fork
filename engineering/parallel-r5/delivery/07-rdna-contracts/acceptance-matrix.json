@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "verdict": "unqualified",
+  "stages": [
+    {
+      "gate": "A-source",
+      "required": "Reconstruct exact baseline and recheck source and patch provenance; compare tree to expected.",
+      "status": "blocked"
+    },
+    {
+      "gate": "B-cpu",
+      "required": "Independent integer and numeric oracles; all encoding conversions, boundary, mode, packed, ternary and CFG tests.",
+      "status": "pass-model-only"
+    },
+    {
+      "gate": "C-translator",
+      "required": "Lane03 generated DXIL validates before/after optimizer; actual known-mode guest opcode decode, lane, bitcast, mask/EXEC, and rejection fixtures. All selected native tests must execute; no empty filter.",
+      "status": "not-run"
+    },
+    {
+      "gate": "D-device",
+      "required": "Query actual selected adapter SM and OPTIONS4; record adapter LUID, PCI ID, driver, OS, DXC and validator versions. Validate exact native output including guard canaries; NaN class only insufficient where payload observable.",
+      "status": "not-run"
+    },
+    {
+      "gate": "E-isa",
+      "required": "Compare actual Radeon driver ISA of matched shaders using applicable tools; record wave size, VGPR/SGPR, LDS, spill/scratch, instructions by category, actual memory/cache effects. RGA offline estimates separate from driver ISA.",
+      "status": "not-run"
+    },
+    {
+      "gate": "F-kernel-time",
+      "required": "Matched work, clocks/power regime, warmed pipelines, no capture instrumentation; interleaved randomized A/B with timestamp queries, report n, median, tails and variance/CI. No single sample; reject material regression or inconclusive improvement claim.",
+      "status": "not-run"
+    },
+    {
+      "gate": "G-image-game",
+      "required": "Matched settings, scene, camera, weather, saves and route; temporal history/warmup/reset; no removed draws or changed quality. Compare raw output and frame-time distributions, rendered vs presented/displayed FPS, crash count and memory residency. No FPS extrapolation from instruction counts.",
+      "status": "not-run"
+    }
+  ],
+  "releasePolicy": "No native-half default enable on incomplete gates. Separate semantic correction authorization from optimization; fallback to old path with old cache identity."
+}

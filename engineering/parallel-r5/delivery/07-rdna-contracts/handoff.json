@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "07-rdna-contracts",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {},
+  "orderedPatches": [],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "node oracle/half.mjs",
+      "execution": "Equivalent self-contained committed JS evaluated in V8 with injected console; node executable not invoked",
+      "environment": "isolated V8",
+      "expected": {
+        "unary": 65536,
+        "midpointMode": 253952,
+        "binary": 280576,
+        "expandedRne": 70144,
+        "packed": 1024,
+        "fixedCounterexamples": 9,
+        "cfgJoins": 5,
+        "fma": 21298
+      },
+      "actual": {
+        "unary": 65536,
+        "midpointMode": 253952,
+        "binary": 280576,
+        "expandedRne": 70144,
+        "packed": 1024,
+        "fixedCounterexamples": 9,
+        "cfgJoins": 5,
+        "fma": 21298
+      },
+      "result": "pass",
+      "log": "evidence/cpu-oracle.json"
+    },
+    {
+      "command": "node oracle/eligibility.mjs",
+      "execution": "Equivalent self-contained committed JS evaluated in V8 with injected console",
+      "environment": "isolated V8",
+      "expected": {
+        "explicit": 32,
+        "absentFacts": 20
+      },
+      "actual": {
+        "explicit": 32,
+        "absentFacts": 20
+      },
+      "result": "pass",
+      "log": "evidence/eligibility.json"
+    },
+    {
+      "command": "git reconstruction of engine/base-d and 84 ordered hash-verified patches; git write-tree",
+      "environment": "isolated Linux; GitHub connector",
+      "expected": 1,
+      "actual": 0,
+      "result": "blocked",
+      "log": "evidence/toolchain.json"
+    },
+    {
+      "command": "DXC/validator via kernels/compile.py (see --help)",
+      "environment": "Linux without DXC",
+      "expected": 10,
+      "actual": 0,
+      "result": "not-run",
+      "log": "evidence/toolchain.json"
+    },
+    {
+      "command": "Native translator and selected Radeon device tests (selectors pending lane03/09)",
+      "environment": "no target GPU",
+      "expected": "see native-tests.json",
+      "actual": 0,
+      "result": "not-run",
+      "log": "evidence/toolchain.json"
+    }
+  ],
+  "activation": "No production changes. Conditional native-half add/multiply contract v1; feature remains default-off until source and native gates pass.",
+  "fallback": "Existing translator path; unknown guest MODE, special values, unsupported modifiers/opcodes, uncertain host capability, parity or validation reject. Distinct legacy identity on fallback.",
+  "risks": [
+    "Full prepared engine baseline reconstruction and 84-patch hash verification blocked; source findings pinned to base-d plus selected patch inspection only.",
+    "DXC compilation, validator, actual guest translator fixtures, hardware output and ISA unavailable. No real GPU timings, frame acceptance or FPS claim.",
+    "NaN payload, guest initial MODE and actual legacy conversion rounding unresolved; arithmetic NaN class is not raw payload equality.",
+    "FMA/FMAC, min/max and wave/BVH changes not qualified. No native path may be enabled from this receipt alone."
+  ],
+  "artifacts": [
+    {
+      "path": "oracle/half.mjs",
+      "sha256": "f7ab0ed24988aaf15d708da2b3429a3f10ee38cd2d13a563e5ff710a38d64c5e"
+    },
+    {
+      "path": "oracle/eligibility.mjs",
+      "sha256": "d5cf47748c2f3eb8feb854beba4fffbc807a763eeca44833b1d226fd0aeb62b5"
+    },
+    {
+      "path": "fixtures/cases.json",
+      "sha256": "721232f1abc84f13084922bd0c204e6ec2c24b1101ce4c972aa75d5b395c82f0"
+    },
+    {
+      "path": "fixtures/fma-double-rounding.json",
+      "sha256": "c8e87f40b3420866fd241021c7c6bea919042cc5b4d3c18491d6ae20a0020fcd"
+    },
+    {
+      "path": "kernels/packed.hlsl",
+      "sha256": "eaa0b5dd886a06f44e12cc178c2298a2fe6dc928561e58cd864f12627965d407"
+    },
+    {
+      "path": "kernels/compile.py",
+      "sha256": "6b26da7b8611172a3dcbbddbe37585129fe67ff97c8c80e5bdcd44b83cdc746a"
+    },
+    {
+      "path": "evidence/cpu-oracle.json",
+      "sha256": "48cdbf93ad8339b4bf31614413f6a5b79fbfef69af4e03bd7c307ca9a505d905"
+    },
+    {
+      "path": "evidence/eligibility.json",
+      "sha256": "9c263fc4e59334d3ceb4cf91b6c31fadd4a2401eaf2175b996bb87081efde6cc"
+    },
+    {
+      "path": "sources.json",
+      "sha256": "87be4c938b84885e3e9ed2fa69ee254dcfa663611bf4c7bfb26e5c036ae993e6"
+    },
+    {
+      "path": "opcode-contracts.json",
+      "sha256": "87b3ea7f6f67f0fb07adfd8ffd4596f718443c227200edd219db3370159b0940"
+    },
+    {
+      "path": "hypotheses.json",
+      "sha256": "ece792092eba780a88d7d1bab1c97eeeaf820b99ff1dca05c045ff5e13c9db4d"
+    },
+    {
+      "path": "acceptance-matrix.json",
+      "sha256": "962f82c5ce8e3e380452c041fe99cbe533adaeac0378495cd4ad04ab2394b3db"
+    },
+    {
+      "path": "NATIVE16-CONTRACT.md",
+      "sha256": "518a25d00f2755f757a5b7545f7ea7e95032071a1a1836ff3a4560b4301033df"
+    },
+    {
+      "path": "REPORT.md",
+      "sha256": "f2c9b4f68417b12f13ea2793bd8e0591b3e23bf6da84f82ea6136f56363734b7"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "62bb46a39983c557285497ac644e7dd8618282be8483784455ca47295e448df9"
+    },
+    {
+      "path": "evidence/toolchain.json",
+      "sha256": "b56a8c09ff7054c6d988f3c7493f728279a249c4fc7061500e6ca34e8e109786"
+    }
+  ]
+}

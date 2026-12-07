@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "lane": "07-rdna-contracts",
+  "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "expectedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "preparedTreeVerified": false,
+  "limitations": [
+    "Pinned launcher repository base-d files and selected patch hunks inspected; full 84-patch reconstruction unavailable in this execution environment.",
+    "Public documentation retrieved 2026-12-07; mutable wiki and main branch documentation are not immutable DXC release pins.",
+    "AMD ISA is architecture-family evidence, not proof of guest silicon identity, guest initial MODE, or actual Radeon driver lowering."
+  ],
+  "primary": [
+    {
+      "url": "https://docs.amd.com/api/khub/documents/Et~wpu9g~Ffl7d9q0QZ~Og/content",
+      "version": "RDNA2 ISA, 2020-11-30",
+      "locators": [
+        "§3.5 MODE pp15–16",
+        "§6.4–6.7 pp47–49",
+        "§12.7 pp135–136",
+        "VOP3P table 87 pp264–265"
+      ],
+      "claims": [
+        "FP16 rounding MODE bits 3:2: nearest-even, +infinity, -infinity, zero; denorm bits 7:6 control input/output separately.",
+        "FP16_OVFL, DX10_CLAMP, IEEE, exceptions and packed lane modifiers must be tracked independently."
+      ]
+    },
+    {
+      "url": "https://docs.amd.com/api/khub/documents/UkT_UPQL21KfKAMUBFnZTw/content",
+      "version": "RDNA3 ISA, 2023-08-15",
+      "locators": [
+        "§7.4–7.5 pp65–66",
+        "§16.7 min/max",
+        "§16.10 pp353–354"
+      ],
+      "claims": [
+        "Packed add/multiply and fused multiply-add instructions exist; host hardware instruction availability alone does not establish DXIL lowering or numerical parity."
+      ]
+    },
+    {
+      "url": "https://gpuopen.com/machine-readable-isa/",
+      "claims": [
+        "Versioned ISA data is available; no XML version or hash was obtained, so no machine-readable opcode mapping is asserted."
+      ]
+    },
+    {
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/wiki/16-Bit-Scalar-Types",
+      "claims": [
+        "True 16-bit scalar types require native 16-bit compilation mode and SM6.2 or newer; min16float alone does not prove 16-bit arithmetic."
+      ]
+    },
+    {
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/wiki/Shader-Model-6.2",
+      "claims": [
+        "Native 16-bit support is optional."
+      ]
+    },
+    {
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/wiki/Denorm-Mode",
+      "claims": [
+        "DXIL FP32 denorm attribute is not a generic FP16 guest-mode implementation."
+      ]
+    },
+    {
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst",
+      "locators": [
+        "Types",
+        "Instructions",
+        "Shader flags",
+        "Floating-point operations"
+      ],
+      "claims": [
+        "half type and native low precision metadata; legacyF32ToF16 130 and legacyF16ToF32 131 are separate from typed half; FMad 46 must not be equated with a single-rounding guest FMA. No fast-math or contraction without proof."
+      ]
+    },
+    {
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/blob/main/utils/hct/gen_intrin_main.txt",
+      "claims": [
+        "asfloat16 and asuint16 native intrinsics support raw reinterpretation kernel construction."
+      ]
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_d3d12_options4",
+      "claims": [
+        "Query Native16BitShaderOpsSupported on the actual selected D3D12 device."
+      ]
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/d3d12shader/nf-d3d12shader-id3d12shaderreflection-getrequiresflags",
+      "claims": [
+        "Native 16-bit required-feature flag 0x00040000 is separate from dx.shaderFlags."
+      ]
+    },
+    {
+      "url": "https://learn.microsoft.com/en-us/windows/win32/direct3d11/floating-point-rules",
+      "claims": [
+        "Floating-point rules distinguish conversion, arithmetic, denorms, and NaN behavior."
+      ]
+    },
+    {
+      "url": "https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm",
+      "locators": [
+        "§3.2.2"
+      ],
+      "claims": [
+        "Legacy conversions and arithmetic have different rounding contracts; historical conversion RTZ is a hypothesis for comparison, not direct proof of current driver op130 behavior."
+      ]
+    },
+    {
+      "url": "https://gpuopen.com/learn/rdna-performance-guide/",
+      "claims": [
+        "Performance depends on emitted ISA, memory, register allocation, wave size, and workload."
+      ]
+    },
+    {
+      "url": "https://gpuopen.com/learn/occupancy-explained/",
+      "claims": [
+        "Theoretical occupancy is not a measured GPU-time or game-FPS result."
+      ]
+    },
+    {
+      "url": "https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_WaveSize.html",
+      "claims": [
+        "Wave-size selection changes host execution width, not guest lane semantics."
+      ]
+    },
+    {
+      "url": "https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html",
+      "claims": [
+        "DXR acceleration structures and RayQuery API are not a raw guest BVH node format."
+      ]
+    }
+  ],
+  "repository": [
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/bitcode.rs",
+      "blob": "532a8eac477277980a78de827afd0bfd402fbdfa",
+      "symbols": "TypeDef, Const, Module",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/shader.rs",
+      "blob": "0ba6bc416e0cbca1c243e2d375fc2eb81f164f8c",
+      "symbols": "Types, Shader::finish, shader flags, SFI0",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/lower.rs",
+      "blob": "262c973c45b002399254a66c96b14c12d0d86ed0",
+      "symbols": "f16_operand, round_half, packed_src, fmac_half, packed16, wave_base, console_lane, dpp",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/lower/round16.rs",
+      "blob": "7de18c0b5d13fd973306e203c0a300ecfe752ad3",
+      "symbols": "after, block_entries",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/mod.rs",
+      "blob": "e824635283fd05a06d89af3e331ea36e7f79c7b0",
+      "symbols": "translation_fingerprint, translate_plain, safe_single_wave_widen",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/wave.rs",
+      "blob": "7e389fbd608d8059b9eeedb6524db684ada03afa",
+      "symbols": "sections, simulate, dpp_lane",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-shader/src/emit/intersect.rs",
+      "blob": "7e3479252393f5787d9f787959343fa924b03118",
+      "symbols": "Lower::bvh, bvh_address, bvh_boxes, bvh_triangle",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-gpu/src/shader_cache.rs",
+      "blob": "dc012c9c53c7c8a44e51fff545c7b0f69562a8b5",
+      "symbols": "build, variant_key, shader_variant_as, precompile",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-gpu/src/device.rs",
+      "blob": "b8c07cb9169673472028420b2a1b784c1e75032b",
+      "symbols": "selected device boundary",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    },
+    {
+      "path": "engine/base-d/crates/leila-gpu/src/pipeline/make.rs",
+      "blob": "6ec8bc7aee8070c677fadeb493ab9992ea47a654",
+      "symbols": "Pending::new_with",
+      "ref": "74ab0c91b52e25231bab61e94c8d36bc3c43999f"
+    }
+  ],
+  "patchHunksInspected": [
+    "0001–0020 (selected relevance check)",
+    "0022 exact integer lowering",
+    "0024 packed integer lowering",
+    "0027 sharing",
+    "0028 guard modes",
+    "0029 BVH address32",
+    "0057 bounds",
+    "0060 cache variants",
+    "0078 analyses",
+    "0079 tests"
+  ],
+  "olderTitle": [
+    {
+      "url": "https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study/",
+      "scope": "GTA V PC frame observation, 2015"
+    },
+    {
+      "url": "https://imgeself.github.io/posts/2020-06-19-graphics-study-rdr2/",
+      "scope": "RDR2 PC RenderDoc observation, 2020"
+    },
+    {
+      "url": "https://advances.realtimerendering.com/s2019/",
+      "scope": "Rockstar developer SIGGRAPH 2019 RDR2 rendering presentation"
+    }
+  ],
+  "directGTAVI": [
+    {
+      "url": "https://www.rockstargames.com/VI/an-extended-look",
+      "scope": "Official footage described as captured in game on PS5; not shader ISA, frame graph, resource or queue evidence."
+    }
+  ]
+}

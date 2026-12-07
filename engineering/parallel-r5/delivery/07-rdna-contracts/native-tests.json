@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "phase": "required future gates, not executed selectors",
+  "existingExecutableSelectors": [],
+  "required": [
+    {
+      "id": "native-half-translate",
+      "scope": "actual reconstructed translator",
+      "minimumCases": "all accepted/rejected opcode/mode/selector/EXEC cases and unknown joins",
+      "status": "not-run"
+    },
+    {
+      "id": "native-half-dxil",
+      "scope": "DXC/validator before and after optimizer, raw i16 bitcasts and metadata",
+      "status": "not-run"
+    },
+    {
+      "id": "native-half-device",
+      "scope": "actual selected Radeon, guard canaries, 65536 raw patterns, exact arithmetic domain",
+      "status": "not-run"
+    },
+    {
+      "id": "native-half-cache",
+      "scope": "normal, linked, masked, helper, precompile and PSO identities; changed device/driver/fallback",
+      "status": "not-run"
+    }
+  ],
+  "note": "No actual Rust test names invented; lane03/09 must bind real exact selectors and fail on zero tests."
+}
