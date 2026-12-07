@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "sourceCommit": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "preparedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "orderedPatchCount": 84,
+  "workflowRun": 47823385354,
+  "buildJob": 146643342186,
+  "artifactId": 16062569696,
+  "artifactBytes": 80835721,
+  "artifactSha256": "593e46d6fa3b4470e0e2f12dc7f66bc846433267d5709d448e7224873b3d6e9a",
+  "guiExecutableBytes": 152653312,
+  "guiExecutableSha256": "d5c52b31b1bac12ff3f41530b3e301b8456d0ad036a69f23f9e83d7ace4657ed",
+  "guiPeVerified": true,
+  "sourceRecipeMatches": true,
+  "sourceDirty": false,
+  "runtimeSha256": "8ce7639b043fd5e29a51f73e2680ac5ef3cfbf854d9a5cd762db1fa40aa0631b",
+  "analysisHelperSha256": "423657603cd42828bfc13f3817aa888d96185be75c2db5231a833a1cbdc4d4e0",
+  "analysisHelperFeatures": [
+    "diagnostics",
+    "record"
+  ],
+  "archiveMaxBytes": 469762048,
+  "automaticEvidenceSchema": 1,
+  "nativeWindowsCpuValidated": true,
+  "nativeDxilCompilerValidated": true,
+  "nativeReplayStatus": "unavailable",
+  "softwareWarpValidated": false,
+  "hardwareGpuValidated": false,
+  "gameValidated": false,
+  "radeonGpuValidated": false,
+  "publishedAssetsMatchCandidate": true,
+  "verification": "Artifact digest, exact clean source, all 84 patch identities and actual AMD64 PE32+ GUI/non-DLL header passed; prepare-release.py passed. All nine published asset sizes/digests match the verified candidate/prepared files. Runtime/helper hashes are CI build metadata, not a separate extraction from the GUI container."
+}

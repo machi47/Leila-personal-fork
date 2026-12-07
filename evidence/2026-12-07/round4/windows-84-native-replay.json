@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "sourceCommit": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "backend": "Microsoft WARP software adapter",
+  "status": "unavailable",
+  "available": false,
+  "softwareWarpValidated": false,
+  "nativeWindowsCpuValidated": true,
+  "nativeDxilCompilerValidated": true,
+  "hardwareGpuValidated": false,
+  "radeonGpuValidated": false,
+  "gameValidated": false,
+  "validatorPath": "C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\dxil.dll",
+  "validatorSha256": "db108ffef7bcecb984bdccf2b4725719d65b2ce7f1ebc40019dbe6c5a7016e09",
+  "preflight": {
+    "selector": "emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available",
+    "status": "unavailable",
+    "exitCode": 101
+  },
+  "tests": []
+}

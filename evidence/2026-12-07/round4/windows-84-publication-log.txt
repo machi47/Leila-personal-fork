@@ -1,0 +1,23 @@
+Source: 6e87875f4695522371f07fb1288ed39900d00cf8
+Publish job: 146667960790 — success
+Release: https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695
+All 13 promotion tests passed. The published tag points to the exact source; all nine asset sizes and digests match the local candidate/prepared payload.
+
+2026-12-07T13:26:24.3537588Z test_artifact_for_another_source_is_refused_before_download (test_prepare_release.ReleaseTests.test_artifact_for_another_source_is_refused_before_download) ... ok
+2026-12-07T13:26:24.3582651Z test_console_dll_and_wrong_architecture_cannot_pass_even_with_matching_hash (test_prepare_release.ReleaseTests.test_console_dll_and_wrong_architecture_cannot_pass_even_with_matching_hash) ... ok
+2026-12-07T13:26:24.3589147Z test_exact_candidate_publishes_clear_one_exe_instructions_and_hash (test_prepare_release.ReleaseTests.test_exact_candidate_publishes_clear_one_exe_instructions_and_hash) ... ok
+2026-12-07T13:26:24.5315559Z test_failed_upload_never_publishes_a_partial_release (test_prepare_release.ReleaseTests.test_failed_upload_never_publishes_a_partial_release) ... ok
+2026-12-07T13:26:24.5333696Z test_missing_helper_or_failed_native_gate_cannot_be_promoted (test_prepare_release.ReleaseTests.test_missing_helper_or_failed_native_gate_cannot_be_promoted) ... ok
+2026-12-07T13:26:24.5338049Z test_pe_validation_reads_only_fixed_headers (test_prepare_release.ReleaseTests.test_pe_validation_reads_only_fixed_headers) ... ok
+2026-12-07T13:26:24.7699108Z test_publish_retry_downloads_the_successful_build_attempt (test_prepare_release.ReleaseTests.test_publish_retry_downloads_the_successful_build_attempt) ... ok
+2026-12-07T13:26:25.2144904Z test_published_missing_tag_api_failure_and_cycles_fail_closed (test_prepare_release.ReleaseTests.test_published_missing_tag_api_failure_and_cycles_fail_closed) ... ok
+2026-12-07T13:26:25.3752180Z test_published_release_is_verified_and_preserved (test_prepare_release.ReleaseTests.test_published_release_is_verified_and_preserved) ... ok
+2026-12-07T13:26:25.3756672Z test_truncated_or_out_of_file_pe_headers_are_rejected (test_prepare_release.ReleaseTests.test_truncated_or_out_of_file_pe_headers_are_rejected) ... ok
+2026-12-07T13:26:25.5137588Z test_wrong_actual_tag_cannot_modify_an_existing_release (test_prepare_release.ReleaseTests.test_wrong_actual_tag_cannot_modify_an_existing_release) ... ok
+2026-12-07T13:26:25.5145688Z test_wrong_or_changed_executable_cannot_be_promoted (test_prepare_release.ReleaseTests.test_wrong_or_changed_executable_cannot_be_promoted) ... ok
+2026-12-07T13:26:25.5160297Z test_wrong_source_and_dirty_runtime_cannot_be_promoted (test_prepare_release.ReleaseTests.test_wrong_source_and_dirty_runtime_cannot_be_promoted) ... ok
+2026-12-07T13:26:25.5161147Z Ran 13 tests in 1.166s
+2026-12-07T13:26:25.5161415Z OK
+2026-12-07T13:26:29.8248833Z Verified GUI release payload: d5c52b31b1bac12ff3f41530b3e301b8456d0ad036a69f23f9e83d7ace4657ed
+2026-12-07T13:26:40.3839015Z https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695
+2026-12-07T13:26:40.8319663Z https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695

@@ -92,8 +92,8 @@ Required existing regression coverage for the changed guard/beside paths:
 - `watch::tests::a_view_being_split_leaves_its_pages_unguarded_elsewhere`
 - `watch::tests::what_the_title_puts_in_beside_a_guard_is_told`
 - `watch::tests::stores_and_copies_of_the_title_leave_the_guard`
-- `watch::tests::no_write_through_another_view_is_lost_between_askers`
-- `watch::tests::no_write_is_lost_when_faults_take_no_lock`
+- `watch::many_askers_tests::no_write_through_another_view_is_lost_between_askers`
+- `watch::many_askers_tests::no_write_is_lost_when_faults_take_no_lock`
 
 Run native selectors with `cargo test --locked -p leila-gpu --lib --features
 diagnostics <selector> -- --exact --test-threads=1`. The index module selector

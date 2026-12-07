@@ -16,9 +16,11 @@ paths; an engine-family analogy does not establish their frequency in GTA VI.
 No GTA V offsets, guessed structures, unknown executable detours or title-file
 edits are introduced. The existing title identity/entry-byte guards remain.
 
-The earlier screenshots show high GPU frame times and limited reported VRAM
-headroom. They do not prove that any one of these source paths accounts for that
-GPU time. The changes below remove established work and repair established
+The earlier screenshots show long frame times, a high estimated queue-busy
+interval and limited reported VRAM headroom. The overlay's GPU BUSY value is a
+queue-empty estimate, not measured GPU-pass execution time. It does not prove
+that any one of these source paths accounts for the frame time. The changes below
+remove established work and repair established
 contracts; the automatic gameplay report must establish which ones dominate on
 the 7800X3D / RX 7900 XT.
 
@@ -37,7 +39,7 @@ the 7800X3D / RX 7900 XT.
 | `watch.rs` guard opening | A single unaliased block constructed general-purpose work vectors. | Use the locked single-block path without allocation; general unguarding reuses its input slice. Publication ordering and foreign protections remain. Default active. |
 | `leila-shader/structure.rs::Bools::vars` | Reachable nodes and variables used growing linear membership scans. | Hashed visitation preserves DFS/first-use order, with small constant/single-variable fast paths. Default active. |
 | Path-condition solver | Every fixed-point round reconsidered unchanged blocks. | Revisit consumers whose inputs changed; reuse and correctly reset forgetting scratch. Overflow/loop policies preserved. Default active. |
-| `emit/lower/analysis.rs` | Nested postdom rows, repeated scratch allocation and complete CFG rescans. | Flat bitsets, a reusable intersection row and predecessor-driven updates; each pending block is scheduled at most once. Default active. |
+| `emit/lower/analysis.rs` | Nested postdom rows, repeated scratch allocation and complete CFG rescans. | Flat bitsets, a reusable intersection row and predecessor-driven updates; at most one outstanding work-list entry per block, with rescheduling when dependencies change. Default active. |
 | Divergence and convergence queries | Some callers built all branch-region vectors, or recalculated unchanged convergence facts repeatedly. | Fold region unions directly and cache wave/group facts separately within one immutable lowering attempt. New fallback attempts have new caches. Default active. |
 | `pipeline/make.rs`, `pipeline/recent.rs` | A newly used, initially unknown PSO could lose its last owner before another equivalent title object was created. | Retain up to 1,024 ready first-use graphics pipelines. Full shader/graphics/settings identity; bounded hot-aware admission; sampled system and DXGI pressure release. Default active only with sufficient headroom and pending sharing enabled. Masked variants also use complete-key adoption. |
 
@@ -106,6 +108,16 @@ barrier release could leave a scoped worker waiting forever. A capacity-one chan
 now disconnects during assertion unwind and has a ten-second receive deadline.
 Every cancellation, refcount, staging, status and byte-content assertion remains.
 This is not a diagnosed game crash or the cause of the observed CI rejection.
+
+The corrected [84-patch Windows run](https://github.com/machi47/Leila-personal-fork/actions/runs/47823385354)
+passed all required native groups, including both corrected concurrent-memory
+selectors and the DirectStorage cancellation/ownership tests. It built the normal
+runtime, analysis helper and complete GUI, then published the exact source as
+[release `performance-6e87875f4695`](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695).
+The actual GUI PE header, content hash, 84-patch recipe, Git tag and all nine
+published asset hashes/sizes were verified. WARP SM 6.6 replay is recorded as
+unavailable; target Radeon/gameplay results remain unmeasured. The completed
+receipts and retained source-time history are in [VALIDATION.md](../VALIDATION.md).
 
 ## Open boundary
 

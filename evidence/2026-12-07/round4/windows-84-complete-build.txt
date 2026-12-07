@@ -1,0 +1,142 @@
+Source: 6e87875f4695522371f07fb1288ed39900d00cf8
+Workflow: https://github.com/machi47/Leila-personal-fork/actions/runs/47823385354
+Build job: 146643342186 — success
+Selected timestamped native and optimized-build output; source-echo lines are omitted.
+All required native stages passed. The separately recorded WARP SM 6.6 availability test failed because the adapter supports SM 6.2; replay is unavailable, not validated. Zero-test doc targets do not replace the required-selector count assertions.
+Radeon/gameplay/cutscene behavior and FPS remain unmeasured.
+
+2026-12-07T12:47:03.2003271Z     Finished `test` profile [unoptimized] target(s) in 10.29s
+2026-12-07T12:47:03.9307768Z test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+2026-12-07T12:47:15.6920600Z test result: ok. 110 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 11.75s
+2026-12-07T12:47:17.2972802Z test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s
+2026-12-07T12:47:17.4717095Z test result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.16s
+2026-12-07T12:48:03.5544530Z     Finished `dev` profile [unoptimized] target(s) in 46.03s
+2026-12-07T12:48:38.2399926Z     Finished `dev` profile [unoptimized] target(s) in 34.63s
+2026-12-07T12:48:38.6447161Z [2026-12-07T12:48:38.6441570Z] Building native test executable: cargo test --locked -p leila-gpu --lib --no-run --message-format=json-render-diagnostics
+2026-12-07T12:49:54.0524891Z     Finished `test` profile [unoptimized] target(s) in 1m 15s
+2026-12-07T12:49:55.0682631Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1932 filtered out; finished in 0.00s
+2026-12-07T12:49:55.1067335Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1931 filtered out; finished in 0.01s
+2026-12-07T12:49:55.1240706Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.00s
+2026-12-07T12:49:55.1329160Z Required native test count: 3; selector=phase_four_sparse_refresh
+2026-12-07T12:49:55.1567653Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1932 filtered out; finished in 0.01s
+2026-12-07T12:49:55.1618174Z Required native test count: 1; selector=pipeline::tests::phase_four_shader_interning_shares_complete_sources_and_separates_stages
+2026-12-07T12:49:55.2227399Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.05s
+2026-12-07T12:49:55.2260889Z Required native test count: 2; selector=pipeline::make::tests::phase_four_
+2026-12-07T12:49:55.2456119Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1933 filtered out; finished in 0.01s
+2026-12-07T12:49:55.2483813Z Required native test count: 14; selector=pipeline::known::tests
+2026-12-07T12:49:55.2783731Z test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1921 filtered out; finished in 0.02s
+2026-12-07T12:49:55.2817301Z Required native test count: 6; selector=pipeline::recent::tests
+2026-12-07T12:49:55.2987237Z test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1929 filtered out; finished in 0.00s
+2026-12-07T12:49:55.3012732Z Required native test count: 1; selector=pipeline::make::tests::round_four_first_visit_retention_reuses_pending_and_preserves_graphics_identity
+2026-12-07T12:49:55.3364461Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.00s
+2026-12-07T12:49:55.6585689Z Required native test count: 2; selector=structure::tests::bdd_support_
+2026-12-07T12:49:55.7208543Z [2026-12-07T12:49:55.7202137Z] Building native test executable: cargo test --locked -p leila-shader --lib --no-run --message-format=json-render-diagnostics
+2026-12-07T12:50:17.1439570Z     Finished `test` profile [unoptimized] target(s) in 21.38s
+2026-12-07T12:50:17.3624051Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.13s
+2026-12-07T12:50:17.3691275Z Required native test count: 2; selector=structure::tests::dirty_path
+2026-12-07T12:50:17.4106919Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.02s
+2026-12-07T12:50:17.4132813Z Required native test count: 1; selector=emit::lower::analysis::tests::flat_control_regions_match_nested_rows_across_word_boundaries_and_cycles
+2026-12-07T12:50:17.7052278Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.28s
+2026-12-07T12:50:17.7081717Z Required native test count: 2; selector=emit::lower::analysis::tests::convergence_
+2026-12-07T12:50:17.7221056Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.00s
+2026-12-07T12:50:17.7243731Z Required native test count: 2; selector=emit::lower::integer_paths::tests
+2026-12-07T12:50:18.2070739Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.47s
+2026-12-07T12:50:18.2102916Z Required native test count: 2; selector=emit::lower::tests::phase_four_
+2026-12-07T12:50:18.2681434Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.04s
+2026-12-07T12:50:18.2707928Z Required native test count: 1; selector=emit::lower::intersect::address_tests::console_bvh32_and_bvh64_kernels_keep_fallback_and_drop_address_int64
+2026-12-07T12:50:18.3527108Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.07s
+2026-12-07T12:50:18.7640046Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.02s
+2026-12-07T12:50:18.7930443Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.00s
+2026-12-07T12:50:19.0245829Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1934 filtered out; finished in 0.22s
+2026-12-07T12:50:19.0313153Z [2026-12-07T12:50:19.0309013Z] Building native test executable: cargo test --locked -p leila --bin leila --no-run --message-format=json-render-diagnostics
+2026-12-07T12:51:22.0722032Z     Finished `test` profile [unoptimized] target(s) in 1m 03s
+2026-12-07T12:51:22.1747390Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+2026-12-07T12:51:22.1830290Z [2026-12-07T12:51:22.1812696Z] Building native test executable: cargo test --locked -p leila-gpu --lib --features diagnostics --no-run --message-format=json-render-diagnostics
+2026-12-07T12:52:37.1939673Z     Finished `test` profile [unoptimized] target(s) in 1m 14s
+2026-12-07T12:52:37.5011099Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.24s
+2026-12-07T12:54:09.5335890Z     Finished `test` profile [unoptimized] target(s) in 1m 31s
+2026-12-07T12:54:09.5596639Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:09.5726929Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T12:54:09.5847355Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T12:54:09.6049819Z Required native test count: 5; selector=inplace::view_index::tests
+2026-12-07T12:54:09.9328467Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 2043 filtered out; finished in 0.22s
+2026-12-07T12:54:09.9416678Z Required native test count: 1; selector=inplace::tests::title_memory_generations_isolate_recycled_handles_and_replacements
+2026-12-07T12:54:09.9575539Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:09.9600004Z Required native test count: 1; selector=inplace::tests::title_memory_stream_alias_visits_do_not_truncate_many_views
+2026-12-07T12:54:09.9750671Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:09.9772747Z Required native test count: 1; selector=watch::tests::title_memory_streaming_write_publishes_every_overlapping_alias
+2026-12-07T12:54:09.9914866Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:09.9936366Z Required native test count: 1; selector=inplace::tests::native_import_requires_the_current_eligible_section_generation
+2026-12-07T12:54:10.0071538Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:10.0095711Z Required native test count: 1; selector=watch::tests::other_memory_at_a_guarded_address_keeps_its_protection
+2026-12-07T12:54:10.0239439Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:10.0261503Z Required native test count: 1; selector=watch::tests::a_view_in_the_books_alone_is_guarded_there
+2026-12-07T12:54:10.0408384Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:10.0432316Z Required native test count: 1; selector=watch::tests::a_view_being_split_leaves_its_pages_unguarded_elsewhere
+2026-12-07T12:54:10.0577543Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:10.0601154Z Required native test count: 1; selector=watch::tests::what_the_title_puts_in_beside_a_guard_is_told
+2026-12-07T12:54:10.0748078Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:10.0771810Z Required native test count: 1; selector=watch::tests::stores_and_copies_of_the_title_leave_the_guard
+2026-12-07T12:54:10.0943469Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.00s
+2026-12-07T12:54:10.0967070Z Required native test count: 1; selector=watch::many_askers_tests::no_write_through_another_view_is_lost_between_askers
+2026-12-07T12:54:10.2313277Z test watch::many_askers_tests::no_write_through_another_view_is_lost_between_askers ... ok
+2026-12-07T12:54:10.2321795Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.12s
+2026-12-07T12:54:10.2351511Z Required native test count: 1; selector=watch::many_askers_tests::no_write_is_lost_when_faults_take_no_lock
+2026-12-07T12:54:10.7976976Z test watch::many_askers_tests::no_write_is_lost_when_faults_take_no_lock ... ok
+2026-12-07T12:54:10.7988357Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2047 filtered out; finished in 0.55s
+2026-12-07T12:54:11.0981693Z Required native test count: 11; selector=modules::dstorage::tests::round4
+2026-12-07T12:54:11.6756791Z [2026-12-07T12:54:11.6749007Z] Building native test executable: cargo test --locked -p leila-hle --lib --features diagnostics --no-run --message-format=json-render-diagnostics
+2026-12-07T12:55:36.2318442Z     Finished `test` profile [unoptimized] target(s) in 1m 24s
+2026-12-07T12:55:36.3333925Z test modules::dstorage::tests::round4::bounded_bypass_drains_staging_despite_sustained_small_arrivals ... ok
+2026-12-07T12:55:36.3338730Z test modules::dstorage::tests::round4::bypass_budget_survives_partial_drain_and_alternating_blocked_winners ... ok
+2026-12-07T12:55:36.3343153Z test modules::dstorage::tests::round4::cancelling_a_blocked_front_releases_its_exhausted_bypass_gate ... ok
+2026-12-07T12:55:36.3347510Z test modules::dstorage::tests::round4::cancelling_pending_work_does_not_erase_an_earlier_failure ... ok
+2026-12-07T12:55:36.3360848Z test modules::dstorage::tests::round4::contiguous_page_decode_keeps_the_direct_zero_scratch_path ... ok
+2026-12-07T12:55:36.3383577Z test modules::dstorage::tests::round4::exported_cancel_preserves_unsubmitted_status_signal_and_event ... ok
+2026-12-07T12:55:36.3391722Z test modules::dstorage::tests::round4::fragmented_decode_failure_does_not_publish_or_retain_partial_bytes ... ok
+2026-12-07T12:55:36.3401020Z test modules::dstorage::tests::round4::fragmented_remap_reuses_the_existing_owned_decode_and_exact_prefix ... ok
+2026-12-07T12:55:36.3404978Z test modules::dstorage::tests::round4::page_list_wait_refresh_reuses_its_allocation_and_rereads_each_entry ... ok
+2026-12-07T12:55:36.3409909Z test modules::dstorage::tests::round4::pending_cancellation_obeys_masks_zero_mask_queue_scope_and_future_enqueues ... ok
+2026-12-07T12:55:36.3429682Z test modules::dstorage::tests::round4::running_cancel_match_retains_file_staging_destination_and_status_until_finish ... ok
+2026-12-07T12:55:36.3438450Z test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 522 filtered out; finished in 0.01s
+2026-12-07T12:55:36.3514940Z Required native test count: 1; selector=modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written
+2026-12-07T12:55:36.3738807Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 532 filtered out; finished in 0.00s
+2026-12-07T12:55:36.3768186Z Required native test count: 1; selector=modules::dstorage::tests::priorities_share_by_bytes_about_tenfold
+2026-12-07T12:55:36.3931593Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 532 filtered out; finished in 0.00s
+2026-12-07T12:55:37.2156992Z     Finished `test` profile [unoptimized] target(s) in 0.49s
+2026-12-07T12:55:37.2269692Z test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:55:37.2660597Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:55:43.4027717Z     Finished `test` profile [unoptimized] target(s) in 6.10s
+2026-12-07T12:55:43.5031163Z test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+2026-12-07T12:56:07.8663823Z     Finished `test` profile [unoptimized] target(s) in 24.33s
+2026-12-07T12:56:07.9068586Z test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+2026-12-07T12:56:07.9595118Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:15.2495794Z     Finished `test` profile [unoptimized] target(s) in 7.25s
+2026-12-07T12:56:15.3500795Z test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+2026-12-07T12:56:15.4594634Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:18.4261768Z     Finished `test` profile [unoptimized] target(s) in 2.91s
+2026-12-07T12:56:18.4970581Z test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.06s
+2026-12-07T12:56:18.5260931Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:18.7687177Z test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:18.9657416Z test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:19.5906941Z test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:19.8402849Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:20.4596504Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+2026-12-07T12:56:20.8209787Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+2026-12-07T12:56:21.1468155Z test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:21.4788431Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T12:56:21.8310085Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+2026-12-07T12:56:22.0906250Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+2026-12-07T12:56:39.9932550Z     Finished `test` profile [unoptimized] target(s) in 17.88s
+2026-12-07T12:56:47.5633474Z test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.56s
+2026-12-07T12:56:47.6506034Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:50.8926470Z     Finished `test` profile [unoptimized] target(s) in 3.20s
+2026-12-07T12:56:50.9122365Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T12:56:50.9447460Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T12:56:51.4430245Z     Finished `test` profile [unoptimized] target(s) in 0.06s
+2026-12-07T12:56:51.4510731Z native replay requires a WARP SM 6.6 device: "the device supports SM 0x62 only"
+2026-12-07T12:56:51.4716013Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.07s
+2026-12-07T13:05:51.3004454Z     Finished `release` profile [optimized + debuginfo] target(s) in 8m 49s
+2026-12-07T13:17:56.2307964Z     Finished `release` profile [optimized + debuginfo] target(s) in 12m 04s
+2026-12-07T13:25:05.5426632Z     Finished `release` profile [optimized] target(s) in 6m 46s
+2026-12-07T13:26:14.4648407Z Cache saved with key: windows-2022-X64-rust-1.98.1-candidate-v2-5ae75f1413ff97d6ad650966a8965f29e7323ff8478a6c5fe3b60b66bbd6b688-6e87875f4695522371f07fb1288ed39900d00cf8

@@ -1,0 +1,19 @@
+WARP availability is separate from required CPU/DXIL validation and from Radeon/game validation.
+    Finished `test` profile [unoptimized] target(s) in 0.06s
+     Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+
+running 1 test
+
+thread 'emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available' (4320) panicked at crates\leila-shader\src\emit\host.rs:144:36:
+native replay requires a WARP SM 6.6 device: "the device supports SM 0x62 only"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available ... FAILED
+
+failures:
+
+failures:
+    emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p leila-shader --lib`

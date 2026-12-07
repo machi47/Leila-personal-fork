@@ -5,7 +5,44 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-## Round 4 source and release gate
+## Published 84-patch Windows GUI
+
+**The complete new GUI `leila.exe` is built, verified and published from source
+`6e87875f4695522371f07fb1288ed39900d00cf8`.**
+
+**[Download the new leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**
+from the [84-patch preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695).
+The [exact Windows run](https://github.com/machi47/Leila-personal-fork/actions/runs/47823385354)
+completed both build and publication successfully. All required native core,
+pipeline/cache, shader/DXIL, host/capture, memory alias/guard, DirectStorage and
+evidence-fixture gates passed. Both optimized embedded executables and the GUI
+compiled successfully; all 13 release-promotion tests passed.
+
+The GUI is **152,653,312 bytes**, SHA-256
+`d5c52b31b1bac12ff3f41530b3e301b8456d0ad036a69f23f9e83d7ace4657ed`.
+The [candidate artifact](https://github.com/machi47/Leila-personal-fork/actions/runs/47823385354/artifacts/16062569696)
+is 80,835,721 bytes, SHA-256
+`593e46d6fa3b4470e0e2f12dc7f66bc846433267d5709d448e7224873b3d6e9a`.
+Verification checked the actual AMD64 PE32+ Windows GUI/non-DLL header, exact
+clean source, all 84 ordered patch identities, reconstructed engine tree, bundled
+helper metadata and GUI content hash. All nine published asset sizes and digests
+match their candidate/prepared files. The actual Git tag points directly to the
+source commit above. Release `472336428` is published as a prerelease.
+
+**SM 6.6 WARP replay remains unavailable:** the capability probe executed and
+reported an SM 6.2 software adapter. It is not a replay pass. Radeon gameplay,
+cutscene-skip behavior, capture overhead and 60-rendered/120-displayed FPS remain
+unmeasured. The native CPU/DXIL success does not establish those results.
+
+Records: [candidate verification](evidence/2026-12-07/round4/windows-84-candidate.json),
+[selected native/build log](evidence/2026-12-07/round4/windows-84-complete-build.txt),
+[native capability metadata](evidence/2026-12-07/round4/windows-84-native-replay.json),
+[publication receipt](evidence/2026-12-07/round4/windows-84-publication.json), and
+[release-promotion log](evidence/2026-12-07/round4/windows-84-publication-log.txt).
+The release's attached validation document and provenance booleans are source-time
+snapshots; this section records the subsequent completed build and publication.
+
+## Source-time checks for round 4
 
 The new **84-patch source** implements streamed-title-memory generation safety,
 real pending DirectStorage cancellation, lazy scatter-decode reuse, bounded
@@ -46,7 +83,8 @@ test executables reused for multiple selectors. All original checks and exact-co
 assertions remain. Patch 0084 separately replaces a panic-sensitive test barrier
 with an unwind-safe channel and ten-second handoff deadline; that test had not run
 in the failed attempt. The integrated Windows-target Rust check passed again in
-119 seconds after this test-only correction; native retry remains required.
+119 seconds after this test-only correction. The subsequent corrected 84-patch
+native run completed the required gates and release builds recorded above.
 The additional portable pipeline suite passed 25 tests, with one existing benchmark
 ignored and one Windows-specific sharing test excluded by platform configuration.
 
@@ -57,7 +95,7 @@ ignored and one Windows-specific sharing test excluded by platform configuration
 engine builds and GUI packaging passed. SM 6.6 WARP shader replay was unavailable.
 No Radeon gameplay FPS gain or cutscene repair has been measured.**
 
-[Download the published leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-0686ce042d34/leila.exe)
+[Download the previous 76-patch leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-0686ce042d34/leila.exe)
 from the [preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34).
 The [exact Windows run](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155)
 completed both build and release publication successfully. The original

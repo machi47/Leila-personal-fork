@@ -9,10 +9,10 @@ cutscene-crash repair has been measured yet.
 ## Normal use: one launcher EXE
 
 The complete GUI `leila.exe` is built, verified and published at source
-`0686ce042d347970a7163e0a883ec15570f579fd`.
-**[Download leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-0686ce042d34/leila.exe)**
-from the [preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34).
-It includes the automatic live-report feature. The EXE is the only program you
+`6e87875f4695522371f07fb1288ed39900d00cf8` with the current **84-patch recipe**.
+**[Download leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**
+from the [preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695).
+It includes the Round 4 changes and automatic live reports. The EXE is the only program you
 need to download. [VALIDATION.md](VALIDATION.md) records the exact source,
 native check results, executable hash and verified publication.
 
@@ -33,9 +33,10 @@ rebuilt again.
 The same-account configuration at `%APPDATA%\Leila\config.json` selects the
 existing installation. Its default is `%LOCALAPPDATA%\Leila`; saved custom
 locations are reused. Keep the cache and game-data directories. If a translator
-identity changes, Play automatically prepares compatible shaders. The
-capture/report additions after the 63-patch checkpoint leave that identity
-unchanged, so those additions alone do not request another shader preload.
+identity changes, Play automatically prepares compatible shaders. This release
+includes shader-analysis changes, so that preparation may run after updating.
+Shader preparation is separate from unpacking or rebuilding the game; no manual
+game-file preparation is required for this update.
 
 Live reports retain completed evidence and bounded partial stream excerpts;
 they do not stop the game or run GPU replay. A failed publication keeps the
@@ -74,16 +75,25 @@ target validation. Exact-build modification manifests, guarded shader payloads
 and read-only outer-file overlays exist; they do not supply a game-specific
 optimized shader or arbitrary executable hooks.
 
-The current **76-patch candidate passed native Windows CPU/DXIL checks, both
+The published **84-patch release passed native Windows CPU/DXIL checks, both
 embedded engine builds and complete GUI packaging**. It contains the
 [Round 3 work reductions](engineering/IMPLEMENTATION-ROUND-3.md) plus
-[automatic shader/workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
+[automatic shader/workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md)
+from the earlier 76-patch checkpoint, and the
+[Round 4 mechanisms](engineering/IMPLEMENTATION-ROUND-4.md): cancellation of
+abandoned pending stream reads, reuse of successful scatter-decode scratch,
+generation-qualified physical aliases with fewer temporary allocations,
+shader-analysis work reuse and bounded first-use graphics-pipeline retention.
+These changes use their normal eligible paths; the optional fitting-request
+scheduler retains its existing switch.
+
 SM 6.6 WARP shader replay was unavailable and is not recorded as a pass.
-Radeon/game execution and FPS gains remain unverified. The manifest identifies
+Radeon/game execution, FPS gains and cutscene-crash repair remain unverified. The manifest identifies
 the exact ordered source recipe; older binaries do not contain subsequent
 source changes. The [CNF/Larp comparison](engineering/CNF-LARP-COMPARISON.md)
-records additional unimplemented mechanisms; this audit did not import CNF
-runtime changes into the candidate.
+records additional unimplemented mechanisms. The full CNF producer-announced GPU
+heap feed remains unported; the Round 4 report distinguishes the implemented
+memory changes from that larger integration.
 
 ## Evidence and current validation
 

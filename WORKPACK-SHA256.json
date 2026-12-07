@@ -20,8 +20,8 @@
       "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 15214,
-      "sha256": "b9764bd6d65e555d5d92e7eefd4cc59c64e28e87902d67ec890e8badbe800d42"
+      "bytes": 17358,
+      "sha256": "7a1d111685c6055f8ae008608e249b215a1d8b522be52eec7de30ff6572466b7"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -32,16 +32,16 @@
       "sha256": "6efbf22883d0b9bcec4346ef7ffef4ff4ca396bab180ebb7bf00aad0b8c7aa2d"
     },
     "README.md": {
-      "bytes": 6979,
-      "sha256": "caf6417035a62530f96f4e94f30282c59ba25b1961fefec5ee93721774f10759"
+      "bytes": 8134,
+      "sha256": "6f59444c6c728948f621888c7c69bc89d1b6b27a4b6a1ca0dd29fc95c08ec69c"
     },
     "START-HERE.md": {
-      "bytes": 9232,
-      "sha256": "7ecb818cd0c5691c19c40156137e838563377a2c45b31a27c60bcae15328d469"
+      "bytes": 9929,
+      "sha256": "5fab1eb1962be569abe659d673d12e645a8ff77700b5f0150d8cb41a9afb0e46"
     },
     "VALIDATION.md": {
-      "bytes": 20291,
-      "sha256": "d5e0cdd3d22bcff1ad8ee827e7d1c112c550d6c9e0326213289c1a5aded9c873"
+      "bytes": 22821,
+      "sha256": "e7af92dd2099e5c2a0ad0c27153498128bf54f74206a4a352ecb38d18182da1b"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2240,8 +2240,8 @@
       "sha256": "f1c117885fff892568d98b6693fc2705446a94d26832ee3820f528ceb0e4d72c"
     },
     "engineering/IMPLEMENTATION-ROUND-4.md": {
-      "bytes": 10798,
-      "sha256": "99add5921e1cc92ebcb4409a41f27d932c044c94c12d5b595f1d9550cc827a58"
+      "bytes": 11766,
+      "sha256": "6b1c78226032f23cc81aad94ae777058b0823e46fcb8a6f8d921df19fd856fc5"
     },
     "engineering/NEXT-OPTIMIZATIONS.md": {
       "bytes": 32273,
@@ -2324,8 +2324,8 @@
       "sha256": "a03a9d34159eaba029e0fdc70ebf132698c6059edc65f580d60f837a929b3602"
     },
     "engineering/phase5-title-memory.md": {
-      "bytes": 6732,
-      "sha256": "1114fa7f11e518942ba135bb17d9caf90bc3becd1dc443b796fab62d46711734"
+      "bytes": 6756,
+      "sha256": "3d02635e59818bc81bcc13d617a725bfea3311de908c8362d2dfc7ea24ccc38f"
     },
     "engineering/round4-dstorage-materialization.md": {
       "bytes": 7760,
@@ -2702,6 +2702,34 @@
     "evidence/2026-12-07/round4/windows-83-native-failure.txt": {
       "bytes": 13210,
       "sha256": "b11624055a91c7f741dec59875f92fa05a450bc5057c5edffe69972429633884"
+    },
+    "evidence/2026-12-07/round4/windows-84-candidate.json": {
+      "bytes": 1517,
+      "sha256": "c40169050186492fe4381068e8155b25fef2d90ca5ceecb32b0202b00e85cc16"
+    },
+    "evidence/2026-12-07/round4/windows-84-complete-build.txt": {
+      "bytes": 17428,
+      "sha256": "ee0070fa4276e12591fe8e951c070abc04f076883e68f65be10263ecd3b666b1"
+    },
+    "evidence/2026-12-07/round4/windows-84-native-artifact.json": {
+      "bytes": 549,
+      "sha256": "34b670dc37dcfc7ade355636306423d8f75df89943e2535bfcafdd8535f33bc8"
+    },
+    "evidence/2026-12-07/round4/windows-84-native-replay.json": {
+      "bytes": 750,
+      "sha256": "1fe9d4863077d5927efa5ca7527d604ac1206bccdb11f7e70031aa11fdccdbe4"
+    },
+    "evidence/2026-12-07/round4/windows-84-native-replay.txt": {
+      "bytes": 955,
+      "sha256": "1e4020755f5d5508f896ce123b8e5f0d19430c9978467bc126b00b33ee0eb77a"
+    },
+    "evidence/2026-12-07/round4/windows-84-publication-log.txt": {
+      "bytes": 3202,
+      "sha256": "10e60ae3472a2fe9b8fd0607be0dcbf4963ab58c6ee645763243a480a0322ca4"
+    },
+    "evidence/2026-12-07/round4/windows-84-publication.json": {
+      "bytes": 3317,
+      "sha256": "dfc795a0849b37f7593b445cbc095afcb7c46b703cc8d250afabb7c8e51559ed"
     },
     "evidence/kit-revision-20261206T010347Z/kit-validation.json": {
       "bytes": 1325,

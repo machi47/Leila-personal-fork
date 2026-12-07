@@ -1,15 +1,19 @@
 # RX 7900 XT performance work
 
-This branch contains prepared engine, shader, texture and stability changes for
+**[Download the current 84-patch leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**
+from the [verified preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695),
+built from source `6e87875f4695522371f07fb1288ed39900d00cf8`.
+
+This branch contains implemented engine, shader, texture and stability changes for
 Series X / 4K output / FSR Quality on a 7800X3D and RX 7900 XT.
 
-**Download the fork's `leila.exe` from [GitHub Releases](https://github.com/machi47/Leila-personal-fork/releases).**
 Close the old launcher and game, open the new EXE with the same Windows account,
 keep the existing folders, and press Play. The one EXE includes the runtime and
-report helper. Compatible shader preparation is automatic; updating this launcher
-does not require unpacking or rebuilding the game. Reports are saved about every
-15 minutes during play and on exit; **Show diagnostics** selects the latest ZIP
-for attaching to chat. See each release's validation and notes.
+report helper. Shader analysis changed in this release, so Play may automatically
+prepare compatible shaders. Updating this launcher does not require manually
+unpacking or rebuilding the game. Reports are saved about every 15 minutes during
+play and on exit, each capped at **448 MiB**; **Show diagnostics** selects the
+latest ZIP for attaching to chat.
 
 - [Start here](START-HERE.md)
 - [Codex execution brief](CODEX-START-HERE.md)
@@ -19,9 +23,13 @@ for attaching to chat. See each release's validation and notes.
 - [Current validation and measured limits](VALIDATION.md)
 - [Round 4 implemented streaming, memory and shader changes](engineering/IMPLEMENTATION-ROUND-4.md)
 
-Each release records its exact native Windows CPU/DXIL and packaging result.
-Radeon/gameplay validation and the requested 60-rendered/120-displayed result
-remain open; component benchmark gains are documented separately.
+This release passed native Windows CPU/DXIL checks, both embedded engine builds
+and GUI packaging. WARP SM 6.6 replay was unavailable. Actual Radeon/gameplay
+performance, cutscene-crash repair and the requested 60-rendered/120-displayed
+result remain unverified; component measurements are documented separately.
+Round 4 adds concrete streaming, alias-memory, shader-analysis and pipeline-cache
+work reductions. The full CNF producer-announced GPU heap feed remains unported;
+see the [mechanism report](engineering/IMPLEMENTATION-ROUND-4.md) for the exact scope.
 
 ---
 
@@ -39,7 +47,7 @@ remain open; component benchmark gains are documented separately.
 </p>
 
 <p align="center">
-  <a href="https://github.com/machi47/Leila-personal-fork/releases"><img src="https://img.shields.io/badge/Download-fork_leila.exe-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download fork leila.exe"></a>
+  <a href="https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe"><img src="https://img.shields.io/badge/Download-fork_leila.exe-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download fork leila.exe"></a>
   <a href="https://discord.gg/5TTPDJ26z"><img src="https://img.shields.io/badge/Discord-Join%20the%20Leila%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Leila Discord"></a>
 </p>
 
@@ -53,11 +61,15 @@ remain open; component benchmark gains are documented separately.
 
 ## How to use
 
-1. Download this fork's `leila.exe` from [Releases](https://github.com/machi47/Leila-personal-fork/releases). Each release includes its SHA-256 and build identity.
-2. Open it and pick your game folder.
+1. Download the current [84-patch leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe). Its [release notes](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695) include the SHA-256 and build identity.
+2. Close the old launcher and game, open the new EXE under the same Windows account, and keep your existing game folder and installation location.
 3. Press Play.
 
-That's all. Leila picks good starting settings for your PC the first time it opens. The first start builds the shaders, with progress shown. Everything else can be changed in the launcher.
+Leila prepares shaders with progress shown on first use or when an update changes
+the translator. This release changes shader analysis, so compatible preparation
+may run automatically. No manual game unpack or rebuild is needed. During normal
+play, reports appear about every 15 minutes and on exit; use **Show diagnostics**
+to get the ZIP, capped at 448 MiB, and attach it to chat.
 
 Leila does not include the game or any of its files. You need your own copy.
 
@@ -99,9 +111,9 @@ Only needed if you build Leila yourself. Players just download `leila.exe`.
 You need Windows, Git, [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 20.19 or newer, and the Visual Studio Build Tools with "Desktop development with C++".
 
 ```powershell
-git clone https://github.com/tshadofr/Leila
-cd Leila
-powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+git clone --branch performance/7900xt-4k https://github.com/machi47/Leila-personal-fork
+cd Leila-personal-fork
+powershell -ExecutionPolicy Bypass -File .\scripts\build-auto-capture.ps1
 ```
 
 The script applies the patches to the engine, builds it, fetches AMD's FidelityFX DLLs, checked against fixed SHA-256 hashes, builds the launcher with the engine inside it and prints the exe's path and SHA-256.

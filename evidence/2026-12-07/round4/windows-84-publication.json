@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "sourceCommit": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "workflowRun": 47823385354,
+  "buildJob": 146643342186,
+  "buildConclusion": "success",
+  "publishJob": 146667960790,
+  "publishConclusion": "success",
+  "releaseId": 472336428,
+  "releaseUrl": "https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695",
+  "publishedAt": "2026-12-07T13:26:40Z",
+  "draft": false,
+  "prerelease": true,
+  "actualTagTarget": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "publishedAssetsMatchCandidate": true,
+  "assets": [
+    {
+      "name": "candidate.json",
+      "size": 436,
+      "digest": "sha256:9ee8e3b7a5b423581664fcdb71b0b15593b3be9b47c8ecfadf9e5493e115a537",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/candidate.json"
+    },
+    {
+      "name": "leila.exe",
+      "size": 152653312,
+      "digest": "sha256:d5c52b31b1bac12ff3f41530b3e301b8456d0ad036a69f23f9e83d7ace4657ed",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe"
+    },
+    {
+      "name": "LICENSE.txt",
+      "size": 35823,
+      "digest": "sha256:230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/LICENSE.txt"
+    },
+    {
+      "name": "native-replay.json",
+      "size": 771,
+      "digest": "sha256:aebdfb4db4d2b1dd8da952ef04f67512afd40d4a6076bb84dff974e26ec51092",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/native-replay.json"
+    },
+    {
+      "name": "native-replay.log",
+      "size": 974,
+      "digest": "sha256:b43c8572a702af709311fc7528c097d20357ff15be375b1e861cbf3713750d42",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/native-replay.log"
+    },
+    {
+      "name": "performance-build.json",
+      "size": 16888,
+      "digest": "sha256:d5650cd6bd487c0925146fbb37de59505a053310f23790b38d55260b1d76f08c",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/performance-build.json"
+    },
+    {
+      "name": "READ-ME-FIRST.txt",
+      "size": 1217,
+      "digest": "sha256:3d73ed5449cc02a89c88d8a3f4d2be87e8edb29daba756e672c6a5bb0f501237",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/READ-ME-FIRST.txt"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "size": 76,
+      "digest": "sha256:afb6483ea960568199beab90c84ca6103521265ef0df8647708347c7210142ae",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/SHA256SUMS.txt"
+    },
+    {
+      "name": "VALIDATION.md",
+      "size": 20563,
+      "digest": "sha256:12c2c5e60746b43ba57aefba27110417b134ce0b4edbf6c7e66711e7f2666007",
+      "state": "uploaded",
+      "url": "https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/VALIDATION.md"
+    }
+  ]
+}

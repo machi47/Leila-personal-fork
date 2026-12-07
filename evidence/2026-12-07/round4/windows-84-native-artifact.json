@@ -1,0 +1,13 @@
+{
+  "runId": 47823385354,
+  "sourceCommit": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "artifactId": 16061989124,
+  "artifactSha256": "6a7f51cb9914d1443b9d1d5dde820e310e6f36136110d92daa4e72d02c0538fe",
+  "artifactBytes": 1230,
+  "artifactDigestMatches": true,
+  "orderedPatchCount": 84,
+  "preparedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "gameValidated": false,
+  "radeonGpuValidated": false,
+  "repositoryTextCopies": "Native metadata/log copies use LF line endings; the artifact SHA-256 identifies the original ZIP bytes."
+}

@@ -10,6 +10,13 @@ quality and do source work; measurements prioritize and validate the work.
 
 ## User delivery contract
 
+The current published build is the **[84-patch GUI leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-6e87875f4695/leila.exe)**,
+source `6e87875f4695522371f07fb1288ed39900d00cf8`, release
+[`performance-6e87875f4695`](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-6e87875f4695).
+Its native Windows CPU/DXIL gates and full GUI packaging passed. WARP SM 6.6
+replay was unavailable; Radeon/game performance and cutscene-crash repair are
+still unverified.
+
 The user wants a downloadable **GUI `leila.exe`**, opened under the same Windows
 account against the existing installation and game folder. Do not make a
 terminal, Codex session, compiler, manual capture control or token part of normal
@@ -19,9 +26,10 @@ It does not require another game unpack or rebuild.
 The saved configuration is `%APPDATA%\Leila\config.json`; the default installation
 is `%LOCALAPPDATA%\Leila`, and a saved custom path is reused. Preserve its cache
 and game data. Normal shader preparation follows translator identity. A changed
-translator causes automatic compatible preparation; the capture/report additions
-after the 63-patch checkpoint leave that identity unchanged and do not themselves
-force a new preload.
+translator causes automatic compatible preparation. Round 4 includes shader-analysis
+changes, so compatible preparation may run after this update. Do not promise that
+the new translator reuses an older shader cache unchanged. This is automatic
+shader preparation, not another manual game unpack or rebuild.
 
 Normal Play requests its first background ZIP after **15 minutes**, then about
 every 15 minutes while playing, plus a separate final ZIP after exit and local
@@ -98,19 +106,23 @@ selection is elapsed-time based, not adaptive hotspot selection; capture
 instrumentation makes the live session ineligible for FPS acceptance. Do not
 promote structurally incomplete or output-divergent replay into a performance claim.
 
-The published 76-patch baseline is source `0686ce042d347970a7163e0a883ec15570f579fd`,
-release `performance-0686ce042d34`. Round 4 adds eight ordered patches. Native
-acceptance for the new source is recorded in `VALIDATION.md` and the matching
-candidate metadata; do not transfer the old binary's pass to the new source.
+The earlier published 76-patch checkpoint is source
+`0686ce042d347970a7163e0a883ec15570f579fd`, release `performance-0686ce042d34`.
+The current 84-patch release adds the eight Round 4 patches and has its own
+successful [Windows run 47823385354](https://github.com/machi47/Leila-personal-fork/actions/runs/47823385354).
+Its exact source is `6e87875f4695522371f07fb1288ed39900d00cf8`; its prepared engine
+tree is `b0823df7f44df05c771124b520a733542162b979`. Native acceptance and GUI hash
+are recorded in `VALIDATION.md` and the matching candidate/release metadata.
+The 76-patch binary remains history and does not contain the Round 4 changes.
 
 ## Preserve the integrated work
 
 | Area | Implemented scope | Remaining boundary |
 | --- | --- | --- |
-| Texture/memory | Atomic 4 KiB journal projection, cached immutable geometry, controlled row-band source copy/CPU detile/frozen GPU uploads, local mapping history, sparse shadow refresh/dependency ranges, CPU-only prelude parallelism, reusable adjacent-readback plans and exact placed-view coverage. | Native row/readback acceptance, incremental GPU detile, direct frozen detile, first-CPU-consumer readback deferral, general GPU-version forwarding and wider selective-upload eligibility remain open. |
-| Shader/compilation | Exact integer/BVH address lowering, shared bounds reads, word MAD/normalized scan lowering, retained immutable source digests/classification, shorter registry lock scope, bounded saturated-cache sweeps, immutable XOR plans, panic-safe modes and full-key shader/PSO sharing/scheduling. | Native phase-four replay, N01 live-range shortening, native-half chains, new wave32 promotion, faithful complete hardware RT, driver ISA/spill analysis and route-demand scheduling remain open. |
+| Texture/memory | Atomic 4 KiB journal projection, cached immutable geometry, controlled row-band source copy/CPU detile/frozen GPU uploads, local mapping history, sparse shadow refresh/dependency ranges, CPU-only prelude parallelism, reusable adjacent-readback plans and exact placed-view coverage. Round 4 adds generation-qualified physical aliases, replacement-safe views, inline single-alias page entries and streaming-write alias visits without per-page temporary vectors. | Native row/readback acceptance, incremental GPU detile, direct frozen detile, first-CPU-consumer readback deferral, general GPU-version forwarding, wider selective-upload eligibility and the full CNF producer-announced GPU heap feed remain open. |
+| Shader/compilation | Exact integer/BVH address lowering, shared bounds reads, word MAD/normalized scan lowering, retained immutable source digests/classification, shorter registry lock scope, bounded saturated-cache sweeps, immutable XOR plans, panic-safe modes and full-key shader/PSO sharing/scheduling. Round 4 adds immutable wave/workgroup fact reuse, scheduled changing control-flow facts, set-backed shader-support checks and bounded ready first-use pipeline retention. | Native phase-four replay, N01 live-range shortening, native-half chains, new wave32 promotion, faithful complete hardware RT, driver ISA/spill analysis and route-demand scheduling remain open. |
 | FSR | API serialization, bounded actual input owners, safe retirement, matched HUD/color association, erased-list rejection, default-off async flags, native fixture, explicit SR outcomes/history resets and observed provider/status labels. | Actual provider/image/overlap tests remain open. Pre-provider spatial fallback is owned; arbitrary failure after the provider may mutate state has no proven rollback. |
-| Runtime/storage | Immutable HLE lookup, initialized scratch reuse, RAII live capacity accounting, separate opt-in staging reservations/decode replay and exact success/conservative failure write notices. | General hot-shim replacement, shared CPU admission, completion-driven file I/O and complete codec/native-workspace budgeting remain open. |
+| Runtime/storage | Immutable HLE lookup, initialized scratch reuse, RAII live capacity accounting, separate opt-in staging reservations/decode replay and exact success/conservative failure write notices. Round 4 adds exact tag/mask cancellation of pending reads, successful scatter-decode scratch retention across remaps, bounded optional fitting-request bypass and reuse of page-list storage during waits. | General hot-shim replacement, shared CPU admission, completion-driven file I/O and complete codec/native-workspace budgeting remain open. |
 | Descriptors/settings | Same-frame synchronous late writes to direct read-only buffer SRVs retain owners and refresh before preparation; F1 preserves external exclusions and saved controls across restart. | Background raw writes, UAV/CBV cases, arbitrary cross-frame list reuse and native settings/descriptor tests remain open. |
 | Modifications | Exact-build manifests, transactional non-executable data edits, declared DLL/shader payload contracts and read-only equal-length outer-file overlays. | No optimized title shader, arbitrary instruction detour, RPF9 internal-resource layer or host-ready immutable-asset cache is supplied. |
 | Evidence | 119-column bounded frame recording, independent phases/process samples, producer-fence sampled GPU retirement, close/empty-recovery counters, original/host shader bytes, exact workload operands/resources, guarded post-run analysis, nonterminal 15-minute ZIPs and a separate exit/recovery ZIP, each capped at 448 MiB. | No actual game trace, repaired cutscene crash, measured capture overhead or 60/120 result is established. |
@@ -126,6 +138,11 @@ The phase-four shader, sparse-shadow and compiler/source improvements use the
 ordinary paths by default. Shader lowering retains independent restoration
 switches; do not confuse those changes with the controlled texture/readback
 experiments. Round 3 lists exact activation and conservative fallbacks.
+The Round 4 memory, shader-analysis, pending-cancellation, eligible scratch-reuse
+and pipeline-retention changes also operate through their normal paths. Its
+optional fitting-request bypass keeps the existing scheduler switch. See the
+[Round 4 mechanism report](engineering/IMPLEMENTATION-ROUND-4.md) before changing
+any of these ownership, coverage or pressure-release contracts.
 
 ## First developer working session
 
@@ -152,14 +169,16 @@ experiments. Round 3 lists exact activation and conservative fallbacks.
 
 ## Evidence and interpretation
 
-The current validation record retains the earlier 34 FSR/settings/SR checks,
+The versioned validation record retains the earlier 34 FSR/settings/SR checks,
 22 recorder checks, four interval-index checks, 11 DirectStorage checks and five
-descriptor-handshake checks with their exact commands. Current phase-four evidence includes 110
+descriptor-handshake checks with their exact commands. Round 3 evidence includes 110
 formats tests, 25 pipeline tests, 361 shader tests, 27 texture/journal/upload/
 readback helper tests, 10 sparse-range tests and 864 kit checks; explicit ignored
-and filtered cases are recorded in Round 3 and `VALIDATION.md`. Prior suites
-retain their versioned evidence. Native provider/gameplay acceptance remains
-separate.
+and filtered cases are recorded in Round 3 and `VALIDATION.md`. The current
+84-patch native run also passed the Round 4 alias/guard concurrency, DirectStorage,
+shader-analysis and pipeline-retention gates. Use its exact Windows run and
+matching validation records rather than combining counts from different source
+versions. Native provider/gameplay acceptance remains separate.
 
 The earlier dirty-mip CPU experiment measured **2.139248→0.580288 ms** for a tail
 write on a shared Linux EPYC host. Both paths copied the same whole source;
