@@ -1,0 +1,150 @@
+From 9a2ff4f0ac88f3ea88be786d6ce5a33d54ef5976 Mon Sep 17 00:00:00 2001
+From: Leila lane 02 <lane02@invalid.example>
+Date: Mon, 7 Dec 2026 17:41:59 +0000
+Subject: [PATCH] Descriptor: preserve completion order across a detached bake
+ lease
+
+---
+ .../leila-gpu/src/descriptor/host/deferred.rs | 68 +++++++++++++++----
+ 1 file changed, 56 insertions(+), 12 deletions(-)
+
+diff --git a/crates/leila-gpu/src/descriptor/host/deferred.rs b/crates/leila-gpu/src/descriptor/host/deferred.rs
+index 1a1a429..dbd034a 100644
+--- a/crates/leila-gpu/src/descriptor/host/deferred.rs
++++ b/crates/leila-gpu/src/descriptor/host/deferred.rs
+@@ -40,11 +40,18 @@ struct Entry {
+     phase: Phase,
+ }
+ 
++struct Ready {
++    flip: Flip,
++    // Completion occurred while bake owned this pending item. Reserve its
++    // publication position until the bake consumes or restores the lease.
++    held: Option<u64>,
++}
++
+ #[derive(Default)]
+ struct State {
+     retired: bool,
+     next: u64,
+-    ready: Vec<Flip>,
++    ready: Vec<Ready>,
+     pending: BTreeMap<u64, Entry>,
+     // Only a consecutive, exactly identical non-forced new-later admission
+     // can be coalesced. Every other admission/transfer invalidates this tail.
+@@ -151,7 +158,7 @@ impl Deferred {
+             s.stats.coalesced += 1;
+             return Admission::Coalesced;
+         }
+-        s.ready.push(flip);
++        s.ready.push(Ready { flip, held: None });
+         s.tail = (new_later && !flip.force).then_some(flip);
+         s.stats.admitted += 1;
+         Admission::Added
+@@ -173,12 +180,17 @@ impl Deferred {
+         if !self.live(&s, self.generation) { return; }
+         let Some(entry) = s.pending.get_mut(&id) else { return; };
+         match entry.phase {
+-            Phase::Taken(None) => entry.phase = Phase::Taken(Some(after)),
++            Phase::Taken(None) => {
++                entry.phase = Phase::Taken(Some(after));
++                let mut flip = entry.flip;
++                flip.after = after;
++                s.ready.push(Ready { flip, held: Some(id) });
++            }
+             Phase::Taken(Some(_)) => return,
+             Phase::Queued => {
+                 let mut flip = s.pending.remove(&id).expect("entry under mutex").flip;
+                 flip.after = after;
+-                s.ready.push(flip);
++                s.ready.push(Ready { flip, held: None });
+             }
+         }
+         s.tail = None;
+@@ -197,8 +209,11 @@ impl Deferred {
+ 
+     fn discard_taken(&self, id: u64) {
+         let mut s = self.lock();
+-        if s.pending.get(&id).is_some_and(|e| matches!(e.phase, Phase::Taken(_))) {
++        if let Some(Phase::Taken(completed)) = s.pending.get(&id).map(|e| e.phase) {
+             s.pending.remove(&id);
++            if completed.is_some() {
++                s.ready.retain(|r| r.held != Some(id));
++            }
+             s.tail = None;
+         }
+     }
+@@ -228,10 +243,17 @@ impl Deferred {
+         match entry.phase {
+             Phase::Queued => return,
+             Phase::Taken(None) => entry.phase = Phase::Queued,
+-            Phase::Taken(Some(after)) => {
+-                let mut flip = s.pending.remove(&item.id).expect("entry under mutex").flip;
+-                flip.after = after;
+-                s.ready.push(flip);
++            Phase::Taken(Some(_)) => {
++                // Completion already reserved a position in the ready queue.
++                // Do not append it after subsequently completed publications.
++                if let Some(ready) = s.ready.iter_mut().find(|r| r.held == Some(item.id)) {
++                    ready.held = None;
++                } else {
++                    // Invariant violation: refuse publication instead of
++                    // guessing a new ordering position.
++                    STALE_REFUSALS.fetch_add(1, Relaxed);
++                }
++                s.pending.remove(&item.id);
+             }
+         }
+         // Disarm under lock: a later bake must not be cancelled by this item.
+@@ -243,8 +265,15 @@ impl Deferred {
+         let mut s = self.lock();
+         if s.retired { return Vec::new(); }
+         let mut ready = Vec::new();
+-        s.ready.retain(|f| {
+-            if f.after <= finished { ready.push(*f); false } else { true }
++        let mut blocked = false;
++        s.ready.retain(|r| {
++            if r.flip.after > finished { return true; }
++            if r.held.is_some() { blocked = true; }
++            // An eligible unresolved bake lease is an ordering boundary for
++            // this heap only. Never overtake it with a later ready item.
++            if blocked { return true; }
++            ready.push(r.flip);
++            false
+         });
+         if !ready.is_empty() { s.tail = None; }
+         ready
+@@ -253,7 +282,7 @@ impl Deferred {
+     pub(crate) fn needs_settle(&self, finished: u64) -> bool {
+         let s = self.lock();
+         !s.retired && (s.pending.values().any(|e| e.phase == Phase::Queued)
+-            || s.ready.iter().any(|f| f.after > finished))
++            || s.ready.iter().any(|r| r.held.is_none() && r.flip.after > finished))
+     }
+ 
+     pub(crate) fn retire(&self) -> Option<Stats> {
+@@ -347,6 +376,21 @@ mod tests {
+         assert!(owner.take_ready(u64::MAX).is_empty());
+     }
+ 
++    #[test]
++    fn completed_bake_lease_cannot_be_overtaken_by_later_ready_work() {
++        let owner = Deferred::new(3);
++        let first = owner.register((1, 2), flip(3, 0, 0)).unwrap();
++        let item = owner.take_pending().pop().unwrap();
++        first.complete(8);
++        drop(first);
++        let mut later = flip(3, 8, 0);
++        later.key = 43;
++        owner.enqueue(later, false);
++        assert!(owner.take_ready(8).is_empty());
++        owner.restore(item);
++        assert_eq!(owner.take_ready(8), vec![flip(3, 8, 0), later]);
++    }
++
+     #[test]
+     fn only_adjacent_exact_nonforced_new_later_is_coalesced() {
+         let owner = Deferred::new(1);
+-- 
+2.47.3
+

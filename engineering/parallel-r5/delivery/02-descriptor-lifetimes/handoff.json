@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "02-descriptor-lifetimes",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "dependencyCommits": [],
+  "orderedPatches": [
+    {
+      "path": "patches/01-deferred-state.patch",
+      "sha256": "cf84323c2fe92c52f43c92233f2e0e7cc8fdd7a63ec03c8eeca2ce93ab3d01d7"
+    },
+    {
+      "path": "patches/02-wire-descriptor-retirement.patch",
+      "sha256": "b9489abfed1e6291f8d7920c02361db42a81a0a4421b03307e028ded0111edc6"
+    },
+    {
+      "path": "patches/03-preserve-lease-order.patch",
+      "sha256": "69141ad58cb2e957448c813688658ee1fae2b855a77f680c446c994e5f7da382"
+    }
+  ],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [
+    "crates/leila-gpu/src/descriptor.rs",
+    "crates/leila-gpu/src/descriptor/host.rs",
+    "crates/leila-gpu/src/descriptor/host/deferred.rs"
+  ],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "Strict preimage replay of five hash-verified descriptor-affecting baseline patches and patch 02",
+      "environment": "GitHub connector / JavaScript",
+      "expected": 26,
+      "actual": 26,
+      "result": "passed-source-only",
+      "log": "evidence/source-validation.json"
+    },
+    {
+      "command": "git am ../01-deferred-state.patch ../03-preserve-lease-order.patch",
+      "environment": "isolated new-file scratch Git repository",
+      "expected": 2,
+      "actual": 2,
+      "result": "passed-helper-file-replay-only",
+      "log": "evidence/source-validation.json"
+    },
+    {
+      "command": "node evidence/queue-structure-model.js",
+      "environment": "Code Mode JavaScript; same model executed inline",
+      "expected": 4,
+      "actual": 4,
+      "result": "passed-model-only",
+      "log": "evidence/source-validation.json"
+    },
+    {
+      "command": "rustc --edition=2024 --test crates/leila-gpu/src/descriptor/host/deferred.rs -o deferred-tests && ./deferred-tests",
+      "environment": "Rust toolchain unavailable",
+      "expected": 8,
+      "actual": 0,
+      "result": "not-run",
+      "log": "evidence/source-validation.json"
+    },
+    {
+      "command": "cargo test -p leila-gpu --lib <selector> -- --exact --nocapture (native-tests.json, existing suite features)",
+      "environment": "Windows/native adapter unavailable",
+      "expected": 15,
+      "actual": 0,
+      "result": "not-run",
+      "log": "evidence/source-validation.json"
+    },
+    {
+      "command": "Full frozen-engine reconstruction and native compile; production queue workload measurements",
+      "environment": "Direct git DNS and compiler unavailable",
+      "expected": null,
+      "actual": null,
+      "result": "not-run",
+      "log": "REPORT.md"
+    }
+  ],
+  "activation": "Always-on source changes when all three patches are integrated. Existing public heap-owner signatures remain. LEILA_KEPT_APART split mode removed; other existing fixes retained.",
+  "fallback": "No release activation while partial. Roll back the dependent packet as a unit; do not enable the old split retirement transaction as a runtime fallback.",
+  "risks": [
+    "Full engine tree reconstruction and Rust/native compilation not verified; patch 02 mechanically generated mail diff, not full-tree git format-patch.",
+    "No actual Windows/native GPU regressions executed; actual guest address reuse, MEMORY retirement, lock-order and lifetime assumptions remain unqualified.",
+    "API still assumes allocation owners do not submit stale release requests after slot reuse; no per-allocation token introduced.",
+    "Narrow coalescing and detached-lease ordering may increase queue occupancy or latency in dense/interleaved traffic; production benchmark unavailable.",
+    "Source hazards are not proven causes of target-title crashes; no FPS or performance claim."
+  ],
+  "artifacts": [
+    {
+      "path": "REPORT.md",
+      "sha256": "19ebe5740b4b46591bf2d92b93b822007da8028faebcafba20862b92c4787460"
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "2cfa12a6186eb776ed44365573cfd38fe1345a975b5fd4a1373085680caf35a4"
+    },
+    {
+      "path": "evidence/source-validation.json",
+      "sha256": "be6b26ddbd901191e27c6f189206aef53a837ef165c5b0a933508acfdef9faff"
+    },
+    {
+      "path": "evidence/queue-structure-model.js",
+      "sha256": "b2f19fd465805dc4cc933ea3546c0233c69258e25927d477caf82eb2d6e425a2"
+    }
+  ]
+}
