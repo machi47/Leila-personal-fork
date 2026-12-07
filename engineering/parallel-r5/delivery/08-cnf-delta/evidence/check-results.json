@@ -1,0 +1,397 @@
+{
+  "schema": 1,
+  "scope": "static and normalized synthetic models, not native execution",
+  "sourceAccess": {
+    "patchBodiesRetrieved": 84,
+    "patchHeadersInspected": 84,
+    "fullTreeReconstructed": false,
+    "allPatchSha256Verified": false,
+    "reason": "GitHub connector prepared tree endpoint 404; container clone DNS unavailable.",
+    "focusedHunkReplays": [
+      {
+        "path": "crates/leila-gpu/src/descriptor/host.rs",
+        "baseBlob": "75270c7a299dabf6e345047df21f7005cfcd4f39",
+        "patchHunks": {
+          "6": 3,
+          "16": 13,
+          "18": 1,
+          "46": 12,
+          "76": 6
+        }
+      },
+      {
+        "path": "crates/leila-gpu/src/descriptor.rs",
+        "baseBlob": "a16214772f3e5c6a0e16ac1936f99d5e8282ab28",
+        "patchHunks": {
+          "6": 4,
+          "16": 1,
+          "46": 6
+        }
+      },
+      {
+        "path": "crates/leila-gpu/src/shadow.rs",
+        "baseBlob": "f9b96955011b7a18c7a4ac1c48924e144e590095",
+        "patchHunks": {
+          "46": 3
+        }
+      },
+      {
+        "path": "crates/leila-gpu/src/memory.rs",
+        "baseBlob": "ff89803e2e4ab61cf7ea42c4d47bc8a32d8fffb6",
+        "patchHunks": {
+          "20": 4
+        }
+      }
+    ],
+    "focusedHunksTotal": 53,
+    "unchangedInspected": [
+      "audio.rs",
+      "xasync.rs",
+      "object.rs",
+      "leila-pipeline/src/cache.rs",
+      "heap_twin.rs"
+    ]
+  },
+  "execution": {
+    "environment": "V8 tool isolate; exact checker function invoked on fetched JSON and authored fixtures; Node wrapper not separately run",
+    "count": 83,
+    "passed": 83,
+    "failed": 0,
+    "checks": [
+      {
+        "id": "required-unique",
+        "result": "pass"
+      },
+      {
+        "id": "main-structure-identity",
+        "result": "pass"
+      },
+      {
+        "id": "main-enqueue_lists",
+        "result": "pass"
+      },
+      {
+        "id": "main-enqueue_batch",
+        "result": "pass"
+      },
+      {
+        "id": "main-discard_batch",
+        "result": "pass"
+      },
+      {
+        "id": "main-kick",
+        "result": "pass"
+      },
+      {
+        "id": "main-end_phase_submit",
+        "result": "pass"
+      },
+      {
+        "id": "main-kick_async",
+        "result": "pass"
+      },
+      {
+        "id": "main-flip",
+        "result": "pass"
+      },
+      {
+        "id": "main-writeback",
+        "result": "pass"
+      },
+      {
+        "id": "main-material_create",
+        "result": "pass"
+      },
+      {
+        "id": "main-material_set_param",
+        "result": "pass"
+      },
+      {
+        "id": "main-material_copy_param",
+        "result": "pass"
+      },
+      {
+        "id": "main-material_set_texture",
+        "result": "pass"
+      },
+      {
+        "id": "main-material_rebuild_textures",
+        "result": "pass"
+      },
+      {
+        "id": "main-material_bind",
+        "result": "pass"
+      },
+      {
+        "id": "main-record_rebuild",
+        "result": "pass"
+      },
+      {
+        "id": "main-drawpacket_build",
+        "result": "pass"
+      },
+      {
+        "id": "main-view_finish",
+        "result": "pass"
+      },
+      {
+        "id": "amd-structure-identity",
+        "result": "pass"
+      },
+      {
+        "id": "amd-enqueue_lists",
+        "result": "pass"
+      },
+      {
+        "id": "amd-enqueue_batch",
+        "result": "pass"
+      },
+      {
+        "id": "amd-discard_batch",
+        "result": "pass"
+      },
+      {
+        "id": "amd-kick",
+        "result": "pass"
+      },
+      {
+        "id": "amd-end_phase_submit",
+        "result": "pass"
+      },
+      {
+        "id": "amd-kick_async",
+        "result": "pass"
+      },
+      {
+        "id": "amd-flip",
+        "result": "pass"
+      },
+      {
+        "id": "amd-writeback",
+        "result": "pass"
+      },
+      {
+        "id": "amd-material_create",
+        "result": "pass"
+      },
+      {
+        "id": "amd-material_set_param",
+        "result": "pass"
+      },
+      {
+        "id": "amd-material_copy_param",
+        "result": "pass"
+      },
+      {
+        "id": "amd-material_set_texture",
+        "result": "pass"
+      },
+      {
+        "id": "amd-material_rebuild_textures",
+        "result": "pass"
+      },
+      {
+        "id": "amd-material_bind",
+        "result": "pass"
+      },
+      {
+        "id": "amd-record_rebuild",
+        "result": "pass"
+      },
+      {
+        "id": "amd-drawpacket_build",
+        "result": "pass"
+      },
+      {
+        "id": "amd-view_finish",
+        "result": "pass"
+      },
+      {
+        "id": "v123-structure-identity",
+        "result": "pass"
+      },
+      {
+        "id": "v123-enqueue_lists",
+        "result": "pass"
+      },
+      {
+        "id": "v123-enqueue_batch",
+        "result": "pass"
+      },
+      {
+        "id": "v123-discard_batch",
+        "result": "pass"
+      },
+      {
+        "id": "v123-kick",
+        "result": "pass"
+      },
+      {
+        "id": "v123-end_phase_submit",
+        "result": "pass"
+      },
+      {
+        "id": "v123-kick_async",
+        "result": "pass"
+      },
+      {
+        "id": "v123-flip",
+        "result": "pass"
+      },
+      {
+        "id": "v123-writeback",
+        "result": "pass"
+      },
+      {
+        "id": "v123-material_create",
+        "result": "pass"
+      },
+      {
+        "id": "v123-material_set_param",
+        "result": "pass"
+      },
+      {
+        "id": "v123-material_copy_param",
+        "result": "pass"
+      },
+      {
+        "id": "v123-material_set_texture",
+        "result": "pass"
+      },
+      {
+        "id": "v123-material_rebuild_textures",
+        "result": "pass"
+      },
+      {
+        "id": "v123-material_bind",
+        "result": "pass"
+      },
+      {
+        "id": "v123-record_rebuild",
+        "result": "pass"
+      },
+      {
+        "id": "v123-drawpacket_build",
+        "result": "pass"
+      },
+      {
+        "id": "v123-view_finish",
+        "result": "pass"
+      },
+      {
+        "id": "heap5-correction",
+        "result": "pass"
+      },
+      {
+        "id": "fixture-coverage",
+        "result": "pass"
+      },
+      {
+        "id": "range-enqueue_lists",
+        "result": "pass"
+      },
+      {
+        "id": "range-enqueue_batch",
+        "result": "pass"
+      },
+      {
+        "id": "range-discard_batch",
+        "result": "pass"
+      },
+      {
+        "id": "range-kick",
+        "result": "pass"
+      },
+      {
+        "id": "range-end_phase_submit",
+        "result": "pass"
+      },
+      {
+        "id": "range-kick_async",
+        "result": "pass"
+      },
+      {
+        "id": "range-flip",
+        "result": "pass"
+      },
+      {
+        "id": "range-writeback",
+        "result": "pass"
+      },
+      {
+        "id": "range-material_create",
+        "result": "pass"
+      },
+      {
+        "id": "range-material_set_param",
+        "result": "pass"
+      },
+      {
+        "id": "range-material_copy_param",
+        "result": "pass"
+      },
+      {
+        "id": "range-material_set_texture",
+        "result": "pass"
+      },
+      {
+        "id": "range-material_rebuild_textures",
+        "result": "pass"
+      },
+      {
+        "id": "range-material_bind",
+        "result": "pass"
+      },
+      {
+        "id": "range-record_rebuild",
+        "result": "pass"
+      },
+      {
+        "id": "range-drawpacket_build",
+        "result": "pass"
+      },
+      {
+        "id": "range-view_finish",
+        "result": "pass"
+      },
+      {
+        "id": "negative-branches",
+        "result": "pass"
+      },
+      {
+        "id": "async-no-suffix",
+        "result": "pass"
+      },
+      {
+        "id": "typed-residue-0",
+        "result": "pass"
+      },
+      {
+        "id": "typed-residue-1",
+        "result": "pass"
+      },
+      {
+        "id": "typed-residue-2",
+        "result": "pass"
+      },
+      {
+        "id": "typed-extent-and-alias",
+        "result": "pass"
+      },
+      {
+        "id": "allocation-failure-no-lost-suffix",
+        "result": "pass"
+      },
+      {
+        "id": "generation-fence-ownership",
+        "result": "pass"
+      },
+      {
+        "id": "overlap-order-gpu-exclusion",
+        "result": "pass"
+      }
+    ],
+    "correctedFixture": "initial kick_async left=128 put cursor above trim boundary; corrected to left=32; reran entire suite"
+  },
+  "nativeExecuted": false
+}

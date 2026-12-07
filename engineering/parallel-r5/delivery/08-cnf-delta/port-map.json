@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "consumers": [
+    "01",
+    "09"
+  ],
+  "default": "off until exact tree reconstruction, title/build guards, initial fill and native parity",
+  "steps": [
+    {
+      "order": 1,
+      "owner": "01",
+      "seams": [
+        "apps/leila/src/run.rs",
+        "crates/leila-game/src/lib.rs",
+        "crates/leila-loader/src/detour.rs"
+      ],
+      "action": "All-or-none 17 exact hook placements before title execution; validate original hash, entry bytes and displaced/RIP relocation; hit_record diagnostic optional; unknown image refuse.",
+      "gate": "17/17 before activation"
+    },
+    {
+      "order": 2,
+      "owner": "01",
+      "seams": [
+        "watch.rs",
+        "host.rs",
+        "list.rs"
+      ],
+      "action": "Generation-tag snapshots and bounded pointer decoding; nested kick uses actual post-trim cursor; async late suffix consumer gate; material bind fence plus same-material setter completion.",
+      "gate": "17 fixtures plus raw ABI and interleaving native proof"
+    },
+    {
+      "order": 3,
+      "owner": "01",
+      "seams": [
+        "heap_twin.rs",
+        "shadow.rs",
+        "memory.rs",
+        "host/upq.rs"
+      ],
+      "action": "Single authoritative backing/staging owner. Serialize initial fill against producer/remap; compatibility-layer writes same sequence. Exclude live heap4 slots only; 1/2/3 flip ranges; 5 via view_finished. Existing twin/write-watch and bounce paths remain conservative fallback, not competing feed.",
+      "gate": "GPU sentinel, unknown mapping, generation rollover and initial fill failure"
+    },
+    {
+      "order": 4,
+      "owner": "01",
+      "seams": [
+        "host.rs",
+        "list.rs",
+        "watch.rs"
+      ],
+      "action": "Consumer admission after necessary producer sequences and copy-queue waits. Copies must not overwrite older in-flight readers. Staging/backing/descriptor owners retained through actual copy and relevant graphics/compute fences.",
+      "gate": "overlap, dual queue delayed fences, abort/discard"
+    },
+    {
+      "order": 5,
+      "owner": "01 after 02",
+      "seams": [
+        "descriptor/host.rs::view_home",
+        "descriptor/host.rs::buffer_srv_on",
+        "shadow.rs::exact",
+        "draw.rs::heap_buffer_pass"
+      ],
+      "action": "Key view owner by resource identity, heap ID/generation and span. 12-byte typed grid requires legal FirstElement, full extent, legal alias activation/barrier, queue ordering; GPU-authored bytes from authoritative GPU resource; unsupported off-grid UAV refuse. No raw/structured bias substitution without proved shader semantics.",
+      "gate": "all residues, CPU/GPU sources, debug layer/GPU validation, exact-allocation failure"
+    },
+    {
+      "order": 6,
+      "owner": "01",
+      "seams": [
+        "shadow.rs",
+        "host.rs",
+        "heap_twin.rs::sync"
+      ],
+      "action": "Allocation failure never warns-and-drops. Immutable debt or synchronous safe fallback while producer bytes owned, else explicit refusal. Do not advance marks or admit consumers until reconciliation; preserve GPU-only data, old owner and prior readers; bounded memory/time, avoid lock-progress deadlock.",
+      "gate": "fail before first/between pieces, activation, remap, staging full, retry"
+    },
+    {
+      "order": 7,
+      "owner": "09",
+      "action": "Verify exact reconstruction, lane01/02 integration, native differential replay and AMD hardware output before activation/A-B. Reject dropped draws or changed semantics.",
+      "gate": "tree identity, integration attachments, actual native evidence"
+    }
+  ],
+  "edges": [
+    [
+      "original hash",
+      "17 guarded placements"
+    ],
+    [
+      "guarded placements",
+      "generation/immutable snapshot"
+    ],
+    [
+      "watch/remap/layer writes",
+      "generation/immutable snapshot"
+    ],
+    [
+      "snapshot",
+      "staging/backing"
+    ],
+    [
+      "staging/backing",
+      "graphics/compute queue admission"
+    ],
+    [
+      "lane02 descriptor lifetime",
+      "typed binding owner"
+    ],
+    [
+      "queue admission",
+      "typed binding owner"
+    ],
+    [
+      "typed binding owner",
+      "retire after fences"
+    ],
+    [
+      "allocation failure",
+      "debt reconciliation or refusal"
+    ]
+  ],
+  "transfer": {
+    "safe": [
+      "pinned table and normalized range contract subject to local tree verification",
+      "host carry concept lane05",
+      "retained-owner-before-free lane02"
+    ],
+    "covered": [
+      "normal release",
+      "memory release_heap",
+      "HostHeap-owned sweep",
+      "512 stripes",
+      "private data range cleanup",
+      "compiler flight",
+      "bounded ready PSOs",
+      "SIMD shadow diff and sparse pool"
+    ],
+    "proof": [
+      "async late suffix and material bind/set",
+      "heap4/5 across generations",
+      "GPU-only readback and alias legality",
+      "larger stripes/persistent drawn history",
+      "AMD coherence, fences, uniform PS handles",
+      "IOCP ownership"
+    ],
+    "rejected": [
+      "warn-and-drop allocation",
+      "same-submission alias without required barrier",
+      "heap5 GPU-only",
+      "second runtime/allocator",
+      "skip required draw",
+      "NVIDIA FPS as AMD evidence"
+    ]
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "elementBytes": 12,
+  "placementAlignment": 65536,
+  "lead": 131072,
+  "elementCount": 2,
+  "words": [
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111
+  ],
+  "cases": [
+    {
+      "id": "residue-0",
+      "offset": 0,
+      "origin": 131072,
+      "firstElement": 0,
+      "expected": [
+        100,
+        101,
+        102,
+        103,
+        104,
+        105
+      ],
+      "wrongOrigins": [
+        0,
+        65536
+      ]
+    },
+    {
+      "id": "residue-1",
+      "offset": 4,
+      "origin": 0,
+      "firstElement": 10923,
+      "expected": [
+        101,
+        102,
+        103,
+        104,
+        105,
+        106
+      ],
+      "wrongOrigins": [
+        65536,
+        131072
+      ]
+    },
+    {
+      "id": "residue-2",
+      "offset": 8,
+      "origin": 65536,
+      "firstElement": 5462,
+      "expected": [
+        102,
+        103,
+        104,
+        105,
+        106,
+        107
+      ],
+      "wrongOrigins": [
+        0,
+        131072
+      ]
+    }
+  ],
+  "nativeRequired": [
+    "CPU and GPU-produced bytes, read back exact six dwords at each residue",
+    "Same-submission alias barriers and graphics/compute fence ordering",
+    "Truncated extent, unavailable exact allocation, unsupported off-grid UAV: no silent null, rounding or stale CPU restore"
+  ]
+}

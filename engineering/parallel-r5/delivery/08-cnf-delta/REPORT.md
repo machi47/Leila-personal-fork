@@ -1,0 +1,9 @@
+# Lane 08 report
+
+State: **partial**. Source contracts and executable portable models delivered; full reconstructed engine identity and native GPU behavior not independently verified. Lane01 may consume upstream contract after local frozen-tree verification; lane09 must not treat this as ready/native evidence.
+
+All three pins share identical producer table, hooks, feed, shadow and titleviews blobs. The 17 placements include exact RVA/entry bytes, build guard, arguments, timing, byte ranges, ownership and falsifiers; hit_record optional. Heap4 is GPU-owned; heap5 CPU via view_finished. Nine actual PR patches mapped against current source, plus AMD-specific differences, existing sparse/SIMD/storage/PSO mechanisms. No runtime changes or competing runtime.
+
+Files: sources.json and evidence/pinned-tables.json (identity), producer-contracts.json (17 rows), compatibility-matrix.md (delta), port-map.json (ordered integration dependency and dispositions), contract_tests/check.cjs + producer-fixtures.json + typed-view-fixtures/cases.json (portable fixtures), evidence/check-results.json (execution), native-tests.json (proposed native gates, not fake selectors).
+
+The V8 checker passed 83/83 static/model checks (51 per-pin placement comparisons, 17 normalized producer cases, typed residues, failure, generation/fences). The first async fixture failed because cursor did not cross trim threshold; corrected the fixture, reran. CLI wrapper not separately executed. All 84 patches read/header-audited; 53 exact-context hunks replayed on 4 files; full SHA256 recipe and reconstructed tree not verified. No native tests/gameplay or FPS claims. Consumer proof: all-or-none guard, immutable snapshots, queue dependencies before consumer, prior reader lifetime, setter and async late suffix, heap4/5, legal typed view, transactional failure; if unproved keep off.

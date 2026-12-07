@@ -1,0 +1,402 @@
+{
+  "schema": 1,
+  "unit": "synthetic byte addresses; half-open intervals; normalized decoded producer inputs, not raw title ABI",
+  "cases": [
+    {
+      "key": "enqueue_lists",
+      "in": {
+        "kept": [
+          10128,
+          10400,
+          10512
+        ],
+        "freed": [
+          [
+            11000,
+            11100,
+            11256
+          ]
+        ],
+        "taken": [
+          [
+            11000,
+            11256
+          ],
+          [
+            10000,
+            10512
+          ],
+          [
+            12000,
+            12256
+          ]
+        ],
+        "prior": [
+          13000,
+          13100,
+          true
+        ],
+        "keptPage": 10000
+      },
+      "expected": [
+        [
+          10128,
+          10400
+        ],
+        [
+          11000,
+          11100
+        ],
+        [
+          12000,
+          12256
+        ],
+        [
+          13000,
+          13100
+        ]
+      ]
+    },
+    {
+      "key": "enqueue_batch",
+      "in": {
+        "freed": [
+          [
+            20000,
+            20100,
+            20256
+          ],
+          [
+            21000,
+            null,
+            21256
+          ]
+        ]
+      },
+      "expected": [
+        [
+          20000,
+          20100
+        ],
+        [
+          21000,
+          21256
+        ]
+      ],
+      "clearMarks": true
+    },
+    {
+      "key": "discard_batch",
+      "in": {
+        "freed": [
+          [
+            20000,
+            20100,
+            20256
+          ]
+        ]
+      },
+      "expected": [],
+      "clearMarks": true
+    },
+    {
+      "key": "kick",
+      "in": {
+        "entryCursor": 30300,
+        "postCursor": 30256,
+        "mark": 30400,
+        "end": 30512
+      },
+      "expected": [
+        [
+          30256,
+          30400
+        ]
+      ],
+      "nested": true
+    },
+    {
+      "key": "end_phase_submit",
+      "in": {
+        "flag": 1,
+        "postCursor": 40256,
+        "mark": null,
+        "end": 40512
+      },
+      "expected": [
+        [
+          40256,
+          40512
+        ]
+      ],
+      "nested": true
+    },
+    {
+      "key": "kick_async",
+      "in": {
+        "cursor": 50300,
+        "mark": 50400,
+        "end": 50512,
+        "left": 32,
+        "newCursor": 50240,
+        "sameRecord": true
+      },
+      "expected": [
+        [
+          50300,
+          50400
+        ],
+        [
+          50240,
+          50300
+        ]
+      ]
+    },
+    {
+      "key": "flip",
+      "in": {
+        "heaps": [
+          {
+            "id": 1,
+            "base": 60000,
+            "state": 64,
+            "jobBase": 60000,
+            "jobEnd": 60016
+          },
+          {
+            "id": 2,
+            "base": 61000,
+            "state": 4294967360,
+            "jobBase": 60999,
+            "jobEnd": 61016
+          },
+          {
+            "id": 3,
+            "base": 62000,
+            "state": 0
+          },
+          {
+            "id": 4,
+            "base": 63000,
+            "state": 64
+          },
+          {
+            "id": 5,
+            "base": 64000,
+            "state": 64
+          }
+        ]
+      },
+      "expected": [
+        [
+          60016,
+          60064
+        ],
+        [
+          61000,
+          61064
+        ]
+      ],
+      "gpuOwned": [
+        4
+      ]
+    },
+    {
+      "key": "writeback",
+      "in": {
+        "address": 70000,
+        "length": 80,
+        "base": 70000
+      },
+      "expected": [
+        [
+          70000,
+          70080
+        ]
+      ],
+      "mark": 70080
+    },
+    {
+      "key": "material_create",
+      "in": {
+        "blocks": [
+          [
+            80000,
+            16
+          ],
+          [
+            81000,
+            28
+          ]
+        ],
+        "table": 82000,
+        "slots": 3
+      },
+      "expected": [
+        [
+          80000,
+          80016
+        ],
+        [
+          81000,
+          81028
+        ],
+        [
+          82000,
+          82012
+        ]
+      ]
+    },
+    {
+      "key": "material_set_param",
+      "in": {
+        "param": 1,
+        "sourceSize": 4,
+        "dest": [
+          90000,
+          28
+        ]
+      },
+      "expected": [
+        [
+          90000,
+          90028
+        ]
+      ]
+    },
+    {
+      "key": "material_copy_param",
+      "in": {
+        "param": 1,
+        "kind": 3,
+        "dest": [
+          91000,
+          28
+        ]
+      },
+      "expected": [
+        [
+          91000,
+          91028
+        ]
+      ]
+    },
+    {
+      "key": "material_set_texture",
+      "in": {
+        "table": 92000,
+        "slots": 5
+      },
+      "expected": [
+        [
+          92000,
+          92020
+        ]
+      ]
+    },
+    {
+      "key": "material_rebuild_textures",
+      "in": {
+        "table": 93000,
+        "slots": 5
+      },
+      "expected": [
+        [
+          93000,
+          93020
+        ]
+      ]
+    },
+    {
+      "key": "material_bind",
+      "in": {
+        "root": 255,
+        "view": 1,
+        "table": 94000,
+        "slots": 4,
+        "tableStamp": 0,
+        "blocks": [
+          {
+            "ptr": 95000,
+            "size": 16,
+            "stamp": 1,
+            "named": true
+          },
+          {
+            "ptr": 96000,
+            "size": 32,
+            "stamp": 0,
+            "named": true
+          },
+          {
+            "ptr": 97000,
+            "size": 32,
+            "stamp": 0,
+            "named": false
+          }
+        ]
+      },
+      "expected": [
+        [
+          94000,
+          94016
+        ],
+        [
+          96000,
+          96032
+        ]
+      ],
+      "waitSameMaterial": true
+    },
+    {
+      "key": "record_rebuild",
+      "in": {
+        "flag": -1,
+        "records": 100000,
+        "index": 4194306,
+        "stride": 64
+      },
+      "expected": [
+        [
+          100128,
+          100176
+        ]
+      ]
+    },
+    {
+      "key": "drawpacket_build",
+      "in": {
+        "record": 110000
+      },
+      "expected": [
+        [
+          110000,
+          110092
+        ]
+      ]
+    },
+    {
+      "key": "view_finish",
+      "in": {
+        "heap": 5,
+        "count": 6,
+        "lods": [
+          120000,
+          0,
+          122000,
+          0
+        ]
+      },
+      "expected": [
+        [
+          120000,
+          120024
+        ],
+        [
+          122000,
+          122024
+        ]
+      ]
+    }
+  ]
+}

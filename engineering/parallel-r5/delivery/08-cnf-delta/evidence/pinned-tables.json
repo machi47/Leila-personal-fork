@@ -1,0 +1,1286 @@
+{
+  "schema": 1,
+  "extraction": "Function rows and structure constants parsed independently from hooks.rs; installation order parsed from heap_events.rs; known build read from pinned lib.rs",
+  "pins": {
+    "main": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+    "amd": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+    "v123": "eb85fe362f24b4c7379e20e68ad657e33910d0b6"
+  },
+  "tables": {
+    "main": {
+      "build": "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+      "placements": [
+        {
+          "name": "frame_gpuqueue_enqueue_lists",
+          "tableKey": "enqueue_lists",
+          "wrapper": "enqueueing_lists",
+          "row": "ENQUEUE_LISTS"
+        },
+        {
+          "name": "frame_gpuqueue_enqueue_batch",
+          "tableKey": "enqueue_batch",
+          "wrapper": "enqueueing_batch",
+          "row": "ENQUEUE_BATCH"
+        },
+        {
+          "name": "frame_gpuqueue_discard_batch_items_q",
+          "tableKey": "discard_batch",
+          "wrapper": "discarding",
+          "row": "DISCARD_BATCH"
+        },
+        {
+          "name": "gctx_kick_q",
+          "tableKey": "kick",
+          "wrapper": "kicking",
+          "row": "KICK"
+        },
+        {
+          "name": "gctx_end_phase_submit",
+          "tableKey": "end_phase_submit",
+          "wrapper": "phase_submitting",
+          "row": "END_PHASE_SUBMIT"
+        },
+        {
+          "name": "cctx_kick_async_q",
+          "tableKey": "kick_async",
+          "wrapper": "kicking_async",
+          "row": "KICK_ASYNC"
+        },
+        {
+          "name": "frameheap_flip",
+          "tableKey": "flip",
+          "wrapper": "flipping",
+          "row": "FLIP"
+        },
+        {
+          "name": "xmem_cache_writeback_range",
+          "tableKey": "writeback",
+          "wrapper": "written_back",
+          "row": "WRITEBACK"
+        },
+        {
+          "name": "gbuf_material_cb_instances_create_q",
+          "tableKey": "material_create",
+          "wrapper": "material_created",
+          "row": "MATERIAL_CREATE"
+        },
+        {
+          "name": "gbuf_material_set_cb_param_q",
+          "tableKey": "material_set_param",
+          "wrapper": "material_param_set",
+          "row": "MATERIAL_SET_PARAM"
+        },
+        {
+          "name": "gbuf_material_copy_param_q",
+          "tableKey": "material_copy_param",
+          "wrapper": "material_param_copied",
+          "row": "MATERIAL_COPY_PARAM"
+        },
+        {
+          "name": "gbuf_material_set_texture_index_q",
+          "tableKey": "material_set_texture",
+          "wrapper": "material_texture_set",
+          "row": "MATERIAL_SET_TEXTURE"
+        },
+        {
+          "name": "gbuf_material_rebuild_texture_indices_q",
+          "tableKey": "material_rebuild_textures",
+          "wrapper": "material_textures_rebuilt",
+          "row": "MATERIAL_REBUILD_TEXTURES"
+        },
+        {
+          "name": "gbuf_material_bind_instances_q",
+          "tableKey": "material_bind",
+          "wrapper": "material_binding",
+          "row": "MATERIAL_BIND"
+        },
+        {
+          "name": "gpupool_record48_rebuild_q",
+          "tableKey": "record_rebuild",
+          "wrapper": "record_rebuilt",
+          "row": "RECORD_REBUILD"
+        },
+        {
+          "name": "drawpacket_build",
+          "tableKey": "drawpacket_build",
+          "wrapper": "drawpacket_built",
+          "row": "DRAWPACKET_BUILD"
+        },
+        {
+          "name": "frameheap_view_finish_fill_items",
+          "tableKey": "view_finish",
+          "wrapper": "view_finished",
+          "row": "VIEW_FINISH"
+        }
+      ],
+      "rows": {
+        "writeback": {
+          "rva": 82097776,
+          "entry": [
+            72,
+            141,
+            68,
+            10,
+            255
+          ],
+          "ripRelative": []
+        },
+        "flip": {
+          "rva": 40338608,
+          "entry": [
+            15,
+            182,
+            5,
+            77,
+            94,
+            19,
+            5
+          ],
+          "ripRelative": [
+            3
+          ]
+        },
+        "enqueue_lists": {
+          "rva": 2769616,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "enqueue_batch": {
+          "rva": 6321456,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "discard_batch": {
+          "rva": 2056496,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "kick": {
+          "rva": 357120,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            86
+          ],
+          "ripRelative": []
+        },
+        "kick_async": {
+          "rva": 607328,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            86
+          ],
+          "ripRelative": []
+        },
+        "end_phase_submit": {
+          "rva": 395136,
+          "entry": [
+            86,
+            83,
+            72,
+            131,
+            236,
+            40
+          ],
+          "ripRelative": []
+        },
+        "material_create": {
+          "rva": 83453600,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "material_set_param": {
+          "rva": 83454096,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "material_copy_param": {
+          "rva": 19400896,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            84
+          ],
+          "ripRelative": []
+        },
+        "material_set_texture": {
+          "rva": 83257776,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            84
+          ],
+          "ripRelative": []
+        },
+        "material_rebuild_textures": {
+          "rva": 38381456,
+          "entry": [
+            85,
+            65,
+            87,
+            65,
+            86
+          ],
+          "ripRelative": []
+        },
+        "material_bind": {
+          "rva": 81431504,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "hit_record": {
+          "rva": 82707824,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "record_rebuild": {
+          "rva": 83097152,
+          "entry": [
+            65,
+            86,
+            86,
+            87,
+            83
+          ],
+          "ripRelative": []
+        },
+        "drawpacket_build": {
+          "rva": 56245120,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "view_finish": {
+          "rva": 202896,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        }
+      },
+      "structures": {
+        "view_items": {
+          "view_at": 388,
+          "lists": 139869960,
+          "list_stride": 16,
+          "count_at": 4,
+          "entries_at": 8,
+          "entry": 24,
+          "entry_entity_at": 8,
+          "skip_at": 828,
+          "skip_bit": 4,
+          "item_count_at": 688,
+          "items_at": 352,
+          "items_most": 23,
+          "item_key_at": 160,
+          "view_shift": 25,
+          "sub_shift": 23,
+          "sub_mask": 3,
+          "lod_lists_at": 40,
+          "lods": 4,
+          "list_entry": 4,
+          "record_count_at": 32,
+          "map": 142015560,
+          "map_group": 144,
+          "entry_object_at": 0,
+          "pool_at": 48,
+          "pools": 180086720,
+          "pool_stride_at": 8,
+          "pool_generations_at": 40
+        },
+        "frame_heaps": {
+          "base": 125494032,
+          "state": 125494080,
+          "buffers": 125493712,
+          "buffer_stride": 24,
+          "buffer_slots": 3,
+          "sizes": 125493856,
+          "counts": 125493888,
+          "written_back": [
+            1,
+            2,
+            3
+          ],
+          "cards": [
+            4
+          ],
+          "gpupool": 125494160,
+          "gpupool_size": 125494168
+        },
+        "transient": {
+          "pool_base": 123597240,
+          "pool_size": 123597264,
+          "page_count": 123597256,
+          "page_size": 123597260,
+          "batch_entries_at": 88,
+          "entry_next_at": 112,
+          "entry_freed_at": 104,
+          "page_next_at": 56,
+          "page_memory_at": 16,
+          "entry_taken_at": 96,
+          "page_next_taken_at": 48,
+          "page_at": 136,
+          "cursor_at": 144,
+          "left_at": 152,
+          "trim": 128,
+          "context_cmdbuf_at": 75648,
+          "submit_flag_at": 12,
+          "submit_flag": 1
+        },
+        "materials": {
+          "handles_at": 48,
+          "handle": 16,
+          "stamp_at": 8,
+          "block_count_at": 0,
+          "block_sizes_at": 24,
+          "params_at": 80,
+          "param_stride": 16,
+          "param_block_at": 8,
+          "param_kind_at": 12,
+          "param_constant": 3,
+          "table_slots_at": 3325,
+          "table_slot": 4,
+          "view_index_base": 177486504,
+          "bind_root_at": 0,
+          "bind_view_at": 1,
+          "bind_textures_at": 2,
+          "no_root_constant": 255
+        },
+        "record_pool": {
+          "rebuild_at": 16,
+          "index_mask": 4194303,
+          "pool": 150091720,
+          "records_at": 16,
+          "stride_at": 32,
+          "record": 48
+        }
+      },
+      "scalars": {
+        "draw_record_at": 96,
+        "draw_record": 92,
+        "hit_table_at": 64
+      }
+    },
+    "amd": {
+      "build": "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+      "placements": [
+        {
+          "name": "frame_gpuqueue_enqueue_lists",
+          "tableKey": "enqueue_lists",
+          "wrapper": "enqueueing_lists",
+          "row": "ENQUEUE_LISTS"
+        },
+        {
+          "name": "frame_gpuqueue_enqueue_batch",
+          "tableKey": "enqueue_batch",
+          "wrapper": "enqueueing_batch",
+          "row": "ENQUEUE_BATCH"
+        },
+        {
+          "name": "frame_gpuqueue_discard_batch_items_q",
+          "tableKey": "discard_batch",
+          "wrapper": "discarding",
+          "row": "DISCARD_BATCH"
+        },
+        {
+          "name": "gctx_kick_q",
+          "tableKey": "kick",
+          "wrapper": "kicking",
+          "row": "KICK"
+        },
+        {
+          "name": "gctx_end_phase_submit",
+          "tableKey": "end_phase_submit",
+          "wrapper": "phase_submitting",
+          "row": "END_PHASE_SUBMIT"
+        },
+        {
+          "name": "cctx_kick_async_q",
+          "tableKey": "kick_async",
+          "wrapper": "kicking_async",
+          "row": "KICK_ASYNC"
+        },
+        {
+          "name": "frameheap_flip",
+          "tableKey": "flip",
+          "wrapper": "flipping",
+          "row": "FLIP"
+        },
+        {
+          "name": "xmem_cache_writeback_range",
+          "tableKey": "writeback",
+          "wrapper": "written_back",
+          "row": "WRITEBACK"
+        },
+        {
+          "name": "gbuf_material_cb_instances_create_q",
+          "tableKey": "material_create",
+          "wrapper": "material_created",
+          "row": "MATERIAL_CREATE"
+        },
+        {
+          "name": "gbuf_material_set_cb_param_q",
+          "tableKey": "material_set_param",
+          "wrapper": "material_param_set",
+          "row": "MATERIAL_SET_PARAM"
+        },
+        {
+          "name": "gbuf_material_copy_param_q",
+          "tableKey": "material_copy_param",
+          "wrapper": "material_param_copied",
+          "row": "MATERIAL_COPY_PARAM"
+        },
+        {
+          "name": "gbuf_material_set_texture_index_q",
+          "tableKey": "material_set_texture",
+          "wrapper": "material_texture_set",
+          "row": "MATERIAL_SET_TEXTURE"
+        },
+        {
+          "name": "gbuf_material_rebuild_texture_indices_q",
+          "tableKey": "material_rebuild_textures",
+          "wrapper": "material_textures_rebuilt",
+          "row": "MATERIAL_REBUILD_TEXTURES"
+        },
+        {
+          "name": "gbuf_material_bind_instances_q",
+          "tableKey": "material_bind",
+          "wrapper": "material_binding",
+          "row": "MATERIAL_BIND"
+        },
+        {
+          "name": "gpupool_record48_rebuild_q",
+          "tableKey": "record_rebuild",
+          "wrapper": "record_rebuilt",
+          "row": "RECORD_REBUILD"
+        },
+        {
+          "name": "drawpacket_build",
+          "tableKey": "drawpacket_build",
+          "wrapper": "drawpacket_built",
+          "row": "DRAWPACKET_BUILD"
+        },
+        {
+          "name": "frameheap_view_finish_fill_items",
+          "tableKey": "view_finish",
+          "wrapper": "view_finished",
+          "row": "VIEW_FINISH"
+        }
+      ],
+      "rows": {
+        "writeback": {
+          "rva": 82097776,
+          "entry": [
+            72,
+            141,
+            68,
+            10,
+            255
+          ],
+          "ripRelative": []
+        },
+        "flip": {
+          "rva": 40338608,
+          "entry": [
+            15,
+            182,
+            5,
+            77,
+            94,
+            19,
+            5
+          ],
+          "ripRelative": [
+            3
+          ]
+        },
+        "enqueue_lists": {
+          "rva": 2769616,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "enqueue_batch": {
+          "rva": 6321456,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "discard_batch": {
+          "rva": 2056496,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "kick": {
+          "rva": 357120,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            86
+          ],
+          "ripRelative": []
+        },
+        "kick_async": {
+          "rva": 607328,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            86
+          ],
+          "ripRelative": []
+        },
+        "end_phase_submit": {
+          "rva": 395136,
+          "entry": [
+            86,
+            83,
+            72,
+            131,
+            236,
+            40
+          ],
+          "ripRelative": []
+        },
+        "material_create": {
+          "rva": 83453600,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "material_set_param": {
+          "rva": 83454096,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "material_copy_param": {
+          "rva": 19400896,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            84
+          ],
+          "ripRelative": []
+        },
+        "material_set_texture": {
+          "rva": 83257776,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            84
+          ],
+          "ripRelative": []
+        },
+        "material_rebuild_textures": {
+          "rva": 38381456,
+          "entry": [
+            85,
+            65,
+            87,
+            65,
+            86
+          ],
+          "ripRelative": []
+        },
+        "material_bind": {
+          "rva": 81431504,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "hit_record": {
+          "rva": 82707824,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "record_rebuild": {
+          "rva": 83097152,
+          "entry": [
+            65,
+            86,
+            86,
+            87,
+            83
+          ],
+          "ripRelative": []
+        },
+        "drawpacket_build": {
+          "rva": 56245120,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "view_finish": {
+          "rva": 202896,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        }
+      },
+      "structures": {
+        "view_items": {
+          "view_at": 388,
+          "lists": 139869960,
+          "list_stride": 16,
+          "count_at": 4,
+          "entries_at": 8,
+          "entry": 24,
+          "entry_entity_at": 8,
+          "skip_at": 828,
+          "skip_bit": 4,
+          "item_count_at": 688,
+          "items_at": 352,
+          "items_most": 23,
+          "item_key_at": 160,
+          "view_shift": 25,
+          "sub_shift": 23,
+          "sub_mask": 3,
+          "lod_lists_at": 40,
+          "lods": 4,
+          "list_entry": 4,
+          "record_count_at": 32,
+          "map": 142015560,
+          "map_group": 144,
+          "entry_object_at": 0,
+          "pool_at": 48,
+          "pools": 180086720,
+          "pool_stride_at": 8,
+          "pool_generations_at": 40
+        },
+        "frame_heaps": {
+          "base": 125494032,
+          "state": 125494080,
+          "buffers": 125493712,
+          "buffer_stride": 24,
+          "buffer_slots": 3,
+          "sizes": 125493856,
+          "counts": 125493888,
+          "written_back": [
+            1,
+            2,
+            3
+          ],
+          "cards": [
+            4
+          ],
+          "gpupool": 125494160,
+          "gpupool_size": 125494168
+        },
+        "transient": {
+          "pool_base": 123597240,
+          "pool_size": 123597264,
+          "page_count": 123597256,
+          "page_size": 123597260,
+          "batch_entries_at": 88,
+          "entry_next_at": 112,
+          "entry_freed_at": 104,
+          "page_next_at": 56,
+          "page_memory_at": 16,
+          "entry_taken_at": 96,
+          "page_next_taken_at": 48,
+          "page_at": 136,
+          "cursor_at": 144,
+          "left_at": 152,
+          "trim": 128,
+          "context_cmdbuf_at": 75648,
+          "submit_flag_at": 12,
+          "submit_flag": 1
+        },
+        "materials": {
+          "handles_at": 48,
+          "handle": 16,
+          "stamp_at": 8,
+          "block_count_at": 0,
+          "block_sizes_at": 24,
+          "params_at": 80,
+          "param_stride": 16,
+          "param_block_at": 8,
+          "param_kind_at": 12,
+          "param_constant": 3,
+          "table_slots_at": 3325,
+          "table_slot": 4,
+          "view_index_base": 177486504,
+          "bind_root_at": 0,
+          "bind_view_at": 1,
+          "bind_textures_at": 2,
+          "no_root_constant": 255
+        },
+        "record_pool": {
+          "rebuild_at": 16,
+          "index_mask": 4194303,
+          "pool": 150091720,
+          "records_at": 16,
+          "stride_at": 32,
+          "record": 48
+        }
+      },
+      "scalars": {
+        "draw_record_at": 96,
+        "draw_record": 92,
+        "hit_table_at": 64
+      }
+    },
+    "v123": {
+      "build": "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+      "placements": [
+        {
+          "name": "frame_gpuqueue_enqueue_lists",
+          "tableKey": "enqueue_lists",
+          "wrapper": "enqueueing_lists",
+          "row": "ENQUEUE_LISTS"
+        },
+        {
+          "name": "frame_gpuqueue_enqueue_batch",
+          "tableKey": "enqueue_batch",
+          "wrapper": "enqueueing_batch",
+          "row": "ENQUEUE_BATCH"
+        },
+        {
+          "name": "frame_gpuqueue_discard_batch_items_q",
+          "tableKey": "discard_batch",
+          "wrapper": "discarding",
+          "row": "DISCARD_BATCH"
+        },
+        {
+          "name": "gctx_kick_q",
+          "tableKey": "kick",
+          "wrapper": "kicking",
+          "row": "KICK"
+        },
+        {
+          "name": "gctx_end_phase_submit",
+          "tableKey": "end_phase_submit",
+          "wrapper": "phase_submitting",
+          "row": "END_PHASE_SUBMIT"
+        },
+        {
+          "name": "cctx_kick_async_q",
+          "tableKey": "kick_async",
+          "wrapper": "kicking_async",
+          "row": "KICK_ASYNC"
+        },
+        {
+          "name": "frameheap_flip",
+          "tableKey": "flip",
+          "wrapper": "flipping",
+          "row": "FLIP"
+        },
+        {
+          "name": "xmem_cache_writeback_range",
+          "tableKey": "writeback",
+          "wrapper": "written_back",
+          "row": "WRITEBACK"
+        },
+        {
+          "name": "gbuf_material_cb_instances_create_q",
+          "tableKey": "material_create",
+          "wrapper": "material_created",
+          "row": "MATERIAL_CREATE"
+        },
+        {
+          "name": "gbuf_material_set_cb_param_q",
+          "tableKey": "material_set_param",
+          "wrapper": "material_param_set",
+          "row": "MATERIAL_SET_PARAM"
+        },
+        {
+          "name": "gbuf_material_copy_param_q",
+          "tableKey": "material_copy_param",
+          "wrapper": "material_param_copied",
+          "row": "MATERIAL_COPY_PARAM"
+        },
+        {
+          "name": "gbuf_material_set_texture_index_q",
+          "tableKey": "material_set_texture",
+          "wrapper": "material_texture_set",
+          "row": "MATERIAL_SET_TEXTURE"
+        },
+        {
+          "name": "gbuf_material_rebuild_texture_indices_q",
+          "tableKey": "material_rebuild_textures",
+          "wrapper": "material_textures_rebuilt",
+          "row": "MATERIAL_REBUILD_TEXTURES"
+        },
+        {
+          "name": "gbuf_material_bind_instances_q",
+          "tableKey": "material_bind",
+          "wrapper": "material_binding",
+          "row": "MATERIAL_BIND"
+        },
+        {
+          "name": "gpupool_record48_rebuild_q",
+          "tableKey": "record_rebuild",
+          "wrapper": "record_rebuilt",
+          "row": "RECORD_REBUILD"
+        },
+        {
+          "name": "drawpacket_build",
+          "tableKey": "drawpacket_build",
+          "wrapper": "drawpacket_built",
+          "row": "DRAWPACKET_BUILD"
+        },
+        {
+          "name": "frameheap_view_finish_fill_items",
+          "tableKey": "view_finish",
+          "wrapper": "view_finished",
+          "row": "VIEW_FINISH"
+        }
+      ],
+      "rows": {
+        "writeback": {
+          "rva": 82097776,
+          "entry": [
+            72,
+            141,
+            68,
+            10,
+            255
+          ],
+          "ripRelative": []
+        },
+        "flip": {
+          "rva": 40338608,
+          "entry": [
+            15,
+            182,
+            5,
+            77,
+            94,
+            19,
+            5
+          ],
+          "ripRelative": [
+            3
+          ]
+        },
+        "enqueue_lists": {
+          "rva": 2769616,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "enqueue_batch": {
+          "rva": 6321456,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "discard_batch": {
+          "rva": 2056496,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "kick": {
+          "rva": 357120,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            86
+          ],
+          "ripRelative": []
+        },
+        "kick_async": {
+          "rva": 607328,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            86
+          ],
+          "ripRelative": []
+        },
+        "end_phase_submit": {
+          "rva": 395136,
+          "entry": [
+            86,
+            83,
+            72,
+            131,
+            236,
+            40
+          ],
+          "ripRelative": []
+        },
+        "material_create": {
+          "rva": 83453600,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "material_set_param": {
+          "rva": 83454096,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "material_copy_param": {
+          "rva": 19400896,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            84
+          ],
+          "ripRelative": []
+        },
+        "material_set_texture": {
+          "rva": 83257776,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            84
+          ],
+          "ripRelative": []
+        },
+        "material_rebuild_textures": {
+          "rva": 38381456,
+          "entry": [
+            85,
+            65,
+            87,
+            65,
+            86
+          ],
+          "ripRelative": []
+        },
+        "material_bind": {
+          "rva": 81431504,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "hit_record": {
+          "rva": 82707824,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "record_rebuild": {
+          "rva": 83097152,
+          "entry": [
+            65,
+            86,
+            86,
+            87,
+            83
+          ],
+          "ripRelative": []
+        },
+        "drawpacket_build": {
+          "rva": 56245120,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        },
+        "view_finish": {
+          "rva": 202896,
+          "entry": [
+            65,
+            87,
+            65,
+            86,
+            65,
+            85
+          ],
+          "ripRelative": []
+        }
+      },
+      "structures": {
+        "view_items": {
+          "view_at": 388,
+          "lists": 139869960,
+          "list_stride": 16,
+          "count_at": 4,
+          "entries_at": 8,
+          "entry": 24,
+          "entry_entity_at": 8,
+          "skip_at": 828,
+          "skip_bit": 4,
+          "item_count_at": 688,
+          "items_at": 352,
+          "items_most": 23,
+          "item_key_at": 160,
+          "view_shift": 25,
+          "sub_shift": 23,
+          "sub_mask": 3,
+          "lod_lists_at": 40,
+          "lods": 4,
+          "list_entry": 4,
+          "record_count_at": 32,
+          "map": 142015560,
+          "map_group": 144,
+          "entry_object_at": 0,
+          "pool_at": 48,
+          "pools": 180086720,
+          "pool_stride_at": 8,
+          "pool_generations_at": 40
+        },
+        "frame_heaps": {
+          "base": 125494032,
+          "state": 125494080,
+          "buffers": 125493712,
+          "buffer_stride": 24,
+          "buffer_slots": 3,
+          "sizes": 125493856,
+          "counts": 125493888,
+          "written_back": [
+            1,
+            2,
+            3
+          ],
+          "cards": [
+            4
+          ],
+          "gpupool": 125494160,
+          "gpupool_size": 125494168
+        },
+        "transient": {
+          "pool_base": 123597240,
+          "pool_size": 123597264,
+          "page_count": 123597256,
+          "page_size": 123597260,
+          "batch_entries_at": 88,
+          "entry_next_at": 112,
+          "entry_freed_at": 104,
+          "page_next_at": 56,
+          "page_memory_at": 16,
+          "entry_taken_at": 96,
+          "page_next_taken_at": 48,
+          "page_at": 136,
+          "cursor_at": 144,
+          "left_at": 152,
+          "trim": 128,
+          "context_cmdbuf_at": 75648,
+          "submit_flag_at": 12,
+          "submit_flag": 1
+        },
+        "materials": {
+          "handles_at": 48,
+          "handle": 16,
+          "stamp_at": 8,
+          "block_count_at": 0,
+          "block_sizes_at": 24,
+          "params_at": 80,
+          "param_stride": 16,
+          "param_block_at": 8,
+          "param_kind_at": 12,
+          "param_constant": 3,
+          "table_slots_at": 3325,
+          "table_slot": 4,
+          "view_index_base": 177486504,
+          "bind_root_at": 0,
+          "bind_view_at": 1,
+          "bind_textures_at": 2,
+          "no_root_constant": 255
+        },
+        "record_pool": {
+          "rebuild_at": 16,
+          "index_mask": 4194303,
+          "pool": 150091720,
+          "records_at": 16,
+          "stride_at": 32,
+          "record": 48
+        }
+      },
+      "scalars": {
+        "draw_record_at": 96,
+        "draw_record": 92,
+        "hit_table_at": 64
+      }
+    }
+  }
+}
