@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leila R5 Lane 03 <lane03@leila.invalid>
+Date: Mon, 7 Dec 2026 18:00:00 +0000
+Subject: [PATCH] Represent native binary16 in DXIL without FP32 reinterpretation
+
+---
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 9e9e188447a7f458bbbd72e33ed34d56b0f4b5cb..ce91d3596394e3ae37ca73701c74736c47cebe48 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -18,8 +18,9 @@
+ enum TypeDef {
+     Void,
+     Int(u32),
+-    Float,
+-    Double,
++    Half,
++    Float,
++    Double,
+     Ptr(Ty, u32),
+     Struct(Option<String>, Vec<Ty>),
+     Array(u32, Ty),
+@@ -45,8 +46,9 @@
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+ enum Const {
+     Int(i64),
+-    Float(u32),
+-    Undef,
++    Half(u16),
++    Float(u32),
++    Undef,
+     Aggregate(Vec<u32>),
+ }
+ 
+@@ -87,8 +89,10 @@
+     FpToUi = 3,
+     FpToSi = 4,
+     UiToFp = 5,
+-    SiToFp = 6,
+-    Bitcast = 11,
++    SiToFp = 6,
++    FpTrunc = 7,
++    FpExt = 8,
++    Bitcast = 11,
+ }
+ 
+ pub(crate) mod pred {
+@@ -251,7 +255,10 @@
+     pub fn int(&mut self, bits: u32) -> Ty {
+         self.ty(TypeDef::Int(bits))
+     }
+-    pub fn float(&mut self) -> Ty {
++    pub fn half(&mut self) -> Ty {
++        self.ty(TypeDef::Half)
++    }
++    pub fn float(&mut self) -> Ty {
+         self.ty(TypeDef::Float)
+     }
+     pub fn double(&mut self) -> Ty {
+@@ -302,7 +309,11 @@
+         let t = self.int(1);
+         self.int_const(t, -i64::from(v))
+     }
+-    pub fn f32(&mut self, bits: u32) -> V {
++    pub fn f16(&mut self, bits: u16) -> V {
++        let t = self.half();
++        self.constant(t, Const::Half(bits))
++    }
++    pub fn f32(&mut self, bits: u32) -> V {
+         let t = self.float();
+         self.constant(t, Const::Float(bits))
+     }
+@@ -539,12 +550,69 @@
+     }
+ 
+     pub fn bin(&mut self, block: usize, op: Bin, a: V, b: V) -> V {
+-        let ty = self.type_of(a);
+-        self.push(block, ty, Op::Bin(op, a, b))
++        let ty = self.type_of(a);
++        if self.types[ty.0 as usize] == TypeDef::Half || self.types[self.type_of(b).0 as usize] == TypeDef::Half {
++            assert_eq!(ty, self.type_of(b), "mixed half operands");
++            assert!(matches!(op, Bin::Add | Bin::Sub | Bin::Mul), "unsupported half arithmetic");
++        }
++        self.push(block, ty, Op::Bin(op, a, b))
+     }
+-    pub fn cast(&mut self, block: usize, op: Cast, v: V, to: Ty) -> V {
+-        self.push(block, to, Op::Cast(op, v))
+-    }
++    pub fn cast(&mut self, block: usize, op: Cast, v: V, to: Ty) -> V {
++        let src = &self.types[self.type_of(v).0 as usize];
++        let dst = &self.types[to.0 as usize];
++        if matches!(src, TypeDef::Half) || matches!(dst, TypeDef::Half) {
++            assert!(matches!((op, src, dst),
++                (Cast::Bitcast, TypeDef::Int(16), TypeDef::Half)
++                | (Cast::Bitcast, TypeDef::Half, TypeDef::Int(16))
++                | (Cast::FpTrunc, TypeDef::Float | TypeDef::Double, TypeDef::Half)
++                | (Cast::FpExt, TypeDef::Half, TypeDef::Float | TypeDef::Double)
++            ), "invalid half cast");
++        }
++        self.push(block, to, Op::Cast(op, v))
++    }
++
++    // Truncation, not a numeric conversion: preserve every half bit pattern.
++    pub fn unpack_half(&mut self, block: usize, word: V, high: bool) -> V {
++        let raw = if high {
++            let n = self.i32(16);
++            self.bin(block, Bin::LShr, word, n)
++        } else { word };
++        let i16t = self.int(16);
++        let h = self.half();
++        let raw = self.cast(block, Cast::Trunc, raw, i16t);
++        self.cast(block, Cast::Bitcast, raw, h)
++    }
++
++    pub fn pack_halves(&mut self, block: usize, halves: [V; 2]) -> V {
++        let i16t = self.int(16);
++        let i32t = self.int(32);
++        let lo = self.cast(block, Cast::Bitcast, halves[0], i16t);
++        let hi = self.cast(block, Cast::Bitcast, halves[1], i16t);
++        let lo = self.cast(block, Cast::ZExt, lo, i32t);
++        let hi = self.cast(block, Cast::ZExt, hi, i32t);
++        let n = self.i32(16);
++        let hi = self.bin(block, Bin::Shl, hi, n);
++        self.bin(block, Bin::Or, lo, hi)
++    }
++
++    pub fn native_half_used(&self) -> bool {
++        // Do not add a scan to existing shaders that never interned half.
++        if !self.types.contains(&TypeDef::Half) { return false; }
++        let live = self.live();
++        let reached = self.reached();
++        let low = |t: Ty| matches!(self.types[t.0 as usize], TypeDef::Half | TypeDef::Int(16));
++        for (b, block) in self.blocks.iter().enumerate() {
++            if !reached[b] { continue; }
++            for &i in block.phis.iter().chain(&block.body) {
++                if !live[i as usize] { continue; }
++                let inst = &self.insts[i as usize];
++                let mut used = low(inst.ty);
++                for_each_operand(&inst.op, |v| used |= low(self.type_of(v)));
++                if used { return true; }
++            }
++        }
++        false
++    }
+     pub fn cmp(&mut self, block: usize, pred: u8, a: V, b: V) -> V {
+         let t = self.int(1);
+         self.push(block, t, Op::Cmp(pred, a, b))
+@@ -832,7 +900,8 @@
+         for t in &self.types {
+             match t {
+                 TypeDef::Void => w.record(2, &[]),
+-                TypeDef::Float => w.record(3, &[]),
++                TypeDef::Half => w.record(10, &[]),
++                TypeDef::Float => w.record(3, &[]),
+                 TypeDef::Double => w.record(4, &[]),
+                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
+                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
+@@ -918,7 +987,8 @@
+             match c {
+                 Const::Undef => w.record(3, &[]),
+                 Const::Int(v) => w.record(4, &[signed(*v)]),
+-                Const::Float(bits) => w.record(6, &[u64::from(*bits)]),
++                Const::Half(bits) => w.record(6, &[u64::from(*bits)]),
++                Const::Float(bits) => w.record(6, &[u64::from(*bits)]),
+                 Const::Aggregate(ids) => {
+                     let r: Vec<u64> = ids.iter().map(|&i| const_id(i)).collect();
+                     w.record(7, &r);
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index d2c7763fa734bd3febaec9c757c9bb657bbe9642..1c85196b80b8d63a747c7cc0a42f55c07ae74be0 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -529,7 +529,8 @@
+         Some((bits, *x as u64 & mask(bits)))
+     }
+ 
+-    pub(crate) fn float_k(&self, v: V) -> Option<f32> {
++    pub(crate) fn float_k(&self, v: V) -> Option<f32> {
++        if self.types[self.type_of(v).0 as usize] == TypeDef::Half { return None; }
+         let (v, cast) = match v {
+             V::Inst(i) => match self.insts.get(i as usize)?.op {
+                 Op::Cast(Cast::Bitcast, x) => (x, true),
+@@ -548,7 +549,9 @@
+         }
+     }
+ 
+-    pub(crate) fn bounded(&self, v: V, depth: u32) -> Option<f32> {
++    pub(crate) fn bounded(&self, v: V, depth: u32) -> Option<f32> {
++        // Bounds below assume FP32 exponent range; never apply to FP16.
++        if self.types[self.type_of(v).0 as usize] == TypeDef::Half { return None; }
+         if let Some(k) = self.float_k(v) {
+             return k.is_finite().then(|| k.abs().max(1e-30).log2().ceil());
+         }
+@@ -1386,8 +1389,12 @@
+ 
+     fn const_bitcast(&mut self, v: V, from: Ty, to: Ty) -> Option<V> {
+         let V::Const(c) = v else { return None };
+-        let to_float = matches!(self.types[to.0 as usize], TypeDef::Float);
+-        match self.consts[c as usize].1 {
++        let to_float = matches!(self.types[to.0 as usize], TypeDef::Float);
++        let to_half = self.types[to.0 as usize] == TypeDef::Half;
++        let from_half = self.types[from.0 as usize] == TypeDef::Half;
++        match self.consts[c as usize].1 {
++            Const::Int(bits) if to_half && self.int_bits(from) == Some(16) => Some(self.f16(bits as u16)),
++            Const::Half(bits) if from_half && self.int_bits(to) == Some(16) => Some(self.int_const(to, i64::from(bits as i16))),
+             Const::Int(bits) if to_float && self.int_bits(from) == Some(32) => {
+                 Some(self.f32(bits as u32))
+             }
+@@ -1412,7 +1419,7 @@
+     fn is_scalar_ty(&self, ty: Ty) -> bool {
+         matches!(
+             self.types[ty.0 as usize],
+-            TypeDef::Int(_) | TypeDef::Float | TypeDef::Double | TypeDef::Ptr(..)
++            TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double | TypeDef::Ptr(..)
+         )
+     }
+ 
+@@ -4141,7 +4148,8 @@
+                 V::Const(c) => {
+                     match (&m.consts[c as usize].1, m.int_bits(m.consts[c as usize].0)) {
+                         (Const::Int(x), Some(bits)) => *x as u64 & mask(bits),
+-                        (Const::Float(bits), _) => u64::from(*bits),
++                        (Const::Half(bits), _) => u64::from(*bits),
++                        (Const::Float(bits), _) => u64::from(*bits),
+                         _ => 0,
+                     }
+                 }
+@@ -4193,9 +4201,10 @@
+                             }
+                             None => {
+                                 let (x, y) = (float(x), float(y));
+-                                let r = match op {
+-                                    Bin::Add => x + y,
+-                                    Bin::Sub => x - y,
++                                assert_eq!(m.types[inst.ty.0 as usize], TypeDef::Float, "FP32 test interpreter cannot evaluate other float widths");
++                                let r = match op {
++                                    Bin::Add => x + y,
++                                    Bin::Sub => x - y,
+                                     _ => x * y,
+                                 };
+                                 u64::from(r.to_bits())
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index 2f16056ff7921447f6b3f890a82e6c477d8fcc08..573fa5d240cc2162b94e7a3c628bf0d6639fcad8 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -58,7 +58,9 @@
+ 
+ pub(crate) mod flags {
+     pub const EARLY_DEPTH_STENCIL: u64 = 1 << 3;
+-    pub const RAW_BUFFERS: u64 = 1 << 4;
++    pub const RAW_BUFFERS: u64 = 1 << 4;
++    pub const LOW_PRECISION: u64 = 1 << 5;
++    pub const NATIVE_LOW_PRECISION: u64 = 1 << 23;
+     pub const DOUBLES: u64 = 1 << 2;
+     pub const STENCIL_REF: u64 = 1 << 11;
+     pub const TYPED_UAV_LOADS: u64 = 1 << 13;
+@@ -652,7 +654,10 @@
+                 }
+             }
+         }
+-        let compute = self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none();
++        if self.m.native_half_used() {
++            self.flags |= flags::LOW_PRECISION | flags::NATIVE_LOW_PRECISION;
++        }
++        let compute = self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none();
+         if !self.root_uavs.is_empty() && !self.pixel && !compute {
+             self.flags |= flags::UAVS_EVERY_STAGE;
+         }
+@@ -1029,7 +1034,10 @@
+         if self.flags & flags::ATOMIC_HEAP64 != 0 {
+             features |= 0x1000_0000;
+         }
+-        let sfi0 = features.to_le_bytes();
++        if self.flags & flags::NATIVE_LOW_PRECISION != 0 {
++            features |= 0x4_0000;
++        }
++        let sfi0 = features.to_le_bytes();
+         let isg1 = container::signature(&self.inputs, true);
+         let osg1 = container::signature(&self.outputs, false);
+         let flag = if self.pixel {
+-- 
+2.43.0

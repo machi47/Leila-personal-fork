@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "scope": "exact pre/post Git blob replay only; not native build",
+  "receipts": [
+    {
+      "path": "crates/leila-shader/src/emit/bitcode.rs",
+      "old": "9e9e188447a7f458bbbd72e33ed34d56b0f4b5cb",
+      "sha": "ce91d3596394e3ae37ca73701c74736c47cebe48"
+    },
+    {
+      "path": "crates/leila-shader/src/emit/bitcode/opt.rs",
+      "old": "d2c7763fa734bd3febaec9c757c9bb657bbe9642",
+      "sha": "1c85196b80b8d63a747c7cc0a42f55c07ae74be0"
+    },
+    {
+      "path": "crates/leila-shader/src/emit/shader.rs",
+      "old": "2f16056ff7921447f6b3f890a82e6c477d8fcc08",
+      "sha": "573fa5d240cc2162b94e7a3c628bf0d6639fcad8"
+    }
+  ]
+}
