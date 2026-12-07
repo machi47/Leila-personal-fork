@@ -1,0 +1,119 @@
+From 5c547a86c6eca749a86acddfe398a0669c1cefb7 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 6 Dec 2026 20:37:36 -0700
+Subject: [PATCH] Make numeric empty-collection test assertions unambiguous
+ with serde_json
+
+---
+ crates/leila-gpu/src/descriptor/host.rs | 20 ++++++++++----------
+ crates/leila-gpu/src/pagebuf.rs         |  2 +-
+ crates/leila-gpu/src/watch.rs           |  2 +-
+ 3 files changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/crates/leila-gpu/src/descriptor/host.rs b/crates/leila-gpu/src/descriptor/host.rs
+index f294fff..238e576 100644
+--- a/crates/leila-gpu/src/descriptor/host.rs
++++ b/crates/leila-gpu/src/descriptor/host.rs
+@@ -8853,12 +8853,12 @@ void main() {
+         let (queued, write) = heap.texture_slots_due(u64::MAX, 8).0[0];
+         assert_eq!(queued, 1);
+         heap.texture_slot_done(1, write, None);
+-        assert_eq!(slots(u64::MAX), []);
++        assert!(slots(u64::MAX).is_empty());
+         assert_eq!(heap.slots_written_under(&[(at + 0x10_0000, at + 0x10_1000)], 60, true), [0, 0, 0]);
+         assert_eq!(heap.slots_written_under(&written, 60, false), [1, 1, 0]);
+-        assert_eq!(slots(u64::MAX), []);
++        assert!(slots(u64::MAX).is_empty());
+         assert_eq!(heap.slots_written_under(&written, 60, true), [1, 1, 1]);
+-        assert_eq!(slots(61), []);
++        assert!(slots(61).is_empty());
+         assert_eq!(slots(62), [1]);
+     }
+ 
+@@ -9222,7 +9222,7 @@ void main() {
+         let (queued, write) = heap.texture_slots_due(u64::MAX, 8).0[0];
+         assert_eq!(queued, 1);
+         heap.texture_slot_done(1, write, None);
+-        assert_eq!(slots(u64::MAX), []);
++        assert!(slots(u64::MAX).is_empty());
+         assert!(other.note_buffer(3, Some(&view(at, 64)), false).is_empty());
+         let (queued, write) = other.texture_slots_due(u64::MAX, 8).0[0];
+         assert_eq!(queued, 3);
+@@ -9233,7 +9233,7 @@ void main() {
+         assert!(other.texture_slots_due(50, 8).0.is_empty());
+         assert_eq!(other.texture_slots_due(51, 8).0[0].0, 3);
+         assert_eq!(other.texture_slots_remapped(51), 0);
+-        assert_eq!(slots(50), []);
++        assert!(slots(50).is_empty());
+         assert_eq!(slots(51), [1]);
+         heap.texture_slot_done(1, heap.texture_slots_due(51, 8).0[0].1, None);
+         other.tabled_in(3, true, 51);
+@@ -9360,7 +9360,7 @@ void main() {
+         heap.tabled_in(2, false, frame + 1);
+         assert_eq!(slots(frame + 1), [2]);
+         heap.queue_texture(2, true, false, frame + 2);
+-        assert_eq!(slots(frame + 2), []);
++        assert!(slots(frame + 2).is_empty());
+         heap.queue_texture(2, true, false, frame + 3 + TABLED_FRAMES);
+         assert_eq!(slots(frame + 3 + TABLED_FRAMES), [2]);
+         let marks = |heap: &HostHeap| (0..8).map(|i| heap.queued(i)).collect::<Vec<_>>();
+@@ -9372,7 +9372,7 @@ void main() {
+         assert_eq!(slots(u64::MAX), [2]);
+         assert_eq!(marks(&heap), held(&[2]));
+         heap.queue_texture(2, false, false, frame + 5 + TABLED_FRAMES);
+-        assert_eq!(slots(u64::MAX), []);
++        assert!(slots(u64::MAX).is_empty());
+         assert_eq!(marks(&heap), held(&[]));
+     }
+ 
+@@ -9388,18 +9388,18 @@ void main() {
+         let slots = |at: u64| -> Vec<u32> { heap.texture_slots_due(at, 8).0.into_iter().map(|d| d.0).collect() };
+         heap.tabled_in_as(4, true, frame, true);
+         heap.queue_texture(4, true, false, frame);
+-        assert_eq!(slots(frame + TABLED_GRACE - 1), []);
++        assert!(slots(frame + TABLED_GRACE - 1).is_empty());
+         assert_eq!(slots(frame + TABLED_GRACE), [4]);
+         heap.tabled_in_as(4, true, frame, false);
+         assert_eq!(slots(frame + TABLED_GRACE), [4]);
+         let before = TABLED_WRITES[2].load(std::sync::atomic::Ordering::Relaxed);
+         heap.tabled_in_as(4, true, frame, true);
+-        assert_eq!(slots(u64::MAX), []);
++        assert!(slots(u64::MAX).is_empty());
+         assert!(TABLED_WRITES[2].load(std::sync::atomic::Ordering::Relaxed) > before);
+         assert!(!heap.texture_slot_queued(4));
+         heap.tabled_in_as(5, true, frame, true);
+         heap.tabled_in_as(5, true, frame, true);
+-        assert_eq!(slots(u64::MAX), []);
++        assert!(slots(u64::MAX).is_empty());
+     }
+ 
+     #[test]
+diff --git a/crates/leila-gpu/src/pagebuf.rs b/crates/leila-gpu/src/pagebuf.rs
+index 7e5036f..b328ea1 100644
+--- a/crates/leila-gpu/src/pagebuf.rs
++++ b/crates/leila-gpu/src/pagebuf.rs
+@@ -1803,7 +1803,7 @@ mod tests {
+         data[2 * t + 7] = 0;
+         let (out, plan) = admit(&data, &[(t + 7, t + 8), (2 * t + 7, 2 * t + 8)]);
+         assert_eq!(out, vec![(2 * t + 7, 2 * t + 8)]);
+-        assert_eq!(plan.fresh, vec![]);
++        assert!(plan.fresh.is_empty());
+         assert_eq!(plan.unmap.iter().map(|u| u.0).collect::<Vec<_>>(), vec![1]);
+         pretend_map(&paged, &plan, false);
+         assert_eq!(paged.bytes().0, 3 * TILE);
+diff --git a/crates/leila-gpu/src/watch.rs b/crates/leila-gpu/src/watch.rs
+index bf4a877..9fca772 100644
+--- a/crates/leila-gpu/src/watch.rs
++++ b/crates/leila-gpu/src/watch.rs
+@@ -7144,7 +7144,7 @@ mod many_askers_tests {
+         super::title_memory_allocated(at, PAGE);
+         assert!(!super::published(at, end));
+         let (_, all) = ask(fifth);
+-        assert_eq!(all, []);
++        assert!(all.is_empty());
+         let plain = unsafe { VirtualAlloc(std::ptr::null(), PAGE, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+         assert!(!super::placeholder(plain / PAGE));
+         super::look_at_holes();
+-- 
+2.56.1
+

@@ -5,7 +5,7 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The preceding 63-patch Windows build succeeded. The current 75-patch source
+**The preceding 63-patch Windows build succeeded. The current 76-patch source
 adds automatic workload evidence and reports during play; its native Windows
 build is pending. No game FPS gain or repaired cutscene crash has been measured.**
 
@@ -54,6 +54,14 @@ benchmarks unchanged. Windows engine checking found a syntax error in
 before its Rust method chain. Patch 0075 calculates the unchanged truncation
 predicate before constructing the JSON object. No runtime policy or validation
 gate changed. The new Windows collector/helper build remains pending.
+
+The [75-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47742770726)
+compiled the production GPU library. Its test target then found 12 numeric
+empty-collection assertions whose element type became ambiguous after adding
+`serde_json` (18 compiler diagnostics). Patch 0076 uses equivalent `is_empty()`
+assertions in descriptor, page-buffer and write-watch tests. No test condition,
+production behavior or validation gate was removed. This correction still
+requires the next complete native run.
 
 The new Windows workflow checks both the ordinary runtime and diagnostics
 helper, requires real WARP execution of the live-device capture-timeout test,

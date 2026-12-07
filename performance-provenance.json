@@ -58,7 +58,8 @@
     "279cb8d682b40c85e5e528dbea79cf74c1698dcf",
     "a8dd9677ea322c6b8759713eaa460432d47dad28",
     "d7e2bfa33c15df3548135cf5fa8d5c630253f992",
-    "55f5189dd139b61f0686f5b9fe40f0ef6daa833a"
+    "55f5189dd139b61f0686f5b9fe40f0ef6daa833a",
+    "5c547a86c6eca749a86acddfe398a0669c1cefb7"
   ],
   "baselinePatches": [
     {
@@ -362,9 +363,13 @@
     {
       "path": "engine/patches/0075-serialize-the-shader-metadata-truncation-predicate-as-a-scalar.patch",
       "sha256": "20bfea76df817d483ba4a783c7ecfe4ebb6d380f4bcd70649cb107b94f669311"
+    },
+    {
+      "path": "engine/patches/0076-make-numeric-empty-collection-test-assertions-unambiguous-with-serde-json.patch",
+      "sha256": "99b63b33850efa8c96c6ffe759c7253ddc408c30d1fd0cabd2024131160c1e52"
     }
   ],
-  "status": "Automatic 15-minute and final 448 MiB reports with actual shader/workload bytes and guarded replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release (13) tests passed. The 74-patch Windows run passed all 102 loader tests and preceding native libraries, then found a shader metadata JSON-macro syntax error; patch 75 moves that unchanged predicate to a scalar. Exact new Windows build pending; no Radeon/title/FPS validation.",
+  "status": "Automatic 15-minute and final 448 MiB reports with actual shader/workload bytes and guarded replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release (13) tests passed. The 75-patch Windows run compiled the production GPU library, then exposed 12 ambiguous numeric empty-collection assertions after serde_json was added. Patch 76 preserves all conditions with is_empty assertions. Exact new Windows build pending; no Radeon/title/FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -372,7 +377,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "81f0e010a0781ce640b576776473cee9354efcb4",
+  "preparedEngineTree": "e151d744af7556c18d4c3b4278d15184e1adae07",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
