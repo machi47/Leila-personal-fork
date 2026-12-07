@@ -548,5 +548,55 @@
     }
   ],
   "comparison": "exact bits except arithmetic NaN class; raw NaN payload and signed NaN not proven; directed zero follows IEEE",
-  "status": "pass"
+  "status": "pass",
+  "ternary": {
+    "check": 21298,
+    "mismatches": 5,
+    "first": [
+      {
+        "a": 15361,
+        "b": 15872,
+        "c": 32769,
+        "exact": 15873,
+        "f32ThenHalf": 15874
+      },
+      {
+        "a": 15872,
+        "b": 15361,
+        "c": 32769,
+        "exact": 15873,
+        "f32ThenHalf": 15874
+      },
+      {
+        "a": 16672,
+        "b": 60192,
+        "c": 35282,
+        "exact": 61585,
+        "f32ThenHalf": 61584
+      },
+      {
+        "a": 64256,
+        "b": 14972,
+        "c": 36175,
+        "exact": 63917,
+        "f32ThenHalf": 63916
+      },
+      {
+        "a": 15361,
+        "b": 15872,
+        "c": 32769,
+        "exact": 15873,
+        "f32ThenHalf": 15874
+      }
+    ],
+    "seed": "0x15ff52a9",
+    "doubleRounding": {
+      "a": 15361,
+      "b": 15872,
+      "c": 32769,
+      "exact": 15873,
+      "f32ThenHalf": 15874
+    },
+    "status": "pass"
+  }
 }

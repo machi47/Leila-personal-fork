@@ -35,4 +35,41 @@ let a=0x3c01,b=0x3bff,c=0xbc00;let fused=exact("fma",a,b,c),unfused=exact("add",
 let packedRows=[];for(let op of ["add","mul"])for(let lo=0;lo<4;lo++)for(let hi=0;hi<4;hi++)for(let nl=0;nl<4;nl++)for(let nh=0;nh<4;nh++)for(let clamp of [false,true]){let a=0xbc003c01,b=0x40001000;let q=packed(op,a,b,lo,hi,nl,nh,0,3,clamp);let ref=0;for(let lane=0;lane<2;lane++){let sel=lane?hi:lo,neg=lane?nh:nl;let aa=numberOf((a>>>((sel&1)*16))&65535),bb=numberOf((b>>>((sel>>1)*16))&65535);if(neg&1)aa=-aa;if(neg&2)bb=-bb;let v=op==="add"?aa+bb:aa*bb;if(clamp)v=Math.min(1,Math.max(0,v));ref|=numericRound(v)<<(16*lane)}assert(q===(ref>>>0),"packed");counts.packed++;if(!clamp&&nl===0&&nh===0)packedRows.push({op,a:a>>>0,b:b>>>0,selLo:lo,selHi:hi,negLo:nl,negHi:nh,expected:q})}
 let cfg=[{left:0,right:3,expected:"unknown"},{left:0,right:0,expected:0},{left:"default",right:0,expected:"unknown"},{left:null,right:0,expected:0},{left:"unknown",right:0,expected:"unknown"}];for(let x of cfg){assert(join(x.left,x.right)===x.expected,"cfg");counts.cfg++}return {counts,seed:"0x9367abcd",boundaryCount:boundary.length,randomPairs:32768,examples,packedRows,cfg,firstLegacyRtzMismatches:mismatches,comparison:"exact bits except arithmetic NaN class; raw NaN payload and signed NaN not proven; directed zero follows IEEE",status:"pass"}}
 
-console.log(JSON.stringify(run(),null,2));
+
+function ternaryTests(){
+  let check=0, mismatches=0, first=[];
+  const boundary=[0,0x8000,1,0x8001,0x3ff,0x400,0x1000,0x3800,0x3bff,0x3c00,0x3c01,0x3e00,0xbc00,0x7bff,0x7c00,0x7e00,0x7c01];
+  // Independent reference: all finite products of two half values are exact in binary64.
+  // Sum can need >53 significant bits; double rounding may occur at a half midpoint.
+  // For such cases use exact residual against the two neighboring half values.
+  function ref(a,b,c){
+    let x=numberOf(a),y=numberOf(b),z=numberOf(c),p=x*y,v=p+z;
+    if(!Number.isFinite(v))return numericRound(v);
+    // TwoSum: v+err is the exact sum of the binary64 product and addend.
+    let zz=v-p, err=(p-(v-zz))+(z-zz);
+    if(err===0)return numericRound(v);
+    let sign=v<0?-1:1, mag=Math.abs(v), lo=0, hi=table.length;
+    while(lo+1<hi){let m=(lo+hi)>>1;if(table[m]<=mag)lo=m;else hi=m}
+    let up=hi===table.length?65536:table[hi],mid=(table[lo]+up)/2;
+    if(mag===mid)return (sign<0?32768:0)|(err*sign>0?hi:lo);
+    return numericRound(v);
+  }
+  function test(a,b,c){
+    let q=exact("fma",a,b,c),r=ref(a,b,c);
+    assert(same(q,r),"ternary "+[a,b,c,q,r]);
+    check++;
+    let w=numericRound(Math.fround(numberOf(a)*numberOf(b)+numberOf(c)));
+    if(!same(q,w)){mismatches++;if(first.length<12)first.push({a,b,c,exact:q,f32ThenHalf:w})}
+  }
+  for(let a of boundary)for(let b of boundary)for(let c of boundary)test(a,b,c);
+  let s=0x15ff52a9;function rng(){s^=s<<13;s^=s>>>17;s^=s<<5;return s&65535}
+  for(let i=0;i<16384;i++)test(rng(),rng(),rng());
+  // Exact product 1.50146484375 is midpoint; smallest negative half tips below midpoint
+  // but a nearest-even f32 intermediate loses that perturbation.
+  let a=0x3c01,b=0x3e00,c=0x8001;
+  let q=exact("fma",a,b,c),w=numericRound(Math.fround(numberOf(a)*numberOf(b)+numberOf(c)));
+  assert(q===0x3e01&&w===0x3e02,"f32 FMA double-rounding witness");test(a,b,c);
+  return {check,mismatches,first,seed:"0x15ff52a9",doubleRounding:{a,b,c,exact:q,f32ThenHalf:w},status:"pass"};
+}
+
+console.log(JSON.stringify({...run(),ternary:ternaryTests()},null,2));
