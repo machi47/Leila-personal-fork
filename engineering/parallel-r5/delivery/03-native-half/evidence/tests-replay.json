@@ -1,0 +1,32 @@
+[
+  {
+    "path": "crates/leila-shader/src/emit/bitcode.rs",
+    "old": "ce91d3596394e3ae37ca73701c74736c47cebe48",
+    "sha": "28eb93487c23fa058761d6a2cd0764a8575b3add"
+  },
+  {
+    "path": "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+    "old": null,
+    "sha": "e695e95dffa1bee5031b6338bf2c3c2d2e20436f"
+  },
+  {
+    "path": "crates/leila-shader/src/emit/bitcode/opt.rs",
+    "old": "1c85196b80b8d63a747c7cc0a42f55c07ae74be0",
+    "sha": "63ea1ac9202254a339e272b1869fdbb2b2b75943"
+  },
+  {
+    "path": "crates/leila-shader/src/emit/lower/round16.rs",
+    "old": "c3f3f1af0cb8fa3156261f2081e096d5056f79a9",
+    "sha": "ed920e904ac1f8f78fc3066895f7d0f082abe6c5"
+  },
+  {
+    "path": "crates/leila-shader/src/emit/native_half.rs",
+    "old": "4323e09817ff67589db6521bfbbeedef643c92c0",
+    "sha": "d57e25d9edca288c7986b398e77f91701e6f7af0"
+  },
+  {
+    "path": "crates/leila-shader/src/emit/lower.rs",
+    "old": "317dd4c0e3b96bef6b21a9a83d3f4ca1497628ec",
+    "sha": "70b7c99455f4b80f56ea9b8ed1841c7302506851"
+  }
+]

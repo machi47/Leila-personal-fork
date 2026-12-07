@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leila R5 Lane 03 <lane03@leila.invalid>
+Date: Mon, 7 Dec 2026 18:00:00 +0000
+Subject: [PATCH] Exercise half records, all bitcasts, mode joins and rejection contracts
+
+---
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index ce91d3596394e3ae37ca73701c74736c47cebe48..28eb93487c23fa058761d6a2cd0764a8575b3add 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -1,7 +1,9 @@
+ use std::collections::{BTreeMap, HashMap};
+ 
+ pub mod census;
+-pub mod opt;
++pub mod opt;
++#[cfg(test)]
++mod native_half_tests;
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+ pub(crate) struct Ty(u32);
+@@ -613,8 +615,9 @@
+         }
+         false
+     }
+-    pub fn cmp(&mut self, block: usize, pred: u8, a: V, b: V) -> V {
+-        let t = self.int(1);
++    pub fn cmp(&mut self, block: usize, pred: u8, a: V, b: V) -> V {
++        assert!(self.types[self.type_of(a).0 as usize] != TypeDef::Half && self.types[self.type_of(b).0 as usize] != TypeDef::Half, "half comparison is not qualified");
++        let t = self.int(1);
+         self.push(block, t, Op::Cmp(pred, a, b))
+     }
+     pub fn select(&mut self, block: usize, c: V, t: V, f: V) -> V {
+diff --git a/crates/leila-shader/src/emit/bitcode/native_half_tests.rs b/crates/leila-shader/src/emit/bitcode/native_half_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e695e95dffa1bee5031b6338bf2c3c2d2e20436f
+--- /dev/null
++++ b/crates/leila-shader/src/emit/bitcode/native_half_tests.rs
+@@ -0,0 +1,140 @@
++use super::*;
++
++// Independent unabbreviated LLVM bitstream reader; does not share Writer's
++// implementation. Every record is length-bounded by its enclosing block.
++struct Reader<'a> { bytes: &'a [u8], bit: usize }
++impl Reader<'_> {
++    fn bits(&mut self, n: usize) -> u64 {
++        assert!(n <= 32 && self.bit + n <= self.bytes.len() * 8);
++        let mut result = 0u64;
++        for k in 0..n {
++            result |= u64::from((self.bytes[self.bit / 8] >> (self.bit % 8)) & 1) << k;
++            self.bit += 1;
++        }
++        result
++    }
++    fn vbr(&mut self, width: usize) -> u64 {
++        let high = 1u64 << (width - 1);
++        let mut result = 0;
++        let mut shift = 0;
++        loop {
++            let v = self.bits(width);
++            assert!(shift < 64);
++            result |= (v & (high - 1)) << shift;
++            if v & high == 0 { return result; }
++            shift += width - 1;
++        }
++    }
++    fn align(&mut self) { self.bit = self.bit.next_multiple_of(32); }
++    fn block(&mut self, id: u64, width: usize, end: usize, out: &mut Vec<(u64, u64, Vec<u64>)>) {
++        while self.bit < end {
++            match self.bits(width) {
++                0 => { self.align(); assert_eq!(self.bit, end); return; }
++                1 => {
++                    let child = self.vbr(8);
++                    let w = self.vbr(4) as usize;
++                    self.align();
++                    let size = self.bits(32) as usize * 32;
++                    let next = self.bit + size;
++                    assert!(next <= end);
++                    self.block(child, w, next, out);
++                    assert_eq!(self.bit, next);
++                }
++                3 => {
++                    let code = self.vbr(6);
++                    let n = self.vbr(6) as usize;
++                    assert!(n <= end - self.bit);
++                    let args = (0..n).map(|_| self.vbr(6)).collect();
++                    out.push((id, code, args));
++                }
++                n => panic!("unexpected abbreviated record {n}"),
++            }
++        }
++        assert_eq!(self.bit, end);
++    }
++}
++fn read_records(bytes: &[u8]) -> Vec<(u64, u64, Vec<u64>)> {
++    assert_eq!(&bytes[..4], b"BC\xc0\xde");
++    let mut r = Reader { bytes, bit: 32 };
++    let mut records = Vec::new();
++    r.block(0, 2, bytes.len() * 8, &mut records);
++    records
++}
++
++fn main_block(m: &mut Module) -> usize {
++    let void = m.void();
++    let ty = m.func_ty(void, vec![]);
++    m.function("main", ty, None, true);
++    m.new_block()
++}
++
++#[test]
++fn native_half_serializes_every_raw_encoding() {
++    let mut m = Module::default();
++    let ty = m.half();
++    let block = main_block(&mut m);
++    for raw in 0..=u16::MAX {
++        let v = m.f16(raw);
++        let V::Const(i) = v else { panic!("constant") };
++        assert_eq!(m.consts[i as usize], (ty, Const::Half(raw)));
++    }
++    m.terminate(block, Term::Ret);
++    let records = read_records(&m.write());
++    assert_eq!(records.iter().filter(|(b,c,_)| *b == 17 && *c == 10).count(), 1);
++    let mut current = None;
++    let mut raw = Vec::new();
++    for (block, code, args) in records {
++        if block != 11 { continue; }
++        if code == 1 { current = args.first().copied(); }
++        if code == 6 && current == Some(u64::from(ty.0)) {
++            assert_eq!(args.len(), 1);
++            raw.push(u16::try_from(args[0]).expect("raw binary16"));
++        }
++    }
++    assert_eq!(raw, (0..=u16::MAX).collect::<Vec<_>>());
++}
++
++#[test]
++fn native_half_cast_and_arithmetic_records_before_after_optimizer() {
++    for passes in [0, opt::MODULE] {
++        let mut m = Module::default();
++        let (word, float, h, void) = (m.int(32), m.float(), m.half(), m.void());
++        let source_ty = m.func_ty(word, vec![]);
++        let src = m.function("source", source_ty, Some(Attr::ReadNone), false);
++        let sink_ty = m.func_ty(void, vec![word]);
++        let sink = m.function("sink", sink_ty, None, false);
++        let b = main_block(&mut m);
++        let x = m.call(b, src, vec![]);
++        let lo = m.unpack_half(b, x, false);
++        let hi = m.unpack_half(b, x, true);
++        let extended = m.cast(b, Cast::FpExt, lo, float);
++        let truncated = m.cast(b, Cast::FpTrunc, extended, h);
++        let add = m.bin(b, Bin::Add, truncated, hi);
++        let mul = m.bin(b, Bin::Mul, add, hi);
++        let packed = m.pack_halves(b, [add, mul]);
++        m.call(b, sink, vec![packed]);
++        m.terminate(b, Term::Ret);
++        m.optimise(passes);
++        assert!(m.native_half_used());
++        let records = read_records(&m.write());
++        let casts: Vec<_> = records.iter().filter(|(b,c,_)| *b == 12 && *c == 3)
++            .map(|(_,_,v)| v[2]).collect();
++        for code in [0, 1, 7, 8, 11] { assert!(casts.contains(&code), "missing cast {code} passes={passes}"); }
++        for opcode in [Bin::Add, Bin::Mul] {
++            assert!(m.blocks.iter().flat_map(|b| &b.body).any(|&id| {
++                let inst = &m.insts[id as usize];
++                inst.ty == h && matches!(inst.op, Op::Bin(op, ..) if op == opcode)
++            }));
++        }
++    }
++}
++
++#[test]
++#[should_panic(expected = "invalid half cast")]
++fn native_half_rejects_width_changing_bitcast() {
++    let mut m = Module::default();
++    let b = main_block(&mut m);
++    let x = m.i32(0x3c00);
++    let h = m.half();
++    m.cast(b, Cast::Bitcast, x, h);
++}
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index 1c85196b80b8d63a747c7cc0a42f55c07ae74be0..63ea1ac9202254a339e272b1869fdbb2b2b75943 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -3641,9 +3641,24 @@
+     }
+ }
+ 
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn native_half_optimizer_raw_bitcasts_all_encodings() {
++        let mut m = Module::default();
++        let h = m.half();
++        let i16t = m.int(16);
++        for bits in 0..=u16::MAX {
++            let raw = m.int_const(i16t, i64::from(bits as i16));
++            let v = m.const_bitcast(raw, i16t, h).expect("int16 to half");
++            assert_eq!(v, m.f16(bits));
++            assert_eq!(m.const_bitcast(v, h, i16t), Some(raw));
++            assert_eq!(m.float_k(v), None);
++            assert_eq!(m.bounded(v, 4), None);
++        }
++    }
+ 
+     struct Kit {
+         m: Module,
+diff --git a/crates/leila-shader/src/emit/lower/round16.rs b/crates/leila-shader/src/emit/lower/round16.rs
+index c3f3f1af0cb8fa3156261f2081e096d5056f79a9..ed920e904ac1f8f78fc3066895f7d0f082abe6c5 100644
+--- a/crates/leila-shader/src/emit/lower/round16.rs
++++ b/crates/leila-shader/src/emit/lower/round16.rs
+@@ -6,7 +6,50 @@
+ // no FP16 finite-overflow saturation. Guest status observability is
+ // separately established by the caller's per-program proof.
+ const NATIVE_MODE_MASK: u32 = (3 << 2) | (3 << 6) | (3 << 8) | (1 << 11) | (0x1ff << 12) | (1 << 23);
+-const NATIVE_MODE_VALUE: u32 = (3 << 6) | (1 << 9);
++const NATIVE_MODE_VALUE: u32 = (3 << 6) | (1 << 9);
++
++#[cfg(test)]
++mod native_tests {
++    use super::*;
++    use crate::gfx10::{Encoding, Instruction};
++    use crate::ir::{Block, Exit};
++
++    fn round(value: u16) -> Inst {
++        let imm = value << 2;
++        Inst {
++            machine: Instruction::new(0, Encoding::Sopp, 0x24, vec![0xbf24_0000 | u32::from(imm)]),
++            fields: Fields::Sopp { imm }, reads: vec![], writes: vec![],
++        }
++    }
++    fn block(preds: Vec<usize>, insts: Vec<Inst>, exit: Exit) -> Block {
++        Block { offset: 0, preds, phis: vec![], insts, exit }
++    }
++    #[test]
++    fn native_half_cfg_mode_joins_and_loop() {
++        for right in [0, 1, 2, 3] {
++            let p = Program {
++                wave64: false, vgprs: 8, inputs: vec![],
++                blocks: vec![
++                    block(vec![], vec![], Exit::Branch { taken: 1, not_taken: 2 }),
++                    block(vec![0], vec![round(0)], Exit::Jump(3)),
++                    block(vec![0], vec![round(right)], Exit::Jump(3)),
++                    block(vec![1,2,3], vec![], Exit::Branch { taken: 3, not_taken: 4 }),
++                    block(vec![3], vec![], Exit::End),
++                ],
++            };
++            let known = native_block_entries(&p, Some(NATIVE_MODE_VALUE));
++            assert_eq!(known[3].eligible(), right == 0);
++            assert_eq!(known[4].eligible(), right == 0);
++            let unknown = native_block_entries(&p, None);
++            assert!(!unknown[3].eligible(), "round write cannot establish other MODE fields");
++        }
++        let good = NativeMode::entry(Some(NATIVE_MODE_VALUE));
++        for bit in [2, 3, 6, 7, 8, 9, 11, 12, 20, 23] {
++            assert!(!good.join(NativeMode::entry(Some(NATIVE_MODE_VALUE ^ (1 << bit)))).eligible());
++            assert!(!good.set(1 << bit, None).eligible());
++        }
++    }
++}
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub(super) struct NativeMode { known: u32, value: u32 }
+diff --git a/crates/leila-shader/src/emit/native_half.rs b/crates/leila-shader/src/emit/native_half.rs
+index 4323e09817ff67589db6521bfbbeedef643c92c0..d57e25d9edca288c7986b398e77f91701e6f7af0 100644
+--- a/crates/leila-shader/src/emit/native_half.rs
++++ b/crates/leila-shader/src/emit/native_half.rs
+@@ -139,8 +139,8 @@
+     }
+     // Exactly two VGPR operands; no inline constants, literals or special SGPRs.
+     // The third (unused) selector is ignored, as in the original two-source path.
+-    if v.src.len() != 2 || !v.src.iter().all(|s| matches!(s, Operand::Vector { .. }))
+-        || !matches!(v.dst, Some(Operand::Vector { .. })) || v.opsel & !7 != 0 || v.opsel_hi & !7 != 0 {
++    if v.src.len() != 2 || !v.src.iter().all(|s| matches!(s, Operand::Vector { dwords: 1, .. }))
++        || !matches!(v.dst, Some(Operand::Vector { dwords: 1, .. })) || v.opsel & !7 != 0 || v.opsel_hi & !7 != 0 {
+         return Decision::Operand;
+     }
+     let Some(q) = config.qualification else { return Decision::HostOrQualification; };
+@@ -160,4 +160,85 @@
+ 
+ /// Per-thread aggregate, opt-in via existing shader census setting.
+ /// Order is Accepted, HostOrQualification, Opcode, GuestOrMode, Modifiers, Operand, Parity.
+-pub fn take_native_half_counts() -> [u64; 7] { COUNTS.replace([0; 7]) }
++pub fn take_native_half_counts() -> [u64; 7] { COUNTS.replace([0; 7]) }
++
++#[cfg(test)]
++pub(crate) fn fixture_config(device: NativeHalfDevice, program: [u8; 32]) -> NativeHalfConfig {
++    // SYNTHETIC test-only qualification: this is how we exercise candidate
++    // code, not evidence of real-device qualification.
++    NativeHalfConfig {
++        requested: true, device,
++        qualification: Some(NativeHalfQualification {
++            version: NATIVE_HALF_CONTRACT, device_identity: device.identity, receipt: [0x11; 32],
++            native_validated: ALL, legacy_bit_parity: ALL, nan_bits_and_exceptions: ALL,
++        }),
++        guest: Some(NativeHalfGuest { program, entry_mode: Some(0x2c0),
++            exceptions_unobservable: true, receipt: [0x22; 32] }),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn device() -> NativeHalfDevice {
++        NativeHalfDevice { supported: true, shader_model: 0x66, identity: [1; 32] }
++    }
++    fn operands() -> Valu {
++        let vector = |reg| Operand::Vector { reg, dwords: 1 };
++        Valu { dst: Some(vector(0)), carry: None, src: vec![vector(1), vector(2)],
++            neg: 0, abs: 0, neg_hi: 0, opsel: 0, opsel_hi: 3, clamp: false,
++            omod: 0, sdwa: None, dpp: None }
++    }
++    #[test]
++    fn native_half_fail_closed_contract_and_identity() {
++        let c = fixture_config(device(), [2; 32]);
++        let v = operands();
++        for op in ["add_f16","mul_f16"] {
++            assert_eq!(decide(c,true,true,op,&v), Decision::Accepted);
++        }
++        for op in ["fma_f16","fmac_f16","min_f16","max_f16","add_f32","add_u16"] {
++            assert_eq!(decide(c,true,true,op,&v), Decision::Opcode);
++        }
++        assert_eq!(decide(c,false,true,"add_f16",&v), Decision::GuestOrMode);
++        assert_eq!(decide(c,true,false,"add_f16",&v), Decision::GuestOrMode);
++        let invalid = [
++            NativeHalfConfig { requested:false, ..c },
++            NativeHalfConfig { device: NativeHalfDevice { supported:false,..c.device }, ..c },
++            NativeHalfConfig { device: NativeHalfDevice { shader_model:0x65,..c.device }, ..c },
++            NativeHalfConfig { device: NativeHalfDevice { identity:[0;32],..c.device }, ..c },
++            NativeHalfConfig { qualification:None,..c },
++            NativeHalfConfig { guest:None,..c },
++            NativeHalfConfig { qualification:Some(NativeHalfQualification { version:2,..c.qualification.unwrap() }),..c },
++            NativeHalfConfig { qualification:Some(NativeHalfQualification { receipt:[0;32],..c.qualification.unwrap() }),..c },
++            NativeHalfConfig { qualification:Some(NativeHalfQualification { legacy_bit_parity:0,..c.qualification.unwrap() }),..c },
++            NativeHalfConfig { qualification:Some(NativeHalfQualification { nan_bits_and_exceptions:0,..c.qualification.unwrap() }),..c },
++            NativeHalfConfig { qualification:Some(NativeHalfQualification { native_validated:0,..c.qualification.unwrap() }),..c },
++            NativeHalfConfig { guest:Some(NativeHalfGuest { exceptions_unobservable:false,..c.guest.unwrap() }),..c },
++        ];
++        for i in invalid {
++            assert_ne!(i.identity(), c.identity());
++            assert_ne!(decide(i,true,true,"add_f16",&v), Decision::Accepted);
++        }
++        for (lo, hi) in (0..4).flat_map(|lo| (0..4).map(move |hi| (lo,hi))) {
++            let mut v = operands(); v.opsel = lo; v.opsel_hi = hi;
++            assert_eq!(decide(c,true,true,"add_f16",&v), Decision::Accepted);
++        }
++        for n in 0..7 {
++            let mut v = operands();
++            match n { 0=>v.clamp=true, 1=>v.neg=1, 2=>v.neg_hi=1, 3=>v.abs=1,
++                4=>v.omod=1, 5=>v.src[0]=Operand::Literal(0), _=>v.opsel=8 }
++            assert_ne!(decide(c,true,true,"add_f16",&v), Decision::Accepted);
++        }
++        let add_only = NativeHalfConfig { qualification: Some(NativeHalfQualification {
++            native_validated: HALF_ADD, ..c.qualification.unwrap()
++        }), ..c };
++        assert_eq!(decide(add_only,true,true,"mul_f16",&v), Decision::Parity);
++        let default = native_half_config();
++        let _ = std::panic::catch_unwind(|| with_native_half_config(c, || {
++            assert_eq!(native_half_config(),c);
++            panic!("intentional scoped unwind");
++        }));
++        assert_eq!(native_half_config(),default);
++        assert_eq!(std::thread::spawn(native_half_config).join().unwrap(),NativeHalfConfig::default());
++    }
++}
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 317dd4c0e3b96bef6b21a9a83d3f4ca1497628ec..70b7c99455f4b80f56ea9b8ed1841c7302506851 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -9947,8 +9947,9 @@
+ 
+     fn try_native_packed16(&mut self, inst: &Inst, op: &str, guard: Option<V>) -> Result<bool, Why> {
+         use super::native_half::{Decision, decide, note};
+-        if !self.native_cfg.requested { return Ok(false); }
+-        let Fields::Valu(v) = &inst.fields else { return Ok(false) };
++        if !self.native_cfg.requested { return Ok(false); }
++        if inst.machine.encoding != crate::gfx10::Encoding::Vop3p { return Ok(false); }
++        let Fields::Valu(v) = &inst.fields else { return Ok(false) };
+         let d = decide(self.native_cfg, self.native_program_ok, self.native_mode.eligible(), op, v);
+         note(d);
+         if d != Decision::Accepted {
+-- 
+2.43.0
