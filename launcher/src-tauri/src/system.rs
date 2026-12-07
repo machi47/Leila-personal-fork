@@ -208,6 +208,16 @@ pub fn rtx_series(gpu: &Gpu) -> Option<u32> {
     number_after(&gpu.name.to_uppercase(), "RTX").map(|n| n / 1000)
 }
 
+pub fn pipeline_driver_key(specs: &Specs) -> Option<String> {
+    crate::fork_profile::driver_key(&driver_metadata(), specs.gpu.as_ref().map(|gpu| gpu.name.as_str()))
+}
+
+pub fn personal_target(specs: &Specs) -> bool {
+    specs.gpu.as_ref().is_some_and(|gpu| crate::fork_profile::matches_target(
+        &specs.cpu, &gpu.vendor, &gpu.name, specs.ram_mb, gpu.vram_mb,
+    ))
+}
+
 pub fn estimate(specs: &Specs, measured: Option<Measured>) -> Estimate {
     let mut notes = Vec::new();
     let gpu = specs.gpu.clone().unwrap_or(Gpu { name: "Unknown".into(), vram_mb: 0, vendor: "Other".into() });
@@ -215,12 +225,15 @@ pub fn estimate(specs: &Specs, measured: Option<Measured>) -> Estimate {
     let x3d = specs.cpu.to_uppercase().contains("X3D");
     let avx2 = std::arch::is_x86_feature_detected!("avx2");
     let ram_ok = specs.ram_mb >= 30_000;
+    let personal = personal_target(specs);
 
     if !avx2 {
         notes.push("Your CPU has no AVX2. The engine needs it.".into());
     }
     let other_card = series.is_none() && specs.gpu.is_some();
-    if other_card {
+    if personal {
+        notes.push("This fork's RX 7900 XT profile requests Series X, 4K output with FSR Quality, FSR 2x frame generation and a 60 rendered-FPS cap. The cap is a target, not a measured result.".into());
+    } else if other_card {
         notes.push("Not an NVIDIA RTX card: AMD FSR upscaling and FSR frame generation are used instead of DLSS. Not measured on AMD or Intel yet.".into());
     }
     if !ram_ok {
@@ -232,8 +245,7 @@ pub fn estimate(specs: &Specs, measured: Option<Measured>) -> Estimate {
     if gpu.vram_mb > 0 && gpu.vram_mb < 8000 {
         notes.push("Under 8 GB of video memory. Textures will load slower.".into());
     }
-    notes.push("Your CPU limits the frame rate more than graphics settings do.".into());
-    notes.push("The game runs at 30 fps at most.".into());
+    notes.push("Rendered frame rate depends on the scene and both CPU and GPU work. Generated frames are counted separately.".into());
     if series == Some(3) {
         notes.push("DLSS frame generation on RTX 30 uses a community mod (experimental).".into());
     }
@@ -253,20 +265,30 @@ pub fn estimate(specs: &Specs, measured: Option<Measured>) -> Estimate {
         Some(_) if weak => "performance",
         Some(_) => "quality",
     };
-    let (preset, console) = if other_card { ("low", "series-s") } else { (preset, console) };
+    let (preset, console) = if personal { ("custom", "series-x") } else if other_card { ("low", "series-s") } else { (preset, console) };
 
     let (score, label, fps, basis) = if let Some(m) = &measured {
-        let score = match m.median {
+        let score = if personal { match m.median {
+            f if f >= 60.0 => 4,
+            f if f >= 45.0 => 3,
+            f if f >= 30.0 => 2,
+            f if f >= 18.0 => 1,
+            _ => 0,
+        } } else { match m.median {
             f if f >= 25.0 => 4,
             f if f >= 18.0 => 3,
             f if f >= 12.0 => 2,
             f if f >= 7.0 => 1,
             _ => 0,
-        };
-        let label = ["Below playable", "Struggles", "Playable", "Good", "Great"][score as usize];
+        } };
+        let label = if personal {
+            if m.median >= 60.0 { "60+ FPS sample" } else { "Below 60 FPS target" }
+        } else { ["Below playable", "Struggles", "Playable", "Good", "Great"][score as usize] };
         (score, label.to_string(), format!("{:.0} fps", m.median), "Measured on this PC".to_string())
     } else if !avx2 || specs.gpu.is_none() {
         (0, "Not supported".into(), "Not expected to run".into(), "Below the requirements".into())
+    } else if personal {
+        (2, "Target profile".into(), "Not yet measured".into(), "Personal fork settings; verify actual gameplay".into())
     } else if other_card {
         (1, "Untested".into(), "Unknown".into(), "No AMD or Intel card measured yet".into())
     } else if strong {
@@ -336,6 +358,14 @@ mod tests {
         amd.gpu.as_mut().unwrap().vendor = "AMD".into();
         let e = estimate(&amd, None);
         assert_eq!((e.label.as_str(), e.dlss.as_str(), e.console.as_str()), ("Untested", "off", "series-s"));
+        amd.cpu = "AMD Ryzen 7 7800X3D 8-Core Processor".into();
+        amd.ram_mb = 61088;
+        amd.gpu = Some(Gpu { name: "AMD Radeon RX 7900 XT".into(), vram_mb: 20421, vendor: "AMD".into() });
+        let e = estimate(&amd, None);
+        assert_eq!((e.preset.as_str(), e.console.as_str(), e.dlss.as_str()), ("custom", "series-x", "off"));
+        assert_eq!(e.fps, "Not yet measured");
+        let e = estimate(&amd, Some(Measured { median: 18.3, low: 17.0, high: 19.0, samples: 20, when: 0 }));
+        assert_eq!(e.label, "Below 60 FPS target");
     }
 
     #[test]

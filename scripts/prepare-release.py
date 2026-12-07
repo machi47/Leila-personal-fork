@@ -49,6 +49,67 @@ def validate_gui_pe(stream: BinaryIO, file_size: int) -> None:
         raise ValueError("release executable must use the Windows GUI subsystem; console runtime/helper refused")
 
 
+def validate_r5(folder: Path, source: str, candidate: dict, build: dict, read) -> None:
+    """Bind the published GUI to the checked-out source recipe and every required R5 test."""
+    root = Path(__file__).resolve().parents[1]
+    provenance = json.loads((root / "performance-provenance.json").read_text(encoding="utf-8-sig"))
+    manifest = json.loads((root / "engineering/parallel-r5/delivery/09-integration/native-tests.json").read_text(encoding="utf-8-sig"))
+    receipt = read("r5-native-results.json")
+    campaign = "leila-r5-parallel-2026-12-07"
+    patches = provenance["baselinePatches"] + provenance["performancePatches"]
+    if (provenance.get("round5", {}).get("campaign") != campaign
+            or len(patches) != 106 or len({p["path"] for p in patches}) != 106
+            or build.get("preparedEngineTree") != provenance.get("preparedEngineTree")
+            or build.get("sourcePatches") != patches
+            or build.get("upstreamCommit") != provenance.get("upstreamCommit")):
+        raise ValueError("R5 embedded source tree or ordered patch inventory mismatch")
+    if (build.get("schema") != 1 or build.get("profile") != "release"
+            or build.get("analysisFeatures") != ["diagnostics", "record"]
+            or not re.fullmatch(r"[0-9a-f]{64}", str(build.get("executableSha256", "")))
+            or not re.fullmatch(r"[0-9a-f]+", str(build.get("translatorKey", "")))
+            or build.get("automaticDiagnosticsSchema") != 1
+            or build.get("gameValidated") is not False):
+        raise ValueError("R5 embedded runtime, analysis features or build metadata invalid")
+    if (manifest.get("schema") != 1 or manifest.get("campaign") != campaign
+            or manifest.get("requiredSelectors") != 59 or manifest.get("requiredTests") != 68
+            or len(manifest["required"]) != 59
+            or sum(x["expectedCount"] for x in manifest["required"]) != 68):
+        raise ValueError("R5 trusted native manifest is inconsistent")
+    if (receipt.get("schema") != 1 or receipt.get("campaign") != campaign
+            or receipt.get("sourceCommit") != source or receipt.get("status") != "passed"
+            or receipt.get("requiredSelectors") != 59
+            or any(receipt.get(key) != 68 for key in ("expectedTests", "selectedTests", "executedTests"))
+            or candidate.get("r5NativeStatus") != "passed" or candidate.get("r5NativeTests") != 68):
+        raise ValueError("R5 required native receipt is missing, failed, incomplete or from another source")
+    rows = receipt.get("results")
+    if not isinstance(rows, list) or len(rows) != 59:
+        raise ValueError("R5 native selector results are missing or incomplete")
+    seen = set()
+    for required, actual in zip(manifest["required"], rows):
+        if not isinstance(actual, dict):
+            raise ValueError("R5 malformed selector result")
+        key = tuple(required[k] for k in ("crate", "features", "selector"))
+        count = required["expectedCount"]
+        if (key in seen or tuple(actual.get(k) for k in ("crate", "features", "selector")) != key
+                or count <= 0 or actual.get("status") != "passed"
+                or any(actual.get(k) != count for k in ("expectedCount", "selectedCount", "passed"))
+                or actual.get("failed") != 0 or actual.get("ignored") != 0):
+            raise ValueError("R5 native selector identity or result mismatch")
+        seen.add(key)
+    if (any(receipt.get(k) is not False for k in ("nativeHalfProductionEnabled",
+            "producerHeapProductionEnabled", "storageIocpDefaultEnabled", "targetGpuValidated", "gameValidated"))
+            or any(candidate.get(k) is not False for k in ("nativeHalfLoweringEnabled",
+            "producerHeapEnabled", "storageIocpDefaultEnabled", "gameValidated",
+            "hardwareGpuValidated", "radeonGpuValidated"))):
+        raise ValueError("R5 unqualified activation or target hardware claim")
+    for filename, field in (("r5-native-results.json", "r5NativeSha256"),
+                            ("performance-build.json", "performanceBuildSha256")):
+        if candidate.get(field) != hashlib.sha256((folder / filename).read_bytes()).hexdigest():
+            raise ValueError(f"R5 artifact metadata hash mismatch: {filename}")
+    if candidate.get("launcherSizeBytes") != (folder / "leila.exe").stat().st_size:
+        raise ValueError("R5 GUI size does not match the validated candidate")
+
+
 def prepare(folder: Path, source: str, repository: str, run_id: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("release source must be a complete Git commit SHA")
@@ -87,6 +148,7 @@ def prepare(folder: Path, source: str, repository: str, run_id: str) -> str:
     executable = folder / "leila.exe"
     if executable.is_symlink() or not executable.is_file():
         raise ValueError("GUI launcher executable is missing or nonregular")
+    validate_r5(folder, source, candidate, build, read)
     digest = hashlib.sha256()
     with executable.open("rb") as stream:
         validate_gui_pe(stream, os.fstat(stream.fileno()).st_size)
@@ -103,6 +165,11 @@ def prepare(folder: Path, source: str, repository: str, run_id: str) -> str:
 1. Close the existing Leila launcher and game.
 2. Download and open this release's leila.exe using the same Windows account.
 3. Keep your existing game folder and installation location, then press Play.
+
+For the personal 7800X3D / RX 7900 XT profile, Settings > Your PC > Use
+suggested settings now selects Series X, 4K FSR Quality, FSR 2x generation
+and a 60 rendered-FPS cap. Existing saved choices remain until you apply it.
+The cap does not guarantee that the game can render 60 FPS.
 
 The EXE contains the updated runtime and report helper. You do not need a
 terminal, Codex, compiler, access token or separate helper download. This update
@@ -135,6 +202,24 @@ limit is 448 MiB, and the latest two live reports are kept per session.
 
 ## Implemented in this build
 
+- Preserve automatic frame, phase, shader and replay capture requests through engine startup by passing explicit launcher-owned settings.
+- Enable GPU command breadcrumbs before device creation, while keeping the release runtime and shader translator feature set unchanged.
+- Preserve complete retained one-MiB log segments when the shared report budget permits, and distinguish requested capture from confirmed recorder startup.
+- Correct recommendations for the personal 7800X3D / RX 7900 XT hardware: Series X, 4K FSR Quality, FSR 2x frame generation, 60 rendered-FPS cap, and the existing RT-off graphics profile. Existing saved choices are preserved until Recommended is applied.
+- Serialize settings saves and wait for the latest choice before Launch or Build shaders; report failed writes instead of launching with a stale selection.
+- Label FSR Quality and requested generation accurately, expose 30/60/unlocked rendered-frame caps, and connect the title slow-load watchdog option to its engine setting.
+- Record game-settings application results and prevent concurrent settings writes from overwriting active-run shader receipts.
+
+This corrects missing evidence and launcher defects found while investigating
+the cutscene-skip and later marina gameplay crash reports.
+It does not claim that the GPU hang itself has been repaired. The earlier capture
+transport correction preserved the translator; R5 changes shader source identity,
+so compatible shader preparation can run automatically after updating.
+
+R5 adds guarded host-owned XMA carry and bounded audio pump steps, generation-aware async admission and result ownership, and heap-owned descriptor retirement/deferred work. IOCP source reads remain experimental and default-off. Native-half representation/cache identity is integrated, but native-half lowering is disabled; producer-fed heap runtime is excluded. The build does not establish a target-game speedup or crash cure.
+
+The existing runtime retains these changes:
+
 - Cancel abandoned, not-started DirectStorage reads with the title's exact tag/mask contract; keep running-job ownership and completion order.
 - Reuse the successful decode scratch already required by fragmented physical destinations across remaps; contiguous direct decoding stays direct.
 - Bound optional fitting-request bypass and reuse page-list storage during waits.
@@ -152,8 +237,9 @@ implementation report is in `engineering/IMPLEMENTATION-ROUND-4.md`.
 - Source: [`{source[:12]}`](https://github.com/{repository}/commit/{source})
 - [Windows build and checks](https://github.com/{repository}/actions/runs/{run_id})
 - Native Windows CPU and DXIL checks passed.
+- R5 ownership and semantic gates: **68 required tests across 59 selectors passed**; exact receipt attached.
 - Software WARP shader replay: **{native['status']}**.
-- Actual Radeon/game performance remains unmeasured. This preview does not promise 60/120 FPS.
+- Actual Radeon/game performance of this candidate remains unmeasured. This preview does not promise 60/120 FPS or a repaired GPU hang.
 - `leila.exe` SHA-256: `{sha256}`
 
 The JSON/validation attachments record the build; **leila.exe is the only program

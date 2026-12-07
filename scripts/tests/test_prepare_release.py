@@ -39,11 +39,39 @@ class ReleaseTests(unittest.TestCase):
         self.candidate = {"sourceCommit": self.source, "launcherSha256": hashlib.sha256(self.payload).hexdigest(), "nativeWindowsCpuValidated": True, "nativeDxilCompilerValidated": True, "nativeReplayStatus": "unavailable"}
         self.build = {"sourceCommit": self.source, "sourceDirty": False, "automaticEvidenceSchema": 1, "archiveMaxBytes": 448 * 1024 * 1024, "analysisExecutableSha256": "b" * 64}
         self.native = {"sourceCommit": self.source, "status": "unavailable"}
+        root = Path(__file__).parents[2]
+        provenance = json.loads((root / "performance-provenance.json").read_text(encoding="utf-8-sig"))
+        manifest = json.loads((root / "engineering/parallel-r5/delivery/09-integration/native-tests.json").read_text(encoding="utf-8-sig"))
+        self.build.update(schema=1, profile="release", analysisFeatures=["diagnostics", "record"],
+                          executableSha256="c" * 64, translatorKey="0123abcd",
+                          automaticDiagnosticsSchema=1, gameValidated=False,
+                          preparedEngineTree=provenance["preparedEngineTree"],
+                          upstreamCommit=provenance["upstreamCommit"],
+                          sourcePatches=provenance["baselinePatches"] + provenance["performancePatches"])
+        self.candidate.update(r5NativeStatus="passed", r5NativeTests=68,
+                              nativeHalfLoweringEnabled=False, producerHeapEnabled=False,
+                              storageIocpDefaultEnabled=False, gameValidated=False,
+                              hardwareGpuValidated=False, radeonGpuValidated=False)
+        # Synthetic receipt solely for unit tests of publisher refusal/acceptance.
+        self.r5 = dict(schema=1, campaign=manifest["campaign"], sourceCommit=self.source,
+                       status="passed", requiredSelectors=59, expectedTests=68, selectedTests=68,
+                       executedTests=68, nativeHalfProductionEnabled=False,
+                       producerHeapProductionEnabled=False, storageIocpDefaultEnabled=False,
+                       targetGpuValidated=False, gameValidated=False,
+                       results=[dict(crate=x["crate"], features=x["features"], selector=x["selector"],
+                                     expectedCount=x["expectedCount"], selectedCount=x["expectedCount"],
+                                     passed=x["expectedCount"], failed=0, ignored=0, status="passed")
+                                for x in manifest["required"]])
         self.write()
 
     def write(self):
-        for name, value in [("candidate.json", self.candidate), ("performance-build.json", self.build), ("native-replay.json", self.native)]:
+        for name, value in [("performance-build.json", self.build), ("native-replay.json", self.native),
+                            ("r5-native-results.json", self.r5)]:
             (self.folder / name).write_text(json.dumps(value), encoding="utf-8-sig")
+        self.candidate["r5NativeSha256"] = hashlib.sha256((self.folder / "r5-native-results.json").read_bytes()).hexdigest()
+        self.candidate["performanceBuildSha256"] = hashlib.sha256((self.folder / "performance-build.json").read_bytes()).hexdigest()
+        self.candidate["launcherSizeBytes"] = (self.folder / "leila.exe").stat().st_size
+        (self.folder / "candidate.json").write_text(json.dumps(self.candidate), encoding="utf-8-sig")
 
     def prepare(self):
         return release.prepare(self.folder, self.source, "machi47/Leila-personal-fork", "123")
@@ -131,6 +159,11 @@ class ReleaseTests(unittest.TestCase):
         scripts = Path(__file__).parents[1]
         for name in ("prepare-release.py", "publish-release.sh"):
             shutil.copyfile(scripts / name, work / "scripts" / name)
+        root = scripts.parent
+        shutil.copyfile(root / "performance-provenance.json", work / "performance-provenance.json")
+        relative = Path("engineering/parallel-r5/delivery/09-integration/native-tests.json")
+        (work / relative).parent.mkdir(parents=True)
+        shutil.copyfile(root / relative, work / relative)
         for name in ("native-replay.log", "VALIDATION.md", "LICENSE.txt"):
             (self.folder / name).write_text("fixture evidence\n")
         fake = work / "bin" / "gh"
@@ -233,6 +266,60 @@ class ReleaseTests(unittest.TestCase):
                 result, calls = self.run_publisher(state=state, tag=tag)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(any(call[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"]) for call in calls))
+
+    def test_r5_receipt_missing_or_changed_bytes_refused(self):
+        path = self.folder / "r5-native-results.json"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            self.prepare()
+        self.write()
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "metadata hash"):
+            self.prepare()
+
+    def test_r5_wrong_source_or_partial_count_refused(self):
+        for key, value in (("sourceCommit", "d" * 40), ("status", "failed"), ("executedTests", 67),
+                           ("selectedTests", 0), ("expectedTests", 1), ("requiredSelectors", 58)):
+            with self.subTest(key=key):
+                original = self.r5[key]
+                self.r5[key] = value
+                self.write()
+                with self.assertRaisesRegex(ValueError, "native receipt"):
+                    self.prepare()
+                self.r5[key] = original
+
+    def test_r5_selector_duplication_skip_and_zero_refused(self):
+        import copy
+        original = copy.deepcopy(self.r5["results"])
+        for field, value in (("selector", original[1]["selector"]), ("passed", 0),
+                             ("ignored", 1), ("selectedCount", 0), ("status", "failed")):
+            with self.subTest(field=field):
+                self.r5["results"] = copy.deepcopy(original)
+                self.r5["results"][0][field] = value
+                self.write()
+                with self.assertRaisesRegex(ValueError, "selector"):
+                    self.prepare()
+
+    def test_r5_mismatched_source_tree_or_inventory_refused(self):
+        for field, value in (("preparedEngineTree", "d" * 40), ("sourcePatches", self.build["sourcePatches"][:-1])):
+            with self.subTest(field=field):
+                original = self.build[field]
+                self.build[field] = value
+                self.write()
+                with self.assertRaisesRegex(ValueError, "source tree or ordered patch"):
+                    self.prepare()
+                self.build[field] = original
+
+    def test_r5_unqualified_activation_refused(self):
+        for obj, field in ((self.r5, "nativeHalfProductionEnabled"),
+                           (self.candidate, "producerHeapEnabled"),
+                           (self.candidate, "radeonGpuValidated")):
+            with self.subTest(field=field):
+                obj[field] = True
+                self.write()
+                with self.assertRaisesRegex(ValueError, "unqualified activation"):
+                    self.prepare()
+                obj[field] = False
 
     def test_artifact_for_another_source_is_refused_before_download(self):
         result, calls = self.run_publisher(artifact=f"Leila-candidate-{'c' * 40}-attempt-2")

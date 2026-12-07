@@ -4,6 +4,7 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import logo from "../assets/logo.png";
 import { Graphics, Options, Report, View } from "../lib/api";
+import { requestedUpscalingLabel } from "../lib/graphicsLabels";
 
 const TABS = [
   { id: "pc", name: "Your PC", icon: Cpu },
@@ -105,6 +106,7 @@ export function Settings({
   const set = (patch: Partial<Options>) => onChange({ ...o, ...patch });
   const setG = (patch: Partial<Graphics>) => onChange({ ...o, preset: "custom", graphics: { ...g, ...patch } });
   const e = report?.estimate;
+  const fpsScale = Math.max(60, Math.ceil((e?.measured?.high ?? 0) / 30) * 30);
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const [modError, setModError] = useState<string | null>(null);
   const pickMod = async () => {
@@ -145,7 +147,7 @@ export function Settings({
                   </div>
                   {e && (
                     <>
-                      <Card title="Performance" description={e.basis}>
+                      <Card title="Rendered frame rate" description={e.basis}>
                         <div className="perf">
                           <div className="perf-head">
                             <strong>{e.fps}</strong>
@@ -154,19 +156,19 @@ export function Settings({
                           <div className="perf-meter">
                             {e.measured && (
                               <>
-                                <span className="perf-span" style={{ left: `${(Math.min(e.measured.low, 30) / 30) * 100}%`, width: `${((Math.min(e.measured.high, 30) - Math.min(e.measured.low, 30)) / 30) * 100}%` }} />
-                                <span className="perf-mark" style={{ left: `${(Math.min(e.measured.median, 30) / 30) * 100}%` }} />
+                                <span className="perf-span" style={{ left: `${(Math.min(e.measured.low, fpsScale) / fpsScale) * 100}%`, width: `${((Math.min(e.measured.high, fpsScale) - Math.min(e.measured.low, fpsScale)) / fpsScale) * 100}%` }} />
+                                <span className="perf-mark" style={{ left: `${(Math.min(e.measured.median, fpsScale) / fpsScale) * 100}%` }} />
                               </>
                             )}
-                            {[0, 10, 20, 30].map((n) => (
-                              <i key={n} style={{ left: `${(n / 30) * 100}%` }}>
+                            {[0, fpsScale / 3, 2 * fpsScale / 3, fpsScale].map((n) => (
+                              <i key={n} style={{ left: `${(n / fpsScale) * 100}%` }}>
                                 {n}
                               </i>
                             ))}
                           </div>
                           {e.measured ? (
                             <p className="perf-sub">
-                              Last run: usually {e.measured.low.toFixed(0)} to {e.measured.high.toFixed(0)} fps.
+                              Last measured run: usually {e.measured.low.toFixed(0)} to {e.measured.high.toFixed(0)} rendered FPS.
                             </p>
                           ) : (
                             <p className="perf-sub">Play once to see your real frame rate here.</p>
@@ -176,7 +178,7 @@ export function Settings({
                           <Sparkles size={15} /> Use suggested settings
                         </button>
                         <span className="perf-suggest">
-                          {e.preset} graphics, {e.console === "series-x" ? "Series X" : "Series S"} profile, {e.dlss === "off" ? "game upscaling" : `DLSS ${e.dlss}`}
+                          {e.preset} graphics, {e.console === "series-x" ? "Series X" : "Series S"} profile, {requestedUpscalingLabel({ ...o, dlss: e.dlss }, gpu)}
                         </span>
                       </Card>
                       <div className="settings-two">
@@ -233,7 +235,7 @@ export function Settings({
                         />
                       </Row>
                     )}
-                    <Row title="DLSS" hint={rtx ? "Quality is the best balance." : "Needs an NVIDIA RTX card. This card uses AMD FSR upscaling instead."}>
+                    <Row title="DLSS" hint={rtx ? "Quality is the best balance." : gpu ? `${requestedUpscalingLabel(o, gpu)} is requested on this card. DLSS requires an NVIDIA RTX card.` : "Checking which upscaling path this card supports."}>
                       <Choice
                         value={rtx ? o.dlss : "off"}
                         disabled={!rtx}
@@ -259,7 +261,7 @@ export function Settings({
                       title="Frame generation"
                       hint={
                         !rtx
-                          ? "AMD FSR frame generation, 2x."
+                          ? "Requests AMD FSR frame generation at 2×. Diagnostics identify the provider used during play."
                           : rtx30
                           ? "On an RTX 30, DLSS uses a community mod Leila sets up for you (experimental). FSR 3 needs DLSS on."
                           : "DLSS needs an RTX 30 or newer. FSR 3 needs DLSS on."
@@ -281,8 +283,8 @@ export function Settings({
                         <Choice value={o.frameGenX} onChange={(v) => set({ frameGenX: v })} options={[{ value: 2, label: "2x" }, { value: 3, label: "3x", disabled: !rtx50 }, { value: 4, label: "4x", disabled: !rtx50 }]} />
                       </Row>
                     )}
-                    <Row title="Frame pacing" hint="The game runs at 30 fps at most.">
-                      <Choice value={o.fpsCap === 30 ? 30 : 0} onChange={(v) => set({ fpsCap: v })} options={[{ value: 30, label: "Steady 30" }, { value: 0, label: "Unlocked" }]} />
+                    <Row title="Rendered frame cap" hint="Caps base frames. Generated frames are separate; a cap does not guarantee that frame rate.">
+                      <Choice value={o.fpsCap} onChange={(v) => set({ fpsCap: v })} options={[{ value: 30, label: "30 FPS" }, { value: 60, label: "60 FPS" }, ...(!view.managedPerformance ? [{ value: 0, label: "Unlocked" }] : [])]} />
                     </Row>
                   </Card>
                   <Card title="Picture">
@@ -392,6 +394,25 @@ export function Settings({
 
               {tab === "engine" && (
                 <>
+                  {view.managedPerformance ? (
+                    <Card title="Managed performance" description="The fork manages runtime optimizations for your Ryzen 7 7800X3D and RX 7900 XT. Settings below describe the next launch, not estimated FPS. Changes to experiments are delivered with the next build.">
+                      <Row title="Readback copy coalescing" hint="Joins compatible adjacent copies; preserves the required bytes and waits.">
+                        <strong>{o.readbackJoin ? "Enabled" : "Disabled"}</strong>
+                      </Row>
+                      <Row title="Pipeline preparation" hint="Checks the current graphics driver and translator before reusing the preparation receipt. Existing shader files are kept.">
+                        <strong>{view.shadersReady ? "Prepared" : "Required"}</strong>
+                      </Row>
+                      <Row title="Rendered frame cap" hint="The 60 FPS ceiling is a target, not a measured result. Frame generation is separate.">
+                        <strong>{o.fpsCap} FPS</strong>
+                      </Row>
+                      <Row title="Experimental texture and FSR paths" hint="Held back pending native image and transition checks. Streaming admission experiments are also disabled in this policy.">
+                        <strong>Conservative</strong>
+                      </Row>
+                      <Row title="Automatic diagnostics" hint="Play collects a local report about every 15 minutes and on exit or crash. Use Show diagnostics on Play.">
+                        <strong>Enabled</strong>
+                      </Row>
+                    </Card>
+                  ) : (
                   <Card title="Performance experiments" description="These changes take effect on the next launch. Your run report records the choices so we can compare results with the same image quality.">
                     <Toggle title="Incremental texture updates" hint="Reuse unchanged texture levels and rows; reduce eligible CPU conversion and GPU uploads. Unsupported textures keep full updates. Experimental; turn off if textures become incorrect." checked={o.textureDirtyMips} onChange={(v) => set({ textureDirtyMips: v })} />
                     <Toggle title="Combine adjacent readback copies" hint="Reduce copy commands for adjacent ranges while keeping the same bytes and synchronization. Experimental; recorded separately for comparison." checked={o.readbackJoin} onChange={(v) => set({ readbackJoin: v })} />
@@ -399,6 +420,7 @@ export function Settings({
                     <Toggle title="Reuse decoded streaming data" hint="Avoid decoding content again when its destination moves. Experimental; can trade an extra copy for less CPU work." checked={o.dstorageReplay} onChange={(v) => set({ dstorageReplay: v })} />
                     <Toggle title="Asynchronous FSR frame generation" hint="Allow supported FSR providers to overlap work. Extra input snapshots protect frame contents; enable only when comparing pacing and image correctness." checked={o.fsrAsync} onChange={(v) => set({ fsrAsync: v })} />
                   </Card>
+                  )}
                   <Card title="Verified modification pack" description="Optional, exact-build shader, data and asset replacements. The engine verifies the manifest and preserves your original game files.">
                     <Row title={o.modManifest ? "Pack selected" : "No modification pack"} hint={o.modManifest ?? undefined}>
                       <button type="button" onClick={() => { void pickMod(); }}>Choose manifest</button>
@@ -409,6 +431,7 @@ export function Settings({
                   <Card title="Stability">
                     <Toggle title="Don't close on slow loads" hint="Recommended on slower PCs." checked={o.watchdogOff} onChange={(v) => set({ watchdogOff: v })} />
                   </Card>
+                  {!view.managedPerformance && (
                   <Card title="Starter pipelines">
                     <Toggle
                       title="Build pipelines ahead"
@@ -417,6 +440,7 @@ export function Settings({
                       onChange={(v) => set({ starterPipelines: v })}
                     />
                   </Card>
+                  )}
                   <Card title="Mod menu">
                     <Toggle title="Leila mod menu" hint="F4 in the game opens it. Off: nothing of it is in the game." checked={o.modMenu} onChange={(v) => set({ modMenu: v })} />
                   </Card>

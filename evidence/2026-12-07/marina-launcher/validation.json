@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "baseCommit": "8db292171a3a7f9a08add9d04d715d30c88faee5",
+  "scope": "Launcher profile, settings persistence, truthful labels and error reporting; no engine patch or translator feature change",
+  "localPlatform": "Linux x86_64",
+  "rustToolchain": "1.98.1",
+  "profileTests": {
+    "command": "cargo test --locked --manifest-path launcher/src-tauri/src/fork_profile/portable-tests/Cargo.toml",
+    "passed": 5,
+    "failed": 0,
+    "log": "profile-tests.log"
+  },
+  "settingsQueueTests": {
+    "command": "node --test tests/settings-save-queue.test.mjs",
+    "workingDirectory": "launcher",
+    "passed": 8,
+    "failed": 0,
+    "log": "settings-save-tests.log"
+  },
+  "frontendBuild": {
+    "command": "npm run build",
+    "workingDirectory": "launcher",
+    "result": "passed: TypeScript and Vite, 2016 modules"
+  },
+  "releasePromotionTests": {
+    "command": "python -m unittest discover -s scripts/tests -p test_prepare_release.py -v",
+    "passed": 13,
+    "failed": 0
+  },
+  "independentSourceReview": "No blocking findings in target matcher, explicit profile application, preserved independent controls, backend busy ownership or title-watchdog mapping",
+  "nativeWindows": "Pending the workflow for this follow-up source; local checks do not certify Windows/Tauri behavior",
+  "radeonGameplay": "Not run on this candidate; no repaired hang, measured 60/120 FPS or exact failing GPU command claimed"
+}

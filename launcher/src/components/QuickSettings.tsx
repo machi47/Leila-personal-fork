@@ -1,6 +1,7 @@
 import { ChevronDown, Gamepad2, Gauge, Keyboard, Layers, Maximize, SlidersHorizontal, Sparkles, Wand2 } from "lucide-react";
 import { useState } from "react";
 import { Options, Report } from "../lib/api";
+import { requestedFrameGenerationLabel, requestedUpscalingLabel } from "../lib/graphicsLabels";
 
 type Pick<T> = { value: T; label: string; disabled?: boolean };
 
@@ -37,8 +38,6 @@ function Line<T extends string | boolean>({
 }
 
 const PRESET: Record<string, string> = { max: "Max perf.", low: "Low", medium: "Medium", high: "High", custom: "Custom" };
-const DLSS: Record<string, string> = { off: "Off", quality: "Quality", balanced: "Balanced", performance: "Perf.", ultraperformance: "Ultra perf. (experimental)", dlaa: "DLAA" };
-const FRAMES: Record<string, string> = { off: "Off", dlss: "DLSS", fsr: "FSR" };
 
 export function QuickSettings({
   options,
@@ -86,13 +85,13 @@ export function QuickSettings({
             <Gauge size={12} />
             {PRESET[preset]}
           </span>
-          <span>
+          <span title="Requested upscaling. The provider used during play is reported in diagnostics.">
             <Sparkles size={12} />
-            {dlss === "off" ? "No DLSS" : `DLSS ${DLSS[dlss] ?? dlss}`}
+            {requestedUpscalingLabel(o, gpu)}
           </span>
           <span>
             <Layers size={12} />
-            {o.frameGen === "off" || (o.frameGen === "dlss" && !dlssFrames) ? "No frame gen" : FRAMES[o.frameGen]}
+            {requestedFrameGenerationLabel(o, gpu)}
           </span>
         </button>
       )}

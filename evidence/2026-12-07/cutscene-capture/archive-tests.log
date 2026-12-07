@@ -1,0 +1,56 @@
+   Compiling leila-diagnostics-tests v0.1.0 (<scratch>/Leila-personal-fork/launcher/src-tauri/src/diagnostics/portable-tests)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.26s
+     Running unittests ../../diagnostics.rs (<scratch>/test-targets/debug/deps/leila_diagnostics_tests-62d3bec14d753fc1)
+
+running 42 tests
+test tests::evidence_manifest_cannot_request_arbitrary_files_and_changed_sources_are_refused ... ok
+test tests::archive_is_complete_atomic_allowlisted_and_redacted ... ok
+ZipWriter drop failed: Io(Custom { kind: Other, error: "Diagnostics ZIP hard byte limit reached" })test tests::hard_writer_limit_covers_seeks_and_zip_central_directory ... ok
+test tests::finalization_cancels_queued_snapshot_without_publishing_after_exit ... ok
+test tests::idle_owner_gate_never_exempts_a_different_live_launcher ... ok
+test tests::changed_raw_member_rolls_back_earlier_members_of_the_same_group ... ok
+test tests::crash_log_is_bounded_and_only_title_relative_path_is_allowed ... ok
+test tests::failed_live_publish_preserves_prior_report_and_active_session ... ok
+test tests::idle_owner_gate_preserves_unknown_or_mismatched_owner_identity ... ok
+test tests::idle_owner_gate_still_checks_every_child_and_uncertain_helper ... ok
+test tests::incomplete_partial_archive_is_rebuilt_and_missing_sources_are_explicit ... ok
+test tests::json_and_jsonl_redaction_preserves_escaped_quotes_and_u128_counter_lexemes ... ok
+test tests::live_snapshot_has_complete_stream_lines_and_does_not_hold_session_metadata_lock ... ok
+test tests::live_snapshot_schedule_waits_fifteen_minutes_and_coalesces_busy_intervals ... ok
+test tests::incomplete_engine_coverage_is_explicit_even_when_archive_sources_exist ... ok
+test tests::event_log_is_bounded_and_dropped_events_are_recorded ... ok
+test tests::live_snapshot_keeps_active_ownership_and_exit_produces_separate_final_report ... ok
+test tests::live_raw_source_mutation_during_streaming_removes_the_binary_group ... ok
+test tests::crash_archive_preserves_the_middle_of_a_retained_one_mib_log_segment ... ok
+test tests::merged_metadata_preserves_full_launch_evidence_and_reports_capture_errors ... ok
+test tests::missing_raw_replay_member_keeps_analysis_and_refuses_binary_group ... ok
+test tests::multithreaded_checkpoints_and_utf8_truncation_remain_valid ... ok
+test tests::nested_evidence_links_are_excluded_without_reading_external_payloads ... ok
+test tests::live_snapshot_waits_for_complete_replay_publication_and_matching_sizes ... ok
+test tests::metadata_overflow_and_heartbeat_are_bounded_without_event_spam ... ok
+test tests::raw_replay_binary_group_is_never_partially_selected_to_fit_budget ... ok
+test tests::live_retention_keeps_latest_two_and_never_removes_final_or_unknown_files ... ok
+test tests::redaction_handles_json_escaped_windows_paths_and_common_credentials ... ok
+test tests::recovery_preserves_live_unknown_and_reused_pid_is_safe ... ok
+test tests::requested_capture_is_not_confirmation_that_the_engine_recorder_started ... ok
+test tests::recovery_of_own_idle_session_requires_explicit_caller_gate ... ok
+test tests::recovery_never_trusts_metadata_paths_or_oversized_records ... ok
+test tests::real_engine_capture_fixture_survives_bundle_with_units_and_sample_order ... ok
+test tests::recovery_preserves_saved_analysis_status_without_claiming_it_reran ... ok
+test tests::symlink_sources_directories_and_destinations_are_rejected ... ok
+test tests::replay_group_hashes_and_many_shader_entries_survive_archive_recovery ... ok
+test tests::truncated_json_and_jsonl_remain_parseable_and_explicitly_partial ... ok
+test tests::retention_keeps_eight_valid_archives_and_never_removes_unknown_files ... ok
+test tests::oversized_text_retains_head_tail_and_reports_loss ... ok
+test tests::twelve_mib_structured_command_capture_is_preserved_whole ... ok
+test tests::full_incompressible_capture_stays_under_finished_zip_cap ... ok
+test tests::complete_shader_bytes_larger_than_old_cap_are_streamed_and_hashed ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.48s
+
+   Doc-tests leila_diagnostics_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -95,7 +95,7 @@ fi
 gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber \
     candidate/leila.exe candidate/READ-ME-FIRST.txt candidate/SHA256SUMS.txt \
     candidate/candidate.json candidate/performance-build.json \
-    candidate/native-replay.json candidate/native-replay.log \
+    candidate/native-replay.json candidate/native-replay.log candidate/r5-native-results.json \
     candidate/VALIDATION.md candidate/LICENSE.txt
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \
     --notes-file candidate/RELEASE-NOTES.md

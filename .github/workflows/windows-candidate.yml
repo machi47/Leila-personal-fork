@@ -3,7 +3,7 @@ name: Windows candidate
 on:
   workflow_dispatch:
   push:
-    branches: [performance/7900xt-4k]
+    branches: [performance/7900xt-4k, parallel/r5/10-release]
     paths:
       - .github/workflows/windows-candidate.yml
       - scripts/**
@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: windows-candidate-${{ github.ref }}
-  cancel-in-progress: true
+  # Preserve a running release while a newer source is queued.
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -396,6 +397,9 @@ jobs:
           $sha = (Get-FileHash (Join-Path $destination 'leila.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
           [ordered]@{
             sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha
+            launcherSizeBytes = (Get-Item -LiteralPath (Join-Path $destination 'leila.exe')).Length
+            r5NativeSha256 = (Get-FileHash -LiteralPath $r5Path -Algorithm SHA256).Hash.ToLowerInvariant()
+            performanceBuildSha256 = (Get-FileHash -LiteralPath (Join-Path $destination 'performance-build.json') -Algorithm SHA256).Hash.ToLowerInvariant()
             nativeWindowsCpuValidated = $true; nativeDxilCompilerValidated = $true
             nativeReplayStatus = $nativeReplay.status; nativeWarpAvailable = [bool]$nativeReplay.available
             softwareWarpValidated = [bool]$nativeReplay.softwareWarpValidated
@@ -429,12 +433,36 @@ jobs:
             target/launcher/
           key: ${{ steps.rust_cache.outputs.cache-primary-key }}
 
+  qualify:
+    name: Independently verify release payload
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require release-promotion regression tests
+        run: python3 -m unittest discover -s scripts/tests -p test_prepare_release.py -v
+      - name: Verify the exact successful candidate without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEILA_CANDIDATE_ARTIFACT: ${{ needs.build.outputs.candidate_artifact_name }}
+        run: |
+          set -euo pipefail
+          [[ "$LEILA_CANDIDATE_ARTIFACT" =~ ^Leila-candidate-${GITHUB_SHA}-attempt-[1-9][0-9]*$ ]]
+          gh run download "$GITHUB_RUN_ID" --name "$LEILA_CANDIDATE_ARTIFACT" --repo "$GITHUB_REPOSITORY" --dir candidate
+          python3 scripts/prepare-release.py candidate "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+
   # GitHub can require Workflows:write for releases targeting workflow changes
   # relative to the default branch. GITHUB_TOKEN cannot receive that permission;
   # a denied promotion leaves the verified candidate for an authorized publisher.
   publish:
     name: Publish downloadable fork EXE
-    needs: build
+    needs: [build, qualify]
     if: github.repository == 'machi47/Leila-personal-fork' && github.ref == 'refs/heads/performance/7900xt-4k'
     runs-on: ubuntu-latest
     timeout-minutes: 15

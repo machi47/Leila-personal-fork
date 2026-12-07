@@ -75,6 +75,36 @@ fn manifest(path: &Path) -> Value {
 }
 
 #[test]
+fn crash_archive_preserves_the_middle_of_a_retained_one_mib_log_segment() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let mut log = "before the transition\n".repeat(18_000);
+    log.push_str("transition evidence between the old head and tail limits\n");
+    log.push_str(&"after the transition\n".repeat(18_000));
+    assert!(log.len() > 512 * KIB && log.len() <= MIB);
+    fs::write(s.directory().join("stderr-000.log"), &log).unwrap();
+    let archive = s.finish(json!({"kind":"exit","exit_code":-2005270523i64})).unwrap();
+    assert_eq!(entry(&archive, "stderr-000.log"), log);
+    let report = manifest(&archive);
+    let log_entry = report["entries"].as_array().unwrap().iter()
+        .find(|entry| entry["name"] == "stderr-000.log").unwrap();
+    assert_eq!(log_entry["state"], "included");
+    assert!(fs::metadata(archive).unwrap().len() < MAX_ARCHIVE_BYTES);
+}
+
+#[test]
+fn requested_capture_is_not_confirmation_that_the_engine_recorder_started() {
+    let (missing, _) = frame_coverage(&[]);
+    assert_eq!(missing["recorder_activation_confirmed"], false);
+    let invalid = vec![("frame-summary.json".into(), b"{\"schema\":1}".to_vec())];
+    assert_eq!(frame_coverage(&invalid).0["recorder_activation_confirmed"], false);
+    let valid = vec![("frame-summary.json".into(), serde_json::to_vec(&stopped_summary(3)).unwrap())];
+    let (observed, _) = frame_coverage(&valid);
+    assert_eq!(observed["recorder_activation_confirmed"], true);
+    assert_eq!(observed["full_execution_trace"], false);
+}
+
+#[test]
 fn live_snapshot_schedule_waits_fifteen_minutes_and_coalesces_busy_intervals() {
     let mut schedule = LiveSnapshotSchedule::new();
     assert!(!schedule.take_due(Duration::from_secs(899), false));
@@ -344,7 +374,7 @@ fn oversized_text_retains_head_tail_and_reports_loss() {
     assert!(text.starts_with("HEAD-FIRST"));
     assert!(text.ends_with("TAIL-LAST"));
     assert!(text.contains("omitted middle bytes"));
-    assert!(text.len() <= 512 * KIB);
+    assert!(text.len() <= MIB);
     let report = manifest(&path);
     let log = report["entries"]
         .as_array()
