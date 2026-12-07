@@ -1,0 +1,13 @@
+[package]
+name = "leila-evidence-policy-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../../evidence.rs"
+
+[dependencies]
+serde_json = { version = "=1.0.154", features = ["arbitrary_precision"] }
+
+[workspace]

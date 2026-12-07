@@ -76,6 +76,21 @@ pub(crate) fn poll_child<C, S, E>(
     }
 }
 
+/// Query every installed runtime image by its full path. The analysis helper can
+/// outlive a crashed launcher just like the game runtime; neither image may be
+/// omitted from launch, recovery, or Stop ownership checks. Any query failure
+/// remains uncertainty instead of being treated as an empty process list.
+pub(crate) fn processes_for_images(
+    executables: &[std::path::PathBuf],
+    mut enumerate: impl FnMut(&std::path::Path) -> Result<Vec<u32>, String>,
+) -> Result<Vec<u32>, String> {
+    let mut pids = std::collections::BTreeSet::new();
+    for executable in executables {
+        pids.extend(enumerate(executable)?);
+    }
+    Ok(pids.into_iter().collect())
+}
+
 /// The GUI and runtime are both called leila.exe. A tasklist name match also
 /// matches this launcher and can wait forever after the actual engine exits.
 #[cfg(windows)]
@@ -324,6 +339,32 @@ mod tests {
         let child = std::sync::Mutex::new(None::<std::process::Child>);
         let result = poll_child(&mut child.lock().unwrap(), std::process::Child::try_wait);
         assert!(matches!(result, ChildPoll::Absent));
+    }
+
+    #[test]
+    fn runtime_and_orphaned_analysis_helper_are_both_enumerated() {
+        let images = [
+            std::path::PathBuf::from(r"C:\Leila\engine\leila.exe"),
+            std::path::PathBuf::from(r"C:\Leila\engine\leila-analysis.exe"),
+        ];
+        let mut visited = Vec::new();
+        let pids = processes_for_images(&images, |image| {
+            visited.push(image.to_path_buf());
+            if image == images[0] { Ok(Vec::new()) } else { Ok(vec![74, 74]) }
+        }).unwrap();
+        assert_eq!(visited, images);
+        assert_eq!(pids, [74]);
+        assert!(!is_engine_image(74, 1, r"D:\Other\engine\leila-analysis.exe", &images[1].to_string_lossy()));
+        assert!(is_engine_image(74, 1, r"C:\Leila\engine\leila-analysis.exe", &images[1].to_string_lossy()));
+    }
+
+    #[test]
+    fn helper_query_failure_cannot_certify_that_all_runtimes_exited() {
+        let images = [std::path::PathBuf::from("runtime"), std::path::PathBuf::from("helper")];
+        let result = processes_for_images(&images, |image| {
+            if image == images[0] { Ok(Vec::new()) } else { Err("helper identity unavailable".into()) }
+        });
+        assert_eq!(result, Err("helper identity unavailable".into()));
     }
 
     #[test]

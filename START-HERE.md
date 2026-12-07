@@ -34,26 +34,28 @@ target validation. Exact-build modification manifests, guarded shader payloads
 and read-only outer-file overlays exist; they do not supply a game-specific
 optimized shader or arbitrary executable hooks.
 
-The preceding **50-patch candidate passed native Windows tests and full launcher
-packaging**. Its [download](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386/artifacts/16011706001)
-is a runnable earlier checkpoint. This branch now adds the
-[Round 3 work reductions](engineering/IMPLEMENTATION-ROUND-3.md): shared BVH loads,
-exact native-word arithmetic, sparse buffer refreshes, texture row-band uploads,
-reused transfer plans and immutable shader-source work. The new candidate's
-Windows acceptance is tracked separately in [VALIDATION.md](VALIDATION.md).
+The preceding **63-patch candidate passed native Windows CPU/DXIL tests and full
+launcher packaging**. Its [download](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524/artifacts/16016428745)
+is an earlier checkpoint containing the [Round 3 work reductions](engineering/IMPLEMENTATION-ROUND-3.md).
+This branch now adds [automatic shader/workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
+The new collector's native build is tracked separately in [VALIDATION.md](VALIDATION.md).
 The manifest identifies the exact ordered source recipe; a prior binary does
 not contain subsequent source changes.
 
 ## Normal Play with automatic diagnostics
 
 The full launcher records a bounded session automatically. After exit, crash or
-Stop, **Show diagnostics** selects one ZIP capped at 16 MiB. Recovery on the next
+Stop, **Show diagnostics** selects one ZIP capped at 448 MiB. Recovery on the next
 launcher start preserves incomplete sessions and uncertain process identities.
 No account token, manual profiling hotkey or automatic upload is required.
 
 The report contains the 119-column frame stream, bounded logs and process
 samples, an independent phase snapshot, exact build/settings identity and
-available crash evidence. Sampled GPU queries retire against their producer
+available crash evidence. It also retains actual original/translated shader bytes,
+selected GPU resource contents and exact command operands. A bundled helper
+exports structured evidence and attempts guarded replay after the game exits.
+The initial GPU snapshot alters scheduling, so the live FPS in this evidence
+session is not a performance acceptance run. Sampled GPU queries retire against their producer
 fences. Archive completeness, trace coverage and a valid performance comparison
 are separate judgments; erased command lists invalidate equivalent-work gains.
 

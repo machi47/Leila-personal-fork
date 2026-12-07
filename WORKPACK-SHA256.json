@@ -8,8 +8,8 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 17873,
-      "sha256": "0b0847e1662122ab26ca70064de2301792d9709ce0a444c130ba85f1af78041e"
+      "bytes": 19413,
+      "sha256": "9a59ed08d5c7724c8edb8a478791a6ab2ef8fef86fe31c64351933c88d5dd1c6"
     },
     ".gitignore": {
       "bytes": 164,
@@ -20,8 +20,8 @@
       "sha256": "9913394f92b25cab57cc58cd3c4372f461e21f2dbd3d78f061c66a89e26205ef"
     },
     "CODEX-START-HERE.md": {
-      "bytes": 11760,
-      "sha256": "51a8e226b3617d4175384369ff5b6ae76b221ec6d0a830086777e8c1331c0b7c"
+      "bytes": 11917,
+      "sha256": "11e8e63c6908ab373e4ce0a970377b3b6537111ad8a221c11a69a9b645a0c05f"
     },
     "LICENSE": {
       "bytes": 35149,
@@ -36,16 +36,16 @@
       "sha256": "fcb04f78793518c48e0fd0068b4d9b7e3332f576e953dc9f295df63377917dc3"
     },
     "START-HERE.md": {
-      "bytes": 6090,
-      "sha256": "5a2a2f082717ce5285e7d6811cf74751c9be5934530a2abf56cdd12c97bcda2f"
+      "bytes": 6356,
+      "sha256": "17ca6be20bacd07cf844dab469141dfcd9db150b1a9dd2fa6acfd51ed0331a0f"
     },
     "VALIDATION.md": {
-      "bytes": 9340,
-      "sha256": "5be338609554c9d35a24fd96281416de23b2f42e1a70bdee139ceb39b6f19aa1"
+      "bytes": 11372,
+      "sha256": "c2da600e2bb540e210d809c7c85282a4ced1028a5b0ae99726eb9b0a8e7ae724"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
-      "bytes": 52140,
-      "sha256": "e09352bcd949de519c87a45b914800a2ea1aca7178e10d7147844880e7a6ca91"
+      "bytes": 52524,
+      "sha256": "79b9b6e7b33b6716bd81720ab09af61b7c1a62041ef7e604091b1e3183b12967"
     },
     "engine/base-d/.gitattributes": {
       "bytes": 85,
@@ -2131,13 +2131,49 @@
       "bytes": 2000,
       "sha256": "3dc4ed9eb1c9311a553bec079b59399767104a4ff26daad9ea6564e58b065986"
     },
+    "engine/patches/0064-add-pinned-structured-evidence-serialization-dependencies.patch": {
+      "bytes": 2296,
+      "sha256": "5060aa4076b578909835229d240c6fe7c050dd30dbb44c32fbad59987b59eb11"
+    },
+    "engine/patches/0065-export-bounded-original-and-host-shader-evidence-from-cached-and-translated-results.patch": {
+      "bytes": 52788,
+      "sha256": "e71866742e92568b35779a6c04570b87e1e434a3c2b188658d800e001c3fad81"
+    },
+    "engine/patches/0066-keep-shader-analysis-truncation-separate-from-binary-publication-success.patch": {
+      "bytes": 2473,
+      "sha256": "0d202c309ced1ad18fc9c4a8fac0860c0a7193c3c077f8077a397e4bdf9b17d2"
+    },
+    "engine/patches/0067-drain-admitted-shader-evidence-on-ordinary-engine-and-title-exits.patch": {
+      "bytes": 2407,
+      "sha256": "39669fa97504b68179919993c70f729ee7bc4cf26c1afb77c48b531a0822659c"
+    },
+    "engine/patches/0068-export-bounded-gpu-workloads-with-structured-evidence-and-guarded-local-replay.patch": {
+      "bytes": 64983,
+      "sha256": "7aa8cf9cef1b0d9d88b821cdc81de74551d5fea4d14e477c0d54e51a5261e20a"
+    },
+    "engine/patches/0069-preserve-partial-snapshot-mappings-and-verify-actual-fence-completion.patch": {
+      "bytes": 2561,
+      "sha256": "94acd5695a57aa75549359b91caa351d2913d46980b0e86d2b914faa1ac859f6"
+    },
+    "engine/patches/0070-require-real-warp-fence-execution-for-capture-timeout-safety.patch": {
+      "bytes": 1775,
+      "sha256": "c7bd780983839bbaa6786d73150de1df1f0c161e95087d721f527badc6045391"
+    },
+    "engine/patches/0071-validate-replay-object-references-and-exact-output-parity-for-every-loop.patch": {
+      "bytes": 32240,
+      "sha256": "e55ab0f3ea729a5102017844a1314204f762be732cef75aef78d14ffd4f84ab7"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
     },
     "engineering/AUTOMATIC-DIAGNOSTICS.md": {
-      "bytes": 13826,
-      "sha256": "1bf75d090c19b78430cbafbcfb77d23d60669367a7d67e6ef1323ddaaed2b06f"
+      "bytes": 14656,
+      "sha256": "2fc84953fa28859ae3c75fec09634d133ee71c7db7986711d0e116f57e7d9a3c"
+    },
+    "engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md": {
+      "bytes": 10252,
+      "sha256": "3bc2bfe040a9fa91463fbefccd22542ed35450a2edfa3ce8f404617a5e13e684"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
@@ -2672,8 +2708,8 @@
       "sha256": "47b2fd47729545d147f28bbd33b0ec2ec8dc82e3d8d0ac15afd4e58adc2d2696"
     },
     "launcher/src-tauri/src/diagnostics.rs": {
-      "bytes": 58118,
-      "sha256": "2eaa8920409a48dc1f7f08b5e8213844c9ce8fd651146e4a3bdafbe63abce7a3"
+      "bytes": 83567,
+      "sha256": "619e3e00b4339acc2197c169b7428c3ba7f8ca5f2741dad7a0e7ea0b19a954c4"
     },
     "launcher/src-tauri/src/diagnostics/README.md": {
       "bytes": 6216,
@@ -2704,24 +2740,36 @@
       "sha256": "056dd9fc15ae67ece1b0f6e637e1e87df75c6f719c155fca8aafe6c0bca49917"
     },
     "launcher/src-tauri/src/diagnostics/tests.rs": {
-      "bytes": 24469,
-      "sha256": "79570f5a2bf393a822e234df5df59c100fc7674207ee32fbe7953a05f839da40"
+      "bytes": 40474,
+      "sha256": "0c622e064a3de98ca1b02b948417bdf1fa52e7c8f5b66c019684153ad1263a99"
     },
     "launcher/src-tauri/src/download.rs": {
       "bytes": 9631,
       "sha256": "4e521bb3b6c18c9ba78d15816cbcb70dea433a4169c1a9f9de9a78b8763a3fac"
     },
     "launcher/src-tauri/src/engine.rs": {
-      "bytes": 2952,
-      "sha256": "027aa4ada5fcb1bd702026c2eaabe3ae52103e37abba501bd9bcfbd4051ba6a0"
+      "bytes": 3442,
+      "sha256": "09125c0f5487a7858680f6f66f3b562619b7e95f7f202c5bc5b4868b3fd36aac"
+    },
+    "launcher/src-tauri/src/evidence.rs": {
+      "bytes": 11426,
+      "sha256": "14e6739abc30433d4252d60b040ff16b69f3fb2d81cffeff94505e701c724235"
+    },
+    "launcher/src-tauri/src/evidence/portable-tests/Cargo.lock": {
+      "bytes": 2658,
+      "sha256": "629e9ea197307a154893019d94f37649e320340576585dd44d4e3a51444bbe40"
+    },
+    "launcher/src-tauri/src/evidence/portable-tests/Cargo.toml": {
+      "bytes": 235,
+      "sha256": "1af6e8d329030dfd3668ed180bbf7dd329e9bcf4458c42ac62506b83e89e313c"
     },
     "launcher/src-tauri/src/game_settings.rs": {
       "bytes": 5323,
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 60707,
-      "sha256": "3f8f0c23156836f94e7c415dad386384d90ae376fe13a4f5eef1cf6e5454a3c5"
+      "bytes": 69920,
+      "sha256": "8899820de72808105ed733c94635aaba3f18441abd465bec94f8224fe74d0bc1"
     },
     "launcher/src-tauri/src/launch_log.rs": {
       "bytes": 13821,
@@ -2736,8 +2784,8 @@
       "sha256": "216d68a912283de24f6233b3d7eb02665817e9aa29f96abbad120f653da189ed"
     },
     "launcher/src-tauri/src/lib.rs": {
-      "bytes": 7025,
-      "sha256": "897631555716550168c15388654dcff924918d153e788ad5a7168fd3473b5f2e"
+      "bytes": 7039,
+      "sha256": "a1c3ca258b8ac0bf772d8b34d5d82fb2bbf22bf0882d00911b037f22f8b5c637"
     },
     "launcher/src-tauri/src/main.rs": {
       "bytes": 103,
@@ -2748,8 +2796,8 @@
       "sha256": "1a53ddd593cdd6cc4d748dd985876dcff84033242b01d16d72d3651afe4fa8d1"
     },
     "launcher/src-tauri/src/runtime_control.rs": {
-      "bytes": 12373,
-      "sha256": "962ea6f2403ba7deff0a3a32c4518357b30585ef707c5e71c86f8487acf5a9f9"
+      "bytes": 14288,
+      "sha256": "dcb37287cfbe7c43edaae8909c03eb925e353a0f9e762ed2c85aa5abc04c8b0c"
     },
     "launcher/src-tauri/src/system.rs": {
       "bytes": 13104,
@@ -2900,8 +2948,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 15527,
-      "sha256": "9442a83ca90cd7b432d5051ab150185505081431a262f500cef42888dd879fad"
+      "bytes": 18296,
+      "sha256": "9f88e2be06c47aa56ac8eac4817a16c3729046cb3535821c90139054459e3942"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,
@@ -2912,8 +2960,8 @@
       "sha256": "0ded81f45272e055a5e421b568c0a968c36d57f272d5bcab8b31ca43b8f47e6f"
     },
     "scripts/build.ps1": {
-      "bytes": 6230,
-      "sha256": "8f69a3fbd793a2afebb90489cae6c4a04fa96f10198aaea76499909cee764f99"
+      "bytes": 7608,
+      "sha256": "0b2ff51baeef8fd206a605b621833c7da2832e10e1e2e89834b503c28ef51ce5"
     },
     "scripts/prepare-candidate.ps1": {
       "bytes": 2265,

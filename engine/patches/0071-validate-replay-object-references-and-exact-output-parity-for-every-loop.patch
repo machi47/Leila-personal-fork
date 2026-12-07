@@ -1,0 +1,663 @@
+From 4ce8ca96f86643456cbaa9f810832a9bf6670a36 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 6 Dec 2026 19:55:55 -0700
+Subject: [PATCH] Validate replay object references and exact output parity for
+ every loop
+
+---
+ crates/leila-gpu/src/replay/mod.rs            |   2 +
+ crates/leila-gpu/src/replay/parity.rs         | 105 +++++++
+ crates/leila-gpu/src/replay/play.rs           |  73 +++--
+ crates/leila-gpu/src/replay/play/diverge.rs   |   2 +-
+ .../src/replay/reference_validation.rs        | 279 ++++++++++++++++++
+ 5 files changed, 435 insertions(+), 26 deletions(-)
+ create mode 100644 crates/leila-gpu/src/replay/parity.rs
+ create mode 100644 crates/leila-gpu/src/replay/reference_validation.rs
+
+diff --git a/crates/leila-gpu/src/replay/mod.rs b/crates/leila-gpu/src/replay/mod.rs
+index b47f83a..de8e047 100644
+--- a/crates/leila-gpu/src/replay/mod.rs
++++ b/crates/leila-gpu/src/replay/mod.rs
+@@ -1,4 +1,6 @@
+ pub mod evidence;
++mod parity;
++mod reference_validation;
+ mod budget;
+ #[cfg(feature = "diagnostics")]
+ mod edit;
+diff --git a/crates/leila-gpu/src/replay/parity.rs b/crates/leila-gpu/src/replay/parity.rs
+new file mode 100644
+index 0000000..4cb5d16
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/parity.rs
+@@ -0,0 +1,105 @@
++//! Exact presented-texel validation. GPU row padding is excluded deliberately;
++//! alpha, HDR precision and every stored texel bit are retained.
++use super::wire::Present;
++
++#[derive(Clone, Debug, serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct OutputSample {
++    pub row_blake3: String,
++    pub recorded_row_blake3: String,
++    pub exact_match: bool,
++}
++
++fn row_bytes(p: &Present) -> Option<usize> {
++    let texel = match p.format {
++        9..=14 => 8usize,
++        23..=25 | 27..=32 | 87 | 88 | 90..=93 => 4,
++        _ => return None,
++    };
++    if p.width == 0 || p.height == 0 { return None; }
++    let row = (p.width as usize).checked_mul(texel)?;
++    (row <= p.pitch as usize).then_some(row)
++}
++
++fn rows<'a>(p: &Present, bytes: &'a [u8]) -> Option<impl Iterator<Item = &'a [u8]>> {
++    let row = row_bytes(p)?;
++    let pitch = p.pitch as usize;
++    let height = p.height as usize;
++    let end = (height - 1).checked_mul(pitch)?.checked_add(row)?;
++    if bytes.len() < end { return None; }
++    Some((0..height).map(move |y| &bytes[y * pitch..y * pitch + row]))
++}
++
++pub(super) fn rows_equal(p: &Present, a: &[u8], b: &[u8]) -> bool {
++    let (Some(a), Some(b)) = (rows(p, a), rows(p, b)) else { return false; };
++    a.eq(b)
++}
++
++fn row_hash(p: &Present, bytes: &[u8]) -> Option<String> {
++    let mut hash = blake3::Hasher::new();
++    hash.update(b"leila-replay-presented-texels-v1\0");
++    hash.update(&p.width.to_le_bytes()); hash.update(&p.height.to_le_bytes());
++    hash.update(&p.format.to_le_bytes());
++    for row in rows(p, bytes)? { hash.update(row); }
++    Some(hash.finalize().to_hex().to_string())
++}
++
++pub(super) fn sample(p: &Present, bytes: &[u8], recorded: &[u8]) -> Option<OutputSample> {
++    Some(OutputSample {
++        row_blake3: row_hash(p, bytes)?,
++        recorded_row_blake3: row_hash(p, recorded)?,
++        exact_match: rows_equal(p, bytes, recorded),
++    })
++}
++
++/// Missing samples never validate. At least two actual loops are needed to claim
++/// repeatability, even when the only available final screenshot happens to match.
++pub(super) fn accepted(samples: &[OutputSample], loops: usize) -> (bool, bool) {
++    if loops == 0 || samples.len() != loops { return (false, false); }
++    let exact = samples.iter().all(|s| s.exact_match && s.row_blake3 == s.recorded_row_blake3);
++    let repeated = loops >= 2 && samples.iter().all(|s| s.row_blake3 == samples[0].row_blake3);
++    (exact, repeated)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn present(format: i32, pitch: u32) -> Present {
++        Present { submits: 1, res: 1, width: 1, height: 1, format, pitch, file: 0 }
++    }
++    #[test]
++    fn alpha_and_hdr_bits_are_not_lost_to_rgb_conversion() {
++        let p = present(28, 4);
++        let a = sample(&p, &[1, 2, 3, 4], &[1, 2, 3, 4]).unwrap();
++        let b = sample(&p, &[1, 2, 3, 5], &[1, 2, 3, 4]).unwrap();
++        assert_ne!(a.row_blake3, b.row_blake3);
++        assert_eq!(accepted(&[a, b], 2), (false, false));
++        let p = present(10, 8);
++        assert!(!sample(&p, &[1, 0x3c, 0, 0, 0, 0, 0, 0], &[0, 0x3c, 0, 0, 0, 0, 0, 0]).unwrap().exact_match);
++    }
++    #[test]
++    fn padding_is_excluded_and_truncation_is_never_equal() {
++        let mut p = present(28, 8); p.height = 2;
++        let a = [1, 2, 3, 4, 99, 99, 99, 99, 5, 6, 7, 8];
++        let b = [1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8];
++        assert!(sample(&p, &a, &b).unwrap().exact_match);
++        assert_eq!(row_hash(&p, &a), row_hash(&p, &b));
++        assert!(!rows_equal(&p, &a[..4], &b[..4]));
++        assert!(sample(&p, &a[..4], &b[..4]).is_none());
++    }
++    #[test]
++    fn every_loop_must_be_present_and_exact() {
++        let a = sample(&present(28, 4), &[1, 2, 3, 4], &[1, 2, 3, 4]).unwrap();
++        assert_eq!(accepted(&[a.clone()], 2), (false, false));
++        assert_eq!(accepted(&[a.clone()], 1), (true, false));
++        assert_eq!(accepted(&[a.clone(), a], 2), (true, true));
++        assert_eq!(accepted(&[], 0), (false, false));
++    }
++    #[test]
++    fn unsupported_or_invalid_layout_is_ineligible() {
++        assert!(sample(&present(41, 4), &[0; 4], &[0; 4]).is_none());
++        assert!(sample(&present(28, 3), &[0; 4], &[0; 4]).is_none());
++        let mut p = present(28, 4); p.height = 0;
++        assert!(!rows_equal(&p, &[], &[]));
++    }
++}
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 7255f48..7744251 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -16,6 +16,7 @@ use windows::core::Interface;
+ 
+ use super::edit::{self, Clamp, RESULTS};
+ use super::gpu::{self, Seen, Worker};
++use super::parity::{self, OutputSample, rows_equal};
+ use super::snap::read_sub;
+ use super::states::{
+     self, COMMON, COPY_DEST, COPY_SOURCE, DEPTH_WRITE, RENDER_TARGET, RESOLVE_DEST, States,
+@@ -150,6 +151,9 @@ pub struct Report {
+     pub shaders: Vec<(f64, u32, String)>,
+     pub picture: Option<(f64, bool)>,
+     pub pictures: Vec<(f64, String)>,
++    /// One exact texel-row comparison per measured loop, including alpha/HDR bits.
++    pub output_samples: Vec<OutputSample>,
++    pub validation_errors: Vec<String>,
+     pub notes: Vec<String>,
+ }
+ 
+@@ -401,7 +405,7 @@ pub fn require_complete(folder: &Path) -> Result<()> {
+ pub fn write_report_json(folder: &Path, path: &Path, reports: &[(String, Report)], status: &str, error: Option<&str>) -> Result<()> {
+     let folder = find(folder)?;
+     let frame = super::evidence::read_frame(&folder)?;
+-    let coverage = super::evidence::inspect(&frame, &folder);
++    let mut coverage = super::evidence::inspect(&frame, &folder);
+     #[derive(serde::Serialize)]
+     #[serde(rename_all = "camelCase")]
+     struct Export<'a> {
+@@ -409,16 +413,22 @@ pub fn write_report_json(folder: &Path, path: &Path, reports: &[(String, Report)
+         measurement_scope: &'static str, capture: super::evidence::Coverage,
+         reports: &'a [(String, Report)], whole_game_fps_validated: bool,
+         unchanged_output_matches_capture: bool, unchanged_replay_is_repeatable: bool,
++        host_gpu_benchmark_eligible: bool, validation_scope: &'static str,
+     }
+     let unchanged = reports.iter().find(|(name, _)| name == "unchanged").map(|(_, report)| report);
+-    let unchanged_output_matches_capture = unchanged.is_some_and(|r| r.picture.is_some_and(|(_, exact)| exact));
+-    let unchanged_replay_is_repeatable = unchanged.is_some_and(|r| r.pictures.len() >= 2
+-        && r.pictures.len() == r.frame_ms.len()
+-        && r.pictures.iter().all(|(_, hash)| hash == &r.pictures[0].1));
++    let (unchanged_output_matches_capture, unchanged_replay_is_repeatable) = unchanged
++        .map_or((false, false), |r| parity::accepted(&r.output_samples, r.frame_ms.len()));
++    let host_gpu_benchmark_eligible = status == "completed" && error.is_none()
++        && coverage.eligible_for_host_gpu_replay
++        && unchanged.is_some_and(|r| r.validation_errors.is_empty())
++        && unchanged_output_matches_capture && unchanged_replay_is_repeatable;
++    coverage.replay_validated = host_gpu_benchmark_eligible;
+     super::evidence::write_json(path, &Export { schema: 1, status, error,
+         measurement_scope: "restored host GPU replay; capture pauses and CPU simulation are excluded",
+         capture: coverage, reports, whole_game_fps_validated: false,
+-        unchanged_output_matches_capture, unchanged_replay_is_repeatable }, 12 << 20)
++        unchanged_output_matches_capture, unchanged_replay_is_repeatable,
++        host_gpu_benchmark_eligible,
++        validation_scope: "every measured unchanged loop; exact presented texel rows including alpha and HDR precision; GPU row padding excluded; hidden resource state is not proven" }, 12 << 20)
+ }
+ 
+ pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>> {
+@@ -502,6 +512,7 @@ pub struct Player {
+     fresh: bool,
+     at: States,
+     notes: Vec<String>,
++    validation_errors: Vec<String>,
+ }
+ 
+ type Stamp = (usize, &'static str, u32);
+@@ -520,7 +531,7 @@ impl Player {
+     pub fn load(folder: &Path, options: &Options) -> Result<Player> {
+         let folder = find(folder)?;
+         let began = Instant::now();
+-        let frame = Frame::read(&folder.join("frame.bin"))?;
++        let frame = super::evidence::read_frame(&folder)?;
+         let (device, info) = make_device(&frame, options.debug, options.breadcrumbs)?;
+         let (queue, frequency) = unsafe {
+             let queue: ID3D12CommandQueue =
+@@ -571,6 +582,7 @@ impl Player {
+                 .iter()
+                 .map(|n| format!("recorder: {n}"))
+                 .collect(),
++            validation_errors: super::reference_validation::validate(&frame),
+             frame,
+         };
+         player.check()?;
+@@ -625,6 +637,9 @@ impl Player {
+ 
+     fn note(&mut self, n: String) {
+         tracing::warn!("{n}");
++        // Warnings at this level describe omitted/replaced/restoration work.
++        // Informational notes are appended directly and do not enter this gate.
++        self.validation_errors.push(n.clone());
+         self.notes.push(n);
+     }
+ 
+@@ -696,7 +711,7 @@ impl Player {
+             }
+         }
+         if indirect > 0 {
+-            self.notes.push(format!(
++            self.note(format!(
+                 "replay left out {indirect} ExecuteIndirect calls with unsupported arguments or missing objects"
+             ));
+         }
+@@ -704,12 +719,12 @@ impl Player {
+             let (buffer, data) = gpu::buffer(&self.device, D3D12_HEAP_TYPE_UPLOAD, 8, D3D12_RESOURCE_FLAG_NONE)?;
+             unsafe { data.cast::<u64>().write(0) };
+             self.skip_predicate = Some(buffer);
+-            self.notes.push(format!(
++            self.note(format!(
+                 "replay skipped work guarded by {predicates} SetPredication calls with unavailable predicates"
+             ));
+         }
+         if without_pipeline > 0 {
+-            self.notes.push(format!(
++            self.note(format!(
+                 "replay left out {without_pipeline} draws or dispatches with unavailable pipelines"
+             ));
+         }
+@@ -936,11 +951,18 @@ impl Player {
+                 Ok(root) => {
+                     self.roots.insert(*id, root);
+                 }
+-                Err(e) => tracing::warn!("root signature {id} not made ({} bytes): {e}", blob.0.len()),
++                Err(e) => {
++                    let problem = format!("root signature {id} not made ({} bytes): {e}", blob.0.len());
++                    tracing::warn!("{problem}");
++                    self.validation_errors.push(problem);
++                },
+             }
+         }
+         for s in &self.frame.signatures {
+             if self.signatures.contains_key(&s.id) || indirect_addresses(s) {
++                if indirect_addresses(s) {
++                    self.validation_errors.push(format!("indirect signature {} contains addresses that are not relocated", s.id));
++                }
+                 continue;
+             }
+             let desc = D3D12_COMMAND_SIGNATURE_DESC {
+@@ -951,6 +973,7 @@ impl Player {
+             };
+             let mut made: Option<ID3D12CommandSignature> = None;
+             if unsafe { self.device.CreateCommandSignature(&desc, self.roots.get(&s.root), &mut made) }.is_err() {
++                self.validation_errors.push(format!("indirect signature {} could not be recreated", s.id));
+                 continue;
+             }
+             self.signatures.extend(made.map(|m| (s.id, m)));
+@@ -3086,8 +3109,14 @@ impl Player {
+     fn prepare(&mut self, o: &Options) -> Result<(Sends, Report)> {
+         let mut report = Report {
+             notes: self.notes.clone(),
++            validation_errors: self.validation_errors.clone(),
+             ..Default::default()
+         };
++        if !o.restore || o.edited() || o.until.is_some() || o.buffers != Buffers::AsRecorded
++            || o.shaders.is_some() || o.merge
++        {
++            report.validation_errors.push("replay options alter recorded work, memory placement, restoration, or barrier scheduling".into());
++        }
+         self.set_merging(o.merge)?;
+         let clamps = if o.skip_clamps {
+             self.clamp_results(&mut report)?
+@@ -3106,8 +3135,9 @@ impl Player {
+                 log_replay_breadcrumbs(&self.device);
+             }
+         }).context("executing recorded command lists")?;
+-        if let Some((db, _, hash, _)) = self.picture_now().context("reading the replayed picture")? {
++        if let Some((db, _, hash, _, exact)) = self.picture_now().context("reading the replayed picture")? {
+             report.pictures.push((db, hash));
++            if let Some(exact) = exact { report.output_samples.push(exact); }
+         }
+         let ms = |a: u32, b: u32| {
+             stamps[b as usize].saturating_sub(stamps[a as usize]) as f64 * 1e3 / self.frequency
+@@ -3148,6 +3178,9 @@ impl Player {
+             report.notes.extend(notes);
+         }
+         self.picture(o, &mut report)?;
++        report.validation_errors.extend(self.validation_errors.iter().cloned());
++        report.validation_errors.sort();
++        report.validation_errors.dedup();
+         if let Some(q) = &self.info {
+             report.notes.extend(debug_messages(q));
+         }
+@@ -3213,7 +3246,7 @@ impl Player {
+             .collect();
+     }
+ 
+-    fn picture_now(&mut self) -> Result<Option<(f64, bool, String, Vec<u8>)>> {
++    fn picture_now(&mut self) -> Result<Option<(f64, bool, String, Vec<u8>, Option<OutputSample>)>> {
+         let Some(p) = self.frame.presents.last().cloned() else {
+             return Ok(None);
+         };
+@@ -3231,11 +3264,13 @@ impl Player {
+         )?;
+         let was = gpu::rgb(p.width, p.height, p.pitch, p.format, &recorded).unwrap_or_default();
+         let hash = blake3::hash(&rgb).to_hex().to_string();
++        let exact = parity::sample(&p, &bytes, &recorded);
+         Ok(Some((
+             gpu::psnr(&rgb, &was),
+             rows_equal(&p, &bytes, &recorded),
+             hash,
+             rgb,
++            exact,
+         )))
+     }
+ 
+@@ -3340,18 +3375,6 @@ struct Sends {
+     count: u32,
+ }
+ 
+-fn rows_equal(p: &wire::Present, a: &[u8], b: &[u8]) -> bool {
+-    let texel = match p.format {
+-        9..=14 => 8,
+-        _ => 4,
+-    };
+-    (0..p.height as usize).all(|y| {
+-        let from = y * p.pitch as usize;
+-        let to = from + p.width as usize * texel;
+-        a.get(from..to) == b.get(from..to)
+-    })
+-}
+-
+ fn to_rect(r: [i32; 4]) -> RECT {
+     RECT {
+         left: r[0],
+diff --git a/crates/leila-gpu/src/replay/play/diverge.rs b/crates/leila-gpu/src/replay/play/diverge.rs
+index 49b9261..49563ac 100644
+--- a/crates/leila-gpu/src/replay/play/diverge.rs
++++ b/crates/leila-gpu/src/replay/play/diverge.rs
+@@ -196,7 +196,7 @@ impl Player {
+                             now = self.after(&unit, &now);
+                         }
+                         self.at = now;
+-                        if let Some((db, _, hash, rgb)) = self.picture_now()? {
++                        if let Some((db, _, hash, rgb, _)) = self.picture_now()? {
+                             pictures.push((db, hash, rgb));
+                         }
+                     }
+diff --git a/crates/leila-gpu/src/replay/reference_validation.rs b/crates/leila-gpu/src/replay/reference_validation.rs
+new file mode 100644
+index 0000000..e1791c3
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/reference_validation.rs
+@@ -0,0 +1,279 @@
++//! Conservative structural checks before replay. This proves object references
++//! exist, not shader descriptor access or cross-queue dependency correctness.
++use std::collections::{BTreeSet, HashMap, HashSet};
++use super::wire::{self, Barrier, Cmd, Dec, Frame, Loc, Part, Place, Resource, Slot, Va, Wire, NONE};
++
++const REASONS: usize = 128;
++const OBJECTS: usize = 262_144;
++const COMMANDS: usize = 1_048_576;
++
++struct Check<'a> {
++    resources: HashMap<u32, &'a Resource>,
++    roots: HashSet<u32>,
++    pipelines: HashSet<u32>,
++    signatures: HashMap<u32, &'a wire::Signature>,
++    descriptors: HashMap<u32, &'a wire::DescriptorHeap>,
++    queries: HashMap<u32, &'a wire::QueryHeap>,
++    errors: BTreeSet<String>,
++}
++
++impl Check<'_> {
++    fn fail(&mut self, reason: impl Into<String>) {
++        if self.errors.len() < REASONS - 1 { self.errors.insert(reason.into()); }
++        else { self.errors.insert("structural validation reason limit reached; capture is ineligible".into()); }
++    }
++    fn resource(&mut self, id: u32, nullable: bool) -> bool {
++        if nullable && id == NONE { return true; }
++        if self.resources.contains_key(&id) { true }
++        else { self.fail(format!("missing resource reference {id}")); false }
++    }
++    fn buffer(&mut self, id: u32, at: u64, len: u64) {
++        if !self.resource(id, false) { return; }
++        let r = self.resources[&id];
++        if r.desc.dimension != 1 || at.checked_add(len).is_none_or(|end| end > r.desc.width) {
++            self.fail(format!("invalid buffer extent for resource {id}: offset {at}, length {len}"));
++        }
++    }
++    fn va(&mut self, va: &Va, len: u64) {
++        match va {
++            Va::Null {} => {},
++            Va::At { res, offset } => self.buffer(*res, *offset, len),
++            Va::Unknown { .. } => self.fail("unresolved GPU virtual address"),
++        }
++    }
++    fn root(&mut self, id: u32) {
++        if id != NONE && !self.roots.contains(&id) { self.fail(format!("missing root signature reference {id}")); }
++    }
++    fn slot(&mut self, s: &Slot) {
++        self.resource(s.res, true); self.resource(s.counter, true);
++        if s.kind > wire::slot::DSV { self.fail("unknown descriptor kind"); }
++        if s.kind == wire::slot::CBV && s.res == NONE && s.address() != 0 {
++            self.fail("constant buffer descriptor contains an unresolved GPU address");
++        }
++    }
++    fn descriptor(&mut self, id: u32, at: u32, count: u32) {
++        match self.descriptors.get(&id) {
++            Some(h) if at.checked_add(count).is_some_and(|end| end <= h.count) => {},
++            Some(_) => self.fail(format!("descriptor range exceeds heap {id}")),
++            None => self.fail(format!("missing descriptor heap reference {id}")),
++        }
++    }
++    fn query(&mut self, id: u32, first: u32, count: u32) {
++        match self.queries.get(&id) {
++            Some(h) if first.checked_add(count).is_some_and(|end| end <= h.count) => {},
++            Some(_) => self.fail(format!("query range exceeds heap {id}")),
++            None => self.fail(format!("missing query heap reference {id}")),
++        }
++    }
++    fn location(&mut self, loc: &Loc) {
++        match loc {
++            Loc::Sub { res, .. } => { self.resource(*res, false); },
++            Loc::Placed { res, offset, size, pitch, .. } => {
++                let len = u64::from(*pitch).checked_mul(u64::from(size[1])).and_then(|n| n.checked_mul(u64::from(size[2])));
++                match len { Some(len) => self.buffer(*res, *offset, len), None => self.fail("placed texture footprint overflow") }
++            },
++        }
++    }
++    fn command(&mut self, c: &Cmd, pipeline: &mut u32) {
++        match c {
++            Cmd::Pipeline { pso } => {
++                *pipeline = *pso;
++                if !self.pipelines.contains(pso) { self.fail(format!("missing pipeline reference {pso}")); }
++            },
++            Cmd::RootSignature { root, .. } => self.root(*root),
++            Cmd::CopyBuffer { dst, dst_at, src, src_at, len } => {
++                self.buffer(*dst, *dst_at, *len); self.buffer(*src, *src_at, *len);
++            },
++            Cmd::CopyTexture { dst, src, .. } => { self.location(dst); self.location(src); },
++            Cmd::CopyResource { dst, src } | Cmd::Resolve { dst, src, .. } | Cmd::ResolveRegion { dst, src, .. } => {
++                self.resource(*dst, false); self.resource(*src, false);
++            },
++            Cmd::Barriers { all } => for b in all {
++                match b {
++                    Barrier::Transition { res, .. } => { self.resource(*res, false); },
++                    Barrier::Alias { before, after, .. } => { self.resource(*before, true); self.resource(*after, true); },
++                    Barrier::Uav { res, .. } => { self.resource(*res, true); },
++                }
++            },
++            Cmd::Heaps { heaps } => for &id in heaps { self.descriptor(id, 0, 0); },
++            Cmd::Table { heap, slot, .. } => self.descriptor(*heap, *slot, 1),
++            Cmd::RootView { va, .. } => self.va(va, 1),
++            Cmd::IndexBuffer { view: Some((va, len, _)) } => self.va(va, u64::from(*len)),
++            Cmd::VertexBuffers { start, count, views } => {
++                if start.checked_add(*count).is_none_or(|end| end > 32) {
++                    self.fail("vertex buffer binding range exceeds D3D12 slots");
++                }
++                if let Some(views) = views {
++                    if *count as usize != views.len() { self.fail("vertex buffer count differs from recorded views"); }
++                    for (va, len, _) in views { self.va(va, u64::from(*len)); }
++                }
++            },
++            Cmd::Targets { colors, depth } => {
++                for s in colors { self.slot(s); } if let Some(s) = depth { self.slot(s); }
++            },
++            Cmd::ClearDepth { view, .. } | Cmd::ClearTarget { view, .. } => {
++                self.slot(view); self.resource(view.res, false);
++            },
++            Cmd::ClearUavFloat { heap, index, view, .. } => {
++                self.descriptor(*heap, *index, 1); self.slot(view); self.resource(view.res, false);
++            },
++            Cmd::Discard { res, .. } => { self.resource(*res, false); },
++            Cmd::BeginQuery { heap, index, .. } | Cmd::EndQuery { heap, index, .. } => self.query(*heap, *index, 1),
++            Cmd::ResolveQuery { heap, first, count, dst, at, .. } => {
++                self.query(*heap, *first, *count); self.buffer(*dst, *at, 0);
++            },
++            Cmd::Indirect { signature, most, args, at, count, count_at } => {
++                match self.signatures.get(signature) {
++                    Some(s) => self.buffer(*args, *at, u64::from(*most) * u64::from(s.stride)),
++                    None => self.fail(format!("missing indirect signature reference {signature}")),
++                }
++                if *count != NONE { self.buffer(*count, *count_at, 4); }
++            },
++            Cmd::WriteImmediate { all } => for (va, _, _) in all { self.va(va, 4); },
++            Cmd::Predication { res, at, .. } if *res != NONE => self.buffer(*res, *at, 8),
++            _ => {},
++        }
++        if c.runs_shaders() && !self.pipelines.contains(pipeline) {
++            self.fail("draw or dispatch has no available bound pipeline");
++        }
++    }
++}
++
++pub(super) fn validate(frame: &Frame) -> Vec<String> {
++    let counts = [frame.resources.len(), frame.roots.len(), frame.pipelines.len(), frame.signatures.len(),
++        frame.descriptor_heaps.len(), frame.query_heaps.len(), frame.heaps.len(), frame.lists.len(), frame.submits.len()];
++    if counts.iter().any(|&n| n > OBJECTS) { return vec!["structural validation object limit exceeded".into()]; }
++    let mut v = Check {
++        resources: frame.resources.iter().map(|r| (r.id, r)).collect(),
++        roots: frame.roots.iter().map(|r| r.0).collect(),
++        pipelines: frame.pipelines.iter().map(|p| p.id).collect(),
++        signatures: frame.signatures.iter().map(|s| (s.id, s)).collect(),
++        descriptors: frame.descriptor_heaps.iter().map(|h| (h.id, h)).collect(),
++        queries: frame.query_heaps.iter().map(|h| (h.id, h)).collect(),
++        errors: BTreeSet::new(),
++    };
++    for (kind, count, distinct) in [
++        ("resource", frame.resources.len(), v.resources.len()), ("root signature", frame.roots.len(), v.roots.len()),
++        ("pipeline", frame.pipelines.len(), v.pipelines.len()), ("signature", frame.signatures.len(), v.signatures.len()),
++        ("descriptor heap", frame.descriptor_heaps.len(), v.descriptors.len()), ("query heap", frame.query_heaps.len(), v.queries.len()),
++    ] { if count != distinct { v.fail(format!("duplicate {kind} identity")); } }
++    let heaps: HashSet<_> = frame.heaps.iter().map(|h| h.id).collect();
++    for r in &frame.resources {
++        if r.id == NONE { v.fail("resource uses reserved null identity"); }
++        if let Place::Placed { heap, .. } = r.place {
++            if !heaps.contains(&heap) { v.fail(format!("missing resource heap reference {heap}")); }
++        }
++    }
++    for p in &frame.pipelines {
++        if p.id == NONE { v.fail("pipeline uses reserved null identity"); }
++        for part in &p.parts {
++            match part {
++                Part::Root { root } => v.root(*root),
++                Part::Code { blob, .. } if *blob as usize >= frame.codes.len() => v.fail(format!("missing shader code reference {blob}")),
++                _ => {},
++            }
++        }
++    }
++    for s in &frame.signatures { v.root(s.root); }
++    for h in &frame.descriptor_heaps {
++        for (at, count, slot) in &h.runs { v.descriptor(h.id, *at, *count); v.slot(slot); }
++    }
++    for c in &frame.contents {
++        if v.resource(c.res, false) && v.resources[&c.res].desc.dimension == 1 { v.buffer(c.res, c.first, c.len); }
++    }
++    for p in &frame.presents {
++        v.resource(p.res, false);
++        if p.submits as usize > frame.submits.len() { v.fail("presentation references absent submissions"); }
++    }
++    for s in &frame.submits {
++        for &l in &s.lists { if l as usize >= frame.lists.len() { v.fail(format!("missing command list reference {l}")); } }
++        for d in &s.deltas { v.buffer(d.res, d.at, d.len); }
++        for (heap, index, slot) in &s.views { v.descriptor(*heap, *index, 1); v.slot(slot); }
++    }
++    let mut commands = 0usize;
++    'lists: for l in &frame.lists {
++        let mut dec = Dec::new(&l.commands.0); let mut pipeline = NONE;
++        while !dec.bytes.is_empty() {
++            commands += 1;
++            if commands > COMMANDS { v.fail("structural validation command limit exceeded"); break 'lists; }
++            match Cmd::get(&mut dec) {
++                Ok(c) => v.command(&c, &mut pipeline),
++                Err(e) => { v.fail(e.to_string()); break; },
++            }
++        }
++    }
++    v.errors.into_iter().collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn fixture() -> Frame {
++        Frame { adapter: String::new(), vendor: 0, device: 0, notes: vec![], heaps: vec![],
++            resources: vec![Resource { id: 1, place: Place::Committed { props: wire::HeapProps { kind: 1, cpu: 0, pool: 0 }, flags: 0 },
++                desc: wire::Desc { dimension: 1, alignment: 0, width: 64, height: 1, depth: 1, mips: 1, format: 0,
++                    samples: [1, 0], layout: 1, flags: 0 }, made_in: 0, clear: None, state: vec![0], idle: false, late: false, name: String::new() }],
++            roots: vec![(2, wire::Blob(vec![]))], codes: vec![], pipelines: vec![wire::Pipeline { id: 3, parts: vec![Part::Root { root: 2 }], name: String::new() }],
++            signatures: vec![], descriptor_heaps: vec![wire::DescriptorHeap { id: 4, kind: 0, count: 2, flags: 1, runs: vec![] }],
++            query_heaps: vec![], lists: vec![], submits: vec![], contents: vec![], presents: vec![] }
++    }
++    fn commands(frame: &mut Frame, cmds: &[Cmd]) {
++        let mut bytes = Vec::new(); for c in cmds { c.put(&mut bytes); }
++        frame.lists = vec![wire::List { kind: 0, commands: wire::Blob(bytes) }];
++    }
++    #[test]
++    fn complete_refs_and_explicit_null_barriers_are_accepted() {
++        let mut f = fixture(); commands(&mut f, &[
++            Cmd::Pipeline { pso: 3 }, Cmd::Dispatch { groups: [1, 1, 1] },
++            Cmd::Barriers { all: vec![Barrier::Uav { flags: 0, res: NONE }] },
++            Cmd::RootView { graphics: false, kind: 1, param: 0, va: Va::At { res: 1, offset: 16 } },
++        ]); assert!(validate(&f).is_empty(), "{:?}", validate(&f));
++    }
++    #[test]
++    fn missing_pipeline_root_resource_and_heap_are_rejected() {
++        let mut f = fixture(); f.pipelines[0].parts = vec![Part::Root { root: 900 }];
++        commands(&mut f, &[
++            Cmd::Pipeline { pso: 999 }, Cmd::Dispatch { groups: [1, 1, 1] },
++            Cmd::CopyResource { dst: 1, src: 77 }, Cmd::Table { graphics: false, param: 0, heap: 100, slot: 0 },
++        ]); let errors = validate(&f).join(";");
++        for text in ["pipeline reference 999", "root signature reference 900", "resource reference 77", "descriptor heap reference 100"] {
++            assert!(errors.contains(text), "{errors}");
++        }
++    }
++    #[test]
++    fn out_of_bounds_descriptors_virtual_addresses_and_deltas_fail() {
++        let mut f = fixture(); commands(&mut f, &[
++            Cmd::Table { graphics: false, param: 0, heap: 4, slot: 2 },
++            Cmd::RootView { graphics: false, kind: 1, param: 0, va: Va::At { res: 1, offset: 64 } },
++            Cmd::Indirect { signature: 9, most: 1, args: 1, at: 0, count: 0, count_at: 0 },
++        ]); f.submits.push(wire::Submit { frame: 0, lists: vec![0], views: vec![],
++            deltas: vec![wire::Delta { res: 1, at: u64::MAX, len: 4, file: 0 }] });
++        let errors = validate(&f).join(";");
++        for text in ["descriptor range", "invalid buffer extent", "indirect signature reference 9"] { assert!(errors.contains(text), "{errors}"); }
++    }
++    #[test]
++    fn malformed_commands_and_duplicate_objects_cannot_validate() {
++        let mut f = fixture(); f.resources.push(f.resources[0].clone());
++        f.lists.push(wire::List { kind: 0, commands: wire::Blob(vec![255]) });
++        let errors = validate(&f).join(";");
++        assert!(errors.contains("duplicate resource")); assert!(errors.contains("cannot be read"));
++    }
++    #[test]
++    fn absent_shader_query_and_oversized_null_vertex_range_fail() {
++        let mut f = fixture(); f.pipelines[0].parts.push(Part::Code { kind: 6, blob: 4 });
++        commands(&mut f, &[
++            Cmd::EndQuery { heap: 90, kind: 0, index: 0 },
++            Cmd::VertexBuffers { start: 0, count: u32::MAX, views: None },
++        ]);
++        let errors = validate(&f).join(";");
++        for text in ["shader code reference 4", "query heap reference 90", "vertex buffer binding range"] {
++            assert!(errors.contains(text), "{errors}");
++        }
++    }
++    #[test]
++    fn reasons_are_bounded_even_with_many_missing_objects() {
++        let mut f = fixture(); let cmds: Vec<_> = (100..2000).map(|id| Cmd::CopyResource { dst: id, src: id + 10_000 }).collect();
++        commands(&mut f, &cmds); let errors = validate(&f);
++        assert_eq!(errors.len(), REASONS); assert!(errors.iter().any(|s| s.contains("reason limit")));
++    }
++}
+-- 
+2.56.1
+

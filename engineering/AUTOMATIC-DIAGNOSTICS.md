@@ -14,14 +14,18 @@ end that runtime and retry recovery without Task Manager. Nothing is killed
 automatically. A final archive
 is not exposed while its writer is still active.
 
-This is implemented capture infrastructure. It does not establish a game FPS
-gain or that the cutscene-skip crash is fixed. The current Windows engine/GPU/HLE
-and launcher test targets compile, and the frontend production build passes.
-Native Windows lifecycle execution and capture overhead on the user's Radeon
-machine still require validation. Use [../VALIDATION.md](../VALIDATION.md) for
-the current release workflow, rather than transferring the earlier successful
-26-patch build to later source. The 42-patch workflow failed in a CPU fixture;
-the corrected fixture still needs the new native workflow result.
+The automatic workload-evidence extension is described in
+[AUTOMATIC-WORKLOAD-EVIDENCE.md](AUTOMATIC-WORKLOAD-EVIDENCE.md). It now retains
+actual original/translated shader bytes, selected GPU resource contents and
+exact command operands in the same attachment. Normal Play also requests one
+intrusive initial workload capture; its live frame rates are explicitly
+ineligible for FPS acceptance. After game exit the bundled helper exports
+structured evidence and attempts guarded unchanged replay.
+
+This infrastructure does not establish a game FPS gain or that the cutscene-skip
+crash is fixed. The preceding 63-patch release passed native Windows CPU/DXIL
+gates and full packaging. The new collector has its own native build gate;
+[../VALIDATION.md](../VALIDATION.md) records the exact source and current result.
 
 The [109-item crosswalk](SPACE-CHECKLIST-CROSSWALK.md) keeps the original capture
 and performance requests visible. [NEXT-OPTIMIZATIONS.md](NEXT-OPTIMIZATIONS.md)
@@ -39,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-auto-cap
 ```
 
 This verifies the ordered patch manifest, uses Rust 1.98.1, builds the patched
-runtime and packages it inside the updated launcher. Run
+runtime plus the separate evidence-analysis helper and packages both inside the updated launcher. Run
 `target/launcher/release/leila.exe` and use Launch normally. The existing
 downloaded upstream EXE does not acquire this feature just because the GitHub
 source changed. The engine-only `build-performance.ps1` remains useful for
@@ -49,7 +53,7 @@ baseline/candidate comparisons, but does not build this launcher UI.
 
 | Evidence | Purpose and scope |
 |---|---|
-| Exact runtime/launcher binary hashes, engine/translator identity and build manifest | Identify which implementation was actually run. No title asset archive is hashed or copied. |
+| Exact runtime/launcher binary hashes, engine/translator identity and build manifest | Identify which implementation was actually run. No whole title asset archive is hashed or copied; selected captured GPU resource bytes are retained separately. |
 | Requested settings and explicit launch arguments/switches | Preserve the Series X/4K/RT/FG workload identity without dumping inherited environment variables. |
 | Hardware, OS and display-driver metadata | Identify machine/driver context; registry-reported adapters remain labelled as reported adapters. |
 | 119-column frame CSV and session summary | Capture host-present cadence, stalls, draw/dispatch counts, shader/PSO work, copy/readback/queue timing, local/non-local budgets and process/system memory. Release Close failures and recovered-empty recordings are explicit. |
@@ -66,6 +70,9 @@ Not every CSV field is present at every sample. Empty/unknown measurements stay
 unknown. The report does not invent zeroes for failed process queries or infer
 an internal render resolution from the 4K output setting.
 
+The archive also includes the actual shader/workload payloads and decoded reports listed in
+[AUTOMATIC-WORKLOAD-EVIDENCE.md](AUTOMATIC-WORKLOAD-EVIDENCE.md).
+
 The generated archive contains a human-readable `README.txt`, `manifest.json`,
 `metadata.json`, `frame-summary.json`, bounded CSV/log files and available crash
 text. The manifest enumerates included, missing, truncated, rejected and
@@ -76,19 +83,21 @@ exact large integer counters.
 
 ## Bounded recording and reporting
 
-The **finished ZIP hard limit is 16 MiB**, including its central directory. This
-is this project's chosen report limit, not a statement about any chat service's
-current upload limit. Inputs have a separate 14 MiB budget, leaving space for
-the manifest, ZIP overhead and compression expansion. Summary, crash and frame
-evidence has priority over bulk logs. The writer rejects output beyond the hard
-limit; it never labels an unfinished ZIP as ready.
+The **finished ZIP hard limit is 448 MiB (469,762,048 bytes)**, including its
+central directory. This replaces the previous arbitrary 16 MiB report policy.
+Payload space is 440 MiB. Normal logs/summaries retain a separate 14 MiB allowance;
+structured evidence has a 64 MiB total allowance / 16 MiB per file. The manifest
+has a 4 MiB limit. Complete binary members are streamed and hashed through a
+128 KiB buffer; oversized binaries are omitted whole. The five raw replay files
+are admitted or rolled back together, and optional PNGs have lower priority.
+The writer never labels an unfinished ZIP as ready.
 
-The current allowlist permits at most **39 archive entries**, including generated
-README/manifest/metadata, within a **40-entry safety cap**. `phase-state.json` is
-capped at **64 KiB** and `modifications.toml` at **16 KiB**. These share the total
-payload budget; an allowed file can still be missing, truncated or omitted by
-priority. The collector does not follow paths named inside the modification
-manifest to include their contents.
+The strict managed-directory allowlist now admits shader binaries and selected
+replay payloads in addition to the original report files. It has a 4,480-entry
+archive safety bound. `phase-state.json` remains capped at 64 KiB and
+`modifications.toml` at 16 KiB. The collector does not follow arbitrary paths
+named inside modification manifests or evidence reports. Binary GPU contents
+and shader bytes are preserved exactly; text redaction does not corrupt them.
 
 The engine retains four 1 MiB recent-frame segments. First/worst sample files
 are capped at 256 KiB each, and the summary is capped at 256 KiB. Segment
@@ -114,13 +123,15 @@ identify ordering, discarded bytes, errors and completion. Oversized lines do
 not grow an unbounded progress parser. Completed reports have eight-session
 retention; live/uncertain captures are preserved for recovery.
 
-Normal Play enables bounded pipeline sampling alongside existing card-meter
-list totals. It does not enable full per-pipeline/pixel query floods, an ETW
-trace, GPU frame capture or a memory dump. Query ownership follows actual
-recording/reset/execute/signal events and producer-fence retirement; a later
-unrelated fence does not certify the sample. Formatting/logging runs outside
-submission and shader-name locks. More intrusive profiling remains a targeted
-follow-up; this default is not a complete execution trace.
+Normal Play retains bounded pipeline sampling alongside existing card-meter
+list totals and now enables the initial workload recorder and shader exporter.
+The recorder can idle GPU queues and alter scheduling while taking a snapshot.
+Session metadata therefore marks these live FPS observations as capture
+instrumented and ineligible for an equivalent-work speedup claim. It does not
+automatically add ETW, a full process-memory dump or Radeon hardware counters.
+Query ownership still follows actual recording/reset/execute/signal events and
+producer-fence retirement. Formatting/logging remains outside submission and
+shader-name locks. The new workload evidence has its own explicit coverage.
 
 ## How to interpret the measurements
 

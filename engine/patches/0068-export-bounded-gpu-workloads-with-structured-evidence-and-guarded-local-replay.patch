@@ -1,0 +1,1493 @@
+From 36068849983b775d60b7eaa5d65f27c09c2c7c65 Mon Sep 17 00:00:00 2001
+From: Leila engineering <leila-engineering@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 19:47:31 -0700
+Subject: [PATCH] Export bounded GPU workloads with structured evidence and
+ guarded local replay
+
+---
+ apps/leila/src/replay.rs                      |  38 +-
+ crates/leila-gpu/src/bench/phases.rs          |   4 +-
+ crates/leila-gpu/src/replay/budget.rs         |  44 +++
+ crates/leila-gpu/src/replay/evidence.rs       | 350 ++++++++++++++++++
+ crates/leila-gpu/src/replay/gpu.rs            |  38 +-
+ crates/leila-gpu/src/replay/mod.rs            |   2 +
+ crates/leila-gpu/src/replay/play.rs           |  34 +-
+ .../src/replay/portable-tests/Cargo.lock      | 285 ++++++++++++++
+ .../src/replay/portable-tests/Cargo.toml      |  14 +
+ .../src/replay/portable-tests/src/lib.rs      |   7 +
+ crates/leila-gpu/src/replay/record.rs         |  28 +-
+ crates/leila-gpu/src/replay/snap.rs           | 168 +++++++--
+ crates/leila-gpu/src/replay/wire.rs           |  13 +-
+ 13 files changed, 986 insertions(+), 39 deletions(-)
+ create mode 100644 crates/leila-gpu/src/replay/budget.rs
+ create mode 100644 crates/leila-gpu/src/replay/evidence.rs
+ create mode 100644 crates/leila-gpu/src/replay/portable-tests/Cargo.lock
+ create mode 100644 crates/leila-gpu/src/replay/portable-tests/Cargo.toml
+ create mode 100644 crates/leila-gpu/src/replay/portable-tests/src/lib.rs
+
+diff --git a/apps/leila/src/replay.rs b/apps/leila/src/replay.rs
+index 02881a3..b96af8c 100644
+--- a/apps/leila/src/replay.rs
++++ b/apps/leila/src/replay.rs
+@@ -20,6 +20,15 @@ enum Buffers {
+ #[derive(Args)]
+ pub(crate) struct Replay {
+     folder: PathBuf,
++    /// Export exact captured operands and resource metadata without creating a GPU device.
++    #[arg(long)]
++    export_evidence: Option<PathBuf>,
++    /// Write structured GPU replay results (including failed/ineligible status).
++    #[arg(long)]
++    report_json: Option<PathBuf>,
++    /// Refuse replay when required captured state or operations are missing.
++    #[arg(long)]
++    require_complete: bool,
+     #[arg(long, default_value_t = 5)]
+     loops: u32,
+     #[arg(long)]
+@@ -145,6 +154,21 @@ fn pair(text: &str, by: char) -> Option<(u32, u32)> {
+ }
+ 
+ pub(crate) fn run(r: Replay) -> Result<()> {
++    if let Some(into) = &r.export_evidence {
++        let folder = play::find(&r.folder)?;
++        let coverage = leila_hle::replay::evidence::export_folder(&folder, into)?;
++        println!("evidence exported: {} commands; replay eligible {}", coverage.commands_exported, coverage.eligible_for_host_gpu_replay);
++        return Ok(());
++    }
++    if r.require_complete {
++        if let Err(error) = play::require_complete(&r.folder) {
++            if let Some(path) = &r.report_json {
++                let text = error.to_string();
++                play::write_report_json(&r.folder, path, &[], "ineligible", Some(&text))?;
++            }
++            return Err(error);
++        }
++    }
+     if let Some(text) = &r.dump {
+         for line in play::dump(&r.folder, text)? {
+             println!("{line}");
+@@ -334,7 +358,19 @@ pub(crate) fn run(r: Replay) -> Result<()> {
+         }
+         return player.diverge(&search, &mut |line| println!("{line}"));
+     }
+-    let reports = play::replay(&r.folder, &options)?;
++    let reports = match play::replay(&r.folder, &options) {
++        Ok(reports) => reports,
++        Err(error) => {
++            if let Some(path) = &r.report_json {
++                let text = error.to_string();
++                play::write_report_json(&r.folder, path, &[], "failed", Some(&text))?;
++            }
++            return Err(error);
++        }
++    };
++    if let Some(path) = &r.report_json {
++        play::write_report_json(&r.folder, path, &reports, "completed", None)?;
++    }
+     for (what, report) in &reports {
+         println!("{}", report.text(what));
+     }
+diff --git a/crates/leila-gpu/src/bench/phases.rs b/crates/leila-gpu/src/bench/phases.rs
+index 7fa45e8..c3c46f0 100644
+--- a/crates/leila-gpu/src/bench/phases.rs
++++ b/crates/leila-gpu/src/bench/phases.rs
+@@ -11,7 +11,7 @@ use std::sync::atomic::{
+ use std::time::Instant;
+ 
+ const SLOTS: usize = 128;
+-const NAMES: [&str; 17] = [
++const NAMES: [&str; 18] = [
+     "idle",
+     "residency_wait",
+     "queue_residency",
+@@ -29,6 +29,7 @@ const NAMES: [&str; 17] = [
+     "fsr_drain",
+     "fsr_destroy",
+     "fsr_super_resolution",
++    "workload_capture",
+ ];
+ 
+ #[derive(Clone, Copy)]
+@@ -50,6 +51,7 @@ pub(crate) enum Phase {
+     FsrDrain,
+     FsrDestroy,
+     FsrSuperResolution,
++    WorkloadCapture,
+ }
+ 
+ #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+diff --git a/crates/leila-gpu/src/replay/budget.rs b/crates/leila-gpu/src/replay/budget.rs
+new file mode 100644
+index 0000000..21bcb33
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/budget.rs
+@@ -0,0 +1,44 @@
++//! Recorder allocations and file reservations are bounded independently of compression.
++use std::sync::atomic::{AtomicU64, Ordering};
++
++pub(super) struct Budget {
++    limit: u64,
++    used: AtomicU64,
++}
++
++impl Budget {
++    pub(super) fn new(limit: u64) -> Self { Self { limit, used: AtomicU64::new(0) } }
++    /// Conservative reservation. Failed writes do not restore capacity, avoiding retry storms.
++    pub(super) fn reserve(&self, bytes: u64) -> bool {
++        self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
++            used.checked_add(bytes).filter(|&next| next <= self.limit)
++        }).is_ok()
++    }
++    pub(super) fn used(&self) -> u64 { self.used.load(Ordering::Relaxed) }
++    pub(super) fn limit(&self) -> u64 { self.limit }
++}
++
++pub(super) fn env_bytes(name: &str, default: u64, min: u64, max: u64) -> u64 {
++    std::env::var(name).ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(default).clamp(min, max)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn reservation_never_wraps_or_overspends() {
++        let b = Budget::new(11);
++        assert!(b.reserve(8));
++        assert!(!b.reserve(u64::MAX));
++        assert!(!b.reserve(4));
++        assert!(b.reserve(3));
++        assert_eq!(b.used(), 11);
++        assert!(!b.reserve(1));
++    }
++    #[test]
++    fn concurrent_reservations_share_one_limit() {
++        let b = Budget::new(701);
++        std::thread::scope(|scope| { for _ in 0..16 { let b = &b; scope.spawn(move || { for _ in 0..100 { b.reserve(7); } }); } });
++        assert_eq!(b.used(), 700);
++    }
++}
+diff --git a/crates/leila-gpu/src/replay/evidence.rs b/crates/leila-gpu/src/replay/evidence.rs
+new file mode 100644
+index 0000000..2046f6e
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/evidence.rs
+@@ -0,0 +1,350 @@
++//! Human/machine-readable companion to the native binary capture. No D3D device is
++//! created here. Exact command operands are exported; descriptor-access heuristics
++//! are deliberately not promoted to a dependency proof.
++use std::fs::File;
++use std::io::{Read, Write};
++use std::path::Path;
++use serde::Serialize;
++use super::wire::{self, Cmd, Frame, Part, Va};
++
++const FRAME_LIMIT: u64 = 16 << 20;
++const JSON_LIMIT: u64 = 12 << 20;
++const COVERAGE_LIMIT: u64 = 2 << 20;
++
++#[derive(Debug, Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct Coverage {
++    pub schema: u32,
++    pub scope: &'static str,
++    pub eligible_for_host_gpu_replay: bool,
++    pub replay_validated: bool,
++    pub live_cpu_scheduling_reproduced: bool,
++    pub reasons: Vec<String>,
++    pub unknown_addresses: usize,
++    pub missing_lists: usize,
++    pub missing_shader_codes: usize,
++    pub resources: usize,
++    pub submissions: usize,
++    pub command_lists: usize,
++    pub commands: usize,
++    pub commands_exported: usize,
++    pub structured_export_complete: bool,
++    pub files: Vec<FileStatus>,
++}
++
++#[derive(Debug, Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct FileStatus {
++    pub name: &'static str,
++    pub bytes: Option<u64>,
++}
++
++fn length(folder: &Path, name: &'static str) -> Option<u64> {
++    std::fs::symlink_metadata(folder.join(name)).ok()
++        .filter(|m| m.is_file() && !m.file_type().is_symlink()).map(|m| m.len())
++}
++
++fn extent(bytes: Option<u64>, offset: u64, len: u64) -> bool {
++    offset.checked_add(len).is_some_and(|end| bytes.is_some_and(|size| end <= size))
++}
++
++fn unknown(cmd: &Cmd) -> usize {
++    let is_unknown = |va: &Va| usize::from(matches!(va, Va::Unknown { .. }));
++    match cmd {
++        Cmd::RootView { va, .. } => is_unknown(va),
++        Cmd::IndexBuffer { view: Some((va, _, _)) } => is_unknown(va),
++        Cmd::VertexBuffers { views: Some(views), .. } => views.iter().map(|(va, _, _)| is_unknown(va)).sum(),
++        Cmd::WriteImmediate { all } => all.iter().map(|(va, _, _)| is_unknown(va)).sum(),
++        _ => 0,
++    }
++}
++
++pub fn inspect(frame: &Frame, folder: &Path) -> Coverage {
++    let files: Vec<_> = ["frame.bin", "shaders.bin", "contents.bin", "deltas.bin", "present.bin"]
++        .into_iter().map(|name| FileStatus { name, bytes: length(folder, name) }).collect();
++    let size = |name| files.iter().find(|f| f.name == name).and_then(|f| f.bytes);
++    let summary = format!("{} submissions, {} lists, {} resources, {} pipelines;", frame.submits.len(), frame.lists.len(), frame.resources.len(), frame.pipelines.len());
++    let mut reasons: Vec<String> = frame.notes.iter().filter(|n| !n.starts_with(&summary)).cloned().collect();
++    if folder.join("failed.txt").exists() { reasons.push("recorder terminated with failed.txt".into()); }
++    if frame.submits.is_empty() { reasons.push("no captured submissions".into()); }
++    if frame.presents.is_empty() { reasons.push("no captured presentation for unchanged-output validation".into()); }
++    let missing_lists = frame.submits.iter().flat_map(|s| &s.lists).filter(|&&i| i == wire::MISSING || i as usize >= frame.lists.len()).count();
++    let missing_shader_codes = frame.pipelines.iter().flat_map(|p| &p.parts).filter(|p| matches!(p, Part::Code { blob, .. } if *blob as usize >= frame.codes.len())).count();
++    let mut commands = 0;
++    let mut unknown_addresses = 0;
++    for l in &frame.lists {
++        match Cmd::all(&l.commands.0) {
++            Ok(cmds) => { commands += cmds.len(); unknown_addresses += cmds.iter().map(unknown).sum::<usize>(); }
++            Err(e) => reasons.push(e.to_string()),
++        }
++    }
++    if missing_lists != 0 { reasons.push(format!("{missing_lists} missing command list references")); }
++    if missing_shader_codes != 0 { reasons.push(format!("{missing_shader_codes} missing shader references")); }
++    if unknown_addresses != 0 { reasons.push(format!("{unknown_addresses} unresolved GPU addresses")); }
++    if frame.codes.iter().any(|c| !extent(size("shaders.bin"), c.at, c.len)) { reasons.push("shader payload absent or truncated".into()); }
++    if frame.contents.iter().any(|c| c.file != wire::ZERO && !extent(size("contents.bin"), c.file, c.len)) { reasons.push("resource snapshot payload absent or truncated".into()); }
++    if frame.submits.iter().flat_map(|s| &s.deltas).any(|d| !extent(size("deltas.bin"), d.file, d.len)) { reasons.push("CPU delta payload absent or truncated".into()); }
++    if frame.presents.iter().any(|p| !extent(size("present.bin"), p.file, u64::from(p.pitch) * u64::from(p.height))) { reasons.push("presented output payload absent or truncated".into()); }
++    if size("frame.bin").is_none() { reasons.push("binary frame description absent".into()); }
++    reasons.sort(); reasons.dedup();
++    Coverage {
++        schema: 1,
++        scope: "captured host D3D12 work; not live game CPU or complete cross-queue scheduling",
++        eligible_for_host_gpu_replay: reasons.is_empty(), replay_validated: false,
++        live_cpu_scheduling_reproduced: false, reasons, unknown_addresses, missing_lists,
++        missing_shader_codes, resources: frame.resources.len(), submissions: frame.submits.len(),
++        command_lists: frame.lists.len(), commands, commands_exported: 0,
++        structured_export_complete: false, files,
++    }
++}
++
++pub fn read_frame(folder: &Path) -> anyhow::Result<Frame> {
++    let path = folder.join("frame.bin");
++    anyhow::ensure!(length(folder, "frame.bin").is_some_and(|n| n <= FRAME_LIMIT), "frame.bin missing, nonregular or exceeds 16 MiB bounded decoder input");
++    Frame::read(&path)
++}
++
++pub fn export_folder(folder: &Path, into: &Path) -> anyhow::Result<Coverage> {
++    let frame = read_frame(folder)?;
++    let omissions = length(folder, "coverage.json").filter(|&n| n <= COVERAGE_LIMIT)
++        .and_then(|_| std::fs::read(folder.join("coverage.json")).ok())
++        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
++        .and_then(|v| serde_json::from_value::<Vec<Omission>>(v.get("omissions")?.clone()).ok())
++        .unwrap_or_default();
++    export_frame(&frame, folder, into, &omissions)
++}
++
++#[derive(Serialize, serde::Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct Omission {
++    pub resource: u32,
++    pub required_bytes: u64,
++    pub reason: String,
++}
++
++pub fn export_frame(frame: &Frame, folder: &Path, into: &Path, omitted: &[Omission]) -> anyhow::Result<Coverage> {
++    std::fs::create_dir_all(into)?;
++    let mut coverage = inspect(frame, folder);
++    #[derive(Serialize)]
++    #[serde(rename_all = "camelCase")]
++    struct Resources<'a> {
++        schema: u32, adapter: &'a str, vendor: u32, device: u32,
++        resource_descriptions: &'a [wire::Resource], heaps: &'a [wire::Heap],
++        root_signatures: &'a [(u32, wire::Blob)], shader_codes: &'a [wire::Code],
++        pipelines: &'a [wire::Pipeline], signatures: &'a [wire::Signature],
++        descriptor_heaps: &'a [wire::DescriptorHeap], query_heaps: &'a [wire::QueryHeap],
++        submissions: &'a [wire::Submit], initial_contents: &'a [wire::Content],
++        presents: &'a [wire::Present], omissions: &'a [Omission],
++        descriptor_accesses_proven: bool,
++    }
++    let data = Resources { schema: 1, adapter: &frame.adapter, vendor: frame.vendor, device: frame.device,
++        resource_descriptions: &frame.resources, heaps: &frame.heaps, root_signatures: &frame.roots,
++        shader_codes: &frame.codes, pipelines: &frame.pipelines, signatures: &frame.signatures,
++        descriptor_heaps: &frame.descriptor_heaps, query_heaps: &frame.query_heaps,
++        submissions: &frame.submits, initial_contents: &frame.contents, presents: &frame.presents,
++        omissions: omitted, descriptor_accesses_proven: false };
++    let mut export_errors = Vec::new();
++    if let Err(e) = write_json(&into.join("resources.json"), &data, JSON_LIMIT) { export_errors.push(format!("resource JSON export: {e}")); }
++    let mut tmp = tempfile::NamedTempFile::new_in(into)?;
++    let mut used = 0u64;
++    'lists: for (list_index, l) in frame.lists.iter().enumerate() {
++        let commands = match Cmd::all(&l.commands.0) { Ok(c) => c, Err(e) => { export_errors.push(e.to_string()); break; } };
++        for (command_index, command) in commands.iter().enumerate() {
++            #[derive(Serialize)]
++            #[serde(rename_all = "camelCase")]
++            struct Line<'a> { list: usize, command: usize, operation: &'a Cmd, wire_hex: String }
++            use super::wire::Wire;
++            let mut encoded = Vec::new(); command.put(&mut encoded);
++            // Preserve exact floating-point/NaN payload bits as well as readable JSON fields.
++            let wire_hex = encoded.iter().map(|b| format!("{b:02x}")).collect();
++            let mut line = serde_json::to_vec(&Line { list: list_index, command: command_index, operation: command, wire_hex })?;
++            line.push(b'\n');
++            if used + line.len() as u64 > JSON_LIMIT { export_errors.push("commands JSONL stopped at complete-record boundary at 12 MiB".into()); break 'lists; }
++            tmp.write_all(&line)?; used += line.len() as u64; coverage.commands_exported += 1;
++        }
++    }
++    tmp.flush()?;
++    tmp.persist(into.join("commands.jsonl"))?;
++    coverage.structured_export_complete = export_errors.is_empty() && coverage.commands == coverage.commands_exported;
++    #[derive(Serialize)]
++    #[serde(rename_all = "camelCase")]
++    struct Companion<'a> { #[serde(flatten)] coverage: &'a Coverage, structured_export_errors: &'a [String], omissions: &'a [Omission] }
++    write_json(&into.join("coverage.json"), &Companion { coverage: &coverage, structured_export_errors: &export_errors, omissions: omitted }, COVERAGE_LIMIT)?;
++    Ok(coverage)
++}
++
++pub fn write_json<T: Serialize>(path: &Path, value: &T, limit: u64) -> anyhow::Result<()> {
++    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
++    std::fs::create_dir_all(parent)?;
++    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
++    struct Limited<'a> { file: &'a mut File, left: u64 }
++    impl Write for Limited<'_> {
++        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
++            if bytes.len() as u64 > self.left { return Err(std::io::Error::other("evidence JSON byte budget exceeded")); }
++            let n = self.file.write(bytes)?; self.left -= n as u64; Ok(n)
++        }
++        fn flush(&mut self) -> std::io::Result<()> { self.file.flush() }
++    }
++    serde_json::to_writer(&mut Limited { file: tmp.as_file_mut(), left: limit }, value)?;
++    tmp.flush()?; tmp.persist(path)?; Ok(())
++}
++
++pub fn write_frame(frame: &Frame, folder: &Path) -> anyhow::Result<bool> {
++    use super::wire::Wire;
++    let mut bytes = wire::MAGIC.to_vec(); wire::VERSION.put(&mut bytes); frame.put(&mut bytes);
++    if bytes.len() as u64 > FRAME_LIMIT { return Ok(false); }
++    let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
++    tmp.write_all(&bytes)?; tmp.flush()?; tmp.persist(folder.join("frame.bin"))?; Ok(true)
++}
++
++/// Verify shader payload integrity before using a capture as a baseline. This is
++/// streamed and separate from inexpensive inspection/metadata export.
++pub fn verify_shader_payloads(frame: &Frame, folder: &Path) -> anyhow::Result<()> {
++    use std::io::{Seek, SeekFrom};
++    let mut file = File::open(folder.join("shaders.bin"))?;
++    let mut buffer = [0u8; 64 << 10];
++    for c in &frame.codes {
++        file.seek(SeekFrom::Start(c.at))?;
++        let mut left = c.len; let mut hasher = blake3::Hasher::new();
++        while left != 0 {
++            let n = left.min(buffer.len() as u64) as usize;
++            file.read_exact(&mut buffer[..n])?; hasher.update(&buffer[..n]); left -= n as u64;
++        }
++        anyhow::ensure!(hasher.finalize().as_bytes() == &c.hash, "captured shader hash mismatch");
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn extents_reject_missing_overflow_and_truncation() {
++        assert!(extent(Some(9), 4, 5)); assert!(!extent(Some(9), 4, 6));
++        assert!(!extent(Some(u64::MAX), u64::MAX, 1)); assert!(!extent(None, 0, 0));
++    }
++    #[test]
++    fn bounded_json_never_publishes_partial_file() {
++        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("report.json");
++        assert!(write_json(&path, &vec!["very long"; 100], 16).is_err()); assert!(!path.exists());
++        write_json(&path, &vec![1, 2, 3], 16).unwrap();
++        assert_eq!(std::fs::read_to_string(path).unwrap(), "[1,2,3]");
++    }
++    #[test]
++    fn operands_and_large_descriptor_bytes_are_structured() {
++        let cmd = Cmd::RootView { graphics: false, kind: 2, param: 3, va: Va::Unknown { address: u64::MAX } };
++        let value = serde_json::to_value(&cmd).unwrap();
++        assert_eq!(value["RootView"]["va"]["Unknown"]["address"].as_u64(), Some(u64::MAX));
++        assert_eq!(unknown(&cmd), 1);
++        let mut slot = wire::Slot::EMPTY; slot.desc[51] = 222;
++        let value = serde_json::to_value(slot).unwrap(); assert_eq!(value["desc"][51], 222);
++    }
++    fn fixture(folder: &Path) -> Frame {
++        use wire::Wire;
++        let mut commands = Vec::new();
++        Cmd::Pipeline { pso: 7 }.put(&mut commands);
++        Cmd::Dispatch { groups: [2, 3, 4] }.put(&mut commands);
++        std::fs::write(folder.join("shaders.bin"), b"shader").unwrap();
++        std::fs::write(folder.join("contents.bin"), [1, 2, 3, 4]).unwrap();
++        std::fs::write(folder.join("deltas.bin"), []).unwrap();
++        std::fs::write(folder.join("present.bin"), [1, 2, 3, 4]).unwrap();
++        let frame = Frame {
++            adapter: "fixture adapter".into(), vendor: 0x1002, device: 1, notes: Vec::new(), heaps: Vec::new(),
++            resources: vec![wire::Resource { id: 1, place: wire::Place::Committed { props: wire::HeapProps { kind: 1, cpu: 0, pool: 0 }, flags: 0 },
++                desc: wire::Desc { dimension: 3, alignment: 0, width: 1, height: 1, depth: 1, mips: 1, format: 28, samples: [1, 0], layout: 0, flags: 0 },
++                made_in: 0, clear: None, state: vec![0], idle: false, late: false, name: "fixture output".into() }],
++            roots: Vec::new(), codes: vec![wire::Code { at: 0, len: 6, hash: *blake3::hash(b"shader").as_bytes() }],
++            pipelines: vec![wire::Pipeline { id: 7, parts: vec![Part::Code { kind: 6, blob: 0 }], name: "fixture pipeline".into() }],
++            signatures: Vec::new(), descriptor_heaps: Vec::new(), query_heaps: Vec::new(),
++            lists: vec![wire::List { kind: 0, commands: wire::Blob(commands) }],
++            submits: vec![wire::Submit { frame: 0, lists: vec![0], deltas: Vec::new(), views: Vec::new() }],
++            contents: vec![wire::Content { res: 1, first: 0, count: 1, len: 4, file: 0 }],
++            presents: vec![wire::Present { submits: 1, res: 1, width: 1, height: 1, format: 28, pitch: 4, file: 0 }],
++        };
++        assert!(write_frame(&frame, folder).unwrap());
++        frame
++    }
++
++    #[test]
++    fn offline_export_contains_operands_and_resources_without_gpu() {
++        let dir = tempfile::tempdir().unwrap(); let frame = fixture(dir.path());
++        let coverage = export_folder(dir.path(), dir.path()).unwrap();
++        assert!(coverage.eligible_for_host_gpu_replay); assert!(!coverage.replay_validated);
++        assert_eq!(coverage.commands_exported, 2); assert!(coverage.structured_export_complete);
++        let commands = std::fs::read_to_string(dir.path().join("commands.jsonl")).unwrap();
++        let command: serde_json::Value = serde_json::from_str(commands.lines().nth(1).unwrap()).unwrap();
++        assert_eq!(command["operation"]["Dispatch"]["groups"], serde_json::json!([2, 3, 4]));
++        let resources: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("resources.json")).unwrap()).unwrap();
++        assert_eq!(resources["resourceDescriptions"][0]["name"], "fixture output");
++        assert!(!resources["descriptorAccessesProven"].as_bool().unwrap());
++        verify_shader_payloads(&frame, dir.path()).unwrap();
++    }
++
++    #[test]
++    fn missing_resource_payload_and_unsupported_work_block_replay() {
++        let dir = tempfile::tempdir().unwrap(); let mut frame = fixture(dir.path());
++        std::fs::write(dir.path().join("contents.bin"), [1, 2, 3]).unwrap();
++        frame.notes.push("lists sent to another queue are missing".into());
++        let coverage = inspect(&frame, dir.path());
++        assert!(!coverage.eligible_for_host_gpu_replay);
++        assert!(coverage.reasons.iter().any(|s| s.contains("snapshot payload")));
++        assert!(coverage.reasons.iter().any(|s| s.contains("another queue")));
++    }
++
++    #[test]
++    fn missing_lists_shaders_and_addresses_are_explicit() {
++        use wire::Wire;
++        let dir = tempfile::tempdir().unwrap(); let mut frame = fixture(dir.path());
++        frame.submits[0].lists.push(wire::MISSING);
++        frame.pipelines[0].parts.push(Part::Code { kind: 6, blob: u32::MAX });
++        Cmd::RootView { graphics: false, kind: 1, param: 0, va: Va::Unknown { address: 0xdead_beef } }.put(&mut frame.lists[0].commands.0);
++        let coverage = inspect(&frame, dir.path());
++        assert!(!coverage.eligible_for_host_gpu_replay);
++        assert_eq!((coverage.missing_lists, coverage.missing_shader_codes, coverage.unknown_addresses), (1, 1, 1));
++    }
++
++    #[test]
++    fn same_length_shader_corruption_is_rejected() {
++        let dir = tempfile::tempdir().unwrap(); let frame = fixture(dir.path());
++        std::fs::write(dir.path().join("shaders.bin"), b"broken").unwrap();
++        assert!(verify_shader_payloads(&frame, dir.path()).is_err());
++    }
++
++    #[test]
++    fn failed_capture_cannot_become_eligible_by_exporting_metadata() {
++        let dir = tempfile::tempdir().unwrap(); fixture(dir.path());
++        std::fs::write(dir.path().join("failed.txt"), "failure").unwrap();
++        let coverage = export_folder(dir.path(), dir.path()).unwrap();
++        assert!(!coverage.eligible_for_host_gpu_replay); assert_eq!(coverage.commands_exported, 2);
++    }
++
++    #[test]
++    fn reexport_keeps_resource_omission_details() {
++        let dir = tempfile::tempdir().unwrap(); let mut frame = fixture(dir.path());
++        frame.notes.push("initial texture omitted by recorder byte budget".into());
++        write_frame(&frame, dir.path()).unwrap();
++        export_frame(&frame, dir.path(), dir.path(), &[Omission { resource: 99, required_bytes: 1 << 30, reason: "budget".into() }]).unwrap();
++        export_folder(dir.path(), dir.path()).unwrap();
++        let coverage: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("coverage.json")).unwrap()).unwrap();
++        assert_eq!(coverage["omissions"][0]["resource"], 99);
++        assert_eq!(coverage["omissions"][0]["requiredBytes"], 1u64 << 30);
++        assert_eq!(coverage["eligibleForHostGpuReplay"], false);
++    }
++
++    #[test]
++    fn command_json_preserves_nonfinite_float_bits_in_wire_payload() {
++        use wire::Wire;
++        let dir = tempfile::tempdir().unwrap(); let mut frame = fixture(dir.path());
++        let value = f32::from_bits(0x7fc0_b123);
++        let mut bytes = Vec::new(); Cmd::DepthBounds { min: value, max: 1.0 }.put(&mut bytes);
++        frame.lists[0].commands.0 = bytes;
++        export_frame(&frame, dir.path(), dir.path(), &[]).unwrap();
++        let line = std::fs::read_to_string(dir.path().join("commands.jsonl")).unwrap();
++        let value: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
++        let encoded = value["wireHex"].as_str().unwrap();
++        let bytes: Vec<u8> = encoded.as_bytes().chunks_exact(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect();
++        let decoded = Cmd::get(&mut wire::Dec::new(&bytes)).unwrap();
++        assert!(matches!(decoded, Cmd::DepthBounds { min, max } if min.to_bits() == 0x7fc0_b123 && max == 1.0));
++    }
++
++}
+diff --git a/crates/leila-gpu/src/replay/gpu.rs b/crates/leila-gpu/src/replay/gpu.rs
+index 6c2d1f2..2228d48 100644
+--- a/crates/leila-gpu/src/replay/gpu.rs
++++ b/crates/leila-gpu/src/replay/gpu.rs
+@@ -13,6 +13,7 @@ pub(super) struct Worker {
+     event: HANDLE,
+     value: u64,
+     wait_ms: u32,
++    remove_on_failure: bool,
+     lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
+ }
+ 
+@@ -36,6 +37,7 @@ impl Worker {
+                 event: CreateEventW(None, false, false, None)?,
+                 value: 0,
+                 wait_ms: INFINITE,
++                remove_on_failure: false,
+                 lists: Vec::new(),
+             })
+         }
+@@ -45,9 +47,25 @@ impl Worker {
+     pub(super) fn replay(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Result<Worker> {
+         let mut worker = Self::new(device, queue)?;
+         worker.wait_ms = 30_000;
++        worker.remove_on_failure = true;
+         Ok(worker)
+     }
+ 
++    /// Capturing must never remove the live game's device on timeout. Callers
++    /// retain every GPU owner until this worker reports retirement or device loss.
++    pub(super) fn capture(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Result<Worker> {
++        let mut worker = Self::new(device, queue)?;
++        worker.wait_ms = 10_000;
++        Ok(worker)
++    }
++
++    pub(super) fn retired(&self) -> bool {
++        unsafe {
++            let done = self.fence.GetCompletedValue();
++            (done != u64::MAX && done >= self.value) || self.device.GetDeviceRemovedReason().is_err()
++        }
++    }
++
+     pub(super) fn send(&mut self, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> Result<u64> {
+         unsafe {
+             let done = self.fence.GetCompletedValue();
+@@ -92,7 +110,7 @@ impl Worker {
+ 
+     pub(super) fn wait(&self, value: u64) -> Result<()> {
+         let result = self.wait_for_fence(value);
+-        if result.is_err() && self.wait_ms != INFINITE
++        if result.is_err() && self.remove_on_failure
+             && let Ok(device) = self.device.cast::<ID3D12Device5>()
+         {
+             unsafe { device.RemoveDevice() };
+@@ -149,6 +167,24 @@ fn replay_fence_wait_distinguishes_timeout_from_completion() -> anyhow::Result<(
+     Ok(())
+ }
+ 
++#[cfg(all(test, feature = "diagnostics"))]
++#[test]
++fn capture_timeout_does_not_remove_live_game_device() -> anyhow::Result<()> {
++    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
++    let mut device: Option<ID3D12Device> = None;
++    unsafe { let _ = D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device); }
++    let Some(device) = device else { return Ok(()) };
++    let queue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())? };
++    let mut worker = Worker::capture(&device, &queue)?;
++    worker.wait_ms = 20; worker.value = 1;
++    assert!(!worker.retired());
++    let error = worker.wait(1).expect_err("an unsignalled capture fence must time out");
++    assert_eq!(error.code(), windows::core::HRESULT::from_win32(WAIT_TIMEOUT.0));
++    unsafe { device.GetDeviceRemovedReason()?; worker.fence.Signal(1)?; }
++    assert!(worker.retired());
++    Ok(())
++}
++
+ pub(super) fn buffer_desc(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
+     D3D12_RESOURCE_DESC {
+         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+diff --git a/crates/leila-gpu/src/replay/mod.rs b/crates/leila-gpu/src/replay/mod.rs
+index a39483a..b47f83a 100644
+--- a/crates/leila-gpu/src/replay/mod.rs
++++ b/crates/leila-gpu/src/replay/mod.rs
+@@ -1,3 +1,5 @@
++pub mod evidence;
++mod budget;
+ #[cfg(feature = "diagnostics")]
+ mod edit;
+ mod gpu;
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 75e8f41..7255f48 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -140,7 +140,7 @@ impl Options {
+     }
+ }
+ 
+-#[derive(Clone, Debug, Default)]
++#[derive(Clone, Debug, Default, serde::Serialize)]
+ pub struct Report {
+     pub frame_ms: Vec<f64>,
+     pub busy_ms: Vec<f64>,
+@@ -389,6 +389,38 @@ pub fn listing(folder: &Path, lists: (u32, u32), line: &mut dyn FnMut(&str)) ->
+     Ok(())
+ }
+ 
++/// A conservative prerequisite, not a proof that an unchanged GPU replay will match.
++pub fn require_complete(folder: &Path) -> Result<()> {
++    let folder = find(folder)?;
++    let frame = super::evidence::read_frame(&folder)?;
++    let coverage = super::evidence::inspect(&frame, &folder);
++    anyhow::ensure!(coverage.eligible_for_host_gpu_replay, "capture is ineligible: {}", coverage.reasons.join("; "));
++    super::evidence::verify_shader_payloads(&frame, &folder)
++}
++
++pub fn write_report_json(folder: &Path, path: &Path, reports: &[(String, Report)], status: &str, error: Option<&str>) -> Result<()> {
++    let folder = find(folder)?;
++    let frame = super::evidence::read_frame(&folder)?;
++    let coverage = super::evidence::inspect(&frame, &folder);
++    #[derive(serde::Serialize)]
++    #[serde(rename_all = "camelCase")]
++    struct Export<'a> {
++        schema: u32, status: &'a str, error: Option<&'a str>,
++        measurement_scope: &'static str, capture: super::evidence::Coverage,
++        reports: &'a [(String, Report)], whole_game_fps_validated: bool,
++        unchanged_output_matches_capture: bool, unchanged_replay_is_repeatable: bool,
++    }
++    let unchanged = reports.iter().find(|(name, _)| name == "unchanged").map(|(_, report)| report);
++    let unchanged_output_matches_capture = unchanged.is_some_and(|r| r.picture.is_some_and(|(_, exact)| exact));
++    let unchanged_replay_is_repeatable = unchanged.is_some_and(|r| r.pictures.len() >= 2
++        && r.pictures.len() == r.frame_ms.len()
++        && r.pictures.iter().all(|(_, hash)| hash == &r.pictures[0].1));
++    super::evidence::write_json(path, &Export { schema: 1, status, error,
++        measurement_scope: "restored host GPU replay; capture pauses and CPU simulation are excluded",
++        capture: coverage, reports, whole_game_fps_validated: false,
++        unchanged_output_matches_capture, unchanged_replay_is_repeatable }, 12 << 20)
++}
++
+ pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>> {
+     let mut player = Player::load(folder, options)?;
+     let mut out = Vec::new();
+diff --git a/crates/leila-gpu/src/replay/portable-tests/Cargo.lock b/crates/leila-gpu/src/replay/portable-tests/Cargo.lock
+new file mode 100644
+index 0000000..f90543f
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/portable-tests/Cargo.lock
+@@ -0,0 +1,285 @@
++# This file is automatically @generated by Cargo.
++# It is not intended for manual editing.
++version = 4
++
++[[package]]
++name = "anyhow"
++version = "1.0.105"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
++
++[[package]]
++name = "arrayvec"
++version = "0.7.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
++
++[[package]]
++name = "bitflags"
++version = "2.13.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
++
++[[package]]
++name = "blake3"
++version = "1.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
++dependencies = [
++ "arrayvec",
++ "cc",
++ "cfg-if",
++ "constant_time_eq",
++ "cpufeatures",
++]
++
++[[package]]
++name = "cc"
++version = "1.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
++dependencies = [
++ "find-msvc-tools",
++ "shlex",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "constant_time_eq"
++version = "0.6.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
++dependencies = [
++ "rustversion",
++]
++
++[[package]]
++name = "cpufeatures"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "errno"
++version = "0.3.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
++dependencies = [
++ "libc",
++ "windows-sys",
++]
++
++[[package]]
++name = "fastrand"
++version = "2.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
++
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
++
++[[package]]
++name = "getrandom"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
++dependencies = [
++ "cfg-if",
++ "libc",
++ "r-efi",
++]
++
++[[package]]
++name = "itoa"
++version = "1.0.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
++
++[[package]]
++name = "leila-replay-evidence-tests"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "blake3",
++ "serde",
++ "serde_json",
++ "tempfile",
++]
++
++[[package]]
++name = "libc"
++version = "0.2.191"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++
++[[package]]
++name = "linux-raw-sys"
++version = "0.12.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
++
++[[package]]
++name = "memchr"
++version = "2.8.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
++
++[[package]]
++name = "once_cell"
++version = "1.21.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
++
++[[package]]
++name = "proc-macro2"
++version = "1.0.107"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
++dependencies = [
++ "unicode-ident",
++]
++
++[[package]]
++name = "quote"
++version = "1.0.47"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
++dependencies = [
++ "proc-macro2",
++]
++
++[[package]]
++name = "r-efi"
++version = "6.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
++
++[[package]]
++name = "rustix"
++version = "1.1.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
++dependencies = [
++ "bitflags",
++ "errno",
++ "libc",
++ "linux-raw-sys",
++ "windows-sys",
++]
++
++[[package]]
++name = "rustversion"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
++
++[[package]]
++name = "serde"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
++dependencies = [
++ "serde_core",
++ "serde_derive",
++]
++
++[[package]]
++name = "serde_core"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
++dependencies = [
++ "serde_derive",
++]
++
++[[package]]
++name = "serde_derive"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn",
++]
++
++[[package]]
++name = "serde_json"
++version = "1.0.154"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
++dependencies = [
++ "itoa",
++ "memchr",
++ "serde",
++ "serde_core",
++ "zmij",
++]
++
++[[package]]
++name = "shlex"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
++
++[[package]]
++name = "syn"
++version = "3.0.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
++[[package]]
++name = "tempfile"
++version = "3.27.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
++dependencies = [
++ "fastrand",
++ "getrandom",
++ "once_cell",
++ "rustix",
++ "windows-sys",
++]
++
++[[package]]
++name = "unicode-ident"
++version = "1.0.27"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
++
++[[package]]
++name = "windows-link"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
++
++[[package]]
++name = "windows-sys"
++version = "0.61.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
++dependencies = [
++ "windows-link",
++]
++
++[[package]]
++name = "zmij"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+diff --git a/crates/leila-gpu/src/replay/portable-tests/Cargo.toml b/crates/leila-gpu/src/replay/portable-tests/Cargo.toml
+new file mode 100644
+index 0000000..59cc37b
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/portable-tests/Cargo.toml
+@@ -0,0 +1,14 @@
++[package]
++name = "leila-replay-evidence-tests"
++version = "0.1.0"
++edition = "2024"
++publish = false
++[workspace]
++[dependencies]
++anyhow = "1.0.104"
++serde = { version = "1.0.229", features = ["derive"] }
++serde_json = "=1.0.154"
++tempfile = "3.27.0"
++blake3 = "1.8.7"
++[features]
++diagnostics = []
+diff --git a/crates/leila-gpu/src/replay/portable-tests/src/lib.rs b/crates/leila-gpu/src/replay/portable-tests/src/lib.rs
+new file mode 100644
+index 0000000..32b8748
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/portable-tests/src/lib.rs
+@@ -0,0 +1,7 @@
++#![allow(dead_code)]
++#[path = "../../budget.rs"]
++mod budget;
++#[path = "../../wire.rs"]
++mod wire;
++#[path = "../../evidence.rs"]
++mod evidence;
+diff --git a/crates/leila-gpu/src/replay/record.rs b/crates/leila-gpu/src/replay/record.rs
+index dc876e7..3d744cd 100644
+--- a/crates/leila-gpu/src/replay/record.rs
++++ b/crates/leila-gpu/src/replay/record.rs
+@@ -15,7 +15,7 @@ use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR};
+ use super::hook::{self, method, noted_entry, orig};
+ use super::states::{self, Change, States};
+ use super::wire::{self, ALL, Barrier, Cmd, Loc, NONE, Part, Place, Slot, Va, Wire, slot};
+-use super::{gpu, pso, snap};
++use super::{budget::{Budget, env_bytes}, gpu, pso, snap};
+ 
+ type Ptr = *mut c_void;
+ type Out = *mut *mut c_void;
+@@ -280,6 +280,10 @@ impl Ids {
+ 
+ pub(super) struct Recorder {
+     pub(super) settings: Settings,
++    pub(super) payload: Budget,
++    pub(super) cpu_capacity: Budget,
++    pub(super) staging_bytes: u64,
++    pub(super) omitted: Mutex<BTreeMap<u32, (u64, String)>>,
+     pub(super) folder: PathBuf,
+     pub(super) began: std::time::Instant,
+     next: AtomicU32,
+@@ -358,6 +362,12 @@ impl Recorder {
+         let file = std::fs::File::create(folder.join("shaders.bin"))?;
+         Ok(Recorder {
+             settings,
++            // Reserve 16 MiB separately for the binary frame description. Payload files
++            // have one shared budget; zero pages and failed writes keep conservative reservations.
++            payload: Budget::new(env_bytes("LEILA_RECORD_MAX_BYTES", 224 << 20, 32 << 20, 8 << 30).saturating_sub(16 << 20)),
++            cpu_capacity: Budget::new(env_bytes("LEILA_RECORD_CPU_BYTES", 128 << 20, 1 << 20, 1 << 30)),
++            staging_bytes: env_bytes("LEILA_RECORD_STAGING_BYTES", 64 << 20, 1 << 20, 256 << 20),
++            omitted: Mutex::default(),
+             folder,
+             began: std::time::Instant::now(),
+             next: AtomicU32::new(1),
+@@ -394,6 +404,16 @@ impl Recorder {
+         self.next.fetch_add(1, Ordering::Relaxed)
+     }
+ 
++    pub(super) fn close_shader_file(&self) { drop(lock(&self.codes).file.take()); }
++
++    pub(super) fn omit(&self, resource: u32, bytes: u64, reason: &'static str) {
++        self.problem(reason);
++        let mut omitted = lock(&self.omitted);
++        if omitted.len() < 16_384 || omitted.contains_key(&resource) {
++            omitted.entry(resource).or_insert((bytes, reason.to_owned()));
++        }
++    }
++
+     pub(super) fn problem(&self, what: &str) {
+         self.problem_times(what, 1);
+     }
+@@ -631,6 +651,12 @@ impl Recorder {
+         if let Some(&i) = codes.index.get(&hash) {
+             return i;
+         }
++        if codes.file.is_none() { return u32::MAX; }
++        if !self.payload.reserve(bytes.len() as u64) {
++            drop(codes);
++            self.problem("shader payload omitted by recorder byte budget");
++            return u32::MAX;
++        }
+         let i = codes.all.len() as u32;
+         let at = codes.at;
+         let wrote = codes
+diff --git a/crates/leila-gpu/src/replay/snap.rs b/crates/leila-gpu/src/replay/snap.rs
+index 29241fe..a34138a 100644
+--- a/crates/leila-gpu/src/replay/snap.rs
++++ b/crates/leila-gpu/src/replay/snap.rs
+@@ -17,8 +17,8 @@ use super::wire::{
+ 
+ type Fault = Box<dyn std::error::Error + Send + Sync>;
+ 
+-const STAGING: u64 = 256 << 20;
+-const STAGINGS: usize = 4;
++// Staging is configured per recorder; its default is 64 MiB.
++const STAGINGS: usize = 2;
+ const PIECE: u64 = 32 << 20;
+ const PAGE: usize = 4096;
+ const CHUNK: usize = 1 << 20;
+@@ -126,14 +126,47 @@ fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+     crate::screenshot::encode_png(width, height, &raw)
+ }
+ 
++fn unix_ms() -> u64 {
++    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
++        .unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64
++}
++
+ fn stop(r: &Recorder, phase: &mut Phase, e: &(dyn std::error::Error + Send + Sync)) {
+-    tracing::error!("frame recorder: the capture failed: {e}");
++    tracing::error!(unix_ms = unix_ms(), "frame recorder: the capture failed: {e}");
+     let _ = std::fs::write(r.folder.join("failed.txt"), e.to_string());
+-    phase.stage = Stage::Done;
++    r.problem("capture terminated early; partial evidence only");
++    let old = std::mem::replace(&mut phase.stage, Stage::Done);
+     r.watching.store(false, Ordering::SeqCst);
+     r.arm(false);
+-    let held = std::mem::take(&mut *lock(&r.held));
+-    drop(held);
++    if let Stage::Capturing(mut c) = old {
++        if let Err(error) = c.finish(r) { tracing::warn!(%error, "partial recorder evidence could not be finalized"); }
++        let held = std::mem::take(&mut *lock(&r.held));
++        if !c.retired() {
++            // A timed-out GPU can still reference capture staging, allocators and
++            // source objects. Keep them until their actual fences retire. If the
++            // cleanup thread cannot start, intentionally retain this one bounded
++            // capture until process exit instead of freeing live GPU memory.
++            let pending = Arc::new(std::sync::Mutex::new(Some((c, held))));
++            let pending_thread = pending.clone();
++            match std::thread::Builder::new().name("capture-retirement".into()).spawn(move || {
++                loop {
++                    {
++                        let mut owner = lock(&pending_thread);
++                        if owner.as_ref().is_none_or(|(capture, _)| capture.retired()) {
++                            drop(owner.take());
++                            break;
++                        }
++                    }
++                    std::thread::sleep(std::time::Duration::from_millis(250));
++                }
++            }) {
++                Ok(_) => tracing::warn!("capture owners quarantined until actual GPU retirement"),
++                Err(error) => { tracing::warn!(%error, "capture quarantine retained until process exit"); std::mem::forget(pending); }
++            }
++        }
++    } else {
++        drop(std::mem::take(&mut *lock(&r.held)));
++    }
+ }
+ 
+ pub(super) fn present(r: &Recorder, texture: &ID3D12Resource, state: u32) {
+@@ -174,7 +207,7 @@ pub(super) fn present(r: &Recorder, texture: &ID3D12Resource, state: u32) {
+                     waited,
+                     "frame recorder: the next frame is captured"
+                 );
+-                match Capture::new(r) {
++                match Capture::new(r, texture) {
+                     Ok(c) => phase.stage = Stage::Capturing(Box::new(c)),
+                     Err(e) => stop(r, &mut phase, &*e),
+                 }
+@@ -325,13 +358,17 @@ struct Capture {
+     presents: Vec<wire::Present>,
+     present_file: File,
+     present_at: u64,
++    reserved_present: u64,
+     calls: Vec<(String, u64)>,
+     began: Instant,
++    started_unix_ms: u64,
++    started_host_frame: u64,
++    retained_gpu: Vec<ID3D12Resource>,
+     took: BTreeMap<&'static str, std::time::Duration>,
+ }
+ 
+ impl Capture {
+-    fn new(r: &Recorder) -> Result<Capture, Fault> {
++    fn new(r: &Recorder, previous_present: &ID3D12Resource) -> Result<Capture, Fault> {
+         let _ours = Ours::new();
+         let device = r.device().ok_or("no device")?;
+         let queues = lock(&r.queues).clone();
+@@ -341,10 +378,13 @@ impl Capture {
+             .ok_or("no drawing queue")?;
+         let mut others = Vec::new();
+         for (queue, _) in queues.iter().filter(|q| q.0 != direct.0) {
+-            others.push(Worker::new(&device, queue)?);
++            others.push(Worker::capture(&device, queue)?);
+         }
++        let (_, present_bytes) = gpu::footprints(&device, &unsafe { previous_present.GetDesc() }, 0, 1);
++        let reserved_present = present_bytes.checked_mul(u64::from(r.settings.frames))
++            .filter(|&bytes| present_bytes <= r.staging_bytes && r.payload.reserve(bytes)).unwrap_or(0);
+         Ok(Capture {
+-            worker: Worker::new(&device, &direct.0)?,
++            worker: Worker::capture(&device, &direct.0)?,
+             others,
+             started: false,
+             frame: 0,
+@@ -363,12 +403,27 @@ impl Capture {
+             presents: Vec::new(),
+             present_file: File::create(r.folder.join("present.bin"))?,
+             present_at: 0,
++            reserved_present,
+             calls: not_recorded_calls(),
+             began: Instant::now(),
++            started_unix_ms: 0,
++            started_host_frame: 0,
++            retained_gpu: Vec::new(),
+             took: BTreeMap::new(),
+         })
+     }
+ 
++    fn retired(&self) -> bool {
++        self.worker.retired() && self.others.iter().all(Worker::retired)
++    }
++
++    fn check_deadline(&self) -> Result<(), Fault> {
++        if self.began.elapsed() > std::time::Duration::from_secs(30) {
++            return Err("workload capture exceeded its 30 second cooperative deadline".into());
++        }
++        Ok(())
++    }
++
+     fn timed<T>(
+         &mut self,
+         what: &'static str,
+@@ -382,6 +437,9 @@ impl Capture {
+ 
+     fn start(&mut self, r: &Recorder) -> Result<(), Fault> {
+         self.began = Instant::now();
++        self.started_unix_ms = unix_ms();
++        self.started_host_frame = crate::frame::current();
++        tracing::info!(host_frame = self.started_host_frame, unix_ms = self.started_unix_ms, "workload capture started; live frame timings are instrumented");
+         r.watching.store(true, Ordering::SeqCst);
+         self.started = true;
+         self.worker.idle()?;
+@@ -459,18 +517,25 @@ impl Capture {
+     fn snapshot(&mut self, r: &Recorder, all: &[Arc<Res>]) -> Result<(), Fault> {
+         let device = self.worker.device.clone();
+         let mut pieces: Vec<Piece> = Vec::new();
+-        for res in all.iter().filter(|res| res.seen == Seen::No) {
++        let staging = r.staging_bytes;
++        let mut candidates: Vec<_> = all.iter().filter(|res| res.seen == Seen::No).collect();
++        candidates.sort_by_key(|res| if res.is_buffer() { res.desc.width } else { gpu::footprints(&device, &gpu::to_desc(&res.desc), 0, res.subs).1 });
++        for res in candidates {
+             if matches!(res.place, Place::BackBuffer {}) || self.idle.contains(&res.id) {
+                 continue;
+             }
+             if res.made_in == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE.0 {
+-                r.problem("native ray-tracing acceleration structure buffers are not captured");
++                r.omit(res.id, res.desc.width, "native ray-tracing acceleration structure buffers are not captured");
+                 continue;
+             }
+             if res.is_buffer() {
++                if !r.payload.reserve(res.desc.width) {
++                    r.omit(res.id, res.desc.width, "initial buffer omitted by recorder byte budget");
++                    continue;
++                }
+                 let mut at = 0;
+                 while at < res.desc.width {
+-                    let len = PIECE.min(res.desc.width - at);
++                    let len = PIECE.min(staging).min(res.desc.width - at);
+                     pieces.push(Piece {
+                         res: res.clone(),
+                         first: at,
+@@ -483,14 +548,16 @@ impl Capture {
+                 continue;
+             }
+             if res.desc.samples[0] > 1 {
+-                r.problem("contents of multisampled textures are not in the capture");
++                r.omit(res.id, 0, "contents of multisampled textures are not in the capture");
+                 continue;
+             }
+             let desc = gpu::to_desc(&res.desc);
+             let (_, total) = gpu::footprints(&device, &desc, 0, res.subs);
+             if total == u64::MAX {
+-                r.problem("contents of a texture without a copyable layout are not in the capture");
+-            } else if total <= STAGING {
++                r.omit(res.id, total, "contents of a texture without a copyable layout are not in the capture");
++            } else if !r.payload.reserve(total) {
++                r.omit(res.id, total, "initial texture omitted by recorder byte budget");
++            } else if total <= staging {
+                 pieces.push(Piece {
+                     res: res.clone(),
+                     first: 0,
+@@ -501,7 +568,7 @@ impl Capture {
+             } else {
+                 for sub in 0..res.subs {
+                     let (_, len) = gpu::footprints(&device, &desc, sub, 1);
+-                    if len <= STAGING {
++                    if len <= staging {
+                         pieces.push(Piece {
+                             res: res.clone(),
+                             first: u64::from(sub),
+@@ -510,9 +577,7 @@ impl Capture {
+                             at: 0,
+                         });
+                     } else {
+-                        r.problem(
+-                            "contents of a texture level of over 256 MB are not in the capture",
+-                        );
++                        r.omit(res.id, len, "texture level exceeds configured staging budget");
+                     }
+                 }
+             }
+@@ -521,7 +586,7 @@ impl Capture {
+         let mut at = 0u64;
+         for mut p in pieces {
+             at = at.next_multiple_of(512);
+-            if at + p.len > STAGING {
++            if at + p.len > staging {
+                 batches.push(Vec::new());
+                 at = 0;
+             }
+@@ -536,10 +601,11 @@ impl Capture {
+             stagings.push(gpu::buffer(
+                 &device,
+                 D3D12_HEAP_TYPE_READBACK,
+-                STAGING,
++                staging,
+                 D3D12_RESOURCE_FLAG_NONE,
+             )?);
+         }
++        self.retained_gpu.extend(stagings.iter().map(|s| s.0.clone()));
+         let file = File::create(r.folder.join("contents.bin"))?;
+         let end = AtomicU64::new(0);
+         let contents: std::sync::Mutex<Vec<Content>> = std::sync::Mutex::default();
+@@ -590,6 +656,7 @@ impl Capture {
+             }
+             let todo = todo;
+             for mut pieces in batches {
++                self.check_deadline()?;
+                 {
+                     let held = lock(&r.held);
+                     pieces.retain(|p| held.contains_key(&p.res.id));
+@@ -610,6 +677,7 @@ impl Capture {
+             return Err(e.into());
+         }
+         self.contents = contents.into_inner().unwrap_or_else(|e| e.into_inner());
++        self.retained_gpu.clear(); // Every submitted copy was waited above.
+         Ok(())
+     }
+ 
+@@ -630,8 +698,14 @@ impl Capture {
+             if !lock(&r.held).contains_key(&res.id) {
+                 continue;
+             }
++            let size = usize::try_from(res.desc.width)?;
++            let mirror = if res.seen == Seen::Combined { res.desc.width } else { 0 };
++            let required = res.desc.width.checked_add(mirror).unwrap_or(u64::MAX);
++            if !r.cpu_capacity.reserve(required) {
++                r.omit(res.id, required, "CPU snapshot omitted by recorder memory budget");
++                continue;
++            }
+             let object = res.object();
+-            let size = res.desc.width as usize;
+             let (live, through) = if res.seen == Seen::Cached {
+                 let mut data = std::ptr::null_mut();
+                 unsafe { object.Map(0, None, Some(&mut data))? };
+@@ -641,7 +715,7 @@ impl Capture {
+                 let i = match room {
+                     Some(i) => i,
+                     None => {
+-                        let len = STAGING.max(size as u64);
++                        let len = size as u64;
+                         let (b, data) = gpu::buffer(
+                             &self.worker.device,
+                             D3D12_HEAP_TYPE_READBACK,
+@@ -744,6 +818,10 @@ impl Capture {
+                             let bytes = unsafe {
+                                 std::slice::from_raw_parts(kept[b].0.add(at + from), to - from)
+                             };
++                            if !r.payload.reserve(bytes.len() as u64) {
++                                r.omit(buffers[b].id, bytes.len() as u64, "CPU delta omitted by recorder byte budget");
++                                continue;
++                            }
+                             let file_at = end.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                             if let Err(e) = write_at(file, bytes, file_at) {
+                                 lock(&failed).get_or_insert(e);
+@@ -774,10 +852,12 @@ impl Capture {
+         _queue: &ID3D12CommandQueue,
+         lists: &[Option<Arc<Vec<u8>>>],
+     ) -> Result<(), Fault> {
++        let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::WorkloadCapture, crate::frame::current(), 1);
+         let first = !self.started;
+         if first {
+             self.start(r)?;
+         } else {
++            self.check_deadline()?;
+             self.timed("waiting for the card", |c| Ok(c.worker.idle()?))?;
+         }
+         let mut written = std::mem::take(&mut *lock(&r.writes));
+@@ -852,17 +932,27 @@ impl Capture {
+     }
+ 
+     fn present(&mut self, r: &Recorder, texture: &ID3D12Resource, state: u32) -> Result<(), Fault> {
++        let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::WorkloadCapture, crate::frame::current(), 2);
+         self.worker.idle()?;
+         let desc = unsafe { texture.GetDesc() };
+         let (f, total) = gpu::footprints(&self.worker.device, &desc, 0, 1);
++        let reserved = if total <= self.reserved_present { self.reserved_present -= total; true } else { r.payload.reserve(total) };
++        if total > r.staging_bytes || !reserved {
++            r.omit(r.resource(texture.as_raw()), total, "presented output omitted by recorder byte or staging budget");
++            self.frame += 1;
++            return Ok(());
++        }
+         let (back, data) = gpu::buffer(
+             &self.worker.device,
+             D3D12_HEAP_TYPE_READBACK,
+             total,
+             D3D12_RESOURCE_FLAG_NONE,
+         )?;
++        self.retained_gpu.push(back.clone());
+         self.worker
+             .run(|list| read_sub(list, texture, 0, state, &back, f[0]))?;
++        self.retained_gpu.clear(); // Copy and every earlier capture operation retired.
++
+         let bytes = unsafe { std::slice::from_raw_parts(data, total as usize) };
+         write_at(&self.present_file, bytes, self.present_at)?;
+         let id = r.resource(texture.as_raw());
+@@ -878,10 +968,12 @@ impl Capture {
+         });
+         self.present_at += total;
+         match gpu::rgb(width, height, pitch, desc.Format.0, bytes) {
+-            Some(rgb) => std::fs::write(
+-                r.folder.join(format!("frame-{}.png", self.frame)),
+-                png(width, height, &rgb),
+-            )?,
++            Some(rgb) => {
++                let png = png(width, height, &rgb);
++                if r.payload.reserve(png.len() as u64) {
++                    std::fs::write(r.folder.join(format!("frame-{}.png", self.frame)), png)?;
++                }
++            },
+             None => r.problem("the presented format is not shown in a PNG"),
+         }
+         self.frame += 1;
+@@ -1054,9 +1146,25 @@ impl Capture {
+             contents: std::mem::take(&mut self.contents),
+             presents: std::mem::take(&mut self.presents),
+         };
+-        frame.write(&r.folder.join("frame.bin"))?;
++        r.close_shader_file();
++        if !super::evidence::write_frame(&frame, &r.folder)? {
++            r.problem("binary frame description exceeded 16 MiB budget");
++        }
++        let omissions: Vec<_> = lock(&r.omitted).iter().map(|(&resource, (required_bytes, reason))| super::evidence::Omission {
++            resource, required_bytes: *required_bytes, reason: reason.clone(),
++        }).collect();
++        super::evidence::export_frame(&frame, &r.folder, &r.folder, &omissions)?;
++        super::evidence::write_json(&r.folder.join("metadata.json"), &serde_json::json!({
++            "schema": 1, "payloadLimitBytes": r.payload.limit(), "payloadReservedBytes": r.payload.used(),
++            "frameLimitBytes": 16u64 << 20, "cpuSnapshotLimitBytes": r.cpu_capacity.limit(),
++            "cpuSnapshotReservedBytes": r.cpu_capacity.used(), "stagingBytesPerBuffer": r.staging_bytes,
++            "maxStagingBuffers": STAGINGS, "captureSeconds": self.began.elapsed().as_secs_f64(),
++            "captureChangesScheduling": true,
++            "startedUnixMillis": self.started_unix_ms, "finishedUnixMillis": unix_ms(),
++            "startedHostFrame": self.started_host_frame, "finishedHostFrame": crate::frame::current(),
++        }), 64 << 10)?;
+         std::fs::write(r.folder.join("notes.txt"), notes.join("\n"))?;
+-        tracing::info!(folder = %r.folder.display(), "frame recorder: the frame is captured");
++        tracing::info!(folder = %r.folder.display(), unix_ms = unix_ms(), host_frame = crate::frame::current(), "frame recorder: the frame is captured");
+         Ok(())
+     }
+ }
+diff --git a/crates/leila-gpu/src/replay/wire.rs b/crates/leila-gpu/src/replay/wire.rs
+index fad631d..798e747 100644
+--- a/crates/leila-gpu/src/replay/wire.rs
++++ b/crates/leila-gpu/src/replay/wire.rs
+@@ -118,7 +118,7 @@ impl Wire for String {
+     }
+ }
+ 
+-#[derive(Clone, Debug, PartialEq, Eq, Default)]
++#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize)]
+ pub struct Blob(pub Vec<u8>);
+ 
+ impl Wire for Blob {
+@@ -150,7 +150,7 @@ tuples!(A 0, B 1, C 2);
+ macro_rules! wire_struct {
+     ($(#[$meta:meta])* $name:ident { $($(#[$fmeta:meta])* $f:ident : $t:ty),* $(,)? }) => {
+         $(#[$meta])*
+-        #[derive(Clone, Debug, PartialEq)]
++        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+         pub struct $name { $($(#[$fmeta])* pub $f: $t),* }
+         impl Wire for $name {
+             fn put(&self, out: &mut Vec<u8>) {
+@@ -166,7 +166,7 @@ macro_rules! wire_struct {
+ macro_rules! wire_enum {
+     ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $tag:literal $var:ident { $($f:ident : $t:ty),* $(,)? }),* $(,)? }) => {
+         $(#[$meta])*
+-        #[derive(Clone, Debug, PartialEq)]
++        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+         pub enum $name { $($(#[$vmeta])* $var { $($f: $t),* }),* }
+         impl Wire for $name {
+             fn put(&self, out: &mut Vec<u8>) {
+@@ -191,16 +191,21 @@ pub const NONE: u32 = 0;
+ pub const ALL: u32 = u32::MAX;
+ 
+ #[repr(C)]
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+ pub struct Slot {
+     pub kind: u8,
+     pub described: u8,
+     pub pad: u16,
+     pub res: u32,
+     pub counter: u32,
++    #[serde(serialize_with = "serialize_descriptor_bytes")]
+     pub desc: [u8; 52],
+ }
+ 
++fn serialize_descriptor_bytes<S: serde::Serializer>(bytes: &[u8; 52], serializer: S) -> Result<S::Ok, S::Error> {
++    serde::Serialize::serialize(bytes.as_slice(), serializer)
++}
++
+ pub mod slot {
+     pub const EMPTY: u8 = 0;
+     pub const CBV: u8 = 1;
+-- 
+2.56.1
+

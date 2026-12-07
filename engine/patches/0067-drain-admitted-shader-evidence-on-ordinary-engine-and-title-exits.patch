@@ -1,0 +1,62 @@
+From ba2fe0b906c3b73b4ee6e982080b00c567baabec Mon Sep 17 00:00:00 2001
+From: Leila engineering <leila-engineering@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 19:46:33 -0700
+Subject: [PATCH] Drain admitted shader evidence on ordinary engine and title
+ exits
+
+---
+ apps/leila/src/main.rs                 | 6 ++++++
+ crates/leila-hle/src/lib.rs            | 1 +
+ crates/leila-hle/src/modules/kernel.rs | 2 ++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/apps/leila/src/main.rs b/apps/leila/src/main.rs
+index 039484f..b44f247 100644
+--- a/apps/leila/src/main.rs
++++ b/apps/leila/src/main.rs
+@@ -421,6 +421,12 @@ fn with_play(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+ }
+ 
+ fn main() -> Result<()> {
++    let result = main_inner();
++    let _ = leila_hle::shader_evidence::finish(std::time::Duration::from_secs(2));
++    result
++}
++
++fn main_inner() -> Result<()> {
+     let only_looking = std::env::args().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version" | "help"));
+     leila_core::renamed::carry_over_with(!only_looking);
+     if !only_looking {
+diff --git a/crates/leila-hle/src/lib.rs b/crates/leila-hle/src/lib.rs
+index eb1243e..186fc6a 100644
+--- a/crates/leila-hle/src/lib.rs
++++ b/crates/leila-hle/src/lib.rs
+@@ -24,6 +24,7 @@ pub use leila_gpu::install_leila_font;
+ #[cfg(windows)]
+ pub use leila_gpu::{LeilaActions, LeilaAsk, LeilaStatus, provide_leila_actions, set_leila_music_dir};
+ pub use leila_gpu::frames_begun;
++pub use leila_gpu::shader_evidence;
+ #[cfg(windows)]
+ pub use leila_gpu::cpu_mirror_files;
+ 
+diff --git a/crates/leila-hle/src/modules/kernel.rs b/crates/leila-hle/src/modules/kernel.rs
+index 4c159cf..54266be 100644
+--- a/crates/leila-hle/src/modules/kernel.rs
++++ b/crates/leila-hle/src/modules/kernel.rs
+@@ -299,11 +299,13 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
+ 
+ pub extern "C" fn exit(code: i32) -> ! {
+     tracing::warn!(code, from = %host::callers(), "title exits");
++    let _ = leila_gpu::shader_evidence::finish(std::time::Duration::from_secs(2));
+     host::exit(code)
+ }
+ 
+ pub extern "system" fn ExitProcess(code: u32) -> ! {
+     tracing::warn!(code, from = %host::callers(), "title calls ExitProcess");
++    let _ = leila_gpu::shader_evidence::finish(std::time::Duration::from_secs(2));
+     #[cfg(windows)]
+     leila_loader::exit_notices();
+     host::exit_process(code)
+-- 
+2.56.1
+

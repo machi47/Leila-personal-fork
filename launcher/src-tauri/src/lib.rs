@@ -2,6 +2,7 @@ mod config;
 mod diagnostics;
 mod download;
 mod engine;
+mod evidence;
 mod game_settings;
 mod launch;
 mod launch_log;

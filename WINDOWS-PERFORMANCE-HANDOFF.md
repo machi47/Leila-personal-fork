@@ -246,14 +246,18 @@ updates. Keep the raw trace alongside the host report and visual recordings.
 ## Automatic evidence and screenshot priority
 
 The full launcher now owns ordinary capture: Play starts a bounded frame/log/process
-recording, exit/crash/Stop finalizes a ZIP no larger than 16 MiB, and Show diagnostics
+recording, exit/crash/Stop finalizes a ZIP no larger than 448 MiB, and Show diagnostics
 selects it. Launcher restart recovers eligible interrupted sessions. No credentials
 or upload are part of this feature. Build through `scripts/build-auto-capture.ps1`;
 read `engineering/AUTOMATIC-DIAGNOSTICS.md` and current validation before native use.
 
 The 119-column frame schema is accompanied by `phase-state.json` (at most 64 KiB)
-and optional `modifications.toml` (at most 16 KiB). The archive has 39 currently
-allowlisted possible entries within a 40-entry safety cap. Independent phases
+and optional `modifications.toml` (at most 16 KiB). The archive now also includes actual original/translated shader bytes, selected
+raw GPU resources and exact command operands, with a 4,480-entry safety cap.
+The bundled analysis helper exports readable evidence and attempts guarded
+unchanged replay after game exit. See `engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md`
+for the capture selection, detailed budgets and coverage contract. The initial
+GPU snapshot changes scheduling; its live FPS is ineligible for acceptance. Independent phases
 remain observable without completed frames. Normal diagnostics sample roughly
 one in 256 eligible pipeline bindings, at most 32 per host present, and retire
 queries against actual producer fences. This supplies bounded hot-hash evidence,
@@ -289,7 +293,7 @@ See `engineering/AUTOMATIC-DIAGNOSTICS.md` for the source map and semantics.
 **Acceptance:** build the full launcher; normal exit, game crash, Stop during a
 hang and launcher kill/restart each retain one readable report or an explicit
 preserved/uncertain session. A long run rotates files without increasing the
-finished report above 16 MiB. Verify source/binary/settings identity, retained
+finished report above 448 MiB. Verify source/binary/settings identity, retained
 recent evidence, missing/truncated markers, and unchanged gameplay settings.
 Native overhead and Windows process/GUI behavior remain to be measured. Preserve
 bounded storage, a nonblocking frame producer and no credential/upload dependency.

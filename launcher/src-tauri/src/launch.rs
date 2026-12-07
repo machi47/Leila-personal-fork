@@ -1,6 +1,6 @@
 use crate::config::{Config, GAME_EXE};
 use crate::launch_log::RotatingLog;
-use crate::{diagnostics, download, engine, game_settings, prereqs, runtime_control, system};
+use crate::{diagnostics, download, engine, evidence, game_settings, prereqs, runtime_control, system};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -42,6 +42,7 @@ pub struct Shared {
     pub diagnostics: Mutex<DiagnosticsView>,
     pub diagnostics_gate: Mutex<()>,
     stop_requested: AtomicBool,
+    stop_generation: AtomicU64,
     capture_writers: Arc<AtomicUsize>,
     active_streams: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
@@ -59,6 +60,17 @@ pub struct DiagnosticsView {
 
 fn diagnostics_root(cfg: &Config) -> PathBuf {
     cfg.install_dir.join("diagnostics")
+}
+
+fn installed_runtime_processes(cfg: &Config) -> Result<Vec<u32>, String> {
+    runtime_control::processes_for_images(
+        &[engine::exe(&cfg.install_dir), engine::analysis_exe(&cfg.install_dir)],
+        runtime_control::engine_processes,
+    )
+}
+
+fn installed_runtime_running(cfg: &Config) -> Result<bool, String> {
+    installed_runtime_processes(cfg).map(|pids| !pids.is_empty())
 }
 
 fn redactions(cfg: &Config) -> Vec<(String, String)> {
@@ -115,14 +127,18 @@ pub fn recover_diagnostics(app: &AppHandle, shared: &Shared) {
         let view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
         if view.recording || view.finalizing { return; }
     }
+    // Holding the launch gate and idle lock prevents any new owner or writer
+    // from starting while same-launcher deferred sessions are recovered.
+    let child = shared.child.lock().unwrap_or_else(|e| e.into_inner());
+    if child.is_some() || shared.capture_writers.load(Ordering::Acquire) != 0 { return; }
     let cfg = Config::load();
     let root = diagnostics_root(&cfg);
-    let runtime = runtime_control::engine_running(&engine::exe(&cfg.install_dir));
+    let runtime = installed_runtime_running(&cfg);
     let safe_to_recover = matches!(runtime, Ok(false));
     let recovered = if safe_to_recover {
         shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).finalizing = true;
         emit_diagnostics(app, shared);
-        diagnostics::recover(&root, &redactions(&cfg))
+        diagnostics::recover_from_idle_launcher(&root, &redactions(&cfg))
     } else { Vec::new() };
     let recent = diagnostics::recent(&root);
     let mut view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
@@ -646,6 +662,17 @@ struct OutputCapture {
 }
 
 impl OutputCapture {
+    fn evidence(app: &AppHandle, shared: &Shared, directory: &Path, stage: &str) -> Self {
+        let create = |stream: &str| {
+            let prefix = format!("{stage}-{stream}");
+            match PipeSink::new(directory, &prefix, None, None, shared.capture_writers.clone(), shared.active_streams.clone()) {
+                Ok(sink) => Some(sink),
+                Err(error) => { capture_error(app, shared, error); None }
+            }
+        };
+        Self { stdout: create("stdout"), stderr: create("stderr"), directory: directory.to_path_buf() }
+    }
+
     fn new(app: &AppHandle, shared: &Shared, cfg: &Config, capture: Option<&diagnostics::DiagnosticsSession>, attempt: Option<u32>, line: Option<ProgressLine>) -> Self {
         let preload = attempt.is_some();
         let directory = capture.map(|c| c.directory().to_path_buf()).unwrap_or_else(|| cfg.logs_dir());
@@ -833,6 +860,13 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
     if let Some(capture) = capture {
         effective_environment.push(("LEILA_DIAGNOSTICS".into(), "1".into()));
         effective_environment.push(("LEILA_BENCH_CSV".into(), capture.frame_csv().to_string_lossy().into_owned()));
+        match evidence::prepare(capture.directory(), prereqs::free_space_mb(capture.directory())) {
+            Ok(prepared) => {
+                effective_environment.extend(prepared.environment);
+                capture_metadata(app, shared, Some(capture), json!({"evidenceRequest": prepared.report}));
+            }
+            Err(error) => capture_error(app, shared, format!("Detailed evidence could not start: {error}")),
+        }
     }
     // Capture only explicit launcher-owned flags, never the inherited environment.
     cmd.args(&args).envs(effective_environment.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
@@ -902,7 +936,7 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
     let mut descendants_warned = false;
     loop {
         process.sample(app, shared, capture, "waiting_for_runtime_exit");
-        match runtime_control::engine_running(&exe) {
+        match installed_runtime_running(cfg) {
             Ok(false) => break,
             Ok(true) => {},
             Err(error) => {
@@ -974,6 +1008,9 @@ pub fn run(app: AppHandle, shared: Arc<Shared>, start_game: bool) {
         drop(view);
         emit_diagnostics(&app, &shared);
         copy_current_crash_log(&app, &shared, &capture, &cfg, started);
+        if shared.capture_writers.load(Ordering::Acquire) == 0 && shared.child.lock().unwrap().is_none() {
+            finish_evidence(&app, &shared, &cfg, &capture);
+        }
         let capture_issue = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).error.clone();
         let outcome = json!({
             "success": result.is_ok(), "error": result.as_ref().err(),
@@ -999,6 +1036,132 @@ pub fn run(app: AppHandle, shared: Arc<Shared>, start_game: bool) {
     }
 }
 
+fn finish_evidence(app: &AppHandle, shared: &Shared, cfg: &Config, capture: &diagnostics::DiagnosticsSession) {
+    let root = capture.directory().join("evidence");
+    if !root.is_dir() { return; }
+    let mut report = evidence::load(&root);
+    // A Stop that ended gameplay must still produce its decoded evidence. Only
+    // a new Cancel after this phase begins cancels the separate helper jobs.
+    let stop_generation = shared.stop_generation.load(Ordering::Acquire);
+    let helper = engine::analysis_exe(&cfg.install_dir);
+    report["analysis_helper"] = executable_identity(&helper);
+    report["shader_index_present"] = json!(evidence::plain_file(&root.join("shaders/index.json")));
+    let captures = match evidence::captures(&root) {
+        Ok(captures) => captures,
+        Err(error) => {
+            report["state"] = json!("capture_inventory_failed");
+            report["error"] = json!(error);
+            if let Err(error) = evidence::save(&root, &report) { capture_error(app, shared, error); }
+            return;
+        }
+    };
+    let mut results = Vec::new();
+    let helper_available = evidence::plain_file(&helper);
+    for folder in &captures {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut jobs = Vec::new();
+        for job in [evidence::Job::Export, evidence::Job::Replay] {
+            if !helper_available {
+                jobs.push(json!({"job":job.label(),"state":"helper_missing"}));
+                continue;
+            }
+            if shared.stop_generation.load(Ordering::Acquire) != stop_generation {
+                jobs.push(json!({"job":job.label(),"state":"cancelled","note":"Captured files remain in the report; post-run analysis was not executed."}));
+                continue;
+            }
+            emit_progress(app, "evidence", "Preparing evidence", job.label().into(), 0, 0);
+            emit_status(app, "preparing", "Preparing this session's evidence. Cancel remains available.");
+            let outcome = evidence_job(app, shared, cfg, capture, &helper, folder, job, stop_generation);
+            let continue_jobs = outcome["state"].as_str() == Some("completed");
+            jobs.push(outcome);
+            if !continue_jobs {
+                // Do not attempt a GPU replay after an export/parser failure or
+                // while the prior helper's exit is uncertain.
+                break;
+            }
+        }
+        results.push(json!({"capture":name,"jobs":jobs}));
+    }
+    report["captures"] = json!(results);
+    report["state"] = json!(if captures.is_empty() { "no_completed_frame_manifest" } else { "collection_finished" });
+    report["note"] = json!("This archive includes actual captured payloads and decoded evidence when available. See each capture's coverage.json and analysis.json; file presence, successful metadata export, or collection_finished does not establish replay completeness, correct rendering, or a performance improvement.");
+    if let Err(error) = evidence::save(&root, &report) { capture_error(app, shared, error); }
+}
+
+fn evidence_job(app: &AppHandle, shared: &Shared, cfg: &Config, capture: &diagnostics::DiagnosticsSession, helper: &Path, folder: &Path, job: evidence::Job, stop_generation: u64) -> Value {
+    let root = capture.directory().join("evidence");
+    let mut output = OutputCapture::evidence(app, shared, &root, job.label());
+    let mut cmd = command(cfg, crate::specs(), helper);
+    cmd.args(job.arguments(folder)).stdin(Stdio::null());
+    output.configure(&mut cmd);
+    let started = Instant::now();
+    // Match Stop's busy -> child lock order. A gameplay Stop must finish its
+    // installed-process sweep before a new post-run helper can be registered.
+    let launch_gate = shared.busy.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = shared.child.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() || shared.stop_generation.load(Ordering::Acquire) != stop_generation {
+        drop(slot);
+        drop(launch_gate);
+        output.finish(app, shared);
+        return json!({"job":job.label(),"state":"cancelled_or_process_active"});
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            drop(slot);
+            drop(launch_gate);
+            output.finish(app, shared);
+            return json!({"job":job.label(),"state":"spawn_failed","error":error.to_string()});
+        }
+    };
+    let registration_error = capture.set_pid(child.id()).err();
+    if let Some(error) = &registration_error { capture_error(app, shared, error.clone()); }
+    output.attach(&mut child, app, shared);
+    *slot = Some(child);
+    drop(slot);
+    drop(launch_gate);
+    let mut kill_at = None;
+    let mut timed_out = false;
+    let mut query_error = None;
+    let outcome = loop {
+        let cancelled = shared.stop_generation.load(Ordering::Acquire) != stop_generation;
+        if kill_at.is_none() && (registration_error.is_some() || cancelled || started.elapsed() >= job.timeout()) {
+            timed_out = !cancelled && registration_error.is_none();
+            kill_at = Some(Instant::now());
+            let mut slot = shared.child.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(child) = slot.as_mut() {
+                if let Err(error) = child.kill() { query_error = Some(error.to_string()); }
+            }
+        }
+        match runtime_control::poll_child(&mut shared.child.lock().unwrap_or_else(|e| e.into_inner()), Child::try_wait) {
+            runtime_control::ChildPoll::Exited(status) => {
+                let expected = match job { evidence::Job::Export => "coverage.json", evidence::Job::Replay => "analysis.json" };
+                let present = evidence::plain_file(&folder.join(expected));
+                let state = if registration_error.is_some() { "process_registration_failed" }
+                    else if timed_out { "timed_out" } else if cancelled { "cancelled" }
+                    else if !status.success() { "failed_or_ineligible" }
+                    else if !present { "missing_output" } else { "completed" };
+                break json!({"job":job.label(),"state":state,"exit_code":status.code(),"output_present":present});
+            }
+            runtime_control::ChildPoll::Absent => break json!({"job":job.label(),"state":if timed_out {"timed_out"} else {"cancelled"}}),
+            runtime_control::ChildPoll::Failed(error) => query_error = Some(error),
+            runtime_control::ChildPoll::Running => {},
+        }
+        if kill_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
+            // Keep the owned process registered. Archive finalization/recovery
+            // must not read files while an unconfirmed helper may still write.
+            break json!({"job":job.label(),"state":"termination_unconfirmed","error":query_error});
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    output.finish(app, shared);
+    let mut outcome = outcome;
+    if let Some(error) = registration_error { outcome["process_registration_error"] = json!(error); }
+    outcome["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
+    checkpoint(app, shared, Some(capture), "evidence_job", outcome.clone());
+    outcome
+}
+
 fn copy_current_crash_log(app: &AppHandle, shared: &Shared, capture: &diagnostics::DiagnosticsSession, cfg: &Config, since: SystemTime) {
     let root = cfg.data_dir();
     let newest = std::fs::read_dir(&root).ok().into_iter().flatten().take(64).filter_map(Result::ok)
@@ -1022,8 +1185,8 @@ fn copy_current_crash_log(app: &AppHandle, shared: &Shared, capture: &diagnostic
 
 fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&diagnostics::DiagnosticsSession>, process: &mut ProcessCapture) -> Result<(), String> {
     let mut cfg = Config::load();
-    if shared.child.lock().unwrap().is_some() || runtime_control::engine_running(&engine::exe(&cfg.install_dir))? {
-        return Err("The engine is still running. Stop it before starting another run.".into());
+    if shared.child.lock().unwrap().is_some() || installed_runtime_running(&cfg)? {
+        return Err("The engine or evidence helper is still running. Stop it before starting another run.".into());
     }
     let game_dir = cfg.game_dir.clone().ok_or("Add your build first.")?;
     if !game_dir.join(GAME_EXE).is_file() {
@@ -1130,6 +1293,7 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
 pub fn stop(shared: &Shared) -> Result<(), String> {
     // Prevent a new run/folder change while terminating this installation.
     let _busy = shared.busy.lock().unwrap();
+    shared.stop_generation.fetch_add(1, Ordering::AcqRel);
     shared.stop_requested.store(true, Ordering::Release);
     let terminate = |pid: u32| -> Result<(), String> {
         let status = Command::new("taskkill")
@@ -1156,7 +1320,7 @@ pub fn stop(shared: &Shared) -> Result<(), String> {
         }
     }
     let cfg = Config::load();
-    for pid in runtime_control::engine_processes(&engine::exe(&cfg.install_dir))? {
+    for pid in installed_runtime_processes(&cfg)? {
         terminate(pid)?;
     }
     Ok(())

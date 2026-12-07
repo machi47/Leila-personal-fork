@@ -10,6 +10,8 @@ $launcher = Join-Path $root 'launcher'
 $out = Join-Path $launcher 'src-tauri\resources\engine'
 $target = Join-Path $root 'target'
 $src = Join-Path $target 'engine-src'
+$runtimeCopy = Join-Path $target 'leila-runtime.exe'
+$analysisCopy = Join-Path $target 'leila-analysis.exe'
 
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
@@ -33,12 +35,24 @@ if (-not $SkipEngine) {
         $env:CARGO_TARGET_DIR = Join-Path $target 'engine'
         cargo build --release --locked -p leila
         if ($LASTEXITCODE -ne 0) { throw 'engine build failed' }
+        Copy-Item (Join-Path $target 'engine\release\leila.exe') $runtimeCopy -Force
+        # Keep diagnostic replay in a separate helper. The normal game process
+        # retains its existing feature set and does not enable debug layers.
+        cargo build --release --locked -p leila --features diagnostics
+        if ($LASTEXITCODE -ne 0) { throw 'evidence analysis helper build failed' }
+        Copy-Item (Join-Path $target 'engine\release\leila.exe') $analysisCopy -Force
+        $replayHelp = @(& $analysisCopy replay --help 2>&1)
+        if ($LASTEXITCODE -ne 0) { throw 'the evidence helper replay capability probe failed' }
+        foreach ($flag in @('--export-evidence', '--report-json', '--require-complete', '--no-merge')) {
+            if (($replayHelp -join "`n") -notmatch [regex]::Escape($flag)) { throw "evidence helper is missing $flag" }
+        }
     }
     finally { Pop-Location }
 
     New-Item -ItemType Directory -Force $out | Out-Null
     $built = Join-Path $target 'engine\release'
-    Copy-Item (Join-Path $built 'leila.exe') (Join-Path $out 'leila.exe') -Force
+    Copy-Item $runtimeCopy (Join-Path $out 'leila.exe') -Force
+    Copy-Item $analysisCopy (Join-Path $out 'leila-analysis.exe') -Force
     Copy-Item (Join-Path $src 'LICENSE') (Join-Path $out 'LICENSE.txt') -Force
     Copy-Item (Join-Path $src 'THIRD-PARTY-NOTICES.txt') (Join-Path $out 'THIRD-PARTY-NOTICES.txt') -Force
     Copy-Item (Join-Path $engine 'starter-pipelines.bin') (Join-Path $out 'starter-pipelines.bin') -Force
@@ -70,8 +84,9 @@ if (-not $SkipEngine) {
     if (-not $key) { throw 'the translator key was not found in the engine build output' }
     $translator = $key.Matches[0].Groups[1].Value
     $hash = (Get-FileHash (Join-Path $out 'leila.exe') -Algorithm SHA256).Hash.ToLower()
+    $analysisHash = (Get-FileHash (Join-Path $out 'leila-analysis.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     $version = (Select-String -Path (Join-Path $src 'Cargo.toml') -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-    Set-Content -Path (Join-Path $out 'engine.txt') -Value "$version`n$hash`n$translator" -NoNewline
+    Set-Content -Path (Join-Path $out 'engine.txt') -Value "$version`n$hash`n$translator`n$analysisHash" -NoNewline
 
     $provenancePath = Join-Path $root 'performance-provenance.json'
     if (Test-Path -LiteralPath $provenancePath) {
@@ -87,10 +102,14 @@ if (-not $SkipEngine) {
             upstreamCommit = $provenance.upstreamCommit
             sourcePatches = @($provenance.baselinePatches) + @($provenance.performancePatches)
             executableSha256 = $hash
+            analysisExecutableSha256 = $analysisHash
+            analysisFeatures = @('diagnostics', 'record')
             translatorKey = $translator
             rustToolchain = (& rustc --version | Out-String).Trim()
             profile = 'release'
             automaticDiagnosticsSchema = 1
+            automaticEvidenceSchema = 1
+            archiveMaxBytes = 469762048
             builtUtc = [DateTime]::UtcNow.ToString('o')
             gameValidated = $false
         }
@@ -98,7 +117,7 @@ if (-not $SkipEngine) {
     }
 }
 
-foreach ($f in 'leila.exe', 'engine.txt') {
+foreach ($f in 'leila.exe', 'leila-analysis.exe', 'engine.txt') {
     if (-not (Test-Path (Join-Path $out $f))) { throw "The engine is not built: $f is missing from $out" }
 }
 

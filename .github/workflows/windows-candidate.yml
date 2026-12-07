@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: windows-candidate-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -67,6 +67,7 @@ jobs:
           key: windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-${{ steps.engine.outputs.lock_hash }}-${{ github.sha }}
           restore-keys: |
             windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-${{ steps.engine.outputs.lock_hash }}-
+            windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v1-
       - name: Require the installed x64 DXIL validator
         run: |
           $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -100,6 +101,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Native CPU tests failed' }
             cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote
             if ($LASTEXITCODE -ne 0) { throw 'Diagnostics engine/test check failed' }
+            cargo check --locked -p leila --features diagnostics
+            if ($LASTEXITCODE -ne 0) { throw 'Evidence replay helper check failed' }
             cargo test --locked -p leila-gpu --lib phase_two_ -- --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'Requested pipeline scheduling tests failed' }
             cargo test --locked -p leila-gpu --lib bench::phases::tests
@@ -131,10 +134,18 @@ jobs:
             if ($code -ne 0 -or ($result -join "`n") -notmatch '1 passed; 0 failed') { throw 'Native F1 restart integration test failed or did not run' }
             cargo test --locked -p leila-gpu --features diagnostics atomic_part_projection_keeps_each_observers_epoch_after_the_os_watch_is_reset -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw 'Native write-watch observer regression failed' }
+            $captureFence = @(& cargo test --locked -p leila-gpu --lib --features diagnostics replay::gpu::capture_timeout_does_not_remove_live_game_device -- --exact --nocapture --test-threads=1 2>&1)
+            $captureFenceCode = $LASTEXITCODE
+            $captureFence | ForEach-Object { Write-Host $_ }
+            if ($captureFenceCode -ne 0 -or ($captureFence -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed;') { throw 'Required live-device capture timeout test failed or did not run' }
             cargo test --locked --manifest-path tests/fsr-lifetimes/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'FSR lifetime/fault tests failed' }
             cargo test --locked --manifest-path tests/fixtures/automatic-frame-capture/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw 'Automatic capture/phase tests failed' }
+            cargo test --locked --manifest-path crates/leila-gpu/tests/shader-evidence-portable/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw 'Original and translated shader evidence tests failed' }
+            cargo test --locked --manifest-path crates/leila-gpu/src/replay/portable-tests/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw 'Bounded workload export and replay coverage tests failed' }
             $sourceResult = @(& cargo test --locked --manifest-path tests/fixtures/shader-source/Cargo.toml 2>&1)
             $sourceCode = $LASTEXITCODE
             $sourceResult | ForEach-Object { Write-Host $_ }
@@ -151,6 +162,10 @@ jobs:
             ./registry-index-tests.exe
             if ($LASTEXITCODE -ne 0) { throw 'HLE registry fixture failed' }
           } finally { Pop-Location }
+          cargo test --locked --manifest-path launcher/src-tauri/src/diagnostics/portable-tests/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Evidence archive streaming and recovery tests failed' }
+          cargo test --locked --manifest-path launcher/src-tauri/src/evidence/portable-tests/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Automatic evidence policy tests failed' }
       - name: Probe native WARP replay availability
         id: warp_preflight
         env:

@@ -41,19 +41,21 @@ Show diagnostics reveals it after exit/crash/Stop. For isolated engine A/B work,
 sources, binaries, logs and manifests. A changed GitHub source tree does not
 change the user's installed executable.
 
-The preceding 50-patch checkpoint at `f52be2923a4c191474ccfda69c392f976e6d4c00`
-successfully completed the native Windows release workflow:
-[run 47702772386](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386),
-[artifact 16011706001](https://github.com/machi47/Leila-personal-fork/actions/runs/47702772386/artifacts/16011706001).
-Its measured-font provider-row correction preserved the failing assertion.
-The current round prepares the 63-patch source recipe, with new shader, sparse
-refresh, texture-row and compiler work plus strengthened native-upload acceptance
-described in Round 3. Exact reconstruction and integrated Windows MSVC-target
-engine/GPU/HLE test compilation passed. Native release linking and execution
-remain pending at this checkpoint; consult `VALIDATION.md` and the current
-manifest for later results and exact identities. The older successful artifact does not
-contain or validate the new work, and neither release linking nor portable
-checks establishes Radeon behavior, the cutscene fix or target gameplay.
+The preceding 63-patch checkpoint at `c2f676199699e8de675e6bb809adc9f9bc8d6c93`
+completed native Windows CPU/DXIL tests and full release packaging:
+[run 47716049524](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524),
+[artifact 16016428745](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524/artifacts/16016428745).
+WARP GPU replay was explicitly unavailable, not passed. No Radeon/title test or
+measured FPS gain follows from that result.
+
+The current source adds [automatic workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md):
+actual original/host shader payloads, bounded raw resource/command capture,
+readable exact operands, a separate local analysis helper and one streamed
+448 MiB attachment. This is separate from ordinary shader compilation/preload.
+Read `VALIDATION.md` for the new collector's exact native result. Initial capture
+selection is elapsed-time based, not adaptive hotspot selection; capture
+instrumentation makes the live session ineligible for FPS acceptance. Do not
+promote structurally incomplete or output-divergent replay into a performance claim.
 
 ## Preserve the integrated work
 
@@ -65,7 +67,7 @@ checks establishes Radeon behavior, the cutscene fix or target gameplay.
 | Runtime/storage | Immutable HLE lookup, initialized scratch reuse, RAII live capacity accounting, separate opt-in staging reservations/decode replay and exact success/conservative failure write notices. | General hot-shim replacement, shared CPU admission, completion-driven file I/O and complete codec/native-workspace budgeting remain open. |
 | Descriptors/settings | Same-frame synchronous late writes to direct read-only buffer SRVs retain owners and refresh before preparation; F1 preserves external exclusions and saved controls across restart. | Background raw writes, UAV/CBV cases, arbitrary cross-frame list reuse and native settings/descriptor tests remain open. |
 | Modifications | Exact-build manifests, transactional non-executable data edits, declared DLL/shader payload contracts and read-only equal-length outer-file overlays. | No optimized title shader, arbitrary instruction detour, RPF9 internal-resource layer or host-ready immutable-asset cache is supplied. |
-| Evidence | 119-column bounded frame recording, independent phases/process samples, producer-fence sampled GPU retirement, close/empty-recovery counters, ZIP/recovery and isolated capture tools. | No actual game trace, repaired cutscene crash, measured capture overhead or 60/120 result is established. |
+| Evidence | 119-column bounded frame recording, independent phases/process samples, producer-fence sampled GPU retirement, close/empty-recovery counters, original/host shader bytes, exact workload operands/resources, guarded local analysis and one 448 MiB ZIP/recovery flow. | No actual game trace, repaired cutscene crash, measured capture overhead or 60/120 result is established. |
 
 The main launcher and capture kit expose independent default-off texture,
 readback-join and async-FG experiments. `-TextureDirtyMips` in the kit selects all

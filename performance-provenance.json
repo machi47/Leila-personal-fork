@@ -46,7 +46,15 @@
     "ddaacb6282518c88ecf5b3138e6f46b8f018342f",
     "c853c69a34bdfb5dd0c134d94d26c9056b9dd31c",
     "180f516246515fff4475a7e687f285a3531eaad1",
-    "7e56be6d80e8639efe3b68c6c77fff170ac420a7"
+    "7e56be6d80e8639efe3b68c6c77fff170ac420a7",
+    "d5d12f935f04068e3cc828fcb75c7a6c863daad8",
+    "db5af1d8d93d1edd7d5e87cef3aed6004f7b29c7",
+    "906db9c8c9070f9d8565e8b09f0a465109b36d32",
+    "ba2fe0b906c3b73b4ee6e982080b00c567baabec",
+    "36068849983b775d60b7eaa5d65f27c09c2c7c65",
+    "603c5c2e35720bc96944b785b854e573408961b6",
+    "1b1c7864a43ae04e658b568ff2ddd8e5f4b2bd62",
+    "4ce8ca96f86643456cbaa9f810832a9bf6670a36"
   ],
   "baselinePatches": [
     {
@@ -302,9 +310,41 @@
     {
       "path": "engine/patches/0063-use-immutable-shader-bytes-and-retained-identity-in-known-pipeline-recording.patch",
       "sha256": "3dc4ed9eb1c9311a553bec079b59399767104a4ff26daad9ea6564e58b065986"
+    },
+    {
+      "path": "engine/patches/0064-add-pinned-structured-evidence-serialization-dependencies.patch",
+      "sha256": "5060aa4076b578909835229d240c6fe7c050dd30dbb44c32fbad59987b59eb11"
+    },
+    {
+      "path": "engine/patches/0065-export-bounded-original-and-host-shader-evidence-from-cached-and-translated-results.patch",
+      "sha256": "e71866742e92568b35779a6c04570b87e1e434a3c2b188658d800e001c3fad81"
+    },
+    {
+      "path": "engine/patches/0066-keep-shader-analysis-truncation-separate-from-binary-publication-success.patch",
+      "sha256": "0d202c309ced1ad18fc9c4a8fac0860c0a7193c3c077f8077a397e4bdf9b17d2"
+    },
+    {
+      "path": "engine/patches/0067-drain-admitted-shader-evidence-on-ordinary-engine-and-title-exits.patch",
+      "sha256": "39669fa97504b68179919993c70f729ee7bc4cf26c1afb77c48b531a0822659c"
+    },
+    {
+      "path": "engine/patches/0068-export-bounded-gpu-workloads-with-structured-evidence-and-guarded-local-replay.patch",
+      "sha256": "7aa8cf9cef1b0d9d88b821cdc81de74551d5fea4d14e477c0d54e51a5261e20a"
+    },
+    {
+      "path": "engine/patches/0069-preserve-partial-snapshot-mappings-and-verify-actual-fence-completion.patch",
+      "sha256": "94acd5695a57aa75549359b91caa351d2913d46980b0e86d2b914faa1ac859f6"
+    },
+    {
+      "path": "engine/patches/0070-require-real-warp-fence-execution-for-capture-timeout-safety.patch",
+      "sha256": "c7bd780983839bbaa6786d73150de1df1f0c161e95087d721f527badc6045391"
+    },
+    {
+      "path": "engine/patches/0071-validate-replay-object-references-and-exact-output-parity-for-every-loop.patch",
+      "sha256": "e55ab0f3ea729a5102017844a1314204f762be732cef75aef78d14ffd4f84ab7"
     }
   ],
-  "status": "Phase 4 integrated work-reduction candidate: exact 63-patch replay, portable differential suites, and integrated Windows MSVC-target engine/GPU/HLE test compilation passed. Current native Windows execution/release pending. Previous 50-patch release passed native Windows. No Radeon/title execution or FPS validation.",
+  "status": "Automatic shader/workload evidence source checkpoint: streamed 448 MiB reports, retained original/host shader bytes, bounded workload capture, local helper and guarded replay. Portable archive/shader/policy gates passed. Final capture serialization/retry review fixes and exact native Windows build pending. No Radeon/title/FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -312,10 +352,10 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "a30bee5c1d2e3d49dbe7af8a55528f8840a63010",
+  "preparedEngineTree": "aad7502dc428105864f3e6194bac33710fcd967e",
   "automaticDiagnostics": {
     "schema": 1,
-    "archiveMaxBytes": 16777216,
+    "archiveMaxBytes": 469762048,
     "enginePatch": "engine/patches/0026-bounded-automatic-diagnostics.patch",
     "launcherBuildScript": "scripts/build-auto-capture.ps1",
     "nativeWindowsValidated": false,
@@ -323,14 +363,36 @@
     "modificationSummaryMaxBytes": 16384
   },
   "previousVerifiedRelease": {
-    "sourceCommit": "f52be2923a4c191474ccfda69c392f976e6d4c00",
-    "orderedPatchCount": 50,
-    "workflowRun": 47702772386,
-    "artifactId": 16011706001,
-    "artifactSha256": "2808460350fa81694b4ff39a3fc84305726485f017b2299e0c779e3ec4504bdb",
+    "sourceCommit": "c2f676199699e8de675e6bb809adc9f9bc8d6c93",
+    "orderedPatchCount": 63,
+    "workflowRun": 47716049524,
+    "artifactId": 16016428745,
+    "artifactSha256": "ab82114e128660b0c3a7cc41e3ed4768e4fed53987f771ce1c94f6a99035b302",
     "nativeWindowsCpuValidated": true,
+    "nativeWindowsDxilCompilerValidated": true,
     "nativeWindowsReleaseBuilt": true,
+    "warpShaderReplayAvailable": false,
     "hardwareGpuValidated": false,
+    "gameValidated": false
+  },
+  "automaticEvidence": {
+    "schema": 1,
+    "normalPlay": true,
+    "archiveMaxBytes": 469762048,
+    "shaderPayloadMaxBytes": 134217728,
+    "rawCaptureMaxBytes": 234881024,
+    "recordAfterSeconds": 15,
+    "recordFrames": 1,
+    "selection": "initial elapsed-time capture; not adaptive hotspot selection",
+    "normalRuntimeFeaturesUnchanged": true,
+    "analysisHelperFeatures": [
+      "diagnostics",
+      "record"
+    ],
+    "networkUpload": false,
+    "liveFpsAcceptanceEligible": false,
+    "nativeWindowsValidated": false,
+    "radeonValidated": false,
     "gameValidated": false
   }
 }

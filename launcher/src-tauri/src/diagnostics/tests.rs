@@ -263,6 +263,108 @@ fn recovery_preserves_live_unknown_and_reused_pid_is_safe() {
         manifest(&archive)["termination"]["kind"],
         "recovered_after_abrupt_exit"
     );
+    assert_eq!(manifest(&archive)["termination"]["evidence_analysis"]["post_run_helpers_resumed"], false);
+    assert_eq!(manifest(&archive)["termination"]["evidence_analysis"]["state"], "not_recorded_or_pending");
+}
+
+#[test]
+fn recovery_preserves_saved_analysis_status_without_claiming_it_reran() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    fs::write(evidence_path(&s, "evidence/replay/capture-1/analysis.json"),
+        br#"{"schema":1,"status":"ineligible","reason":"missing queue work"}"#).unwrap();
+    let recovered = recover_with(&scratch.0, &[], &|_| ProcessObservation::Gone);
+    let path = PathBuf::from(recovered[0].archive_path.as_ref().unwrap());
+    let report = manifest(&path);
+    let state = &report["termination"]["evidence_analysis"];
+    assert_eq!(state["post_run_helpers_resumed"], false);
+    assert_eq!(state["state"], "saved_analysis_reports_present");
+    assert_eq!(state["saved_analysis_reports"][0]["reported_state"], "ineligible");
+    assert!(entry(&path, "evidence/replay/capture-1/analysis.json").contains("missing queue work"));
+}
+
+#[test]
+fn recovery_of_own_idle_session_requires_explicit_caller_gate() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let owner = s.record.lock().unwrap().launcher.clone();
+    let observe = |pid| if pid == owner.pid {
+        ProcessObservation::Running(owner.clone())
+    } else { ProcessObservation::Gone };
+    assert_eq!(recover_with(&scratch.0, &[], &observe)[0].state, "preserved_live");
+    drop(s);
+    let recovered = recover_with_idle_owner(&scratch.0, &[], Some(&owner), &observe);
+    assert_eq!(recovered[0].state, "ready");
+    let report = manifest(Path::new(recovered[0].archive_path.as_ref().unwrap()));
+    assert_eq!(report["termination"]["kind"], "recovered_after_deferred_finalization");
+    assert_eq!(report["termination"]["current_launcher_verified_idle"], true);
+    assert_eq!(report["recovered_after_abrupt_exit"], false);
+    assert_eq!(report["recovered_after_deferred_finalization"], true);
+}
+
+#[test]
+fn idle_owner_gate_never_exempts_a_different_live_launcher() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let current = s.record.lock().unwrap().launcher.clone();
+    // Even identical image and start fields cannot waive a different PID.
+    let foreign = ProcessIdentity { pid: current.pid.wrapping_add(42), ..current.clone() };
+    {
+        let mut record = s.record.lock().unwrap();
+        record.launcher = foreign.clone();
+        s.persist(&record).unwrap();
+    }
+    let recovered = recover_with_idle_owner(&scratch.0, &[], Some(&current), &|pid| {
+        if pid == foreign.pid { ProcessObservation::Running(foreign.clone()) }
+        else { ProcessObservation::Gone }
+    });
+    assert_eq!(recovered[0].state, "preserved_live");
+    assert!(recovered[0].archive_path.is_none());
+}
+
+#[test]
+fn idle_owner_gate_preserves_unknown_or_mismatched_owner_identity() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let current = s.record.lock().unwrap().launcher.clone();
+    let incomplete_gate = ProcessIdentity { birth: None, ..current.clone() };
+    let running = |_: u32| ProcessObservation::Running(current.clone());
+    assert_eq!(recover_with_idle_owner(&scratch.0, &[], Some(&incomplete_gate), &running)[0].state, "preserved_live");
+    let unknown = recover_with_idle_owner(&scratch.0, &[], Some(&current), &|_| ProcessObservation::Unknown);
+    assert_eq!(unknown[0].state, "preserved_uncertain");
+    let changed = recover_with_idle_owner(&scratch.0, &[], Some(&current), &|pid| {
+        ProcessObservation::Running(ProcessIdentity {
+            pid, executable_hash: Some("different-image".into()), ..current.clone()
+        })
+    });
+    assert_eq!(changed[0].state, "preserved_uncertain");
+}
+
+#[test]
+fn idle_owner_gate_still_checks_every_child_and_uncertain_helper() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let current = s.record.lock().unwrap().launcher.clone();
+    let helper = ProcessIdentity {
+        pid: current.pid.wrapping_add(43), birth: Some("helper-start".into()),
+        executable_hash: Some("helper-image".into()),
+    };
+    {
+        let mut record = s.record.lock().unwrap();
+        record.children.push(helper.clone());
+        s.persist(&record).unwrap();
+    }
+    for state in ["running", "unknown", "gone"] {
+        let results = recover_with_idle_owner(&scratch.0, &[], Some(&current), &|pid| {
+            if pid == current.pid { ProcessObservation::Running(current.clone()) }
+            else if state == "running" { ProcessObservation::Running(helper.clone()) }
+            else if state == "unknown" { ProcessObservation::Unknown }
+            else { ProcessObservation::Gone }
+        });
+        assert_eq!(results[0].state, match state {
+            "running" => "preserved_live", "unknown" => "preserved_uncertain", _ => "ready",
+        });
+    }
 }
 
 #[test]
@@ -391,6 +493,9 @@ fn retention_keeps_eight_valid_archives_and_never_removes_unknown_files() {
         if index == 0 {
             first_dir = s.directory().to_path_buf();
             fs::write(first_dir.join("do-not-delete.dat"), b"retained").unwrap();
+            fs::write(evidence_path(&s, &format!("evidence/shaders/{}.dxil", "d".repeat(64))),
+                b"retire with completed report").unwrap();
+            fs::write(evidence_path(&s, "evidence/shaders/unknown.dat"), b"retained").unwrap();
         }
         paths.push(s.finish(json!({"exit_code":0})).unwrap());
     }
@@ -401,6 +506,8 @@ fn retention_keeps_eight_valid_archives_and_never_removes_unknown_files() {
         fs::read(first_dir.join("do-not-delete.dat")).unwrap(),
         b"retained"
     );
+    assert!(!first_dir.join(format!("evidence/shaders/{}.dxil", "d".repeat(64))).exists());
+    assert_eq!(fs::read(first_dir.join("evidence/shaders/unknown.dat")).unwrap(), b"retained");
     assert_eq!(recent(&scratch.0).len(), MAX_COMPLETED);
 }
 
@@ -663,4 +770,228 @@ fn truncated_json_and_jsonl_remain_parseable_and_explicitly_partial() {
         assert_eq!(entry["state"], "truncated");
     }
     assert_eq!(report["archive_completeness"], "partial");
+}
+
+fn evidence_path(s: &DiagnosticsSession, name: &str) -> PathBuf {
+    let path = s.directory().join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn complete_shader_bytes_larger_than_old_cap_are_streamed_and_hashed() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let name = format!("evidence/shaders/{}.dxil", "a".repeat(64));
+    let path = evidence_path(&s, &name);
+    // 20 MiB of incompressible bytes crosses the OLD finished-ZIP limit. Generation,
+    // hashing, writing, and readback all use a fixed buffer rather than a 20 MiB Vec.
+    let mut source = File::create(path).unwrap();
+    let mut block = vec![0u8; EVIDENCE_STREAM_BYTES];
+    let mut state = 0x1badf00d12345678u64;
+    let mut expected = Sha256::new();
+    for _ in 0..(20 * MIB / block.len()) {
+        for byte in &mut block {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = (state >> 24) as u8;
+        }
+        source.write_all(&block).unwrap();
+        expected.update(&block);
+    }
+    drop(source);
+    let expected = format!("{:x}", expected.finalize());
+    fs::write(evidence_path(&s, "evidence/shaders/index.json"),
+        json!({"schema_version":1,"selected":[name]}).to_string()).unwrap();
+    let archive_path = s.finish(json!({"kind":"exit"})).unwrap();
+    let size = fs::metadata(&archive_path).unwrap().len();
+    assert!(size > 16 * MIB as u64);
+    assert!(size <= MAX_ARCHIVE_BYTES);
+    let report = manifest(&archive_path);
+    assert_eq!(report["hard_archive_byte_limit"], 469_762_048u64);
+    assert_eq!(report["uncompressed_payload_budget"], 440 * MIB);
+    assert_eq!(report["evidence"]["binary_stream_buffer_bytes"], 128 * KIB);
+    let binary = report["entries"].as_array().unwrap().iter()
+        .find(|v| v["name"] == name).unwrap();
+    assert_eq!(binary["state"], "included");
+    assert_eq!(binary["included_bytes"], 20 * MIB);
+    assert_eq!(binary["sha256"], expected);
+    let mut archive = zip::ZipArchive::new(File::open(&archive_path).unwrap()).unwrap();
+    let mut payload = archive.by_name(&name).unwrap();
+    let mut actual = Sha256::new();
+    loop {
+        let n = payload.read(&mut block).unwrap();
+        if n == 0 { break; }
+        actual.update(&block[..n]);
+    }
+    assert_eq!(format!("{:x}", actual.finalize()), expected);
+    assert!(safe_archive(&scratch.0, &archive_path));
+}
+
+#[test]
+fn raw_replay_binary_group_is_never_partially_selected_to_fit_budget() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    for (i, leaf) in REPLAY_BINARY_FILES.iter().enumerate() {
+        fs::write(evidence_path(&s, &format!("evidence/replay/capture-1/{leaf}")),
+            vec![i as u8; 1024]).unwrap();
+    }
+    let mut files = Vec::new();
+    let mut entries = Vec::new();
+    let mut budget = 5 * 1024 - 1;
+    let mut partial = false;
+    let (sources, _) = plan_evidence(s.directory(), &Redactor::new(&[]),
+        &mut files, &mut entries, &mut budget, &mut partial);
+    assert!(sources.is_empty());
+    assert!(files.is_empty());
+    assert!(partial);
+    assert_eq!(budget, 5 * 1024 - 1);
+    assert_eq!(entries.len(), 5);
+    assert!(entries.iter().all(|e| e.state.starts_with("omitted_")
+        && e.included_bytes == 0 && e.sha256.is_none()));
+}
+
+#[test]
+fn missing_raw_replay_member_keeps_analysis_and_refuses_binary_group() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    for leaf in REPLAY_BINARY_FILES.iter().filter(|leaf| **leaf != "contents.bin") {
+        fs::write(evidence_path(&s, &format!("evidence/replay/capture-1/{leaf}")), b"binary").unwrap();
+    }
+    fs::write(evidence_path(&s, "evidence/replay/capture-1/coverage.json"),
+        br#"{"status":"incomplete","missing":["contents.bin"]}"#).unwrap();
+    let path = s.finish(json!({})).unwrap();
+    let report = manifest(&path);
+    assert_eq!(report["raw_replay_groups"][0]["all_required_binary_files_included"], false);
+    assert_eq!(report["archive_completeness"], "partial");
+    let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
+    assert!(zip.by_name("evidence/replay/capture-1/coverage.json").is_ok());
+    for leaf in REPLAY_BINARY_FILES {
+        assert!(zip.by_name(&format!("evidence/replay/capture-1/{leaf}")).is_err());
+    }
+    assert!(report["entries"].as_array().unwrap().iter().any(|e|
+        e["name"] == "evidence/replay/capture-1/contents.bin" && e["state"] == "unavailable"));
+}
+
+#[test]
+fn replay_group_hashes_and_many_shader_entries_survive_archive_recovery() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    for leaf in REPLAY_BINARY_FILES {
+        fs::write(evidence_path(&s, &format!("evidence/replay/capture-1/{leaf}")), leaf).unwrap();
+    }
+    for i in 0..50 {
+        fs::write(evidence_path(&s, &format!("evidence/shaders/{i:064x}.dxil")), [i]).unwrap();
+    }
+    let path = s.finish(json!({})).unwrap();
+    assert!(safe_archive(&scratch.0, &path));
+    assert!(zip::ZipArchive::new(File::open(&path).unwrap()).unwrap().len() > 40);
+    let report = manifest(&path);
+    assert_eq!(report["raw_replay_groups"][0]["all_required_binary_files_included"], true);
+    for leaf in REPLAY_BINARY_FILES {
+        let name = format!("evidence/replay/capture-1/{leaf}");
+        let recorded = report["entries"].as_array().unwrap().iter()
+            .find(|e| e["name"] == name).unwrap();
+        assert_eq!(recorded["sha256"], hex_hash(leaf.as_bytes()));
+        assert_eq!(entry(&path, &name), leaf);
+    }
+    assert_eq!(latest(&scratch.0).unwrap().archive_path, Some(path.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn evidence_manifest_cannot_request_arbitrary_files_and_changed_sources_are_refused() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    fs::write(evidence_path(&s, "evidence/manifest.json"),
+        br#"{"files":["../../secret.txt","saves/profile.dat"]}"#).unwrap();
+    fs::write(evidence_path(&s, "evidence/secret.txt"), b"DO_NOT_INCLUDE").unwrap();
+    let name = format!("evidence/shaders/{}.cdxil", "b".repeat(64));
+    let path = evidence_path(&s, &name);
+    fs::write(&path, b"initial").unwrap();
+    let inventory = discover_evidence(s.directory());
+    assert_eq!(inventory.ignored, 1);
+    assert_eq!(inventory.sources.len(), 2);
+    let mut report = evidence_report(name.clone(), "pending", 7, None);
+    let source = BinarySource { name, bytes: 7, report: 0 };
+    fs::write(path, b"changed size").unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    assert!(!stream_binary(&mut zip, s.directory(), &source, &mut report, &Redactor::new(&[])).unwrap());
+    assert_eq!(report.state, "source_changed");
+    assert_eq!(report.included_bytes, 0);
+    let cursor = zip.finish().unwrap();
+    assert_eq!(zip::ZipArchive::new(cursor).unwrap().len(), 0);
+    for bad in ["evidence/../secret.txt", "evidence/shaders/short.dxil",
+        "evidence/replay/capture-1/save.dat", "evidence/replay/capture-17/frame.bin",
+        "evidence/replay/capture-1/../../frame.bin"] {
+        assert!(!safe_archive_entry_name(bad));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_evidence_links_are_excluded_without_reading_external_payloads() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    let outside = Scratch::new();
+    let s = populated(&scratch.0);
+    fs::create_dir_all(s.directory().join("evidence")).unwrap();
+    fs::write(outside.0.join(format!("{}.dxil", "c".repeat(64))), b"DO_NOT_READ").unwrap();
+    symlink(&outside.0, s.directory().join("evidence/shaders")).unwrap();
+    let path = s.finish(json!({})).unwrap();
+    let report = manifest(&path);
+    assert_eq!(report["archive_completeness"], "partial");
+    assert!(report["entries"].as_array().unwrap().iter().any(|e|
+        e["name"] == "evidence/shaders" && e["state"] == "rejected"));
+    let zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+    assert!(!zip.file_names().any(|name| name.ends_with(".dxil")));
+}
+
+#[test]
+fn changed_raw_member_rolls_back_earlier_members_of_the_same_group() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    for leaf in REPLAY_BINARY_FILES {
+        fs::write(evidence_path(&s, &format!("evidence/replay/capture-1/{leaf}")), b"payload").unwrap();
+    }
+    let (mut files, mut entries, mut remaining, mut partial) =
+        (Vec::new(), Vec::new(), MAX_PAYLOAD_BYTES, false);
+    let (sources, _) = plan_evidence(s.directory(), &Redactor::new(&[]),
+        &mut files, &mut entries, &mut remaining, &mut partial);
+    assert_eq!(sources.len(), 5);
+    // The third file changes after collection but before streaming. Earlier writes must
+    // be removed as well; a surviving frame.bin would falsely resemble a usable replay.
+    fs::write(s.directory().join(&sources[2].name), b"different length").unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    assert!(!stream_binary_groups(&mut zip, s.directory(), &sources,
+        &mut entries, &Redactor::new(&[])).unwrap());
+    zip.start_file("manifest.json", SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"{}").unwrap();
+    let mut cursor = zip.finish().unwrap();
+    let len = cursor.position() as usize;
+    cursor.get_mut().truncate(len);
+    let mut archive = zip::ZipArchive::new(cursor).unwrap();
+    assert_eq!(archive.len(), 1);
+    assert!(archive.by_name("manifest.json").is_ok());
+    assert!(entries.iter().all(|entry| entry.included_bytes == 0 && entry.sha256.is_none()));
+    assert_eq!(replay_export_coverage(&entries)[0]["all_required_binary_files_included"], false);
+}
+
+#[test]
+fn twelve_mib_structured_command_capture_is_preserved_whole() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let name = "evidence/replay/capture-1/commands.jsonl";
+    let line = json!({"command":"root_constants", "value":"x".repeat(4000)}).to_string() + "\n";
+    let count = (12 * MIB) / line.len();
+    let mut file = File::create(evidence_path(&s, name)).unwrap();
+    let mut expected = Sha256::new();
+    for _ in 0..count { file.write_all(line.as_bytes()).unwrap(); expected.update(line.as_bytes()); }
+    drop(file);
+    let archive = s.finish(json!({})).unwrap();
+    let report = manifest(&archive);
+    let member = report["entries"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap();
+    assert_eq!(member["state"], "included");
+    assert_eq!(member["included_bytes"], count * line.len());
+    assert_eq!(member["sha256"], format!("{:x}", expected.finalize()));
 }

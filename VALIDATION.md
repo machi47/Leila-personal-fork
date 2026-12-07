@@ -5,9 +5,40 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The preceding 50-patch Windows build succeeded. The new phase-four candidate
-adds real work reductions and awaits its own native release result. No game
-FPS gain or repaired cutscene crash has been measured.**
+**The preceding 63-patch Windows build succeeded. The new automatic shader and
+workload collector is a separate source checkpoint awaiting its own native
+result. No game FPS gain or repaired cutscene crash has been measured.**
+
+## Automatic workload evidence checkpoint
+
+The new source adds actual original/host shader bytes, bounded raw GPU workloads,
+exact decoded operands, a bundled local analysis helper and one streamed
+448 MiB attachment. See [the complete implementation contract](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
+
+Executed portable checks: 28 archive tests passed before the later idle-owner
+recovery addition; the focused recovery suite then passed 5 cases plus 3
+idle-owner identity cases. All 12 shader-export tests, 6 launcher-policy tests,
+and 11 runtime-control tests passed. The initial workload suite passed 14 cases;
+structural-reference and exact alpha/HDR parity checks passed in a separate
+12-test fixture. Final serialization/retry review fixes and integrated fixture
+results are pending at this checkpoint. These are data/ownership tests, not
+Radeon replay or gameplay measurements.
+
+The new Windows workflow checks both the ordinary runtime and diagnostics
+helper, requires real WARP execution of the live-device capture-timeout test,
+and packages both executables. That fence test needs only a D3D12 device;
+shader-model-6.6 replay availability remains a separate gate. The helper CLI
+capabilities are verified during packaging. An older release does not include
+this collector.
+
+The previous checkpoint is [c2f6761](https://github.com/machi47/Leila-personal-fork/commit/c2f676199699e8de675e6bb809adc9f9bc8d6c93):
+[native run 47716049524](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524)
+succeeded, including CPU/DXIL gates and full launcher packaging. Its artifact is
+[16016428745](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524/artifacts/16016428745),
+SHA-256 `ab82114e128660b0c3a7cc41e3ed4768e4fed53987f771ce1c94f6a99035b302`.
+WARP SM 6.6 replay was unavailable and the corresponding GPU step was skipped.
+The following phase-four results are preserved as the preceding implementation
+record, not as validation of the new collector.
 
 See [Round 3 implementation](engineering/IMPLEMENTATION-ROUND-3.md), the
 [109-item crosswalk](engineering/SPACE-CHECKLIST-CROSSWALK.md), and
@@ -15,7 +46,7 @@ See [Round 3 implementation](engineering/IMPLEMENTATION-ROUND-3.md), the
 The new work preserves the requested image workload and extends the existing
 report flow; it does not add another profiling subsystem.
 
-## Executed checks for this round
+## Preceding phase-four checks
 
 | Check | Result | Meaning and boundary |
 | --- | --- | --- |
@@ -29,7 +60,7 @@ report flow; it does not add another profiling subsystem.
 | Texture/transfer production fixture | 27 passed | Includes immutable row-upload ledger/packing and reusable readback-copy plans. The isolated upload helper suite also passed 23 cases. |
 | Performance kit | 864 checks passed | New row-band flag follows the existing explicit bundle in launch, override, isolation, manifest and HTML output. Synthetic analysis only. |
 | Integrated Windows engine/GPU/HLE test targets | Passed | `cargo check --locked -p leila -p leila-gpu -p leila-hle --tests --features bench-remote --target x86_64-pc-windows-msvc` completed for the final source with Rust 1.98.1, clang 19.1.7 and Windows SDK 10.0.22621. This checks real Windows modules and test bodies; it does not execute them or link a release. |
-| Native Windows CPU/release | Pending for this source | The preceding successful release does not certify the new source. |
+| Native Windows CPU/release | Passed at c2f6761 | Run 47716049524 passed native CPU/DXIL gates and full release packaging for the 63-patch source. |
 | Native WARP/GPU parity | Not yet established | Workflow preflight records runtime unavailability explicitly. If WARP is available, shader replay and immutable row-copy readback failures block packaging. WARP is separate from Radeon/game acceptance. |
 
 Raw results and benchmarks are in [phase-four evidence](evidence/2026-12-06/phase4/).

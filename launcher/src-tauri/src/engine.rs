@@ -33,6 +33,10 @@ pub fn exe(install: &Path) -> PathBuf {
     dir(install).join("leila.exe")
 }
 
+pub fn analysis_exe(install: &Path) -> PathBuf {
+    dir(install).join("leila-analysis.exe")
+}
+
 pub fn fsr_dir(install: &Path) -> PathBuf {
     dir(install).join("amd")
 }
@@ -42,7 +46,13 @@ pub fn installed_version(install: &Path) -> Option<String> {
 }
 
 pub fn ready(install: &Path) -> bool {
-    exe(install).is_file() && installed_version(install).is_some() && installed_version(install) == version()
+    let installed = std::fs::read_to_string(dir(install).join("engine.txt")).ok();
+    let embedded = embedded_text();
+    let installed_analysis = installed.as_deref().and_then(|t| line(t, 3));
+    let embedded_analysis = embedded.as_deref().and_then(|t| line(t, 3));
+    exe(install).is_file() && analysis_exe(install).is_file()
+        && installed_version(install).is_some() && installed_version(install) == version()
+        && embedded_analysis.is_some() && installed_analysis == embedded_analysis
 }
 
 pub fn unpack(install: &Path) -> Result<bool, String> {

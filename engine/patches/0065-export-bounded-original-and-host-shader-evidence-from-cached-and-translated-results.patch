@@ -1,0 +1,1209 @@
+From db5af1d8d93d1edd7d5e87cef3aed6004f7b29c7 Mon Sep 17 00:00:00 2001
+From: Leila engineering <leila-engineering@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 19:44:28 -0700
+Subject: [PATCH] Export bounded original and host shader evidence from cached
+ and translated results
+
+---
+ crates/leila-gpu/src/lib.rs                   |   1 +
+ crates/leila-gpu/src/shader_cache.rs          |  66 +-
+ crates/leila-gpu/src/shader_evidence.rs       | 598 ++++++++++++++++++
+ .../tests/shader-evidence-portable/Cargo.lock | 364 +++++++++++
+ .../tests/shader-evidence-portable/Cargo.toml |  18 +
+ docs/automatic-shader-evidence.md             |  79 +++
+ 6 files changed, 1123 insertions(+), 3 deletions(-)
+ create mode 100644 crates/leila-gpu/src/shader_evidence.rs
+ create mode 100644 crates/leila-gpu/tests/shader-evidence-portable/Cargo.lock
+ create mode 100644 crates/leila-gpu/tests/shader-evidence-portable/Cargo.toml
+ create mode 100644 docs/automatic-shader-evidence.md
+
+diff --git a/crates/leila-gpu/src/lib.rs b/crates/leila-gpu/src/lib.rs
+index 0f53574..39caa89 100644
+--- a/crates/leila-gpu/src/lib.rs
++++ b/crates/leila-gpu/src/lib.rs
+@@ -229,6 +229,7 @@ mod sampler;
+ mod sampled;
+ #[cfg(windows)]
+ pub mod shader_cache;
++pub mod shader_evidence;
+ #[cfg(windows)]
+ mod memory;
+ #[cfg(windows)]
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index a43c29e..7947b71 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -311,6 +311,7 @@ fn variant_key(
+ }
+ 
+ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool) -> Result<HostShader, String> {
++    let evidence_began = crate::shader_evidence::enabled().then(std::time::Instant::now);
+     let masked = variant_masked(link.as_ref(), masked);
+     use leila_shader::emit;
+     let translate = |c: &[u8]| {
+@@ -352,17 +353,76 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
+         identity.update(container); // full source, never its abbreviated display hash
+         if let Some(pack) = leila_core::modpack::active() { identity.update(&pack.fingerprint); }
+         let flights = TRANSLATING.get_or_init(|| leila_pipeline::shared_work::SingleFlight::new(256));
+-        let shared = flights.run(*identity.finalize().as_bytes(), work)?;
++        let shared = flights.run(*identity.finalize().as_bytes(), work);
+         // Most calls own the sole reference and move the result without cloning.
+-        std::sync::Arc::try_unwrap(shared).unwrap_or_else(|s| (*s).clone())
++        shared.map(|s| std::sync::Arc::try_unwrap(s).unwrap_or_else(|s| (*s).clone()))
+     } else {
+-        work()?
++        work()
+     };
++    if let Some(began) = evidence_began {
++        use crate::shader_evidence::{Identity, Observation};
++        let stage = shader.as_ref().map(|s| format!("{:?}",s.stage)).unwrap_or_else(|_| "unknown".into());
++        let (link_kind, linked_original) = match &link {
++            None => ("none",None),
++            Some(MeshLink::Pixel{..}) => ("pixel",None),
++            Some(MeshLink::Mesh(pixel)) => ("mesh",*pixel),
++        };
++        crate::shader_evidence::observe(Observation {
++            identity:Identity {
++                source:*blake3::hash(container).as_bytes(), variant:key,
++                modifications:leila_core::modpack::active().map_or([0;32],|p|p.fingerprint),
++            },
++            original:container, linked_original, host:shader.as_ref().ok().map(|s|s.dxil.as_slice()),
++            stage:&stage, masked, link:link_kind, error:shader.as_ref().err().map(String::as_str),
++            elapsed_us:began.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
++        }, evidence_configuration, || evidence_metadata(shader.as_ref().ok()));
++    }
++    let shader = shader?;
+     #[cfg(windows)]
+     crate::pipeline::samplers::know(&shader.static_samplers);
+     Ok(shader)
+ }
+ 
++fn evidence_configuration() -> serde_json::Value {
++    let switches: std::collections::BTreeMap<_,_> = KEYED.into_iter().map(|name| {
++        let value=std::env::var_os(name).map(|s|s.to_string_lossy().chars().take(128).collect::<String>());
++        (name,value)
++    }).collect();
++    serde_json::json!({
++        "translatorId":translator_id(),"translationKey":blake3::Hash::from_bytes(build()).to_hex().to_string(),
++        "hostSettings":leila_shader::emit::host_settings(),"shaderOpt":leila_shader::emit::shader_opt(),
++        "loopLimit":leila_shader::emit::loop_limit(),"groupSync":leila_shader::emit::group_sync(),
++        "explicitKeyedSwitches":switches,
++        "origin":"observed shader_variant_as result after disk cache, single-flight sharing and verified replacement selection",
++        "timingScope":"CPU duration of the translation/cache call, including waiting; not shader GPU execution time"
++    })
++}
++
++fn evidence_metadata(shader: Option<&HostShader>) -> serde_json::Value {
++    use serde_json::json;
++    let Some(s)=shader else { return json!({"hostMetadataAvailable":false}); };
++    const MAX:usize=32;
++    let user:Vec<_>=s.user_data.iter().take(MAX).map(|u|[u.index,u32::from(u.slot),root_code(u.root),u.dword]).collect();
++    let indexed:Vec<_>=s.root_indexed_views.iter().take(MAX).map(|v|[u32::from(v.table_slot),u32::from(v.constant_slot),v.constant_dword,v.byte_offset,u32::from(v.shift)]).collect();
++    let samplers:Vec<_>=s.static_samplers.iter().take(MAX).map(|v|[
++        v.filter,v.address[0],v.address[1],v.address[2],v.mip_lod_bias.to_bits(),v.max_anisotropy,v.comparison,v.border,v.min_lod.to_bits(),v.max_lod.to_bits()
++    ]).collect();
++    json!({
++        "hostMetadataAvailable":true,"stage":format!("{:?}",s.stage),"dxilBytes":s.dxil.len(),
++        "userDataColumns":["index","slot","VSH1RootCode","dword"],"userData":user,"userDataCount":s.user_data.len(),
++        "samplers":s.samplers.iter().take(MAX).collect::<Vec<_>>(),"samplerCount":s.samplers.len(),
++        "staticSamplerColumns":["filter","addressU","addressV","addressW","mipLodBiasF32Bits","maxAnisotropy","comparison","border","minLodF32Bits","maxLodF32Bits"],
++        "staticSamplers":samplers,"staticSamplerCount":s.static_samplers.len(),
++        "rootCbvs":s.root_cbvs.iter().take(MAX).collect::<Vec<_>>(),"rootCbvCount":s.root_cbvs.len(),
++        "rootSrvs":s.root_srvs.iter().take(MAX).collect::<Vec<_>>(),"rootSrvCount":s.root_srvs.len(),
++        "rootUavs":s.root_uavs.iter().take(MAX).collect::<Vec<_>>(),"rootUavCount":s.root_uavs.len(),
++        "indexedViewColumns":["tableSlot","constantSlot","constantDword","byteOffset","shift"],"indexedViews":indexed,"indexedViewCount":s.root_indexed_views.len(),
++        "rayQueries":{"found":s.ray_queries.found,"lifted":s.ray_queries.lifted,"tlasSrvs":s.ray_queries.tlas_srvs.iter().take(MAX).collect::<Vec<_>>(),"tlasSrvCount":s.ray_queries.tlas_srvs.len(),"why":s.ray_queries.why.as_ref().map(|s|s.chars().take(512).collect::<String>())},
++        "arrayEntryLimit":MAX,
++        "truncated": [s.user_data.len(),s.samplers.len(),s.static_samplers.len(),s.root_cbvs.len(),s.root_srvs.len(),s.root_uavs.len(),s.root_indexed_views.len(),s.ray_queries.tlas_srvs.len()].into_iter().any(|n|n>MAX)
++    })
++}
++
+ fn save_replacement_contract(container: &[u8], key: &[u8; 32], baseline: &HostShader) {
+     let Some(dir) = std::env::var_os("LEILA_SHADER_SAVE") else { return };
+     let source = blake3::hash(container);
+diff --git a/crates/leila-gpu/src/shader_evidence.rs b/crates/leila-gpu/src/shader_evidence.rs
+new file mode 100644
+index 0000000..e982595
+--- /dev/null
++++ b/crates/leila-gpu/src/shader_evidence.rs
+@@ -0,0 +1,598 @@
++//! Bounded analysis export of the code actually returned by shader translation.
++//!
++//! This is deliberately independent of the shader cache: hits and misses pass
++//! through the same observer. Producers never wait for the filesystem or a full
++//! queue. Complete immutable blobs are published atomically; the index records
++//! admission loss and failures instead of pretending every shader was retained.
++
++use std::collections::{BTreeMap, HashSet};
++use std::io::{self, Write};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}};
++use std::sync::{Arc, Mutex, OnceLock, mpsc};
++use std::time::{Duration, Instant};
++
++use serde::Serialize;
++use serde_json::{Value, json};
++
++const MAX_BLOB: usize = 16 << 20;
++const MAX_PAYLOAD: u64 = 128 << 20;
++const MAX_QUEUED: u64 = 64 << 20;
++const MAX_RECORDS: usize = 1024;
++const MAX_FILES: usize = 4096;
++const MAX_METADATA: usize = 4096;
++const MAX_INDEX: usize = 16 << 20;
++const MAX_ERROR: usize = 1024;
++const QUEUE: usize = 32;
++const CHECKPOINT: Duration = Duration::from_secs(1);
++
++static RECORDER: OnceLock<Option<Recorder>> = OnceLock::new();
++
++pub(crate) fn enabled() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_EVIDENCE_DIR").is_some_and(|v| !v.is_empty()))
++}
++
++#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
++pub(crate) struct Identity {
++    pub source: [u8; 32],
++    pub variant: [u8; 32],
++    pub modifications: [u8; 32],
++}
++
++/// Borrowed bytes are copied only after a bounded admission reservation.
++pub(crate) struct Observation<'a> {
++    pub identity: Identity,
++    pub original: &'a [u8],
++    pub linked_original: Option<&'a [u8]>,
++    pub host: Option<&'a [u8]>,
++    pub stage: &'a str,
++    pub masked: bool,
++    pub link: &'static str,
++    pub error: Option<&'a str>,
++    pub elapsed_us: u64,
++}
++
++#[derive(Default)]
++struct Counters {
++    observations: AtomicU64,
++    duplicate: AtomicU64,
++    accepted: AtomicU64,
++    completed: AtomicU64,
++    busy: AtomicU64,
++    over_budget: AtomicU64,
++    queue_full: AtomicU64,
++    oversized: AtomicU64,
++    allocation_failed: AtomicU64,
++    io_failed: AtomicU64,
++    invalid_identity: AtomicU64,
++    reserved: AtomicU64,
++    queued_bytes: AtomicU64,
++    active_producers: AtomicU64,
++    stopped: AtomicBool,
++    finished: AtomicBool,
++}
++
++#[derive(Clone, Copy)]
++struct Limits {
++    blob: usize,
++    payload: u64,
++    queued: u64,
++    records: usize,
++    files: usize,
++}
++
++impl Default for Limits {
++    fn default() -> Self {
++        Self { blob: MAX_BLOB, payload: MAX_PAYLOAD, queued: MAX_QUEUED, records: MAX_RECORDS, files: MAX_FILES }
++    }
++}
++
++struct Payload {
++    identity: Identity,
++    original: Vec<u8>,
++    linked_original: Option<Vec<u8>>,
++    host: Option<Vec<u8>>,
++    stage: String,
++    masked: bool,
++    link: &'static str,
++    error: Option<String>,
++    elapsed_us: u64,
++    metadata: Value,
++    bytes: u64,
++}
++
++enum Message {
++    Shader(Payload),
++    Finish(mpsc::SyncSender<bool>),
++}
++
++struct Recorder {
++    tx: mpsc::SyncSender<Message>,
++    seen: Mutex<HashSet<Identity>>,
++    counts: Arc<Counters>,
++    limits: Limits,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Blob {
++    file: String,
++    blake3: String,
++    bytes: u64,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Entry {
++    source_blake3: String,
++    variant_blake3: String,
++    modification_blake3: String,
++    stage: String,
++    masked: bool,
++    link: &'static str,
++    status: &'static str,
++    original: Option<Blob>,
++    linked_original: Option<Blob>,
++    host: Option<Blob>,
++    translation_error: Option<String>,
++    export_error: Option<String>,
++    translation_call_us: u64,
++    metadata: Value,
++}
++
++fn hex(hash: [u8; 32]) -> String { blake3::Hash::from_bytes(hash).to_hex().to_string() }
++
++fn bounded(s: &str, maximum: usize) -> String {
++    let mut n = s.len().min(maximum);
++    while !s.is_char_boundary(n) { n -= 1; }
++    s[..n].to_owned()
++}
++
++fn bounded_json_text(s: &str, maximum: usize) -> String {
++    let mut text = bounded(s, maximum);
++    while serde_json::to_string(&text).is_ok_and(|s| s.len() > maximum) { text.pop(); }
++    text
++}
++
++fn reserve(counter: &AtomicU64, amount: u64, maximum: u64) -> bool {
++    counter.fetch_update(Relaxed, Relaxed, |old| old.checked_add(amount).filter(|&v| v <= maximum)).is_ok()
++}
++
++fn copy(bytes: &[u8]) -> Result<Vec<u8>, std::collections::TryReserveError> {
++    let mut out = Vec::new();
++    out.try_reserve_exact(bytes.len())?;
++    out.extend_from_slice(bytes);
++    Ok(out)
++}
++
++impl Recorder {
++    fn start(folder: PathBuf, configuration: Value, limits: Limits) -> io::Result<Self> {
++        let (tx, rx) = mpsc::sync_channel(QUEUE);
++        let counts = Arc::new(Counters::default());
++        let writer_counts = counts.clone();
++        std::thread::Builder::new().name("shader evidence".into()).spawn(move || {
++            writer(folder, configuration, limits, writer_counts, rx);
++        })?;
++        Ok(Self { tx, seen: Mutex::new(HashSet::new()), counts, limits })
++    }
++
++    fn observe(&self, observation: Observation<'_>, metadata: impl FnOnce() -> Value) {
++        let c = &self.counts;
++        c.observations.fetch_add(1, Relaxed);
++        if c.stopped.load(SeqCst) { c.busy.fetch_add(1, Relaxed); return; }
++        c.active_producers.fetch_add(1, SeqCst);
++        struct Producer<'a>(&'a AtomicU64);
++        impl Drop for Producer<'_> { fn drop(&mut self) { self.0.fetch_sub(1, SeqCst); } }
++        let _producer = Producer(&c.active_producers);
++        if c.stopped.load(SeqCst) { c.busy.fetch_add(1, Relaxed); return; }
++        let blobs = [Some(observation.original), observation.linked_original, observation.host];
++        if blobs.iter().flatten().any(|b| b.len() > self.limits.blob) {
++            c.oversized.fetch_add(1, Relaxed);
++            return;
++        }
++        let bytes = blobs.iter().flatten().map(|b| b.len() as u64).sum::<u64>();
++        // The hash is supplied by the cache's full identity. The writer checks it
++        // before publishing; no caller-provided string becomes a file path.
++        let Ok(mut seen) = self.seen.try_lock() else {
++            c.busy.fetch_add(1, Relaxed);
++            return;
++        };
++        if seen.contains(&observation.identity) { c.duplicate.fetch_add(1, Relaxed); return; }
++        if seen.len() >= self.limits.records || !reserve(&c.reserved, bytes, self.limits.payload) {
++            c.over_budget.fetch_add(1, Relaxed);
++            return;
++        }
++        if !reserve(&c.queued_bytes, bytes, self.limits.queued) {
++            c.reserved.fetch_sub(bytes, Relaxed);
++            c.queue_full.fetch_add(1, Relaxed);
++            return;
++        }
++        // Reserve identity before releasing the membership lock so concurrent
++        // calls cannot allocate duplicate large snapshots.
++        seen.insert(observation.identity);
++        drop(seen);
++        let cloned = (|| {
++            Ok::<_, std::collections::TryReserveError>((
++                copy(observation.original)?,
++                observation.linked_original.map(copy).transpose()?,
++                observation.host.map(copy).transpose()?,
++            ))
++        })();
++        let (original, linked_original, host) = match cloned {
++            Ok(v) => v,
++            Err(_) => {
++                c.allocation_failed.fetch_add(1, Relaxed);
++                self.reject(observation.identity, bytes);
++                return;
++            }
++        };
++        let mut metadata = metadata();
++        if serde_json::to_vec(&metadata).map_or(true, |v| v.len() > MAX_METADATA) {
++            metadata = json!({"truncated":true,"reason":"shader metadata exceeded the per-record budget","completeCodeFilesRetained":true});
++        }
++        let payload = Payload {
++            identity: observation.identity, original, linked_original, host,
++            stage: bounded(observation.stage, 32), masked: observation.masked, link: observation.link,
++            error: observation.error.map(|e| bounded_json_text(e, MAX_ERROR)), elapsed_us: observation.elapsed_us,
++            metadata, bytes,
++        };
++        c.accepted.fetch_add(1, Relaxed);
++        match self.tx.try_send(Message::Shader(payload)) {
++            Ok(()) => {}
++            Err(_) => {
++                c.accepted.fetch_sub(1, Relaxed);
++                c.queue_full.fetch_add(1, Relaxed);
++                self.reject(observation.identity, bytes);
++            }
++        }
++    }
++
++    fn reject(&self, identity: Identity, bytes: u64) {
++        self.counts.queued_bytes.fetch_sub(bytes, Relaxed);
++        self.counts.reserved.fetch_sub(bytes, Relaxed);
++        // Rejection happens only on this producer, outside the critical path's
++        // membership scope. Do not wait for another producer just to allow retry.
++        if let Ok(mut seen) = self.seen.try_lock() { seen.remove(&identity); }
++    }
++
++    fn finish(&self, timeout: Duration) -> bool {
++        self.counts.stopped.store(true, SeqCst);
++        if self.counts.finished.load(SeqCst) { return true; }
++        let (tx, rx) = mpsc::sync_channel(1);
++        let began = Instant::now();
++        while self.counts.active_producers.load(SeqCst) != 0 {
++            if began.elapsed() >= timeout { return false; }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        let mut message = Message::Finish(tx);
++        loop {
++            match self.tx.try_send(message) {
++                Ok(()) => break,
++                Err(mpsc::TrySendError::Full(m)) if began.elapsed() < timeout => {
++                    message = m;
++                    std::thread::sleep(Duration::from_millis(5));
++                }
++                Err(_) => return false,
++            }
++        }
++        rx.recv_timeout(timeout.saturating_sub(began.elapsed())).unwrap_or_else(|_| self.counts.finished.load(SeqCst))
++    }
++}
++
++/// Observe one translation result, including disk-cache hits and failed work.
++/// `configuration` and `metadata` are evaluated only when evidence is enabled.
++pub(crate) fn observe(observation: Observation<'_>, configuration: impl FnOnce() -> Value, metadata: impl FnOnce() -> Value) {
++    let recorder = RECORDER.get_or_init(|| {
++        let dir = std::env::var_os("LEILA_EVIDENCE_DIR").filter(|v| !v.is_empty())?;
++        match Recorder::start(PathBuf::from(dir).join("shaders"), configuration(), Limits::default()) {
++            Ok(r) => Some(r),
++            Err(e) => { tracing::warn!(error = %e, "shader evidence writer did not start"); None }
++        }
++    });
++    if let Some(r) = recorder { r.observe(observation, metadata); }
++}
++
++/// Flush on an ordinary runtime exit. Abrupt termination leaves atomic
++/// checkpoints and complete blobs; their pending/loss counters remain explicit.
++pub fn finish(timeout: Duration) -> bool {
++    RECORDER.get().and_then(Option::as_ref).is_none_or(|r| r.finish(timeout))
++}
++
++fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
++    let parent = path.parent().ok_or_else(|| io::Error::other("evidence file has no parent"))?;
++    let mut temp = tempfile::Builder::new().prefix(".evidence-").suffix(".partial").tempfile_in(parent)?;
++    temp.write_all(bytes)?;
++    temp.flush()?;
++    temp.persist(path).map_err(|e| e.error)?;
++    Ok(())
++}
++
++fn blob(folder: &Path, bytes: &[u8], extension: &str, written: &mut HashSet<String>, limits: Limits) -> io::Result<Blob> {
++    let hash = blake3::hash(bytes).to_hex().to_string();
++    let file = format!("{hash}.{extension}");
++    if !written.contains(&file) {
++        if written.len() >= limits.files { return Err(io::Error::other("shader file budget exhausted")); }
++        atomic_write(&folder.join(&file), bytes)?;
++        written.insert(file.clone());
++    }
++    Ok(Blob { file, blake3: hash, bytes: bytes.len() as u64 })
++}
++
++fn entry(folder: &Path, p: Payload, written: &mut HashSet<String>, limits: Limits) -> Entry {
++    let mut e = Entry {
++        source_blake3: hex(p.identity.source), variant_blake3: hex(p.identity.variant),
++        modification_blake3: hex(p.identity.modifications), stage: p.stage, masked: p.masked, link: p.link,
++        status: if p.error.is_some() { "translation_failed" } else { "retained" },
++        original: None, linked_original: None, host: None, translation_error: p.error,
++        export_error: None, translation_call_us: p.elapsed_us, metadata: p.metadata,
++    };
++    let save = (|| -> io::Result<()> {
++        if blake3::hash(&p.original).as_bytes() != &p.identity.source {
++            return Err(io::Error::other("source bytes differ from the supplied full identity"));
++        }
++        e.original = Some(blob(folder, &p.original, "cdxil", written, limits)?);
++        if let Some(bytes) = &p.linked_original { e.linked_original = Some(blob(folder, bytes, "cdxil", written, limits)?); }
++        if let Some(bytes) = &p.host { e.host = Some(blob(folder, bytes, "dxil", written, limits)?); }
++        Ok(())
++    })();
++    if let Err(error) = save { e.status = "export_failed"; e.export_error = Some(bounded_json_text(&error.to_string(), MAX_ERROR)); }
++    e
++}
++
++fn checkpoint(folder: &Path, configuration: &Value, limits: Limits, c: &Counters, entries: &[Entry], finished: bool) -> io::Result<()> {
++    let index = json!({
++        "schema":1,"kind":"leila_shader_analysis_evidence","hashAlgorithm":"blake3",
++        "finished":finished,"configuration":configuration,
++        "scope":"original console containers and actual returned host shaders; not a complete GPU replay or Radeon ISA capture",
++        "selection":"first admitted distinct source/variant/modification identities; bounded and not a hottest-shader census",
++        "limits":{"payloadBytes":limits.payload,"queuedBytes":limits.queued,"blobBytes":limits.blob,"records":limits.records,"files":limits.files},
++        "counts":{
++            "observations":c.observations.load(Relaxed),"duplicates":c.duplicate.load(Relaxed),
++            "accepted":c.accepted.load(Relaxed),"completed":c.completed.load(Relaxed),
++            "membershipBusy":c.busy.load(Relaxed),"overBudget":c.over_budget.load(Relaxed),
++            "queueFull":c.queue_full.load(Relaxed),"oversized":c.oversized.load(Relaxed),
++            "allocationFailed":c.allocation_failed.load(Relaxed),"ioFailed":c.io_failed.load(Relaxed),
++            "reservedPayloadBytes":c.reserved.load(Relaxed),"queuedPayloadBytes":c.queued_bytes.load(Relaxed),
++            "invalidIdentity":c.invalid_identity.load(Relaxed),"activeProducers":c.active_producers.load(SeqCst)
++        },"entries":entries
++    });
++    let bytes = serde_json::to_vec(&index).map_err(io::Error::other)?;
++    if bytes.len() > MAX_INDEX { return Err(io::Error::other("shader index size budget exceeded")); }
++    atomic_write(&folder.join("index.json"), &bytes)
++}
++
++fn writer(folder: PathBuf, configuration: Value, limits: Limits, c: Arc<Counters>, rx: mpsc::Receiver<Message>) {
++    if let Err(error) = std::fs::create_dir_all(&folder) {
++        c.io_failed.fetch_add(1, Relaxed);
++        tracing::warn!(%error, "shader evidence folder unavailable");
++        return;
++    }
++    let mut entries = Vec::new();
++    let mut written = HashSet::new();
++    let mut last = Instant::now();
++    let publish = |entries: &[Entry], finished| {
++        if let Err(error) = checkpoint(&folder, &configuration, limits, &c, entries, finished) {
++            c.io_failed.fetch_add(1, Relaxed);
++            tracing::warn!(%error, "shader evidence checkpoint failed");
++            false
++        } else { true }
++    };
++    publish(&entries, false);
++    loop {
++        match rx.recv_timeout(CHECKPOINT.saturating_sub(last.elapsed())) {
++            Ok(Message::Shader(p)) => {
++                let bytes = p.bytes;
++                if blake3::hash(&p.original).as_bytes() != &p.identity.source { c.invalid_identity.fetch_add(1, Relaxed); }
++                let mut p = p;
++                let original_summary = source_summary(&p.original);
++                if let Some(metadata) = p.metadata.as_object_mut() {
++                    if serde_json::to_vec(&original_summary).is_ok_and(|v| v.len() <= MAX_METADATA) {
++                        metadata.insert("consoleCodeAnalysis".into(), original_summary);
++                    } else {
++                        metadata.insert("consoleCodeAnalysis".into(), json!({"truncated":true,"reason":"instruction census exceeded metadata budget"}));
++                    }
++                }
++                let e = entry(&folder, p, &mut written, limits);
++                if e.export_error.is_some() { c.io_failed.fetch_add(1, Relaxed); }
++                entries.push(e);
++                c.queued_bytes.fetch_sub(bytes, Relaxed);
++                c.completed.fetch_add(1, Relaxed);
++            }
++            Ok(Message::Finish(reply)) => {
++                let ok = publish(&entries, true);
++                c.finished.store(ok, SeqCst);
++                let _ = reply.send(ok); return;
++            }
++            Err(mpsc::RecvTimeoutError::Disconnected) => { publish(&entries, true); return; }
++            Err(mpsc::RecvTimeoutError::Timeout) => {}
++        }
++        if last.elapsed() >= CHECKPOINT { publish(&entries, false); last = Instant::now(); }
++    }
++}
++
++/// Decode available console metadata and instruction frequencies off the game
++/// threads. This is console ISA evidence, never driver-generated Radeon ISA.
++pub(crate) fn source_summary(bytes: &[u8]) -> Value {
++    use leila_shader::{Container, FourCC};
++    let parse = || -> Result<Value, leila_shader::ShaderError> {
++        let c = Container::parse(bytes)?;
++        let Some(part) = c.part(FourCC::DXIL).or_else(|| c.part(FourCC::ACCC)) else { return Ok(json!({"programs":[],"reason":"no native shader part"})); };
++        if !analysis_budget(part.data) { return Ok(json!({"skipped":true,"reason":"console metadata decompression exceeds the bounded analysis budget","completeOriginalFileRetained":true})); }
++        let programs = leila_shader::native_programs(part.data)?;
++        let mut summaries = Vec::new();
++        for p in programs.iter().take(8) {
++            let mut frequencies = BTreeMap::new();
++            let mut decode_error = None;
++            if p.code.len() <= (256 << 10) {
++                match leila_shader::gfx10::decode(&p.code) {
++                    Ok(instructions) => {
++                        for inst in instructions { *frequencies.entry(inst.name().unwrap_or("unknown")).or_insert(0u64) += 1; }
++                    }
++                    Err(e) => decode_error = Some(e.to_string()),
++                }
++            } else { decode_error = Some("instruction census skipped: code exceeds 256 KiB".into()); }
++            summaries.push(json!({
++                "stage":format!("{:?}",p.stage),"consoleWave64":p.wave64,"consoleVgprs":p.vgprs,
++                "codeBytes":p.code.len(),"declaredResourceCount":p.used.len(),"layoutCount":p.layout.len(),
++                "instructionFrequencies":frequencies,"decodeError":decode_error
++            }));
++        }
++        Ok(json!({"programCount":programs.len(),"programs":summaries,"programsTruncated":programs.len()>8}))
++    };
++    parse().unwrap_or_else(|e| json!({"parseError":bounded(&e.to_string(),MAX_ERROR)}))
++}
++
++// The full original is still exported when this cheap analysis is refused.
++// Limit the native parser's aggregate declared expansion before it allocates.
++fn analysis_budget(part: &[u8]) -> bool {
++    const MAX: usize = 1 << 20;
++    let word = |at: usize| part.get(at..at+4).and_then(|v| v.try_into().ok()).map(u32::from_le_bytes);
++    if part.starts_with(b"FSPX") { return part.len() <= MAX; }
++    if part.get(0x18..0x1c) != Some(b"XDAT") { return part.len() <= MAX; }
++    let Some(count) = word(0x1c) else { return false; };
++    if count > 64 { return false; }
++    let mut total = 0usize;
++    for i in 0..count as usize {
++        let at = 0x18 + 12 + i*12;
++        let (Some(kind),Some(offset),Some(size)) = (word(at),word(at+4),word(at+8)) else { return false; };
++        if kind != 0x0c && kind != 0x0d { continue; }
++        let Some(end) = (offset as usize).checked_add(size as usize) else { return false; };
++        let Some(blob) = part.get(offset as usize..end) else { return false; };
++        let size = if kind == 0x0d {
++            let Some(bytes) = blob.get(16..24).and_then(|b| b.try_into().ok()) else { return false; };
++            let Ok(n) = usize::try_from(u64::from_le_bytes(bytes)) else { return false; }; n
++        } else { blob.len() };
++        let Some(n) = total.checked_add(size) else { return false; }; total=n;
++        if total > MAX { return false; }
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn observation<'a>(source: &'a [u8], host: Option<&'a [u8]>, variant: u8) -> Observation<'a> {
++        Observation {
++            identity: Identity { source:*blake3::hash(source).as_bytes(), variant:[variant;32], modifications:[0;32] },
++            original:source, linked_original:None, host, stage:"Cs", masked:false, link:"none", error:None, elapsed_us:17,
++        }
++    }
++
++    fn index(dir: &Path) -> Value { serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap() }
++
++    #[test]
++    fn retains_real_bytes_and_full_variant_identity_without_changing_inputs() {
++        let temp=tempfile::tempdir().unwrap(); let r=Recorder::start(temp.path().to_owned(),json!({"translator":"fixture"}),Limits::default()).unwrap();
++        let source=vec![1,2,3,4]; let host=vec![8,7,6];
++        r.observe(observation(&source,Some(&host),1),||json!({"cached":true}));
++        r.observe(observation(&source,Some(&host),1),||panic!("duplicates must not build metadata"));
++        r.observe(observation(&source,Some(&host),2),||json!({"cached":true}));
++        assert!(r.finish(Duration::from_secs(5)));
++        let i=index(temp.path()); assert_eq!(i["entries"].as_array().unwrap().len(),2); assert_eq!(i["counts"]["duplicates"],1);
++        assert_ne!(i["entries"][0]["variantBlake3"],i["entries"][1]["variantBlake3"]);
++        for (key,expected) in [("original",&source),("host",&host)] {
++            let file=i["entries"][0][key]["file"].as_str().unwrap(); assert_eq!(&std::fs::read(temp.path().join(file)).unwrap(),expected);
++            assert_eq!(i["entries"][0][key]["blake3"],blake3::hash(expected).to_hex().as_str());
++        }
++        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(),3); // two deduplicated blobs plus index
++    }
++
++    #[test]
++    fn failure_keeps_original_and_never_manufactures_host_code() {
++        let temp=tempfile::tempdir().unwrap(); let r=Recorder::start(temp.path().to_owned(),json!({}),Limits::default()).unwrap();
++        let mut o=observation(b"source",None,0); o.error=Some("unsupported \"op\"\n");
++        r.observe(o,||json!({})); assert!(r.finish(Duration::from_secs(5)));
++        let i=index(temp.path()); let e=&i["entries"][0]; assert_eq!(e["status"],"translation_failed"); assert!(e["host"].is_null());
++        assert_eq!(e["translationError"],"unsupported \"op\"\n"); assert!(e["original"]["file"].is_string());
++    }
++
++    #[test]
++    fn file_and_session_budgets_never_publish_partial_shaders() {
++        let temp=tempfile::tempdir().unwrap(); let limits=Limits{blob:16,payload:12,..Limits::default()};
++        let r=Recorder::start(temp.path().to_owned(),json!({}),limits).unwrap();
++        r.observe(observation(&[1;17],None,0),||panic!("oversized"));
++        r.observe(observation(&[1;8],Some(&[2;8]),1),||panic!("payload exceeded"));
++        r.observe(observation(&[1;4],Some(&[2;4]),2),||json!({}));
++        assert!(r.finish(Duration::from_secs(5)));let i=index(temp.path());
++        assert_eq!(i["counts"]["oversized"],1); assert_eq!(i["counts"]["overBudget"],1); assert_eq!(i["entries"].as_array().unwrap().len(),1);
++        for key in ["original","host"] { assert_eq!(i["entries"][0][key]["bytes"],4); }
++    }
++
++    #[test]
++    fn bounded_queue_rejects_without_copying_or_waiting() {
++        let temp=tempfile::tempdir().unwrap(); let r=Recorder::start(temp.path().to_owned(),json!({}),Limits{queued:4,..Limits::default()}).unwrap();
++        r.observe(observation(&[1;5],None,0),||panic!("queue too large"));
++        assert!(r.finish(Duration::from_secs(5))); let i=index(temp.path());
++        assert_eq!(i["counts"]["queueFull"],1);assert_eq!(i["counts"]["reservedPayloadBytes"],0); assert!(i["entries"].as_array().unwrap().is_empty());
++    }
++
++    #[test]
++    fn concurrent_duplicates_are_accounted_and_retryable_when_contended() {
++        let temp=tempfile::tempdir().unwrap(); let r=Arc::new(Recorder::start(temp.path().to_owned(),json!({}),Limits::default()).unwrap());
++        std::thread::scope(|s| { for _ in 0..8 { let r=r.clone(); s.spawn(move|| for _ in 0..30 { r.observe(observation(b"shared",Some(b"host"),1),||json!({})); }); } });
++        assert!(r.finish(Duration::from_secs(5)));let i=index(temp.path()); assert_eq!(i["entries"].as_array().unwrap().len(),1);
++        let c=&i["counts"]; assert_eq!(c["observations"],240); assert_eq!(c["accepted"].as_u64().unwrap()+c["duplicates"].as_u64().unwrap()+c["membershipBusy"].as_u64().unwrap(),240);
++    }
++
++    #[test]
++    fn wrong_identity_is_rejected_before_any_binary_publication() {
++        let temp=tempfile::tempdir().unwrap(); let r=Recorder::start(temp.path().to_owned(),json!({}),Limits::default()).unwrap();
++        let mut o=observation(b"source",Some(b"host"),0);o.identity.source=[0;32];r.observe(o,||json!({}));
++        assert!(r.finish(Duration::from_secs(5)));let i=index(temp.path());assert_eq!(i["entries"][0]["status"],"export_failed");
++        assert_eq!(i["counts"]["invalidIdentity"],1);assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(),1);
++    }
++
++    #[test]
++    fn linked_inputs_are_included_as_distinct_complete_containers() {
++        let temp=tempfile::tempdir().unwrap();let r=Recorder::start(temp.path().to_owned(),json!({}),Limits::default()).unwrap();
++        let mut o=observation(b"mesh",Some(b"linked dxil"),1);o.linked_original=Some(b"pixel");o.link="mesh";r.observe(o,||json!({}));
++        assert!(r.finish(Duration::from_secs(5)));let i=index(temp.path());let name=i["entries"][0]["linkedOriginal"]["file"].as_str().unwrap();
++        assert_eq!(std::fs::read(temp.path().join(name)).unwrap(),b"pixel");
++    }
++
++    #[test]
++    fn atomic_replacement_keeps_index_parseable_and_no_partial_paths_are_listed() {
++        let temp=tempfile::tempdir().unwrap();let path=temp.path().join("index.json");
++        for n in 0..20 { atomic_write(&path,serde_json::to_string(&json!({"generation":n})).unwrap().as_bytes()).unwrap();assert_eq!(index(temp.path())["generation"],n); }
++        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(),1);
++    }
++
++    #[test]
++    fn malformed_console_container_is_an_analysis_error_not_a_panic() {
++        assert!(source_summary(b"not a container")["parseError"].is_string());
++    }
++
++    #[test]
++    fn finish_waits_for_an_admitted_producer_and_can_retry_after_timeout() {
++        let temp=tempfile::tempdir().unwrap();let r=Arc::new(Recorder::start(temp.path().to_owned(),json!({}),Limits::default()).unwrap());
++        let (entered,ready)=mpsc::sync_channel(1);let (release,wait)=mpsc::sync_channel(1);
++        let producer=r.clone();
++        let handle=std::thread::spawn(move || producer.observe(observation(b"source",Some(b"host"),0),|| {
++            entered.send(()).unwrap();wait.recv().unwrap();json!({})
++        }));
++        ready.recv_timeout(Duration::from_secs(5)).unwrap();
++        assert!(!r.finish(Duration::from_millis(1)));
++        release.send(()).unwrap();handle.join().unwrap();
++        assert!(r.finish(Duration::from_secs(5)));assert!(r.finish(Duration::from_millis(1)));
++        let i=index(temp.path());assert_eq!(i["finished"],true);assert_eq!(i["counts"]["accepted"],1);assert_eq!(i["counts"]["completed"],1);assert_eq!(i["counts"]["queuedPayloadBytes"],0);
++    }
++
++    #[test]
++    fn failed_binary_publication_is_explicit_and_does_not_claim_retained_code() {
++        let temp=tempfile::tempdir().unwrap();let source=b"source";
++        std::fs::create_dir(temp.path().join(format!("{}.cdxil",blake3::hash(source).to_hex()))).unwrap();
++        let r=Recorder::start(temp.path().to_owned(),json!({}),Limits::default()).unwrap();
++        r.observe(observation(source,Some(b"host"),0),||json!({}));assert!(r.finish(Duration::from_secs(5)));
++        let i=index(temp.path());assert_eq!(i["entries"][0]["status"],"export_failed");assert!(i["entries"][0]["original"].is_null());assert!(i["entries"][0]["exportError"].is_string());assert_eq!(i["counts"]["ioFailed"],1);
++    }
++
++    #[test]
++    fn declared_compressed_expansion_is_checked_before_parsing() {
++        let mut data=vec![0u8;128];data[0x18..0x1c].copy_from_slice(b"XDAT");data[0x1c..0x20].copy_from_slice(&1u32.to_le_bytes());
++        data[0x24..0x28].copy_from_slice(&0x0du32.to_le_bytes());data[0x28..0x2c].copy_from_slice(&64u32.to_le_bytes());data[0x2c..0x30].copy_from_slice(&24u32.to_le_bytes());
++        data[80..88].copy_from_slice(&(1u64<<30).to_le_bytes());assert!(!analysis_budget(&data));
++        data[80..88].copy_from_slice(&1024u64.to_le_bytes());assert!(analysis_budget(&data));
++    }
++}
+diff --git a/crates/leila-gpu/tests/shader-evidence-portable/Cargo.lock b/crates/leila-gpu/tests/shader-evidence-portable/Cargo.lock
+new file mode 100644
+index 0000000..75f5723
+--- /dev/null
++++ b/crates/leila-gpu/tests/shader-evidence-portable/Cargo.lock
+@@ -0,0 +1,364 @@
++# This file is automatically @generated by Cargo.
++# It is not intended for manual editing.
++version = 4
++
++[[package]]
++name = "arrayvec"
++version = "0.7.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
++
++[[package]]
++name = "bitflags"
++version = "2.13.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
++
++[[package]]
++name = "blake3"
++version = "1.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
++dependencies = [
++ "arrayvec",
++ "cc",
++ "cfg-if",
++ "constant_time_eq",
++ "cpufeatures",
++]
++
++[[package]]
++name = "cc"
++version = "1.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
++dependencies = [
++ "find-msvc-tools",
++ "shlex",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "constant_time_eq"
++version = "0.6.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
++dependencies = [
++ "rustversion",
++]
++
++[[package]]
++name = "cpufeatures"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "errno"
++version = "0.3.15"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
++dependencies = [
++ "libc",
++ "windows-sys",
++]
++
++[[package]]
++name = "fastrand"
++version = "2.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
++
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
++
++[[package]]
++name = "getrandom"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
++dependencies = [
++ "cfg-if",
++ "libc",
++ "r-efi",
++]
++
++[[package]]
++name = "itoa"
++version = "1.0.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
++
++[[package]]
++name = "leila-shader"
++version = "2.0.0"
++dependencies = [
++ "blake3",
++ "thiserror",
++ "windows-sys",
++ "zlib-rs",
++]
++
++[[package]]
++name = "leila-shader-evidence-portable"
++version = "0.1.0"
++dependencies = [
++ "blake3",
++ "leila-shader",
++ "serde",
++ "serde_json",
++ "tempfile",
++ "tracing",
++]
++
++[[package]]
++name = "libc"
++version = "0.2.191"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++
++[[package]]
++name = "linux-raw-sys"
++version = "0.12.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
++
++[[package]]
++name = "memchr"
++version = "2.8.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
++
++[[package]]
++name = "once_cell"
++version = "1.21.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
++
++[[package]]
++name = "pin-project-lite"
++version = "0.2.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
++
++[[package]]
++name = "proc-macro2"
++version = "1.0.107"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
++dependencies = [
++ "unicode-ident",
++]
++
++[[package]]
++name = "quote"
++version = "1.0.47"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
++dependencies = [
++ "proc-macro2",
++]
++
++[[package]]
++name = "r-efi"
++version = "6.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
++
++[[package]]
++name = "rustix"
++version = "1.1.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
++dependencies = [
++ "bitflags",
++ "errno",
++ "libc",
++ "linux-raw-sys",
++ "windows-sys",
++]
++
++[[package]]
++name = "rustversion"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
++
++[[package]]
++name = "serde"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
++dependencies = [
++ "serde_core",
++ "serde_derive",
++]
++
++[[package]]
++name = "serde_core"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
++dependencies = [
++ "serde_derive",
++]
++
++[[package]]
++name = "serde_derive"
++version = "1.0.229"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
++]
++
++[[package]]
++name = "serde_json"
++version = "1.0.154"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
++dependencies = [
++ "itoa",
++ "memchr",
++ "serde",
++ "serde_core",
++ "zmij",
++]
++
++[[package]]
++name = "shlex"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
++
++[[package]]
++name = "syn"
++version = "2.0.119"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
++[[package]]
++name = "syn"
++version = "3.0.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
++[[package]]
++name = "tempfile"
++version = "3.27.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
++dependencies = [
++ "fastrand",
++ "getrandom",
++ "once_cell",
++ "rustix",
++ "windows-sys",
++]
++
++[[package]]
++name = "thiserror"
++version = "2.0.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
++dependencies = [
++ "thiserror-impl",
++]
++
++[[package]]
++name = "thiserror-impl"
++version = "2.0.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
++]
++
++[[package]]
++name = "tracing"
++version = "0.1.44"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
++dependencies = [
++ "pin-project-lite",
++ "tracing-attributes",
++ "tracing-core",
++]
++
++[[package]]
++name = "tracing-attributes"
++version = "0.1.31"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "tracing-core"
++version = "0.1.36"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
++dependencies = [
++ "once_cell",
++]
++
++[[package]]
++name = "unicode-ident"
++version = "1.0.27"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
++
++[[package]]
++name = "windows-link"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
++
++[[package]]
++name = "windows-sys"
++version = "0.61.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
++dependencies = [
++ "windows-link",
++]
++
++[[package]]
++name = "zlib-rs"
++version = "0.6.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
++
++[[package]]
++name = "zmij"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+diff --git a/crates/leila-gpu/tests/shader-evidence-portable/Cargo.toml b/crates/leila-gpu/tests/shader-evidence-portable/Cargo.toml
+new file mode 100644
+index 0000000..cf07a69
+--- /dev/null
++++ b/crates/leila-gpu/tests/shader-evidence-portable/Cargo.toml
+@@ -0,0 +1,18 @@
++[package]
++name = "leila-shader-evidence-portable"
++version = "0.1.0"
++edition = "2024"
++publish = false
++
++[workspace]
++
++[lib]
++path = "../../src/shader_evidence.rs"
++
++[dependencies]
++blake3 = "1.8.7"
++serde = { version = "1.0.229", features = ["derive"] }
++serde_json = "=1.0.154"
++tempfile = "3.27.0"
++tracing = "0.1.44"
++leila-shader = { path = "../../../leila-shader" }
+diff --git a/docs/automatic-shader-evidence.md b/docs/automatic-shader-evidence.md
+new file mode 100644
+index 0000000..fbd5e6c
+--- /dev/null
++++ b/docs/automatic-shader-evidence.md
+@@ -0,0 +1,79 @@
++# Automatic shader evidence
++
++`LEILA_EVIDENCE_DIR` enables a separate analysis export. The launcher's managed
++session supplies this directory; normal shader caching and compilation do not
++depend on the export. No source archive or shader-cache directory is scanned.
++
++The observer sits after `shader_cache::shader_variant_as` obtains its result.
++It sees ordinary, masked and linked variants, disk-cache hits, shared translation
++results, verified replacement selection, and errors returned by that path. The
++pipeline's `Shader::translated` uses this path before the host PSO is made, even
++when native pipeline-library data is available. Failures before the shader-cache
++call remain in the ordinary runtime logs rather than being claimed as exported
++translation records.
++
++## Attachment contents
++
++The managed `evidence/shaders` directory contains:
++
++- `<full-BLAKE3>.cdxil`: the complete original console shader container. A linked
++  mesh variant also retains its paired pixel container when one is supplied.
++- `<full-BLAKE3>.dxil`: the complete actual returned host shader, after cache
++  retrieval and verified replacement selection.
++- `index.json`: versioned identities, source/host file references and lengths,
++  stage, masking/link mode, translator variant and modification fingerprint,
++  explicit keyed configuration, translation errors and capture failures.
++
++The index includes bounded host metadata: user data, samplers, root resource
++slots, indexed-view descriptions and ray-query lowering information. Counts
++and truncation indicators accompany bounded arrays. The writer also parses
++bounded console native metadata and counts decoded instruction names. Console
++wave size, VGPR declarations and instruction frequencies are **console code
++facts**, not Radeon driver ISA, hardware occupancy or GPU execution time.
++
++`translationCallUs` measures the CPU translation/cache call, including waiting.
++It does not distinguish a disk hit from shared-flight waiting and is not shader
++GPU time. Full host-code digests allow these records to be associated with the
++separate D3D12 recorder's shader identities; this observer does not itself record
++runtime descriptor values, dispatch inputs or a complete GPU replay.
++
++## Bounds and lifecycle
++
++Admission retains the first 1,024 distinct source/variant/modification identities,
++up to 128 MiB of reserved binary payload, 16 MiB per complete blob, 64 MiB of
++queued binary data, 32 queued records and 4,096 binary files. These are explicit
++capture budgets, not a hottest-shader census. Repeated identities share files.
++Lost membership races, full queues, over-budget entries, oversized blobs,
++allocation failures and write failures have separate counters.
++
++Producers use a nonblocking queue and do not wait for disk or a full queue.
++Borrowed code is copied into owned storage only after reserving memory and
++session capacity. JSON generation and binary writes occur in the writer except
++for small bounded host-metadata construction after admission. Console inspection
++runs in the writer with a 1 MiB aggregate declared native-expansion limit and a
++256 KiB per-program instruction-census limit.
++
++Binary publication and `index.json` replacement use temporary files and atomic
++rename. Incomplete `.partial` files are not referenced. The index checkpoints on
++a one-second target cadence, even during a sustained queue backlog. Normal
++shutdown calls `shader_evidence::finish(timeout)`: it closes admission, waits
++within the deadline for admitted producers, drains preceding records and writes
++the finished index. Forced termination can leave a prior checkpoint and complete
++but unindexed blobs; neither is labelled a complete session. `finished` means the
++writer drained, not that every observed shader fitted the export budgets.
++
++The archive writer independently inventories and hashes admitted files. A file
++reference in this index is not a substitute for the archive's inclusion result.
++
++## Validation
++
++The production module is used directly by the standalone portable test manifest
++at `crates/leila-gpu/tests/shader-evidence-portable/Cargo.toml`. Tests cover exact
++bytes/full variant identities, duplicate sharing, linked input retention,
++translation errors, per-file/session/queue budgets, concurrent producers,
++flush-versus-producer races, timeout retry, invalid identities, failed binary
++publication, atomic index replacement and declared decompression limits.
++
++Native integration must compile the shader-cache observer and exercise a cold
++and warm-cache launch, normal exit and forced termination. A successful native
++build does not establish on-game capture overhead or any FPS improvement.
+-- 
+2.56.1
+

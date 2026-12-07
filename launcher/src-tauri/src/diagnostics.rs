@@ -1,6 +1,6 @@
 //! Local, bounded diagnostics capture. No network access and no arbitrary-file collection.
 //!
-//! A session contains only launcher-owned logs and engine-owned CSV/JSON captures. A finished
+//! A session contains launcher-owned logs and explicitly allowlisted engine evidence. A finished
 //! archive is exposed only after ZIP finalization, fsync, size verification and atomic rename.
 //! Public methods return errors so a diagnostics failure never has to terminate the game.
 
@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -18,8 +19,17 @@ use zip::write::SimpleFileOptions;
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
-pub const MAX_ARCHIVE_BYTES: u64 = 16 * MIB as u64;
-const MAX_PAYLOAD_BYTES: usize = 14 * MIB;
+pub const MAX_ARCHIVE_BYTES: u64 = 448 * MIB as u64;
+const MAX_PAYLOAD_BYTES: usize = 440 * MIB;
+// Log history remains deliberately bounded. The additional room is for complete shader and
+// resource evidence, not hundreds of megabytes of repeated text or an in-memory ZIP.
+const MAX_TEXT_PAYLOAD_BYTES: usize = 14 * MIB;
+const MAX_MANIFEST_BYTES: usize = 4 * MIB;
+// The producer admits 4,096 binary shader files. Leave room for its index, reports and
+// sixteen bounded replay groups without dropping the index at the exact producer limit.
+const MAX_EVIDENCE_ENTRIES: usize = 4096 + 256;
+const MAX_ARCHIVE_ENTRIES: usize = MAX_EVIDENCE_ENTRIES + 128;
+const EVIDENCE_STREAM_BYTES: usize = 128 * KIB;
 const MAX_METADATA_BYTES: usize = 128 * KIB;
 const MAX_SESSION_BYTES: usize = 256 * KIB;
 const MAX_EVENT_BYTES: u64 = 256 * KIB as u64;
@@ -311,9 +321,33 @@ pub fn recover(root: &Path, redactions: &[(String, String)]) -> Vec<DiagnosticsS
     recover_with(root, redactions, &observe_process)
 }
 
+/// Explicitly recover this launcher's deferred sessions only after its caller
+/// holds the launch/recovery gates and has verified that no owned child, capture
+/// writer, recording, or finalization remains. Other owners and every recorded
+/// child retain the ordinary full process-identity and uncertainty checks.
+pub fn recover_from_idle_launcher(root: &Path, redactions: &[(String, String)]) -> Vec<DiagnosticsStatus> {
+    let current = process_identity(std::process::id());
+    recover_with_idle_owner(root, redactions, Some(&current), &observe_process)
+}
+
 fn recover_with(
     root: &Path,
     redactions: &[(String, String)],
+    observe: &impl Fn(u32) -> ProcessObservation,
+) -> Vec<DiagnosticsStatus> {
+    recover_with_idle_owner(root, redactions, None, observe)
+}
+
+fn verified_same_process(left: &ProcessIdentity, right: &ProcessIdentity) -> bool {
+    left.pid == right.pid
+        && matches!((&left.birth, &right.birth), (Some(a), Some(b)) if a == b)
+        && matches!((&left.executable_hash, &right.executable_hash), (Some(a), Some(b)) if a == b)
+}
+
+fn recover_with_idle_owner(
+    root: &Path,
+    redactions: &[(String, String)],
+    idle_owner: Option<&ProcessIdentity>,
     observe: &impl Fn(u32) -> ProcessObservation,
 ) -> Vec<DiagnosticsStatus> {
     let Ok(root) = fs::canonicalize(root) else {
@@ -331,11 +365,18 @@ fn recover_with(
         }
         let mut uncertain = false;
         let mut live = false;
-        for identity in std::iter::once(&record.launcher).chain(&record.children) {
+        let mut owned_idle_recovery = false;
+        for (index, identity) in std::iter::once(&record.launcher).chain(&record.children).enumerate() {
             match observe(identity.pid) {
                 ProcessObservation::Gone => {}
                 ProcessObservation::Unknown => uncertain = true,
                 ProcessObservation::Running(actual) => {
+                    if index == 0 && idle_owner.is_some_and(|owner|
+                        verified_same_process(identity, owner) && verified_same_process(identity, &actual))
+                    {
+                        owned_idle_recovery = true;
+                        continue;
+                    }
                     match (
                         &identity.birth,
                         &identity.executable_hash,
@@ -368,6 +409,7 @@ fn recover_with(
         record.recovered = true;
         record.completeness = "partial".into();
         let previous_stage = record.stage.clone();
+        let evidence_recovery = recovery_evidence_status(&directory);
         let session = DiagnosticsSession {
             root: root.clone(),
             directory,
@@ -376,8 +418,15 @@ fn recover_with(
             finishing: AtomicBool::new(false),
         };
         let result = session.finish(json!({
-            "kind":"recovered_after_abrupt_exit", "last_stage":previous_stage,
-            "exit_code":null, "note":"No exit callback was recorded; final CSV/log rows may be incomplete."
+            "kind":if owned_idle_recovery {"recovered_after_deferred_finalization"} else {"recovered_after_abrupt_exit"},
+            "last_stage":previous_stage,"exit_code":null,
+            "current_launcher_verified_idle":owned_idle_recovery,
+            "note":if owned_idle_recovery {
+                "The current launcher verified its run and output writers had stopped before recovering deferred finalization. Existing game-exit and analysis records remain authoritative; recovery does not recreate missing rows or rerun analysis."
+            } else {
+                "No finalization callback was recorded; final CSV/log rows may be incomplete."
+            },
+            "evidence_analysis":evidence_recovery,
         }));
         if let Ok(record) = session.record.lock() {
             let mut status = status_for(&root, &record);
@@ -389,6 +438,27 @@ fn recover_with(
     }
     retain_completed(&root);
     statuses
+}
+
+fn recovery_evidence_status(directory: &Path) -> Value {
+    let mut reports = Vec::new();
+    for n in 1..=16 {
+        let name = format!("evidence/replay/capture-{n}/analysis.json");
+        let Ok((bytes, size, truncated)) = read_bounded(directory, Path::new(&name), 64 * KIB) else {
+            continue;
+        };
+        let saved = (!truncated).then(|| serde_json::from_slice::<Value>(&bytes).ok()).flatten();
+        let reported_state = saved.as_ref().and_then(|v| v.get("status").or_else(|| v.get("state")))
+            .and_then(Value::as_str).map(|s| clip(s, 128));
+        reports.push(json!({"path":name,"source_bytes":size,"reported_state":reported_state,
+            "status_read":"saved report only; no analysis was re-executed during recovery"}));
+    }
+    json!({
+        "post_run_helpers_resumed":false,
+        "state":if reports.is_empty() {"not_recorded_or_pending"} else {"saved_analysis_reports_present"},
+        "saved_analysis_reports":reports,
+        "note":"Recovery packages existing captured payloads and reports after verifying process exit. It does not resume post-run export or GPU analysis; absent results may be pending or may never have run. Existing results retain their own coverage and outcome, which recovery does not certify."
+    })
 }
 
 pub fn latest(root: &Path) -> Option<DiagnosticsStatus> {
@@ -447,6 +517,407 @@ struct SourceSpec {
     limit: usize,
     priority: u8,
     required: bool,
+}
+
+const REPLAY_BINARY_FILES: [&str; 5] = [
+    "frame.bin", "shaders.bin", "contents.bin", "deltas.bin", "present.bin",
+];
+const MAX_EVIDENCE_TEXT_BYTES: usize = 64 * MIB;
+const MAX_EVIDENCE_TEXT_FILE_BYTES: usize = 16 * MIB;
+
+struct EvidenceSource {
+    name: String,
+    bytes: u64,
+}
+
+struct BinarySource {
+    name: String,
+    bytes: u64,
+    report: usize,
+}
+
+#[derive(Default)]
+struct EvidenceInventory {
+    sources: Vec<EvidenceSource>,
+    problems: Vec<EntryReport>,
+    ignored: u64,
+    limited: bool,
+}
+
+fn evidence_directory(name: &str) -> bool {
+    matches!(name, "evidence" | "evidence/shaders" | "evidence/replay")
+        || name.strip_prefix("evidence/replay/").is_some_and(capture_name)
+}
+
+fn capture_name(name: &str) -> bool {
+    name.strip_prefix("capture-").is_some_and(|n| {
+        !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit())
+            && n.parse::<u32>().is_ok_and(|n| (1..=16).contains(&n))
+    })
+}
+
+/// A data manifest cannot expand this allowlist or point at a game archive or arbitrary file.
+fn evidence_file(name: &str) -> bool {
+    let parts: Vec<_> = name.split('/').collect();
+    match parts.as_slice() {
+        ["evidence", leaf] => matches!(*leaf,
+            "manifest.json" | "summary.json" | "analysis.json" | "coverage.json" |
+            "metadata.json" | "status.json" | "collection.json" |
+            "analysis.stdout.log" | "analysis.stderr.log") || evidence_job_log(leaf),
+        ["evidence", "shaders", "index.json"] => true,
+        ["evidence", "shaders", leaf] => leaf.rsplit_once('.').is_some_and(|(id, ext)| {
+            id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(ext, "cdxil" | "dxil")
+        }),
+        ["evidence", "replay", leaf] => matches!(*leaf,
+            "analysis.json" | "coverage.json" | "metadata.json" | "status.json"),
+        ["evidence", "replay", capture, leaf] if capture_name(capture) => {
+            REPLAY_BINARY_FILES.contains(leaf)
+                || matches!(*leaf, "notes.txt" | "failed.txt" | "coverage.json" |
+                    "metadata.json" | "resources.json" | "analysis.json" | "commands.jsonl" |
+                    "replay.png" | "replay-unchanged.png")
+                || leaf.strip_prefix("frame-").and_then(|n| n.strip_suffix(".png"))
+                    .is_some_and(|n| !n.is_empty() && n.len() <= 8
+                        && n.bytes().all(|b| b.is_ascii_digit()))
+        }
+        _ => false,
+    }
+}
+
+fn evidence_job_log(name: &str) -> bool {
+    ["export-stdout", "export-stderr", "analysis-stdout", "analysis-stderr"].iter().any(|prefix| {
+        name == format!("{prefix}-summary.json")
+            || (0..4).any(|i| name == format!("{prefix}-{i:03}.log"))
+    })
+}
+
+fn evidence_text(name: &str) -> bool {
+    name.ends_with(".json") || name.ends_with(".jsonl") || name.ends_with(".txt")
+        || name.ends_with(".log")
+}
+
+fn evidence_report(name: String, state: &str, bytes: u64, detail: Option<String>) -> EntryReport {
+    EntryReport {
+        name, priority: 1, state: state.into(), source_bytes: bytes,
+        included_bytes: 0, sha256: None, detail,
+    }
+}
+
+fn discover_evidence(directory: &Path) -> EvidenceInventory {
+    let mut inventory = EvidenceInventory::default();
+    let mut pending = vec!["evidence".to_owned()];
+    let mut seen = 0usize;
+    while let Some(relative) = pending.pop() {
+        let path = directory.join(&relative);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && relative == "evidence" => continue,
+            Err(e) => {
+                inventory.problems.push(evidence_report(relative, "rejected", 0, Some(err(e))));
+                continue;
+            }
+        };
+        if is_link(&meta) || !meta.is_dir() {
+            inventory.problems.push(evidence_report(relative, "rejected", 0,
+                Some("Evidence directory is not an ordinary directory".into())));
+            continue;
+        }
+        // Verify every ancestor before reading directory names. Files are verified again by
+        // their opened handles immediately before streaming, guarding path replacement races.
+        let canonical = match fs::canonicalize(&path) {
+            Ok(path) if path.starts_with(directory) => path,
+            _ => {
+                inventory.problems.push(evidence_report(relative, "rejected", 0,
+                    Some("Evidence directory escaped the session".into())));
+                continue;
+            }
+        };
+        let children = match fs::read_dir(&canonical) {
+            Ok(children) => children,
+            Err(e) => {
+                inventory.problems.push(evidence_report(relative, "rejected", 0, Some(err(e))));
+                continue;
+            }
+        };
+        for child in children {
+            seen += 1;
+            if seen > MAX_EVIDENCE_ENTRIES * 2 || inventory.sources.len() + inventory.problems.len() >= MAX_EVIDENCE_ENTRIES {
+                inventory.limited = true;
+                break;
+            }
+            let child = match child {
+                Ok(child) => child,
+                Err(_) => { inventory.ignored += 1; continue; }
+            };
+            let Some(leaf) = child.file_name().to_str().map(str::to_owned) else {
+                inventory.ignored += 1;
+                continue;
+            };
+            let name = format!("{relative}/{leaf}");
+            if evidence_directory(&name) {
+                pending.push(name);
+            } else if evidence_file(&name) {
+                match fs::symlink_metadata(child.path()) {
+                    Ok(m) if m.is_file() && !is_link(&m) => {
+                        inventory.sources.push(EvidenceSource { name, bytes: m.len() });
+                    }
+                    Ok(_) => inventory.problems.push(evidence_report(name, "rejected", 0,
+                        Some("Symlink/reparse or non-file evidence is excluded".into()))),
+                    Err(e) => inventory.problems.push(evidence_report(name, "rejected", 0, Some(err(e)))),
+                }
+            } else {
+                // Incomplete atomic writes and unrelated files are never included or traversed.
+                inventory.ignored += 1;
+            }
+        }
+        if inventory.limited { break; }
+    }
+    inventory.sources.sort_by(|a, b| a.name.cmp(&b.name));
+    inventory
+}
+
+fn plan_evidence(
+    directory: &Path,
+    redactor: &Redactor,
+    files: &mut Vec<(String, Vec<u8>)>,
+    entries: &mut Vec<EntryReport>,
+    remaining: &mut usize,
+    partial: &mut bool,
+) -> (Vec<BinarySource>, Value) {
+    let inventory = discover_evidence(directory);
+    let observed = inventory.sources.len();
+    *partial |= inventory.limited || !inventory.problems.is_empty();
+    entries.extend(inventory.problems);
+    let mut text_remaining = MAX_EVIDENCE_TEXT_BYTES.min(*remaining);
+    let mut binaries = Vec::new();
+    let mut groups: BTreeMap<String, Vec<EvidenceSource>> = BTreeMap::new();
+    let mut independent = Vec::new();
+    for source in inventory.sources {
+        if source.name.starts_with("evidence/replay/capture-") {
+            groups.entry(source.name.rsplit_once('/').unwrap().0.to_owned()).or_default();
+        }
+        if evidence_text(&source.name) {
+            let limit = MAX_EVIDENCE_TEXT_FILE_BYTES.min(text_remaining).min(*remaining);
+            if limit < 1024 {
+                *partial = true;
+                entries.push(evidence_report(source.name, "omitted_budget", source.bytes,
+                    Some("Structured evidence exceeded its bounded text allowance".into())));
+                continue;
+            }
+            match read_bounded(directory, Path::new(&source.name), limit) {
+                Ok((bytes, original, truncated)) => {
+                    let (text, invalid) = sanitize_source(&source.name, &bytes, redactor);
+                    let (text, clipped) = fit_source(&source.name, &text, limit);
+                    let incomplete = truncated || clipped || invalid;
+                    *partial |= incomplete;
+                    let mut report = evidence_report(source.name.clone(),
+                        if incomplete { "truncated" } else { "included" }, original,
+                        incomplete.then(|| "Structured evidence is incomplete; consult original size and marked excerpts".into()));
+                    report.included_bytes = text.len();
+                    report.sha256 = Some(hex_hash(text.as_bytes()));
+                    *remaining -= text.len();
+                    text_remaining -= text.len();
+                    files.push((source.name, text.into_bytes()));
+                    entries.push(report);
+                }
+                Err(e) => {
+                    *partial = true;
+                    entries.push(evidence_report(source.name, "rejected", source.bytes, Some(redactor.text(&e))));
+                }
+            }
+        } else if source.name.starts_with("evidence/replay/") && source.name.ends_with(".bin") {
+            groups.entry(source.name.rsplit_once('/').unwrap().0.to_owned()).or_default().push(source);
+        } else {
+            independent.push(source);
+        }
+    }
+    // Original/translated code and whole raw replay groups precede optional PNG previews.
+    let (images, independent): (Vec<_>, Vec<_>) = independent.into_iter()
+        .partition(|source| source.name.ends_with(".png"));
+    for source in independent {
+        plan_binary(source, entries, &mut binaries, remaining, partial, None);
+    }
+    for (group, sources) in groups {
+        let missing: Vec<_> = REPLAY_BINARY_FILES.iter().filter(|leaf| {
+            !sources.iter().any(|s| s.name == format!("{group}/{leaf}"))
+        }).collect();
+        let bytes = sources.iter().try_fold(0u64, |sum, s| sum.checked_add(s.bytes));
+        let reason = if !missing.is_empty() {
+            Some("Required raw replay files are missing; raw binary group was not included")
+        } else if bytes.is_none_or(|bytes| bytes > *remaining as u64) {
+            Some("Complete raw replay group exceeds the remaining payload allowance; none of its binary files were truncated or included")
+        } else { None };
+        *partial |= reason.is_some();
+        for leaf in missing {
+            entries.push(evidence_report(format!("{group}/{leaf}"), "unavailable", 0,
+                Some("Required member of this raw replay group is missing".into())));
+        }
+        for source in sources {
+            plan_binary(source, entries, &mut binaries, remaining, partial, reason);
+        }
+    }
+    for source in images {
+        plan_binary(source, entries, &mut binaries, remaining, partial, None);
+    }
+    (binaries, json!({
+        "schema_version":1, "observed_allowlisted_files":observed,
+        "discovery_limited":inventory.limited,"unknown_or_incomplete_files_excluded":inventory.ignored,
+        "binary_stream_buffer_bytes":EVIDENCE_STREAM_BYTES,
+        "binary_policy":"Whole files only; required raw replay binaries admitted as a group. File completeness is not GPU replay validation.",
+        "raw_replay_required_files":REPLAY_BINARY_FILES,
+        "gpu_replay_validation":"Not inferred by the archive writer; consult captured coverage and analysis results."
+    }))
+}
+
+fn plan_binary(
+    source: EvidenceSource,
+    entries: &mut Vec<EntryReport>,
+    binaries: &mut Vec<BinarySource>,
+    remaining: &mut usize,
+    partial: &mut bool,
+    group_refusal: Option<&str>,
+) {
+    let refusal = group_refusal.or_else(|| (source.bytes > *remaining as u64).then_some(
+        "Complete binary exceeds the remaining payload allowance; it was not truncated"));
+    let mut report = evidence_report(source.name.clone(), "pending", source.bytes, None);
+    if let Some(reason) = refusal {
+        report.state = if group_refusal.is_some_and(|reason| reason.contains("missing")) {
+            "omitted_incomplete_group"
+        } else {
+            "omitted_budget"
+        }.into();
+        report.detail = Some(reason.into());
+        *partial = true;
+    } else {
+        *remaining -= source.bytes as usize;
+        binaries.push(BinarySource { name: source.name, bytes: source.bytes, report: entries.len() });
+    }
+    entries.push(report);
+}
+
+fn replay_export_coverage(entries: &[EntryReport]) -> Vec<Value> {
+    let mut groups: BTreeMap<&str, Vec<&EntryReport>> = BTreeMap::new();
+    for entry in entries {
+        if entry.name.starts_with("evidence/replay/capture-") {
+            if let Some((group, _)) = entry.name.rsplit_once('/') {
+                groups.entry(group).or_default().push(entry);
+            }
+        }
+    }
+    groups.into_iter().map(|(group, entries)| {
+        let missing: Vec<_> = REPLAY_BINARY_FILES.iter().filter(|leaf| {
+            !entries.iter().any(|entry| entry.name == format!("{group}/{leaf}")
+                && entry.state == "included" && entry.included_bytes as u64 == entry.source_bytes)
+        }).copied().collect();
+        json!({"directory":group,"required_members":REPLAY_BINARY_FILES,
+            "all_required_binary_files_included":missing.is_empty(),
+            "missing_or_incomplete_members":missing,
+            "gpu_replay_validated":null,
+            "meaning":"Complete bytes are necessary but do not certify supported API coverage, output parity or equivalent performance."})
+    }).collect()
+}
+
+/// Streams directly into ZIP with bounded memory. A changing/failed source is removed using
+/// ZIP's rollback operation; the manifest retains the error without an unusable partial binary.
+fn stream_binary<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>, directory: &Path, source: &BinarySource,
+    report: &mut EntryReport, redactor: &Redactor,
+) -> Result<bool, String> {
+    let mut file = match safe_open(directory, Path::new(&source.name)) {
+        Ok(file) => file,
+        Err(e) => {
+            report.state = "rejected".into();
+            report.detail = Some(redactor.text(&e));
+            return Ok(false);
+        }
+    };
+    let before = file.metadata().map_err(err)?;
+    if before.len() != source.bytes {
+        report.state = "source_changed".into();
+        report.detail = Some("Evidence changed after collection ended; no payload was included".into());
+        return Ok(false);
+    }
+    zip.start_file(&source.name, SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1)).unix_permissions(0o600)).map_err(err)?;
+    let mut buffer = vec![0u8; EVIDENCE_STREAM_BYTES];
+    let mut hash = Sha256::new();
+    let mut left = source.bytes;
+    let mut failure = None;
+    while left != 0 {
+        let wanted = (left.min(buffer.len() as u64)) as usize;
+        match file.read(&mut buffer[..wanted]) {
+            Ok(0) => { failure = Some("Evidence ended before its declared size".to_owned()); break; }
+            Ok(n) => {
+                zip.write_all(&buffer[..n]).map_err(err)?;
+                hash.update(&buffer[..n]);
+                report.included_bytes += n;
+                left -= n as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => { failure = Some(redactor.text(&err(e))); break; }
+        }
+    }
+    let unchanged = file.metadata().is_ok_and(|after| {
+        after.len() == before.len() && after.modified().ok() == before.modified().ok()
+    });
+    if !unchanged && failure.is_none() {
+        failure = Some("Evidence changed while the archive was being written".into());
+    }
+    if let Some(failure) = failure {
+        zip.abort_file().map_err(err)?;
+        report.state = "incomplete_source".into();
+        report.included_bytes = 0;
+        report.sha256 = None;
+        report.detail = Some(failure);
+        Ok(false)
+    } else {
+        report.sha256 = Some(format!("{:x}", hash.finalize()));
+        report.state = "included".into();
+        Ok(true)
+    }
+}
+
+fn stream_binary_groups<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>, directory: &Path, sources: &[BinarySource],
+    entries: &mut [EntryReport], redactor: &Redactor,
+) -> Result<bool, String> {
+    let group_of = |name: &str| -> Option<String> {
+        (name.starts_with("evidence/replay/capture-") && name.ends_with(".bin"))
+            .then(|| name.rsplit_once('/').unwrap().0.to_owned())
+    };
+    let mut all_complete = true;
+    let mut cursor = 0;
+    while cursor < sources.len() {
+        let group = group_of(&sources[cursor].name);
+        let end = if group.is_some() {
+            cursor + sources[cursor..].iter().take_while(|source| group_of(&source.name) == group).count()
+        } else { cursor + 1 };
+        let mut written = 0;
+        let mut complete = true;
+        for source in &sources[cursor..end] {
+            if !complete { continue; }
+            complete = stream_binary(zip, directory, source, &mut entries[source.report], redactor)?;
+            written += usize::from(complete);
+        }
+        if !complete {
+            all_complete = false;
+            if group.is_some() {
+                for _ in 0..written { zip.abort_file().map_err(err)?; }
+                for source in &sources[cursor..end] {
+                    let report = &mut entries[source.report];
+                    if report.state == "included" || report.state == "pending" {
+                        report.state = "omitted_incomplete_group".into();
+                        report.detail = Some("A required member changed or could not be read; the entire raw binary group was removed".into());
+                    }
+                    report.included_bytes = 0;
+                    report.sha256 = None;
+                }
+            }
+        }
+        cursor = end;
+    }
+    Ok(all_complete)
 }
 
 fn source_specs() -> Vec<SourceSpec> {
@@ -518,7 +989,7 @@ fn build_archive(
 ) -> Result<(PathBuf, String), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut entries = Vec::new();
-    let mut remaining = MAX_PAYLOAD_BYTES;
+    let mut remaining = MAX_TEXT_PAYLOAD_BYTES;
     let capture_error = record
         .termination
         .as_ref()
@@ -585,71 +1056,14 @@ fn build_archive(
         }
         entries.push(report);
     }
+    let text_used = MAX_TEXT_PAYLOAD_BYTES - remaining;
+    remaining = MAX_PAYLOAD_BYTES.saturating_sub(text_used);
+    let (binaries, evidence_summary) = plan_evidence(
+        directory, redactor, &mut files, &mut entries, &mut remaining, &mut partial,
+    );
     let (frame_coverage, coverage_has_loss) = frame_coverage(&files);
     partial |= coverage_has_loss;
-    let completeness = if partial { "partial" } else { "complete" };
-    let final_ms = now_ms();
-    let manifest = json!({
-        "schema_version":1,"session_id":record.session_id,"created_unix_ms":record.created_unix_ms,
-        "last_heartbeat_unix_ms":record.heartbeat_unix_ms,"finalized_unix_ms":final_ms,
-        "last_stage":record.stage,"termination":record.termination,"last_checkpoint":record.last_checkpoint,
-        "completeness":completeness,"recovered_after_abrupt_exit":record.recovered,
-        "capture_scope":"bounded_snapshot","archive_completeness":completeness,
-        "completeness_semantics":"Completeness of the requested bounded archive sources, not proof of full-session frame coverage.",
-        "frame_coverage":frame_coverage,
-        "event_records_dropped":record.dropped_events,"hard_archive_byte_limit":MAX_ARCHIVE_BYTES,
-        "capture_error":record.error,
-        "metadata_truncated":metadata_truncated,
-        "uncompressed_payload_budget":MAX_PAYLOAD_BYTES,"entries":entries,
-        "privacy":{"scope":"Allowlisted launcher/engine diagnostic text only",
-            "redaction":"Known paths plus common credential/token patterns. Review before sharing; redaction is not a guarantee of anonymity.",
-            "redaction_limitations":["Raw log rotation boundaries and truncated excerpts can remove context needed to recognize a path or credential.","Unknown sensitive values and unrecognized credential formats may remain."],
-            "excluded":["game assets","save files","memory dumps","environment variables","unknown files"],
-            "network_upload":false},
-        "measurement_notes":["GPU busy in existing overlays may be a queue-duration estimate, not GPU timestamp duration.",
-            "CPU GPU-wait time overlaps queued GPU work; do not add it to GPU duration.",
-            "Shared GPU memory allocation is not evidence of PCIe transfer rate or paging by itself.",
-            "CSV files may end with a partial row after an abrupt exit. Use summary generation/sequence fields when ordering rotations."]
-    });
-    let manifest = redactor.value(manifest);
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(err)?;
-    if manifest_bytes.len() > 128 * KIB {
-        return Err("Diagnostics manifest limit reached".into());
-    }
-    files.push(("manifest.json".into(), manifest_bytes));
-    let termination = clip(
-        &record
-            .termination
-            .as_ref()
-            .map(Value::to_string)
-            .unwrap_or_else(|| "unknown".into()),
-        4096,
-    );
-    let driver = find_driver(&record.metadata)
-        .map(|v| clip(&v.to_string(), 2048))
-        .unwrap_or_else(|| {
-            "Not reported by the launcher; do not infer a version from the GPU name.".into()
-        });
-    let readme = format!(
-        "LEILA LOCAL DIAGNOSTICS\n\nSession: {}\nArchive completeness (bounded snapshot): {}\nLast launcher capture heartbeat (Unix ms): {}\nFinalized (Unix ms): {}\nLast stage: {}\nTermination: {}\nRecovered after abrupt exit: {}\nDriver metadata: {}\nFrame coverage: {}\n\n\
-         Read manifest.json for every included, missing, rejected, truncated or budget-omitted entry.\n\
-         Read frame-summary.json for frame counts, rotation order, timestamp coverage and lost samples.\n\
-         This is a bounded record, not a full execution trace. CSV/log endings may be partial after a crash.\n\
-         Archive completeness does not mean that the entire game session or its final frames were captured.\n\
-         A recording engine summary is a periodic checkpoint; only stopped confirms a terminal checkpoint.\n\
-         Frame files retain engine-selected first/worst samples and a bounded rotating history.\n\
-         Logs may contain only their beginning and end; truncation is explicit.\n\
-         No game assets, saves, memory dumps, environment dump or automatic upload are included.\n\
-         Known path and common credential patterns are redacted. Review this archive before sharing.\n\
-         Raw log rotation and truncation can remove context needed to recognize a path or credential.\n\
-         A 16 MiB hard ZIP limit includes the central directory. Higher-priority capture data wins.\n\
-         GPU queue estimates and CPU wait intervals overlap; never add them as independent costs.\n",
-        record.session_id,completeness,record.heartbeat_unix_ms,final_ms,record.stage,termination,record.recovered,driver,frame_coverage,
-    );
-    files.insert(
-        0,
-        ("README.txt".into(), redactor.text(&readme).into_bytes()),
-    );
+    let mut completeness = if partial { "partial" } else { "complete" };
     let name = format!("{}.zip", record.session_id);
     let partial_name = format!("{name}.partial");
     let final_path = root.join(&name);
@@ -664,14 +1078,89 @@ fn build_archive(
         let options = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o600);
-        for (entry, bytes) in files {
-            if !safe_zip_name(&entry) {
+        for (entry, bytes) in &files {
+            if !safe_archive_entry_name(entry) {
                 return Err("Unsafe ZIP entry name".into());
             }
             zip.start_file(entry, options).map_err(err)?;
-            zip.write_all(&bytes).map_err(err)?;
+            zip.write_all(bytes).map_err(err)?;
         }
+        partial |= !stream_binary_groups(&mut zip, directory, &binaries, &mut entries, redactor)?;
+        completeness = if partial { "partial" } else { "complete" };
+        let final_ms = now_ms();
+        let manifest = json!({
+            "schema_version":2,"session_id":record.session_id,"created_unix_ms":record.created_unix_ms,
+            "last_heartbeat_unix_ms":record.heartbeat_unix_ms,"finalized_unix_ms":final_ms,
+            "last_stage":record.stage,"termination":record.termination,"last_checkpoint":record.last_checkpoint,
+            "completeness":completeness,
+            "recovered_after_abrupt_exit":record.recovered && record.termination.as_ref().and_then(|v| v.get("current_launcher_verified_idle")).and_then(Value::as_bool) != Some(true),
+            "recovered_after_deferred_finalization":record.recovered && record.termination.as_ref().and_then(|v| v.get("current_launcher_verified_idle")).and_then(Value::as_bool) == Some(true),
+            "capture_scope":"bounded_snapshot","archive_completeness":completeness,
+            "completeness_semantics":"Completeness of the requested bounded archive sources, not proof of full-session frame coverage.",
+            "frame_coverage":frame_coverage,
+            "event_records_dropped":record.dropped_events,"hard_archive_byte_limit":MAX_ARCHIVE_BYTES,
+            "capture_error":record.error,
+            "metadata_truncated":metadata_truncated,
+            "uncompressed_payload_budget":MAX_PAYLOAD_BYTES,"text_payload_budget":MAX_TEXT_PAYLOAD_BYTES,
+            "evidence":evidence_summary,"raw_replay_groups":replay_export_coverage(&entries),"entries":entries,
+            "privacy":{"scope":"Allowlisted launcher/engine diagnostics, shader code and captured replay resources",
+                "redaction":"Known paths plus common credential/token patterns. Review before sharing; redaction is not a guarantee of anonymity.",
+                "redaction_limitations":["Raw log rotation boundaries and truncated excerpts can remove context needed to recognize a path or credential.","Unknown sensitive values and unrecognized credential formats may remain."],
+                "binary_evidence":"Shader and replay binaries preserve exact bytes and are not text-redacted. Captured resources may contain title data.",
+                "excluded":["uncaptured game archives","save files","full process memory dumps","environment variables","unknown files"],
+                "network_upload":false},
+            "measurement_notes":["GPU busy in existing overlays may be a queue-duration estimate, not GPU timestamp duration.",
+                "CPU GPU-wait time overlaps queued GPU work; do not add it to GPU duration.",
+                "Shared GPU memory allocation is not evidence of PCIe transfer rate or paging by itself.",
+                "CSV files may end with a partial row after an abrupt exit. Use summary generation/sequence fields when ordering rotations."]
+        });
+        let manifest = redactor.value(manifest);
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(err)?;
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err("Diagnostics manifest limit reached".into());
+        }
+        zip.start_file("manifest.json", options).map_err(err)?;
+        zip.write_all(&manifest_bytes).map_err(err)?;
+        let termination = clip(
+            &record
+                .termination
+                .as_ref()
+                .map(Value::to_string)
+                .unwrap_or_else(|| "unknown".into()),
+            4096,
+        );
+        let driver = find_driver(&record.metadata)
+            .map(|v| clip(&v.to_string(), 2048))
+            .unwrap_or_else(|| {
+                "Not reported by the launcher; do not infer a version from the GPU name.".into()
+            });
+        let readme = format!(
+            "LEILA LOCAL DIAGNOSTICS\n\nSession: {}\nArchive completeness (bounded snapshot): {}\nLast launcher capture heartbeat (Unix ms): {}\nFinalized (Unix ms): {}\nLast stage: {}\nTermination: {}\nRecovered after abrupt exit: {}\nDriver metadata: {}\nFrame coverage: {}\n\n\
+             Read manifest.json for every included, missing, rejected, truncated or budget-omitted entry.\n\
+             Read frame-summary.json for frame counts, rotation order, timestamp coverage and lost samples.\n\
+             This is a bounded record, not a full execution trace. CSV/log endings may be partial after a crash.\n\
+             Archive completeness does not mean that the entire game session or its final frames were captured.\n\
+             A recording engine summary is a periodic checkpoint; only stopped confirms a terminal checkpoint.\n\
+             Frame files retain engine-selected first/worst samples and a bounded rotating history.\n\
+             Logs may contain only their beginning and end; truncation is explicit.\n\
+             Known shader and replay evidence may include original title code and captured GPU resource bytes.\n\
+             No uncaptured game archives, save files, full process memory dump or automatic upload are included.\n\
+             Binary payloads preserve exact bytes and are not text-redacted.\n\
+             Known path and common credential patterns are redacted. Review this archive before sharing.\n\
+             Raw log rotation and truncation can remove context needed to recognize a path or credential.\n\
+             A 448 MiB hard ZIP limit includes the central directory; 440 MiB is available for payloads.\n\
+             Binary files are streamed, never truncated to fit; raw replay binaries are admitted together.\n\
+             Presence of every raw file does not establish replay correctness. Consult evidence coverage and analysis.\n\
+             GPU queue estimates and CPU wait intervals overlap; never add them as independent costs.\n",
+            record.session_id,completeness,record.heartbeat_unix_ms,final_ms,record.stage,termination,record.recovered,driver,frame_coverage,
+        );
+        zip.start_file("README.txt", options).map_err(err)?;
+        zip.write_all(redactor.text(&readme).as_bytes()).map_err(err)?;
         let mut writer = zip.finish().map_err(err)?;
+        // abort_file rewinds the output but a File retains its previous tail. Remove any
+        // discarded member bytes beyond the final central directory before publication.
+        let finished_len = writer.inner.stream_position().map_err(err)?;
+        writer.inner.set_len(finished_len).map_err(err)?;
         writer.flush().map_err(err)?;
         writer.inner.sync_all().map_err(err)?;
         if writer.inner.metadata().map_err(err)?.len() > MAX_ARCHIVE_BYTES {
@@ -1098,6 +1587,9 @@ fn safe_zip_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.contains("..")
 }
+fn safe_archive_entry_name(name: &str) -> bool {
+    safe_zip_name(name) || (name.len() <= 160 && evidence_file(name))
+}
 fn session_name(name: &str) -> bool {
     let parts: Vec<_> = name.split('-').collect();
     parts.len() == 4
@@ -1379,21 +1871,21 @@ fn safe_archive(root: &Path, path: &Path) -> bool {
     let Ok(mut archive) = zip::ZipArchive::new(file) else {
         return false;
     };
-    if archive.len() > 40 || !archive.file_names().all(safe_zip_name) {
+    if archive.len() > MAX_ARCHIVE_ENTRIES || !archive.file_names().all(safe_archive_entry_name) {
         return false;
     }
     let Ok(manifest) = archive.by_name("manifest.json") else {
         return false;
     };
-    if manifest.size() > 128 * KIB as u64 {
+    if manifest.size() > MAX_MANIFEST_BYTES as u64 {
         return false;
     }
     let mut bytes = Vec::new();
     if manifest
-        .take((128 * KIB + 1) as u64)
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .is_err()
-        || bytes.len() > 128 * KIB
+        || bytes.len() > MAX_MANIFEST_BYTES
     {
         return false;
     }
@@ -1438,6 +1930,29 @@ fn retain_completed(root: &Path) {
             ]);
             for name in names {
                 let _ = remove_regular_if_exists(&directory, Path::new(&name));
+            }
+            // The same closed allowlist governs collection and retirement. Never recursively
+            // remove an evidence directory containing unknown, active or reparse entries.
+            let inventory = discover_evidence(&directory);
+            let mut folders = std::collections::BTreeSet::new();
+            for source in inventory.sources {
+                let relative = Path::new(&source.name);
+                if safe_open(&directory, relative).is_ok() {
+                    let _ = remove_regular_if_exists(&directory, relative);
+                }
+                let mut parent = relative.parent();
+                while let Some(path) = parent.filter(|p| !p.as_os_str().is_empty()) {
+                    folders.insert(path.to_path_buf());
+                    parent = path.parent();
+                }
+            }
+            let mut folders: Vec<_> = folders.into_iter().collect();
+            folders.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+            for relative in folders {
+                let path = directory.join(relative);
+                if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+                    let _ = fs::remove_dir(path);
+                }
             }
             // Unknown files and subdirectories are never traversed or removed.
             let _ = fs::remove_dir(directory);

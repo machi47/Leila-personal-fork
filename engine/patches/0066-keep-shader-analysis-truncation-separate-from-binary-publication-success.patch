@@ -1,0 +1,44 @@
+From 906db9c8c9070f9d8565e8b09f0a465109b36d32 Mon Sep 17 00:00:00 2001
+From: Leila engineering <leila-engineering@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 19:45:19 -0700
+Subject: [PATCH] Keep shader analysis truncation separate from binary
+ publication success
+
+---
+ crates/leila-gpu/src/shader_evidence.rs | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/shader_evidence.rs b/crates/leila-gpu/src/shader_evidence.rs
+index e982595..9bd37ab 100644
+--- a/crates/leila-gpu/src/shader_evidence.rs
++++ b/crates/leila-gpu/src/shader_evidence.rs
+@@ -151,7 +151,7 @@ fn bounded(s: &str, maximum: usize) -> String {
+ 
+ fn bounded_json_text(s: &str, maximum: usize) -> String {
+     let mut text = bounded(s, maximum);
+-    while serde_json::to_string(&text).is_ok_and(|s| s.len() > maximum) { text.pop(); }
++    while !text.is_empty() && serde_json::to_string(&text).is_ok_and(|s| s.len() > maximum) { text.pop(); }
+     text
+ }
+ 
+@@ -229,7 +229,7 @@ impl Recorder {
+         };
+         let mut metadata = metadata();
+         if serde_json::to_vec(&metadata).map_or(true, |v| v.len() > MAX_METADATA) {
+-            metadata = json!({"truncated":true,"reason":"shader metadata exceeded the per-record budget","completeCodeFilesRetained":true});
++            metadata = json!({"truncated":true,"reason":"shader metadata exceeded the per-record budget","binaryInclusion":"see original/host file status"});
+         }
+         let payload = Payload {
+             identity: observation.identity, original, linked_original, host,
+@@ -418,7 +418,7 @@ pub(crate) fn source_summary(bytes: &[u8]) -> Value {
+     let parse = || -> Result<Value, leila_shader::ShaderError> {
+         let c = Container::parse(bytes)?;
+         let Some(part) = c.part(FourCC::DXIL).or_else(|| c.part(FourCC::ACCC)) else { return Ok(json!({"programs":[],"reason":"no native shader part"})); };
+-        if !analysis_budget(part.data) { return Ok(json!({"skipped":true,"reason":"console metadata decompression exceeds the bounded analysis budget","completeOriginalFileRetained":true})); }
++        if !analysis_budget(part.data) { return Ok(json!({"skipped":true,"reason":"console metadata decompression exceeds the bounded analysis budget","binaryInclusion":"see original file status"})); }
+         let programs = leila_shader::native_programs(part.data)?;
+         let mut summaries = Vec::new();
+         for p in programs.iter().take(8) {
+-- 
+2.56.1
+
