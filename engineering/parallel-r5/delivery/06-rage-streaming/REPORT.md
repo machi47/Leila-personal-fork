@@ -28,3 +28,6 @@ From this lane directory: node reference_model.js. Check exactly 16 fixture pair
 ## Limits
 
 No complete exact engine reconstruction, no native execution or real title capture. Public older-title page counts, refcount integration and script wrapper do not establish GTA VI layouts, late material internals, GPU heap ownership or script bytecode execution costs. No public technical contract for GTA VI allocator/streaming ABI found. The table pin/producer proof is lane08's prerequisite. Source code ranges referenced are base or patch hunks, not final-file line numbers. Current automatic report is bounded; queue-empty GPU estimate not per-pass timing. Synthetic counts are not FPS. 
+
+### Supplemental executable guard oracle
+`node coalescing_model.js` replays 10 independent guard fixtures; 10 expected results and 7 deliberately unsafe variants matched/rejected in V8. Models source coalescing, short-read independent fallback, immutable generation separation, speculative budget/no publication, and independent multi-queue retirement. This is abstract ASCII data, not a production codec or native I/O implementation. Node CLI not run in this environment.

@@ -1,0 +1,317 @@
+[
+  {
+    "id": "adjacent-independent-blocks",
+    "kind": "read",
+    "files": {
+      "pack@1": "abcdef"
+    },
+    "requests": [
+      {
+        "id": "a",
+        "file": "pack",
+        "gen": 1,
+        "off": 0,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      },
+      {
+        "id": "b",
+        "file": "pack",
+        "gen": 1,
+        "off": 3,
+        "len": 3,
+        "codec": "b",
+        "immutable": true
+      }
+    ],
+    "limit": 8,
+    "expected": {
+      "out": {
+        "a": "z:abc",
+        "b": "b:def"
+      },
+      "reads": 1,
+      "bytes": 6
+    },
+    "bad": "merge_codec"
+  },
+  {
+    "id": "numeric-handle-recycled",
+    "kind": "read",
+    "files": {
+      "pack@1": "abcdef",
+      "pack@2": "UVWXYZ"
+    },
+    "requests": [
+      {
+        "id": "a",
+        "file": "pack",
+        "gen": 1,
+        "off": 0,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      },
+      {
+        "id": "b",
+        "file": "pack",
+        "gen": 2,
+        "off": 3,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      }
+    ],
+    "limit": 8,
+    "expected": {
+      "out": {
+        "a": "z:abc",
+        "b": "z:XYZ"
+      },
+      "reads": 2,
+      "bytes": 6
+    },
+    "bad": "handle_only"
+  },
+  {
+    "id": "short-merged-fallback",
+    "kind": "read",
+    "files": {
+      "pack@1": "abcdef"
+    },
+    "requests": [
+      {
+        "id": "a",
+        "file": "pack",
+        "gen": 1,
+        "off": 0,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      },
+      {
+        "id": "b",
+        "file": "pack",
+        "gen": 1,
+        "off": 3,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      }
+    ],
+    "limit": 8,
+    "shortMerged": true,
+    "expected": {
+      "out": {
+        "a": "z:abc",
+        "b": "z:def"
+      },
+      "reads": 3,
+      "bytes": 11
+    },
+    "bad": "publish_short"
+  },
+  {
+    "id": "cancel-before-admission",
+    "kind": "read",
+    "files": {
+      "pack@1": "abcdef"
+    },
+    "requests": [
+      {
+        "id": "a",
+        "file": "pack",
+        "gen": 1,
+        "off": 0,
+        "len": 3,
+        "codec": "z",
+        "immutable": true,
+        "cancelled": true
+      },
+      {
+        "id": "b",
+        "file": "pack",
+        "gen": 1,
+        "off": 3,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      }
+    ],
+    "limit": 8,
+    "expected": {
+      "out": {
+        "a": "cancelled",
+        "b": "z:def"
+      },
+      "reads": 1,
+      "bytes": 3
+    },
+    "bad": "ignore_cancel"
+  },
+  {
+    "id": "dependency-and-mutable-refusal",
+    "kind": "read",
+    "files": {
+      "pack@1": "abcdefghi"
+    },
+    "requests": [
+      {
+        "id": "a",
+        "file": "pack",
+        "gen": 1,
+        "off": 0,
+        "len": 3,
+        "codec": "z",
+        "immutable": true,
+        "dep": true
+      },
+      {
+        "id": "b",
+        "file": "pack",
+        "gen": 1,
+        "off": 3,
+        "len": 3,
+        "codec": "z",
+        "immutable": false
+      },
+      {
+        "id": "c",
+        "file": "pack",
+        "gen": 1,
+        "off": 6,
+        "len": 3,
+        "codec": "z",
+        "immutable": true
+      }
+    ],
+    "limit": 8,
+    "expected": {
+      "out": {
+        "a": "z:abc",
+        "b": "z:def",
+        "c": "z:ghi"
+      },
+      "reads": 3,
+      "bytes": 9
+    }
+  },
+  {
+    "id": "prefetch-reserve-demand",
+    "kind": "prefetch",
+    "budget": 10,
+    "reserve": 6,
+    "demand": 6,
+    "prefetch": [
+      {
+        "id": "s",
+        "bytes": 4,
+        "immutable": true
+      },
+      {
+        "id": "t",
+        "bytes": 5,
+        "immutable": true
+      }
+    ],
+    "expected": {
+      "admitted": [
+        "s"
+      ],
+      "cache": 4,
+      "demandFits": true,
+      "visible": [],
+      "notices": []
+    },
+    "bad": "prefetch_starve"
+  },
+  {
+    "id": "prefetch-no-publication",
+    "kind": "prefetch",
+    "budget": 10,
+    "reserve": 6,
+    "demand": 6,
+    "prefetch": [
+      {
+        "id": "s",
+        "bytes": 4,
+        "immutable": true
+      },
+      {
+        "id": "m",
+        "bytes": 1,
+        "immutable": false
+      }
+    ],
+    "expected": {
+      "admitted": [
+        "s"
+      ],
+      "cache": 4,
+      "demandFits": true,
+      "visible": [],
+      "notices": []
+    },
+    "bad": "prefetch_publish"
+  },
+  {
+    "id": "two-consumers-different-queues",
+    "kind": "retire",
+    "uses": [
+      {
+        "queue": "graphics",
+        "fence": 9
+      },
+      {
+        "queue": "copy",
+        "fence": 3
+      }
+    ],
+    "completed": {
+      "graphics": 8,
+      "copy": 3
+    },
+    "kernelDone": true,
+    "unsubmittedOwner": false,
+    "expected": false,
+    "bad": "last_fence"
+  },
+  {
+    "id": "all-consumers-done",
+    "kind": "retire",
+    "uses": [
+      {
+        "queue": "graphics",
+        "fence": 9
+      },
+      {
+        "queue": "copy",
+        "fence": 3
+      }
+    ],
+    "completed": {
+      "graphics": 9,
+      "copy": 4
+    },
+    "kernelDone": true,
+    "unsubmittedOwner": false,
+    "expected": true
+  },
+  {
+    "id": "kernel-owns-despite-fences",
+    "kind": "retire",
+    "uses": [
+      {
+        "queue": "copy",
+        "fence": 3
+      }
+    ],
+    "completed": {
+      "copy": 3
+    },
+    "kernelDone": false,
+    "unsubmittedOwner": false,
+    "expected": false
+  }
+]
