@@ -1,0 +1,2 @@
+Connector source fetch at three immutable pins. 17 distinct production rows per pin; three parsed table snapshots identical; ledger rows match installation order.
+Static inspection, not native hook execution or engine reconstruction.

@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "repo": "larpcity/larp",
+  "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "releasedRuntime": "6e87875f4695522371f07fb1288ed39900d00cf8",
+  "pins": {
+    "main": "2d63cd79f312485381d2c45364ac6eadfc1e4515",
+    "amd": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+    "v123": "eb85fe362f24b4c7379e20e68ad657e33910d0b6"
+  },
+  "latestObserved": {
+    "tag": "v1.2.3",
+    "commit": "eb85fe362f24b4c7379e20e68ad657e33910d0b6",
+    "published": "2026-12-07T04:27:31Z",
+    "amdBranch": "0b5e87d5934daf5894eece85d96cf49dcaa04abd",
+    "scope": "NVIDIA Windows; AMD/Linux advised v1.2.1"
+  },
+  "commonBlobs": {
+    "apps/larp/src/heap_events.rs": "9a0013e8788d364c846f4518520cc3ccc3381b36",
+    "crates/larp-game/src/hooks.rs": "ad2bc54a1342252099ffa0fc20eac9bf66be74fd",
+    "crates/larp-gpu/src/heapfeed.rs": "da3a9c08926093e1d2918667e8d80ca1c9235b75",
+    "crates/larp-gpu/src/shadow.rs": "caf3753f0502f1a66458e1f8653e9a0b3642c1c3",
+    "crates/larp-gpu/src/titleviews.rs": "8cca0830a670860037a075197ce39017058a5fce"
+  },
+  "mainAdditionalBlobs": {
+    "crates/larp-game/src/lib.rs": "27df2243fde16ecc5e978f9db39b9d780b0c5746",
+    "crates/larp-loader/src/detour.rs": "e14593058d1dc539f78228dc278ba81208287372",
+    "crates/larp-gpu/src/host.rs": "f3952bc3e4e54d9a1a227f40a9d8f6c9370ba964",
+    "LICENSE": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7"
+  },
+  "attribution": "larpcity/larp community and original CNF contributors; GPL-3.0 license at pin; factual table extraction, independent contracts; no runtime copied"
+}
