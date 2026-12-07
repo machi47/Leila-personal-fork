@@ -1,0 +1,92 @@
+{
+  "id": "12-retirement-fence",
+  "why": "Fence identity and value are both required.",
+  "good": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "snapshot",
+      "s",
+      "v"
+    ],
+    [
+      "bind",
+      "b",
+      "s"
+    ],
+    [
+      "submit",
+      "b",
+      "gfx",
+      3
+    ],
+    [
+      "fence",
+      "gfx",
+      3
+    ],
+    [
+      "retire",
+      "s"
+    ]
+  ],
+  "bad": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "snapshot",
+      "s",
+      "v"
+    ],
+    [
+      "bind",
+      "b",
+      "s"
+    ],
+    [
+      "submit",
+      "b",
+      "gfx",
+      3
+    ],
+    [
+      "fence",
+      "storage",
+      3
+    ],
+    [
+      "retire",
+      "s"
+    ]
+  ],
+  "violation": "premature_retire",
+  "policy": "safe"
+}

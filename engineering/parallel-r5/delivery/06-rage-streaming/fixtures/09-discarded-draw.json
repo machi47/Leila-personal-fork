@@ -1,0 +1,88 @@
+{
+  "id": "09-discarded-draw",
+  "why": "Announced producer data is not evidence that a discarded list was consumed.",
+  "good": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "snapshot",
+      "s",
+      "v"
+    ],
+    [
+      "bind",
+      "b",
+      "s"
+    ],
+    [
+      "discard",
+      "b"
+    ],
+    [
+      "assert_no_batch",
+      "b"
+    ],
+    [
+      "retire",
+      "s"
+    ]
+  ],
+  "bad": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "snapshot",
+      "s",
+      "v"
+    ],
+    [
+      "bind",
+      "b",
+      "s"
+    ],
+    [
+      "discard",
+      "b"
+    ],
+    [
+      "submit",
+      "b",
+      "gfx",
+      1
+    ],
+    [
+      "assert_no_batch",
+      "b"
+    ]
+  ],
+  "violation": "discarded_gpu_work",
+  "policy": "submit_discarded"
+}

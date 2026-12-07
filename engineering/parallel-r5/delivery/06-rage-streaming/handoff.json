@@ -1,0 +1,210 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "lane": "06-rage-streaming",
+  "state": "partial",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "campaignAnchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "dependencyCommits": {},
+  "orderedPatches": [],
+  "integrationAttachments": [],
+  "touchedEnginePaths": [],
+  "testedEngineTree": null,
+  "tests": [
+    {
+      "command": "reference_model.js model functions executed in V8 with the 16 fixtures and corresponding forbidden traces",
+      "replayCommand": "node reference_model.js",
+      "environment": "Connector V8 isolate; identical model function bodies and fixture objects committed; Node CLI not executed",
+      "expectedCount": 32,
+      "actualCount": 32,
+      "result": "pass",
+      "logPath": "evidence/model-results.json",
+      "details": "16 admissible outcomes passed and 16 forbidden variants failed at their expected invariant"
+    },
+    {
+      "command": "coalescing_model.js evaluate/run functions executed in V8 with supplemental-fixtures.json fixture objects",
+      "replayCommand": "node coalescing_model.js",
+      "environment": "Connector V8 isolate; same function bodies and fixture objects committed; Node CLI not executed",
+      "expectedCount": 17,
+      "actualCount": 17,
+      "result": "pass",
+      "logPath": "evidence/coalescing-results.json",
+      "details": "10 admissible outcomes passed and 7 unsafe variants differed from expected outcomes"
+    },
+    {
+      "command": "Independent replay of all 84 SHA-256 verified recipe patches on engine/base-d, compare Git tree with engineBaselineTree",
+      "environment": "GitHub connector; direct Git DNS failed; full-recipe replay exceeded connector call limit",
+      "expectedCount": 84,
+      "actualCount": 0,
+      "result": "blocked",
+      "logPath": "REPORT.md",
+      "details": "No full reconstruction claimed; relevant base source and immutable patch hunks inspected; count denotes fully replayed patches, not number of patches examined"
+    },
+    {
+      "command": "Native Windows / GPU / GTA VI validation",
+      "environment": "No native target or target report available to lane 06",
+      "expectedCount": 0,
+      "actualCount": 0,
+      "result": "not_run",
+      "logPath": "REPORT.md",
+      "details": "Research only; no native execution or FPS claim"
+    }
+  ],
+  "activation": "No production code or default changes. Consume contracts and falsifiers in lanes 01, 04, 05 and 09; exact supported heap-5 producer table is lane 08's responsibility.",
+  "fallback": "Preserve baseline behavior for unknown identity, stale mapping/generation, missing owner/fence, ambiguous cancellation or partial decode. Lane 09 must reconcile source pins and rerun Node CLIs on independently reconstructed baseline before treating packet as fully verified.",
+  "risks": [
+    "Required full engine reconstruction was not achieved, so state is partial despite substantial delivered artifacts.",
+    "Model checks are deterministic abstractions, not proofs of native runtime behavior, actual codec correctness or performance.",
+    "Exact GTA VI resource layouts, script scheduler, object construction and game-specific producer meanings remain unknown where not directly observed.",
+    "No user session report inspected; report-map identifies available versus absent fields and predicted discriminators, not observed values.",
+    "Supplemental I/O coalescing uses toy byte strings and assumes stable file content; its short-read retry policy must be checked against real file/error semantics. Separate retirement model covers multiple queues."
+  ],
+  "artifacts": [
+    {
+      "path": "REPORT.md",
+      "sha256": "86355e76286fefd99218d443e7fdb6a0ce64a4bd18cb353f901ccdf3b608c53c",
+      "bytes": 5779
+    },
+    {
+      "path": "coalescing_model.js",
+      "sha256": "56609a085b3b929bf12af5f56745f69315c33ebb89e1c467a2f31681114352f3",
+      "bytes": 2974
+    },
+    {
+      "path": "contracts.md",
+      "sha256": "58cb1f2897afd607690cef2967e667310aa87030e2d4edafd51699181508276c",
+      "bytes": 17561
+    },
+    {
+      "path": "decision-table.md",
+      "sha256": "791f0fe4057d8470029515d7134c7438da9a7a209742018a7d46cee5f0b84d75",
+      "bytes": 3598
+    },
+    {
+      "path": "evidence/coalescing-results.json",
+      "sha256": "ace43e1c53f059e8ee91cca10461f7249c0a307d54b7145248e4bb65a8e3f163",
+      "bytes": 4895
+    },
+    {
+      "path": "evidence/model-results.json",
+      "sha256": "409c239b2c840ee11a2697a1707d0478c99017cdec11bfc5f2638ca7442e8192",
+      "bytes": 7137
+    },
+    {
+      "path": "evidence/model-scope.md",
+      "sha256": "bf5eb7f84a75d86627e913d208b7715e2739e4dc756060f9411b550f0e4295ba",
+      "bytes": 932
+    },
+    {
+      "path": "fixtures/01-scene-cancel-pending.json",
+      "sha256": "ac73ca9cff874bf525933254e58ba4b1e19662f6e8125401b964798c0517c76f",
+      "bytes": 891
+    },
+    {
+      "path": "fixtures/02-late-io-after-cancel.json",
+      "sha256": "e38a510fa01586f22cd8b67869c300e4b2dcc14b3c655acafc6b9b44ef5514a7",
+      "bytes": 1069
+    },
+    {
+      "path": "fixtures/03-file-handle-reuse.json",
+      "sha256": "f7e33a0bb9427cbed37fc5c7c38df0d4c903f8652f448bfed988ee8e1ff215ce",
+      "bytes": 1382
+    },
+    {
+      "path": "fixtures/04-fragmented-remap-retry.json",
+      "sha256": "69df0f4e701431021e5265aa366f862771b51ed8acb39bd97e98d697c25d3ad5",
+      "bytes": 1533
+    },
+    {
+      "path": "fixtures/05-partial-compressed-block.json",
+      "sha256": "d707ea3180e27f3577ce6027a5fc4c38948471bf7dd162be69f7774846c28bd3",
+      "bytes": 1225
+    },
+    {
+      "path": "fixtures/06-notification-before-landing.json",
+      "sha256": "77e1b93167e3c11e5c7c3a1c59aa0ab0b53c6087b280650c15a74d4b1d74f0b6",
+      "bytes": 1242
+    },
+    {
+      "path": "fixtures/07-out-of-order-completion.json",
+      "sha256": "b45c982617225fb30ca58409b4f6fc188b530351432f3f6be38a888e9cc1f60e",
+      "bytes": 1536
+    },
+    {
+      "path": "fixtures/08-physical-alias-generation.json",
+      "sha256": "e22391c2ae3b1aa8846da1dfc4d60367e531209c35c047e96ad047e15d34f2ac",
+      "bytes": 1659
+    },
+    {
+      "path": "fixtures/09-discarded-draw.json",
+      "sha256": "9b0f9e785c20780d5c76c644bc7017eea06dd226bb528e3b338a0d2f4b195def",
+      "bytes": 1010
+    },
+    {
+      "path": "fixtures/10-late-material-mutation.json",
+      "sha256": "66c2e9b40ef466a87f8b9d00772a3a02c7ad460972005adc269eccf842bc3342",
+      "bytes": 1204
+    },
+    {
+      "path": "fixtures/11-gpu-control-readback.json",
+      "sha256": "391a364f5dbbc8a56c1fd2ace646e48c99b66600831e085bfa0bdcf6f6a2ed97",
+      "bytes": 984
+    },
+    {
+      "path": "fixtures/12-retirement-fence.json",
+      "sha256": "365050bf37b6c8af1326990ddb03ded16ef57d8a4cf54e3f0abe1321b626e1e6",
+      "bytes": 992
+    },
+    {
+      "path": "fixtures/13-large-read-bypass.json",
+      "sha256": "26c38395c18822431daeb978878f988781cfa194ac25728c60f41e3780273ba1",
+      "bytes": 1072
+    },
+    {
+      "path": "fixtures/14-immutable-reuse.json",
+      "sha256": "86aef7bf652df4dae6148b04b37c7ed2e5637f4d41418311764f01b8439b82e4",
+      "bytes": 1928
+    },
+    {
+      "path": "fixtures/15-async-reused-block.json",
+      "sha256": "fcc1c41e739aae4b2d42015252d68d692b022277a943fb21282b7e71bf92db27",
+      "bytes": 1087
+    },
+    {
+      "path": "fixtures/16-remap-between-record-submit.json",
+      "sha256": "ad690806c80fef0505bf254bcb29e45516ffa1792d6011d92f5e358f37049257",
+      "bytes": 1205
+    },
+    {
+      "path": "hypotheses.json",
+      "sha256": "f2ad7314b199cf18a0db8d95d27bf5737097eec9ea65b05f442e3e2a7e771063",
+      "bytes": 20038
+    },
+    {
+      "path": "native-tests.json",
+      "sha256": "9c039aa446689e619c87dfb2df928b874a1f7fb524ae93aafaf2f2873a953078",
+      "bytes": 1659
+    },
+    {
+      "path": "reference_model.js",
+      "sha256": "a6a3dff72a97d4f3dd8b6c3a35e55d14a993aa4a3b0b8ce89d15100c315cebac",
+      "bytes": 8177
+    },
+    {
+      "path": "report-map.json",
+      "sha256": "8bfb0801aa37e9a99f90b6a24144d4142c0c9e964dcb3824adf6302581776b2f",
+      "bytes": 9685
+    },
+    {
+      "path": "sources.json",
+      "sha256": "78e605c5a86ec15be0cd1749ee6b2d4ef863f39434f2c3e43ba94bb17f7301bd",
+      "bytes": 32069
+    },
+    {
+      "path": "supplemental-fixtures.json",
+      "sha256": "c3471ebf19602eb14c531af3f38cac20eeea458e087e6352ea627ae36c792ade",
+      "bytes": 5417
+    }
+  ]
+}

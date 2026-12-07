@@ -1,0 +1,90 @@
+{
+  "id": "15-async-reused-block",
+  "why": "Late callback/cleanup must not target a later generation.",
+  "good": [
+    [
+      "async_begin",
+      "a",
+      1
+    ],
+    [
+      "async_complete",
+      "a",
+      1,
+      "old"
+    ],
+    [
+      "async_claim",
+      "a",
+      1,
+      "old"
+    ],
+    [
+      "async_release",
+      "a",
+      1
+    ],
+    [
+      "async_begin",
+      "a",
+      2
+    ],
+    [
+      "async_complete",
+      "a",
+      1,
+      "stale"
+    ],
+    [
+      "async_release",
+      "a",
+      1
+    ],
+    [
+      "assert_async",
+      "a",
+      2
+    ],
+    [
+      "async_complete",
+      "a",
+      2,
+      "new"
+    ],
+    [
+      "async_claim",
+      "a",
+      2,
+      "new"
+    ]
+  ],
+  "bad": [
+    [
+      "async_begin",
+      "a",
+      1
+    ],
+    [
+      "async_release",
+      "a",
+      1
+    ],
+    [
+      "async_begin",
+      "a",
+      2
+    ],
+    [
+      "async_release",
+      "a",
+      1
+    ],
+    [
+      "assert_async",
+      "a",
+      2
+    ]
+  ],
+  "violation": "async_generation",
+  "policy": "address_only_async"
+}
