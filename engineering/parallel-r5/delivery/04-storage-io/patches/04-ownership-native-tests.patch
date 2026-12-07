@@ -1,0 +1,550 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leila lane 04 <lane04@leila.invalid>
+Date: Mon, 7 Dec 2026 17:30:00 +0000
+Subject: [PATCH] dstorage: deterministic ownership and native temporary-file IOCP fixtures
+
+---
+diff --git a/crates/leila-hle/src/modules/dstorage.rs b/crates/leila-hle/src/modules/dstorage.rs
+--- a/crates/leila-hle/src/modules/dstorage.rs
++++ b/crates/leila-hle/src/modules/dstorage.rs
+@@ -1590,6 +1590,10 @@
+ fn close_lane(id: u64) {
+     let Some(scheduler) = scheduler() else {
+         return;
+     };
++    close_lane_on(scheduler, id);
++}
++
++fn close_lane_on(scheduler: &Scheduler, id: u64) {
+     let mut lanes = scheduler.lock();
+     let Some(lane) = lanes.lanes.get_mut(&id) else {
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs b/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/leila-hle/src/modules/dstorage/completion_io_tests.rs
+@@ -0,0 +1,523 @@
++//! Deterministic fake-completion tests and native temporary-file IOCP tests.
++//! The fake uses the production Pending, ReadStep, Scheduling and Job retirement
++//! boundary. No timer sleeps determine fake completion order.
++use super::*;
++use std::sync::mpsc::sync_channel;
++use windows_sys::Win32::System::Threading::WaitForSingleObject;
++
++fn lanes(staging: u64) -> Lanes {
++    Lanes {
++        lanes: HashMap::new(), next_id: 0, next_seq: 0, staged: 0, staging,
++        starved: false, blocked: None, next: false, live_staging: false,
++        clock: [0; 3], now: 0, lane_now: [0; 3], done: Default::default(),
++        refused: 0, bcpack: Default::default(), since: None,
++        running_since: HashMap::new(), completion: Some(Scheduling::new().unwrap()),
++    }
++}
++
++fn scheduler_for(lanes: Lanes) -> &'static Scheduler {
++    // Isolated scheduler. Its lifetime covers any failure-unwind detached close
++    // thread; no worker or title state outside this fixture is accessed.
++    Box::leak(Box::new(Scheduler {
++        lanes: Mutex::new(lanes), work: Condvar::new(), finished: Condvar::new(),
++    }))
++}
++
++fn file_with(bytes: &[u8]) -> (tempfile::TempDir, *mut Instance<File>) {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("source.bin");
++    std::fs::write(&path, bytes).unwrap();
++    let name = path.to_string_lossy().into_owned();
++    let file = File {
++        files: Files::new(std::fs::File::open(&path).unwrap(), Io::Handles),
++        path: name.encode_utf16().collect(), name,
++    };
++    (dir, Instance::create(Object::new("IOCP test file", &FILE_VTABLE), file).cast())
++}
++
++fn packed(plain: &[u8]) -> Vec<u8> {
++    let mut buffer = vec![0; zlib_rs::compress_bound(plain.len())];
++    let (out, code) = zlib_rs::compress_slice(&mut buffer, plain, zlib_rs::DeflateConfig::new(6));
++    assert_eq!(code, zlib_rs::ReturnCode::Ok);
++    out.to_vec()
++}
++
++fn request(file: *mut Instance<File>, out: &mut [u8], offset: u64, len: usize, tag: u64) -> Request {
++    Request {
++        options: ZLIB, destination: out.as_mut_ptr().cast(), page_offset: 0,
++        destination_size: out.len() as u32, source: file.cast(), offset,
++        source_size: len as u32, intermediate_size: 0, tag, name: std::ptr::null(),
++    }
++}
++
++fn enqueue(l: &mut Lanes, id: u64, r: Request) {
++    l.lanes.get_mut(&id).unwrap().unsubmitted.push(Command::Read(Read::new(r, Note::default())));
++}
++
++fn status_array(n: usize) -> Array {
++    Instance::create(Object::new("IOCP test status", &STATUS_VTABLE), StatusArray {
++        entries: (0..n).map(|_| AtomicI32::new(E_PENDING)).collect(),
++        written: (0..n).map(|_| AtomicU64::new(0)).collect(),
++    }).cast()
++}
++
++fn mark(l: &mut Lanes, id: u64, array: Array, index: u32) {
++    add_ref_instance(array);
++    l.lanes.get_mut(&id).unwrap().unsubmitted.push(Command::Status(Status { array, index, enqueued: 0 }));
++}
++
++fn retire(l: &mut Lanes) -> Result<(), HRESULT> {
++    let Ready { job, source, .. } = l.completion.as_mut().unwrap().pop_ready().expect("ready source");
++    let result = complete_source(&job, source);
++    l.finish(job, result);
++    result
++}
++
++fn ready(job: Job) -> Ready {
++    Ready { job, started: Instant::now(), traced: None, source: None, preparation: Duration::ZERO }
++}
++
++struct Fake { issued: Issued }
++impl Fake {
++    fn new() -> Self { Self { issued: HashMap::with_capacity(MAX_OWNERS) } }
++    fn retain(&mut self, pending: Box<Pending>) -> usize {
++        let identity = pending.overlapped.get() as usize;
++        let control = pending.job.completion.as_ref().unwrap().clone();
++        assert!(self.issued.insert(identity, InFlight {
++            owner: ManuallyDrop::new(pending), handle: 0, control, cancel_sent: false,
++        }).is_none());
++        identity
++    }
++    fn issue(&mut self, job: Job) -> usize {
++        let mut buffer = Scratch::overwritten(job.request.source_size as usize, Purpose::Compressed).unwrap();
++        buffer.fill(0xcc); // detect use of any untouched tail
++        self.retain(try_box(Pending {
++            overlapped: UnsafeCell::new(OVERLAPPED::default()), buffer, handle: 0,
++            job, started: Instant::now(), traced: None, preparation: Duration::ZERO,
++            done: 0, tries: 0, due: Instant::now(),
++        }).ok().unwrap())
++    }
++    fn complete(&mut self, l: &mut Lanes, id: usize, result: Result<&[u8], u32>) -> Option<ReadStep> {
++        let flight = self.issued.remove(&id).expect("one outstanding completion");
++        let mut p = ManuallyDrop::into_inner(flight.owner);
++        // Even a cancelled kernel operation can finish successfully and write.
++        if let Ok(bytes) = result {
++            let end = p.done + bytes.len();
++            if end <= p.buffer.len() {
++                p.buffer[p.done..end].copy_from_slice(bytes);
++            }
++        }
++        if p.cancelled() {
++            l.completion.as_mut().unwrap().push_ready(p.ready(Outcome::Fallback));
++            return None;
++        }
++        let len = p.buffer.len();
++        let step = read_step(&mut p.done, &mut p.tries, len, result.map(|b| b.len()));
++        match &step {
++            ReadStep::More | ReadStep::Retry(_) => assert_eq!(self.retain(p), id),
++            ReadStep::Complete => l.completion.as_mut().unwrap().push_ready(p.ready(Outcome::Complete)),
++            ReadStep::Error(hr) => l.completion.as_mut().unwrap().push_ready(p.ready(Outcome::Error(*hr))),
++        }
++        Some(step)
++    }
++}
++impl Drop for Fake {
++    fn drop(&mut self) {
++        // Only this fake is permitted to reclaim simulated owners without a
++        // packet; it never submits a pointer to Windows.
++        for (_, flight) in self.issued.drain() { drop(ManuallyDrop::into_inner(flight.owner)); }
++    }
++}
++
++#[repr(C)]
++struct Fence {
++    table: *const Methods<11>,
++    sent: std::sync::mpsc::SyncSender<u64>,
++}
++unsafe impl Send for Fence {}
++unsafe impl Sync for Fence {}
++extern "system" fn fence_add_ref(f: *const Fence) -> u32 {
++    unsafe { Arc::increment_strong_count(f) }; 1
++}
++extern "system" fn fence_release(f: *const Fence) -> u32 {
++    unsafe { Arc::decrement_strong_count(f) }; 0
++}
++extern "system" fn fence_signal(f: *const Fence, value: u64) -> HRESULT {
++    let _ = unsafe { &*f }.sent.try_send(value); S_OK
++}
++static FENCE_TABLE: Methods<11> = Methods({
++    let mut table = [std::ptr::null::<()>(); 11];
++    table[1] = fence_add_ref as *const ();
++    table[2] = fence_release as *const ();
++    table[10] = fence_signal as *const ();
++    table
++});
++
++#[test]
++fn fake_out_of_order_matches_sequential_bytes_and_marks() {
++    let plain_a = vec![0x19; 4096];
++    let plain_b = (0..8192).map(|i| (i % 251) as u8).collect::<Vec<_>>();
++    let (a, b) = (packed(&plain_a), packed(&plain_b));
++    let (_dir, file) = file_with(&[a.as_slice(), b.as_slice()].concat());
++    let (mut out_a, mut out_b) = (vec![0xcc; plain_a.len()], vec![0xcc; plain_b.len()]);
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    let array = status_array(2);
++    let (tx, rx) = sync_channel(1);
++    let fence = Arc::new(Fence { table: &FENCE_TABLE, sent: tx });
++    let event = Port(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
++    assert!(!event.0.is_null());
++    enqueue(&mut l, 0, request(file, &mut out_a, 0, a.len(), 1));
++    mark(&mut l, 0, array, 0);
++    enqueue(&mut l, 0, request(file, &mut out_b, a.len() as u64, b.len(), 2));
++    mark(&mut l, 0, array, 1);
++    l.lanes.get_mut(&0).unwrap().unsubmitted.extend([
++        Command::Signal(Signal::new(Arc::as_ptr(&fence).cast_mut().cast(), 77)),
++        Command::Event(event.0 as usize),
++    ]);
++    l.submit(0, false);
++    let mut fake = Fake::new();
++    let first = fake.issue(l.start().unwrap());
++    let second = fake.issue(l.start().unwrap());
++    let reservation = l.staged;
++    assert_eq!(release(file), 2);
++    assert_eq!(fake.complete(&mut l, second, Ok(&b)), Some(ReadStep::Complete));
++    assert_eq!(l.staged, reservation, "ready source still holds admission");
++    assert_eq!(retire(&mut l), Ok(()));
++    assert_eq!(out_b, plain_b);
++    assert_eq!(status_result(array, 0), E_PENDING);
++    assert_eq!(status_result(array, 1), E_PENDING);
++    assert_ne!(unsafe { WaitForSingleObject(event.0, 0) }, 0);
++    assert!(rx.try_recv().is_err());
++    assert_eq!(fake.complete(&mut l, first, Ok(&a)), Some(ReadStep::Complete));
++    assert_eq!(retire(&mut l), Ok(()));
++    assert_eq!(out_a, plain_a);
++    assert_eq!(status_result(array, 0), S_OK);
++    assert_eq!(status_result(array, 1), S_OK);
++    assert_eq!(unsafe { WaitForSingleObject(event.0, 0) }, 0);
++    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), 77);
++    assert_eq!(l.staged, 0);
++    assert!(l.completion.as_ref().unwrap().active.is_empty());
++    assert_eq!(release(array), 0);
++}
++
++#[test]
++fn fake_cancel_before_submission_during_io_ready_and_landing() {
++    let plain = vec![0x42; 4096];
++    let bytes = packed(&plain);
++    let (_dir, file) = file_with(&bytes);
++    let mut outputs = [vec![0xcc; plain.len()], vec![0xcc; plain.len()], vec![0xcc; plain.len()], vec![0xcc; plain.len()]];
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    let array = status_array(1);
++    for (i, out) in outputs.iter_mut().enumerate() {
++        enqueue(&mut l, 0, request(file, out, 0, bytes.len(), i as u64 + 1));
++    }
++    assert_eq!(l.cancel(0, u64::MAX, 1), 1);
++    mark(&mut l, 0, array, 0);
++    l.submit(0, false);
++    let mut fake = Fake::new();
++    let pending = fake.issue(l.start().unwrap());
++    let prepared = fake.issue(l.start().unwrap());
++    let landing = fake.issue(l.start().unwrap());
++    let reserved = l.staged;
++    assert_eq!(release(file), 3);
++    assert_eq!(l.cancel(0, u64::MAX, 2), 1);
++    assert_eq!(l.cancel(0, u64::MAX, 2), 0);
++    assert_eq!(fake.issued.len(), 3);
++    assert_eq!(l.staged, reserved);
++    assert_eq!(status_result(array, 0), E_PENDING);
++    assert_eq!(fake.complete(&mut l, pending, Ok(&bytes)), None);
++    assert_eq!(retire(&mut l), Ok(()));
++    assert_eq!(fake.complete(&mut l, prepared, Ok(&bytes)), Some(ReadStep::Complete));
++    assert_eq!(l.cancel(0, u64::MAX, 3), 1);
++    assert_eq!(retire(&mut l), Ok(()));
++    assert_eq!(fake.complete(&mut l, landing, Ok(&bytes)), Some(ReadStep::Complete));
++    let Ready { job, source, .. } = l.completion.as_mut().unwrap().pop_ready().unwrap();
++    let source = source.unwrap().unwrap();
++    assert!(job.completion.as_ref().unwrap().claim_decode());
++    let result = into_destination(&job.request, plain.len(), |out| {
++        assert_eq!(l.cancel(0, u64::MAX, 4), 0, "cannot revoke an active guest write");
++        assert_eq!(status_result(array, 0), E_PENDING);
++        assert_eq!(l.staged, job.staging);
++        inflate(&source, out)
++    });
++    drop(source);
++    l.finish(job, result);
++    assert_eq!(result, Ok(()));
++    assert!(outputs[..3].iter().all(|b| b.iter().all(|v| *v == 0xcc)));
++    assert_eq!(outputs[3], plain);
++    assert_eq!(status_result(array, 0), S_OK);
++    assert_eq!(l.lanes[&0].errors.0, 0);
++    assert_eq!(l.staged, 0);
++    assert_eq!(release(array), 0);
++}
++
++#[test]
++fn fake_close_keeps_file_and_pending_owner_until_drain() {
++    let plain = vec![8; 4096];
++    let bytes = packed(&plain);
++    let (dir, file) = file_with(&bytes);
++    let mut out = vec![0xcc; plain.len()];
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    enqueue(&mut l, 0, request(file, &mut out, 0, bytes.len(), 1));
++    l.submit(0, false);
++    let mut fake = Fake::new();
++    let id = fake.issue(l.start().unwrap());
++    let reservation = l.staged;
++    let scheduler = scheduler_for(l);
++    assert_eq!(release(file), 1);
++    let (tx, rx) = sync_channel(1);
++    let closer = std::thread::spawn(move || { close_lane_on(scheduler, 0); let _ = tx.send(()); });
++    let deadline = Instant::now() + Duration::from_secs(10);
++    let mut l = scheduler.lock();
++    while !l.lanes[&0].closed {
++        let left = deadline.saturating_duration_since(Instant::now());
++        assert!(!left.is_zero(), "close never reached wait state");
++        l = scheduler.work.wait_timeout(l, left).unwrap_or_else(|e| e.into_inner()).0;
++    }
++    assert!(rx.try_recv().is_err());
++    assert_eq!(l.staged, reservation);
++    assert_eq!(l.lanes[&0].running.len(), 1);
++    assert_eq!(fake.issued.len(), 1);
++    assert_eq!(fake.complete(&mut l, id, Ok(&bytes)), None);
++    assert_eq!(l.staged, reservation);
++    assert_eq!(retire(&mut l), Ok(()));
++    scheduler.finished.notify_all();
++    drop(l);
++    rx.recv_timeout(Duration::from_secs(10)).unwrap();
++    closer.join().unwrap();
++    assert!(!scheduler.lock().lanes.contains_key(&0));
++    assert!(out.iter().all(|v| *v == 0xcc));
++    std::fs::remove_file(dir.path().join("source.bin")).unwrap();
++}
++
++#[test]
++fn fake_partial_eof_retry_and_first_error_order() {
++    let plain = vec![0x31; 4096];
++    let bytes = packed(&plain);
++    let (_dir, file) = file_with(&bytes);
++    let (mut out_a, mut out_b) = (vec![0xcc; plain.len()], vec![0xcc; plain.len()]);
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    let array = status_array(1);
++    enqueue(&mut l, 0, request(file, &mut out_a, 0, bytes.len(), 1));
++    enqueue(&mut l, 0, request(file, &mut out_b, 0, bytes.len(), 2));
++    mark(&mut l, 0, array, 0);
++    l.submit(0, false);
++    let mut fake = Fake::new();
++    let a = fake.issue(l.start().unwrap());
++    let b = fake.issue(l.start().unwrap());
++    assert_eq!(release(file), 2);
++    for tries in 0..READ_RETRIES {
++        assert_eq!(fake.complete(&mut l, b, Err(5)), Some(ReadStep::Retry(Duration::from_millis(1 << tries))));
++    }
++    assert_eq!(fake.complete(&mut l, b, Err(5)), Some(ReadStep::Error(0x8007_0005u32 as i32)));
++    assert_eq!(retire(&mut l), Err(0x8007_0005u32 as i32));
++    assert_eq!(status_result(array, 0), E_PENDING);
++    assert_eq!(fake.complete(&mut l, a, Ok(&bytes[..2])), Some(ReadStep::More));
++    assert_eq!(fake.complete(&mut l, a, Ok(&[])), Some(ReadStep::Error(END_OF_FILE)));
++    assert_eq!(retire(&mut l), Err(END_OF_FILE));
++    assert_eq!(status_result(array, 0), END_OF_FILE, "first request, not first completion, owns status error");
++    assert!(out_a.iter().chain(&out_b).all(|v| *v == 0xcc));
++    assert_eq!(l.staged, 0);
++    assert_eq!(release(array), 0);
++    let (mut done, mut tries) = (2, 0);
++    assert_eq!(read_step(&mut done, &mut tries, 4, Ok(3)), ReadStep::Error(INVALID_DATA));
++    assert_eq!(done, 2);
++}
++
++#[test]
++fn fake_owner_limit_and_oversized_winner_progress() {
++    let plain = vec![3; 1024];
++    let bytes = packed(&plain);
++    let (_dir, file) = file_with(&bytes);
++    let capacity = Scratch::capacity(bytes.len()) as u64;
++    let mut out = vec![0; plain.len()];
++    let mut l = lanes(capacity * 2);
++    l.next = true;
++    l.lanes.insert(0, Lane::new(1, 64));
++    l.lanes.insert(1, Lane::new(1, 64));
++    enqueue(&mut l, 0, request(file, &mut out, 0, bytes.len(), 1));
++    enqueue(&mut l, 0, request(file, &mut out, 0, (capacity * 2 + 1) as usize, 2));
++    l.submit(0, false);
++    let mut fake = Fake::new();
++    let held = fake.issue(l.start().unwrap());
++    for _ in 0..MAX_STAGING_BYPASS {
++        enqueue(&mut l, 1, request(file, &mut out, 0, bytes.len(), 3));
++        l.submit(1, false);
++        l.lanes.get_mut(&1).unwrap().clock = 1_000_000;
++        let job = l.start().unwrap();
++        assert_eq!(job.lane, 1);
++        let id = fake.issue(job);
++        fake.complete(&mut l, id, Ok(&bytes));
++        assert_eq!(retire(&mut l), Ok(()));
++    }
++    enqueue(&mut l, 1, request(file, &mut out, 0, bytes.len(), 4));
++    l.submit(1, false);
++    l.lanes.get_mut(&1).unwrap().clock = 1_000_000;
++    assert!(l.start().is_none());
++    fake.complete(&mut l, held, Ok(&bytes));
++    assert_eq!(retire(&mut l), Ok(()));
++    let large = l.start().unwrap();
++    assert_eq!(large.request.tag, 2);
++    assert!(large.staging > l.staging);
++    assert_eq!(l.cancel(0, u64::MAX, 2), 1);
++    let result = complete_source(&large, None);
++    l.finish(large, result);
++    assert_eq!(l.cancel(1, 0, 0), 1);
++    assert_eq!(l.staged, 0);
++    let mut l = lanes(u64::MAX);
++    l.lanes.insert(0, Lane::new(0, 64));
++    for tag in 0..=MAX_OWNERS {
++        enqueue(&mut l, 0, request(file, &mut out, 0, bytes.len(), tag as u64));
++    }
++    l.submit(0, false);
++    let mut ids = Vec::new();
++    for _ in 0..MAX_OWNERS { ids.push(fake.issue(l.start().unwrap())); }
++    assert!(l.start().is_none());
++    fake.complete(&mut l, ids[0], Ok(&bytes));
++    assert!(l.start().is_none(), "completion alone does not free a slot");
++    assert_eq!(retire(&mut l), Ok(()));
++    let final_id = fake.issue(l.start().unwrap());
++    for id in ids.into_iter().skip(1).chain([final_id]) {
++        fake.complete(&mut l, id, Ok(&bytes));
++        assert_eq!(retire(&mut l), Ok(()));
++    }
++    assert_eq!(l.staged, 0);
++    assert_eq!(release(file), 0);
++}
++
++fn backend(scheduler: &'static Scheduler) -> Backend {
++    let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
++    assert!(!port.is_null(), "{}", std::io::Error::last_os_error());
++    Backend { port: Port(port), scheduler, inbox: Mutex::new(VecDeque::with_capacity(MAX_OWNERS)),
++        healthy: AtomicBool::new(true), wake_pending: AtomicBool::new(false) }
++}
++
++fn native_issue(backend: &Backend, job: Job, issued: &mut Issued, retries: &mut Vec<Box<Pending>>) {
++    assert!(backend.prepare(ready(job)).is_none(), "native IOCP preparation unexpectedly fell back");
++    let pending = backend.pop_inbox().unwrap();
++    backend.issue(pending, issued, retries);
++}
++
++fn drain(backend: &Backend, issued: &mut Issued, retries: &mut Vec<Box<Pending>>) {
++    let deadline = Instant::now() + Duration::from_secs(10);
++    loop {
++        if !backend.scheduler.lock().completion.as_ref().unwrap().ready.is_empty() { break; }
++        assert!(retries.is_empty(), "unexpected native file retry");
++        let left = deadline.saturating_duration_since(Instant::now());
++        assert!(!left.is_zero(), "IOCP packet missing");
++        let (mut count, mut key, mut ov) = (0, 0usize, std::ptr::null_mut());
++        let ok = unsafe { GetQueuedCompletionStatus(backend.port.0, &mut count, &mut key, &mut ov, left.as_millis().min(10_000) as u32) };
++        let error = if ok == 0 { unsafe { GetLastError() } } else { 0 };
++        if !ov.is_null() {
++            backend.packet(ov, if ok == 0 { Err(error) } else { Ok(count as usize) }, issued, retries);
++        } else if ok == 0 {
++            assert_eq!(error, WAIT_TIMEOUT);
++        }
++    }
++    assert!(issued.is_empty());
++}
++
++#[test]
++fn native_temporary_file_iocp_parity_and_eof() {
++    let plain = (0..300_000).map(|i| (i % 251) as u8).collect::<Vec<_>>();
++    let bytes = packed(&plain);
++    let (dir, file) = file_with(&bytes);
++    let (mut good, mut short) = (vec![0xcc; plain.len()], vec![0xcc; plain.len()]);
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    enqueue(&mut l, 0, request(file, &mut good, 0, bytes.len(), 1));
++    enqueue(&mut l, 0, request(file, &mut short, 0, bytes.len() + 7, 2));
++    l.submit(0, false);
++    let s = scheduler_for(l);
++    let backend = backend(s);
++    let mut issued = HashMap::with_capacity(MAX_OWNERS);
++    let mut retries = Vec::with_capacity(MAX_OWNERS);
++    let job = s.lock().start().unwrap();
++    native_issue(&backend, job, &mut issued, &mut retries);
++    drain(&backend, &mut issued, &mut retries);
++    assert_eq!(retire(&mut s.lock()), Ok(()));
++    assert_eq!(good, plain);
++    let job = s.lock().start().unwrap();
++    assert_eq!(release(file), 1);
++    native_issue(&backend, job, &mut issued, &mut retries);
++    drain(&backend, &mut issued, &mut retries);
++    assert_eq!(retire(&mut s.lock()), Err(END_OF_FILE));
++    assert!(short.iter().all(|v| *v == 0xcc));
++    std::fs::remove_file(dir.path().join("source.bin")).unwrap();
++}
++
++#[test]
++fn native_cancel_after_issue_before_actual_drain() {
++    let plain = vec![0x88; 2 << 20];
++    let bytes = packed(&plain);
++    let (dir, file) = file_with(&bytes);
++    let mut out = vec![0xcc; plain.len()];
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    let array = status_array(1);
++    enqueue(&mut l, 0, request(file, &mut out, 0, bytes.len(), 7));
++    mark(&mut l, 0, array, 0);
++    l.submit(0, false);
++    let s = scheduler_for(l);
++    let backend = backend(s);
++    let mut issued = HashMap::with_capacity(MAX_OWNERS);
++    let mut retries = Vec::with_capacity(MAX_OWNERS);
++    let job = s.lock().start().unwrap();
++    let reservation = job.staging;
++    native_issue(&backend, job, &mut issued, &mut retries);
++    assert_eq!(issued.len(), 1, "immediate success also awaits a packet");
++    assert_eq!(release(file), 1);
++    assert_eq!(s.lock().cancel(0, u64::MAX, 7), 1);
++    backend.cancel_issued(&mut issued);
++    assert_eq!(issued.len(), 1, "CancelIoEx is not a completion");
++    assert_eq!(s.lock().staged, reservation);
++    assert_eq!(status_result(array, 0), E_PENDING);
++    drain(&backend, &mut issued, &mut retries);
++    assert_eq!(s.lock().staged, reservation);
++    assert_eq!(retire(&mut s.lock()), Ok(()));
++    assert_eq!(status_result(array, 0), S_OK);
++    assert_eq!(s.lock().staged, 0);
++    assert!(out.iter().all(|v| *v == 0xcc));
++    std::fs::remove_file(dir.path().join("source.bin")).unwrap();
++    assert_eq!(release(array), 0);
++}
++
++#[test]
++fn native_allocation_failure_and_cached_association_fallback() {
++    let plain = vec![0x5d; 4096];
++    let bytes = packed(&plain);
++    let (_dir_a, file_a) = file_with(&bytes);
++    let (_dir_b, file_b) = file_with(&bytes);
++    let (mut failed, mut fallback) = (vec![0xcc; plain.len()], vec![0xcc; plain.len()]);
++    let mut l = lanes(STAGING);
++    l.lanes.insert(0, Lane::new(0, 64));
++    enqueue(&mut l, 0, request(file_a, &mut failed, 0, bytes.len(), 1));
++    enqueue(&mut l, 0, request(file_b, &mut fallback, 0, bytes.len(), 2));
++    l.submit(0, false);
++    let s = scheduler_for(l);
++    let backend = backend(s);
++    let job = s.lock().start().unwrap();
++    assert_eq!(release(file_a), 1);
++    let Ready { job, source, .. } = backend.prepare_with(ready(job), |_| Err(E_OUTOFMEMORY)).unwrap();
++    assert!(backend.pop_inbox().is_none());
++    let result = complete_source(&job, source);
++    s.lock().finish(job, result);
++    assert_eq!(result, Err(E_OUTOFMEMORY));
++    assert!(failed.iter().all(|v| *v == 0xcc));
++    // Cache a deterministic association refusal; the original synchronous
++    // file path remains valid and must produce the same decoded bytes.
++    unsafe { &*file_b }.state.files.completion_file.set(Err(E_INVALIDARG)).unwrap();
++    let job = s.lock().start().unwrap();
++    assert_eq!(release(file_b), 1);
++    let Ready { job, source, .. } = backend.prepare(ready(job)).unwrap();
++    assert!(source.is_none());
++    let result = complete_source(&job, source);
++    s.lock().finish(job, result);
++    assert_eq!(result, Ok(()));
++    assert_eq!(fallback, plain);
++    assert_eq!(s.lock().staged, 0);
++}
+-- 
+2.39.5
