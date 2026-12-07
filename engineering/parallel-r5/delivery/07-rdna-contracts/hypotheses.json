@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "rule": "No inferred GTA VI pass identity without correlated actual shader/PSO/resource/draw evidence. Older-title observations and developer presentations establish hypotheses only.",
+  "rows": [
+    {
+      "area": "Geometry/material",
+      "olderEvidence": "GTA V PC frame study and RDR2 PC RenderDoc geometry/deferred material passes",
+      "leilaBoundary": "pipeline/make.rs Pending::new_with; shader_cache.rs variants",
+      "hypothesis": "Material work may contain already-half packed ALU or texture reads; only decoded actual opcode sites qualify.",
+      "falsifier": "Selected draw shaders show no eligible packed arithmetic or bottleneck is texture/geometry."
+    },
+    {
+      "area": "Lighting/shadows",
+      "olderEvidence": "Both older-title frame studies show shadows/deferred lighting; RDR2 2019 presentation shows lighting techniques",
+      "leilaBoundary": "emit/intersect.rs Lower::bvh, bvh_boxes, bvh_triangle",
+      "hypothesis": "Some actual shader workloads may be traversal heavy or register limited.",
+      "falsifier": "Capture shows no correlated BVH opcodes, or measured traversal time unaffected; no assumption that all shadows use RT."
+    },
+    {
+      "area": "Volumetrics/post",
+      "olderEvidence": "2019 Rockstar RDR2 sky/cloud/fog techniques; older frame captures postprocessing",
+      "leilaBoundary": "emit/lower.rs packed16 and pipeline shader identities",
+      "hypothesis": "Already-half arithmetic may be frequent in some compute/post passes.",
+      "falsifier": "No eligible opcodes, no measured GPU-time gain or changed image/temporal output."
+    },
+    {
+      "area": "Temporal resources",
+      "olderEvidence": "RDR2 PC frame study describes temporal AA",
+      "leilaBoundary": "shader cache and actual PSO resource bindings; history producer/consumer correlation needed",
+      "hypothesis": "Precision changes can affect temporal accumulation; history/reset sequences are required.",
+      "falsifier": "Actual resources do not match hypothesized consumer, or temporal differences appear."
+    },
+    {
+      "area": "Upscaling/FG",
+      "olderEvidence": "None establishes GTA VI FSR configuration",
+      "leilaBoundary": "Actual Leila host settings, presentation and shader/cache evidence; separate render and displayed frame times",
+      "hypothesis": "Host upscaler and frame generation can amplify precision or pacing artifacts.",
+      "falsifier": "Matched rendered-frame comparisons unchanged but output/present cadence differs; cannot credit native half with displayed FPS."
+    }
+  ],
+  "directEvidence": "Official Rockstar footage on PS5 is not a frame graph or opcode inventory.",
+  "captureLimit": "Automatic ZIP contains selected shader/resource evidence; does not establish exhaustive workload or unperturbed timing."
+}

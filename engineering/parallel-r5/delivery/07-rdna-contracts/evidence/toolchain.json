@@ -1,0 +1,9 @@
+{
+  "environment": "isolated JS V8 execution and Linux container; GitHub connector",
+  "sourceReconstruction": "blocked: DNS unavailable; expected tree object inaccessible via GitHub API",
+  "dxc": "not installed / not run",
+  "dxilValidation": "not run",
+  "radeon": "not available",
+  "game": "not run",
+  "testedEngineTree": null
+}

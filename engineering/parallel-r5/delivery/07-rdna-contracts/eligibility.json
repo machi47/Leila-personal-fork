@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "contractVersion": 1,
+  "default": "reject",
+  "intents": {
+    "existing-bit-parity": "Requires proof of old emitted bits for exact reachable input domain.",
+    "console-rne": "Separate explicitly authorized semantic correction; never sell as parity."
+  },
+  "commonRequirements": [
+    "Actual selected device Native16BitShaderOpsSupported=true, SM>=6.2; native half metadata validated",
+    "round16=known 0; denorm16=known 3; FP16_OVFL=false; guest exception state unobservable",
+    "modifier-free initially; lane selection and EXEC guard proven; register operands",
+    "NaN impossible by proof or native/legacy payload and exception behavior proven; signed zeros tested",
+    "Native semantics validated on intended device/driver; no optimization if any fact unknown"
+  ],
+  "opcodes": [
+    {
+      "opcode": "v_pk_add_f16",
+      "decision": "conditional",
+      "exact": "lane-wise binary16 add, one RNE result, preserving signed zero and subnormals",
+      "notes": "Old f32 + legacy conversion not guaranteed same rounding; prove exact domain or authorize correction."
+    },
+    {
+      "opcode": "v_pk_mul_f16",
+      "decision": "conditional",
+      "exact": "lane-wise binary16 product, one RNE result, preserving signed zero and subnormals",
+      "notes": "Same parity gate; exact half product representable in binary32 before final rounding, except special values."
+    },
+    {
+      "opcode": "v_pk_fma_f16",
+      "decision": "reject",
+      "reason": "Single rounding required; f32 intermediate can double-round; FMA contraction not proven; see fixtures/fma-double-rounding.json."
+    },
+    {
+      "opcode": "v_pk_fmac_f16",
+      "decision": "reject",
+      "reason": "FMA plus old destination operand, aliasing and EXEC preservation; no native fused contract."
+    },
+    {
+      "opcode": "v_pk_min_f16",
+      "decision": "reject",
+      "reason": "NaN, signed zero, tie selection and IEEE behavior need exact proof."
+    },
+    {
+      "opcode": "v_pk_max_f16",
+      "decision": "reject",
+      "reason": "Same as min."
+    },
+    {
+      "opcode": "all other opcodes",
+      "decision": "reject",
+      "reason": "No global precision demotion, integer substitution, scalar lane or unsupported operation admitted."
+    }
+  ],
+  "mode": {
+    "round16": {
+      "0": "nearest ties even",
+      "1": "+infinity",
+      "2": "-infinity",
+      "3": "toward zero",
+      "unknown": "reject"
+    },
+    "denorm16": {
+      "0": "flush input and output",
+      "1": "preserve input, flush output",
+      "2": "flush input, preserve output",
+      "3": "preserve input and output",
+      "unknown": "reject"
+    },
+    "overflowClamp": "false known only",
+    "joins": "Equal known values survive; disagreement, unsupported writes and unknown initialization reject. Track MODE fields independently; an explicit round write is not proof of denorm or overflow mode."
+  },
+  "cacheIdentity": [
+    "contract version",
+    "effective intent",
+    "effective enable",
+    "selected-device capability",
+    "semantic mode policy",
+    "validated adapter/driver identity if qualification is adapter-specific",
+    "full original shader/link/masked and pipeline identity"
+  ],
+  "oracle": "oracle/eligibility.mjs"
+}
