@@ -1,0 +1,81 @@
+{
+  "id": "11-gpu-control-readback",
+  "why": "A storage fence cannot establish completion of an unrelated compute producer.",
+  "good": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "gpu_write",
+      "control",
+      "gpu"
+    ],
+    [
+      "fence",
+      "compute",
+      2
+    ],
+    [
+      "readback",
+      "control",
+      "v",
+      "compute",
+      2
+    ],
+    [
+      "check_cpu",
+      "v",
+      "gpu"
+    ]
+  ],
+  "bad": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "gpu_write",
+      "control",
+      "gpu"
+    ],
+    [
+      "fence",
+      "storage",
+      2
+    ],
+    [
+      "readback",
+      "control",
+      "v",
+      "compute",
+      2
+    ]
+  ],
+  "violation": "gpu_read_before_fence",
+  "policy": "safe"
+}

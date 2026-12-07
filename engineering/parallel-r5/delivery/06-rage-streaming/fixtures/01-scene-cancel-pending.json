@@ -1,0 +1,80 @@
+{
+  "id": "01-scene-cancel-pending",
+  "why": "Pending cancellation removes demand without source work; future requests are separate.",
+  "good": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "enqueue",
+      1,
+      "f",
+      4,
+      7
+    ],
+    [
+      "cancel",
+      7,
+      7
+    ],
+    [
+      "notify",
+      1
+    ],
+    [
+      "assert_counts",
+      0,
+      0,
+      0
+    ]
+  ],
+  "bad": [
+    [
+      "file",
+      "f",
+      1,
+      "abc"
+    ],
+    [
+      "map",
+      "v",
+      "p1"
+    ],
+    [
+      "seed",
+      "v",
+      "old"
+    ],
+    [
+      "enqueue",
+      1,
+      "f",
+      4,
+      7
+    ],
+    [
+      "cancel",
+      7,
+      7
+    ],
+    [
+      "start",
+      1
+    ]
+  ],
+  "violation": "bad_start",
+  "policy": "safe"
+}
