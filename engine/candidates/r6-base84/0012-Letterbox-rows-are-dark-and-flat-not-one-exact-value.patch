@@ -1,0 +1,122 @@
+From 11cb5a4e80ea87f43d3cfd3c5a1b94273358cdfd Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 15:18:20 -0700
+Subject: [PATCH 12/12] Letterbox rows are dark and flat, not one exact value:
+ allow the film grain
+
+Edge samples showed the bars hold grain (levels 0-7 of 255, varying by row and
+pixel), so exact uniformity never matched and no band was found. A row is a
+bar when every sampled texel is at most 12/255 and the spread per channel is
+at most 4. A false band only shows real rows instead of generated ones.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fg_rect.rs | 61 +++++++++-------------
+ 1 file changed, 24 insertions(+), 37 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fg_rect.rs b/crates/leila-gpu/src/streamline/fg_rect.rs
+index e08baef..140005e 100644
+--- a/crates/leila-gpu/src/streamline/fg_rect.rs
++++ b/crates/leila-gpu/src/streamline/fg_rect.rs
+@@ -554,8 +554,8 @@ impl Bars {
+ ///
+ /// The title renders the full frame and paints the letterbox afterwards, so depth and motion still
+ /// carry scene content in the bar rows and FSR warped that motion into the bars. The bars only
+-/// exist in the colour: rows from the top or bottom edge that are one exact dark value across the
+-/// width. Each frame four 256-byte-wide columns of the top and bottom 30% of the HUD-less colour
++/// exist in the colour: rows from the top or bottom edge that are dark and flat across the width
++/// (within the title's film grain). Each frame four 256-byte-wide columns of the top and bottom 30% of the HUD-less colour
+ /// are copied to a read-back buffer (about 1.3 MB of GPU copy at 4K); the CPU scans from each
+ /// edge and stops at the first row of picture. A band must hold for CONSISTENT frames before it
+ /// becomes the generation rectangle, and a frame that is dark through the whole scan region
+@@ -600,25 +600,26 @@ fn color_kind(format: DXGI_FORMAT) -> Option<(ColorKind, u32)> {
+     }
+ }
+ 
+-/// The colour of a texel without alpha, and whether it is dark enough to be a letterbox.
+-fn texel_key(kind: ColorKind, px: &[u8]) -> (u64, bool) {
++/// Red, green and blue of a texel on an 8-bit scale.
++fn texel_rgb(kind: ColorKind, px: &[u8]) -> [u16; 3] {
+     match kind {
+-        ColorKind::Rgba8 => {
+-            let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+-            (u64::from(v & 0x00ff_ffff), px[..3].iter().all(|&c| c <= 4))
+-        }
++        ColorKind::Rgba8 => [px[0].into(), px[1].into(), px[2].into()],
+         ColorKind::Rgb10A2 => {
+-            let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]) & 0x3fff_ffff;
+-            (u64::from(v), (0..3).all(|i| (v >> (10 * i)) & 0x3ff <= 16))
+-        }
+-        ColorKind::Rgba16F => {
+-            let v = u64::from_le_bytes([px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7]]) & 0xffff_ffff_ffff;
+-            // |half| <= 0.02 (0x251f) for red, green and blue.
+-            (v, (0..3).all(|i| (v >> (16 * i)) as u16 & 0x7fff <= 0x251f))
++            let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
++            [0, 1, 2].map(|i| ((v >> (10 * i)) & 0x3ff) as u16 >> 2)
+         }
++        ColorKind::Rgba16F => [0, 2, 4].map(|i| {
++            let h = u16::from_le_bytes([px[i], px[i + 1]]) & 0x7fff;
++            let f = if h >= 0x7c00 { 1.0 } else { f32::from_bits((((h as u32 >> 10) + 112) << 23 | (h as u32 & 0x3ff) << 13) * u32::from(h >= 0x400)) };
++            (f.clamp(0.0, 1.0) * 255.0) as u16
++        }),
+     }
+ }
+ 
++/// Letterbox rows are dark and flat; the title's film grain leaves a few levels of noise in them.
++const BAR_DARKEST: u16 = 12;
++const BAR_SPREAD: u16 = 4;
++
+ impl Letterbox {
+     pub(crate) fn new() -> Self {
+         let on = std::env::var("LEILA_FG_LETTERBOX").map_or(true, |v| v.trim() != "0");
+@@ -734,17 +735,18 @@ fn read_color(buffer: &ID3D12Resource, size: u64, l: &ColorLayout, display: u32)
+     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+     // Row `r` of part `p` (0 top, 1 bottom) is a bar when every sampled texel is the same dark colour.
+     let bar = |p: u32, r: u32| {
+-        let mut first = None;
++        let (mut lo, mut hi) = ([u16::MAX; 3], [0u16; 3]);
+         for s in 0..l.strips {
+             let at = (l.part * u64::from(s * 2 + p)) as usize + (r * ROW_BYTES) as usize;
+             for x in 0..l.width {
+                 let o = at + (x * l.bpp) as usize;
+-                let (key, dark) = texel_key(l.kind, &bytes[o..o + l.bpp as usize]);
+-                match first {
+-                    None if !dark => return false,
+-                    None => first = Some(key),
+-                    Some(k) if k != key => return false,
+-                    Some(_) => {}
++                let rgb = texel_rgb(l.kind, &bytes[o..o + l.bpp as usize]);
++                for c in 0..3 {
++                    lo[c] = lo[c].min(rgb[c]);
++                    hi[c] = hi[c].max(rgb[c]);
++                    if hi[c] > BAR_DARKEST || hi[c] - lo[c] > BAR_SPREAD {
++                        return false;
++                    }
+                 }
+             }
+         }
+@@ -759,21 +761,6 @@ fn read_color(buffer: &ID3D12Resource, size: u64, l: &ColorLayout, display: u32)
+         if n >= l.rows || n < 2 { 0 } else { n }
+     };
+     let (t, b) = (run(0), run(1));
+-    static SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+-    if SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 240 == 0 {
+-        // What the edges hold: texels of rows 0, 8, 40 and 130 from each edge, from each strip.
+-        let texel = |p: u32, r: u32, s: u32, x: u32| {
+-            let at = (l.part * u64::from(s * 2 + p)) as usize + (r * ROW_BYTES + x * l.bpp) as usize;
+-            texel_key(l.kind, &bytes[at..at + l.bpp as usize])
+-        };
+-        let probe = |p: u32| {
+-            [0u32, 8, 40, 130].map(|n| {
+-                let r = if p == 0 { n } else { l.rows - 1 - n };
+-                (n, [0, 1, 2, 3].map(|s| format!("{:x}{}", texel(p, r, s, 0).0, if texel(p, r, s, 0).1 { "d" } else { "" })))
+-            })
+-        };
+-        tracing::info!(top = t, bottom = b, kind = ?l.kind, top_rows = ?probe(0), bottom_rows = ?probe(1), "FSR frame generation: letterbox scan sample");
+-    }
+     unsafe { buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
+     let scale = |rows: u32| (u64::from(rows) * u64::from(display)).div_ceil(u64::from(l.height.max(1))) as u32;
+     let (top, bottom) = (scale(t), display.saturating_sub(scale(b)));
+-- 
+2.49.0.windows.1
+

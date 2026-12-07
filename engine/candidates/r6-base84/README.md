@@ -18,7 +18,9 @@ Title FPS is measured over gameplay only.
 | 0005 snapshot pool sized for submission depth (12) | FG fix | generated frames 70% -> 100%; displayed ~33 -> ~39 FPS; FG no longer toggles | **keep** |
 | 0006/0007 skip repeated presents | rule-based | never triggered | reverted |
 | 0008/0009 letterbox from the composite viewport | the game paints the bars in compute, so the viewport is always full | no effect | reverted |
-| 0010 letterbox from the colour | four 256-byte columns of the top and bottom 30% of the HUD-less colour read back each frame; generation rectangle excludes the bars | under test (r49) | candidate |
+| 0010 letterbox from the colour | four 256-byte columns of the top and bottom 30% of the HUD-less colour read back each frame; generation rectangle excludes the bars | exact-uniform test never matched: bars carry film grain (r49) | superseded by 0012 |
+| 0011 edge sample log | diagnostics | bars at rows 0-40 near black (0-7/255), picture at row 130 | removed in 0012 |
+| 0012 bars are dark and flat (<=12/255, spread <=4) | grain-tolerant | bars found (picture rows ~85-2070 of 2160); 19.7 title FPS (no cost); 100% generated; no crash (r51) | **keep** |
 
 Per-pipeline GPU timing (installed build): 38 ms a frame spread over 1,404 pipelines with no hot
 spot. The largest is 2.8 ms (PS_CompositeIndirectDrawBlend).

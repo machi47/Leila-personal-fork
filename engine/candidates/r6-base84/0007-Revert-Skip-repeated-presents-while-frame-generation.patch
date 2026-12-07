@@ -1,7 +1,7 @@
 From 18dfb312dcc95cd17093a2390e33bf9d52adc6fb Mon Sep 17 00:00:00 2001
 From: machi47 <machi47.eth@gmail.com>
 Date: Mon, 7 Dec 2026 14:43:00 -0700
-Subject: [PATCH 07/10] Revert "Skip repeated presents while frame generation
+Subject: [PATCH 07/12] Revert "Skip repeated presents while frame generation
  runs"
 
 This reverts commit 110b66dee9bccce8325206487cb01ec92ccea222.
