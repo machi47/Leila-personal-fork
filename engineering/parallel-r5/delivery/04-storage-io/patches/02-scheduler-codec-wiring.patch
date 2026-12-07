@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leila lane 04 <lane04@leila.invalid>
+Date: Mon, 7 Dec 2026 17:30:00 +0000
+Subject: [PATCH] dstorage: preserve Job ownership and publish only after decode/landing
+
+---
+diff --git a/crates/leila-hle/src/modules/dstorage.rs b/crates/leila-hle/src/modules/dstorage.rs
+index b25f12bdfceabceb2dc694cb0b613fe06b839ae6..8109321f7cfeae91563341e5100553bf180f7524 100644
+--- a/crates/leila-hle/src/modules/dstorage.rs
++++ b/crates/leila-hle/src/modules/dstorage.rs
+@@ -348,7 +348,8 @@
+ }
+ 
+ mod native_dstorage;
+-mod transfer;
++mod transfer;
++mod completion_io;
+ 
+ use transfer::{Decoded, Initialization, LiveLease, LiveScratch, Purpose, RetryError};
+ 
+@@ -403,7 +404,8 @@
+     first: std::fs::File,
+     others: Box<[OnceLock<Option<std::fs::File>>]>,
+     io: Io,
+-    native: OnceLock<Option<native_dstorage::NativeFile>>,
++    native: OnceLock<Option<native_dstorage::NativeFile>>,
++    completion_file: OnceLock<Result<std::fs::File, HRESULT>>,
+ }
+ 
+ impl Files {
+@@ -414,7 +416,7 @@
+             Io::Overlapped => 1,
+             Io::Handles | Io::Direct | Io::Windows => workers,
+         };
+-        Files { first, others: (0..others).map(|_| OnceLock::new()).collect(), io, native: OnceLock::new() }
++        Files { first, others: (0..others).map(|_| OnceLock::new()).collect(), io, native: OnceLock::new(), completion_file: OnceLock::new() }
+     }
+ 
+     #[cfg(test)]
+@@ -822,7 +824,8 @@
+     refused: u64,
+     bcpack: (u64, std::time::Duration),
+     since: Option<std::time::Instant>,
+-    running_since: HashMap<(u64, u64), stuck::Started>,
++    running_since: HashMap<(u64, u64), stuck::Started>,
++    completion: Option<completion_io::Scheduling>,
+ }
+ 
+ struct Lane {
+@@ -847,9 +850,10 @@
+     seq: u64,
+     request: Request,
+     note: Note,
+-    file: HeldFile,
+-    staging: u64,
+-}
++    file: HeldFile,
++    staging: u64,
++    completion: Option<std::sync::Arc<completion_io::Control>>,
++}
+ 
+ unsafe impl Send for Job {}
+ 
+@@ -874,12 +878,16 @@
+             refused: 0,
+             bcpack: Default::default(),
+             since: None,
+-            running_since: HashMap::new(),
++            running_since: HashMap::new(),
++            completion: None,
+         }),
+         work: Condvar::new(),
+         finished: Condvar::new(),
+     });
+-    let started = STARTED.get_or_init(|| {
++    let started = STARTED.get_or_init(|| {
++        // Initialize before workers start; failure leaves synchronous execution intact.
++        let completion = completion_io::initialize(scheduler);
++        scheduler.lock().completion = completion;
+         let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<i32>().ok());
+         let all = std::thread::available_parallelism().map_or(4, |n| n.get());
+         let free = leila_gpu::off_the_frames_cores();
+@@ -1204,47 +1212,72 @@
+     (processors / 4).clamp(2, 8)
+ }
+ 
+-fn work(scheduler: &'static Scheduler) {
+-    let mut lanes = scheduler.lock();
+-    loop {
+-        let Some(job) = lanes.start() else {
+-            lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+-            continue;
+-        };
+-        drop(lanes);
+-        let started = std::time::Instant::now();
+-        let traced = Traced::start(&job);
+-        let reading = leila_gpu::timeline::span("streaming: a request");
+-        // Finishing the source read does not free the compressed buffer: it is
+-        // still the decoder's input. Keep admission reserved until execute has
+-        // dropped all owned buffers. Actual per-purpose live capacity is also
+-        // tracked by Scratch's RAII leases, independently of this reservation.
+-        let result = execute(&job.request, || ());
+-        reading.end();
+-        walls_request(&job.request, &result, started);
+-        stream_log::request(&job, started, &result);
+-        if let Some(traced) = traced {
+-            traced.end(&job, &result);
+-        }
+-        lanes = scheduler.lock();
+-        lanes.count(&job, started);
+-        lanes.finish(job, result);
+-        if std::mem::take(&mut lanes.starved) {
+-            scheduler.work.notify_all();
+-        }
+-        scheduler.finished.notify_all();
+-    }
+-}
++fn work(scheduler: &'static Scheduler) {
++    let mut lanes = scheduler.lock();
++    loop {
++        // Drain ready sources first: these already hold admission. Waiting for
++        // a new slot before consuming ready work would create a dependency cycle.
++        let ready = if let Some(ready) = lanes.completion.as_mut().and_then(|c| c.pop_ready()) {
++            drop(lanes);
++            ready
++        } else {
++            let Some(job) = lanes.start() else {
++                lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
++                continue;
++            };
++            drop(lanes);
++            let started = std::time::Instant::now();
++            let traced = Traced::start(&job);
++            match completion_io::dispatch(job, started, traced) {
++                Some(ready) => ready,
++                None => {
++                    lanes = scheduler.lock();
++                    continue;
++                }
++            }
++        };
++        let completion_io::Ready { job, started, traced, source, preparation } = ready;
++        let decoding = std::time::Instant::now();
++        let reading = leila_gpu::timeline::span("streaming: a request");
++        let result = complete_source(&job, source);
++        reading.end();
++        let occupied = preparation + decoding.elapsed();
++        walls_request(&job.request, &result, started);
++        stream_log::request(&job, started, &result);
++        if let Some(traced) = traced {
++            traced.end(&job, &result);
++        }
++        lanes = scheduler.lock();
++        lanes.count(&job, started, occupied);
++        // Scratch has been consumed/dropped before the staging permit is freed.
++        lanes.finish(job, result);
++        if std::mem::take(&mut lanes.starved) {
++            scheduler.work.notify_all();
++        }
++        scheduler.finished.notify_all();
++    }
++}
++
++fn complete_source(job: &Job, source: Option<Result<Scratch, HRESULT>>) -> Result<(), HRESULT> {
++    // The CAS is the last cancellation boundary. Once claimed, preserve the
++    // original running-request semantics, including synchronous guest writes.
++    if job.completion.as_ref().is_some_and(|c| !c.claim_decode()) {
++        drop(source);
++        Ok(())
++    } else {
++        execute_prepared(&job.request, || (), source)
++    }
++}
+ 
+ impl Lanes {
+-    fn count(&mut self, job: &Job, started: std::time::Instant) {
++    fn count(&mut self, job: &Job, started: std::time::Instant, occupied: std::time::Duration) {
+         let (requests, bytes, busy) = &mut self.done;
+         *requests += 1;
+         *bytes += u64::from(job.request.destination_size);
+-        *busy += started.elapsed();
++        *busy += occupied;
+         if job.request.options & BCPACK != 0 {
+             self.bcpack.0 += u64::from(job.request.destination_size);
+-            self.bcpack.1 += started.elapsed();
++            self.bcpack.1 += occupied;
+         }
+         let since = *self.since.get_or_insert(started);
+         let elapsed = since.elapsed();
+@@ -1334,7 +1367,8 @@
+         let lane = self.lanes.get_mut(&id)?;
+         let class = lane.class;
+         let (_, read) = lane.reads.front()?;
+-        let staging = staging_bytes(&read.request, self.live_staging);
++        let async_read = self.completion.is_some() && completion_io::eligible(&read.request);
++        let staging = staging_bytes(&read.request, self.live_staging || async_read);
+         if self.staged > 0 && self.staged.saturating_add(staging) > self.staging {
+             self.starved = true;
+             self.refused += 1;
+@@ -1350,22 +1384,28 @@
+         self.now = self.clock[class];
+         self.clock[class] += size * COST[class];
+         self.lane_now[class] = lane.clock;
+-        lane.clock += size;
+-        Some(Job {
++        lane.clock += size;
++        let completion = if async_read {
++            Some(self.completion.as_mut().expect("completion admission").admit(id, seq, request.tag))
++        } else { None };
++        Some(Job {
+             lane: id,
+             seq,
+             request,
+             note,
+-            file,
+-            staging,
+-        })
++            file,
++            staging,
++            completion,
++        })
+     }
+ 
+     fn fits(&self, id: u64) -> bool {
+         let Some((_, read)) = self.lanes.get(&id).and_then(|l| l.reads.front()) else {
+             return false;
+         };
+-        self.staged == 0 || self.staged.saturating_add(staging_bytes(&read.request, self.live_staging)) <= self.staging
++        let async_read = self.completion.is_some() && completion_io::eligible(&read.request);
++        if async_read && self.completion.as_ref().is_some_and(|c| c.full()) { return false; }
++        self.staged == 0 || self.staged.saturating_add(staging_bytes(&read.request, self.live_staging || async_read)) <= self.staging
+     }
+ 
+     fn fitting(&self) -> Option<u64> {
+@@ -1390,8 +1430,9 @@
+             .err()
+             .map(|hr| (hr, Box::new(ErrorRecord::of(&request, hr))));
+         drop(file);
+-        self.running_since.remove(&(id, seq));
+-        self.staged -= staging;
++        self.running_since.remove(&(id, seq));
++        if let Some(completion) = &mut self.completion { completion.finish(id, seq); }
++        self.staged -= staging;
+         if let Some(lane) = self.lanes.get_mut(&id) {
+             lane.running.remove(&seq);
+             if let Some((hr, record)) = error {
+@@ -1402,9 +1443,9 @@
+         }
+     }
+ 
+-    /// Cancellation removes only work still owned by the scheduler. A running
+-    /// worker may be inside synchronous I/O or writing guest pages, so its job,
+-    /// file reference, staging reservation and notification dependency survive.
++    /// Pending reads are removed immediately. Async pre-decode reads are marked
++    /// cancelled, but their running entry and owners survive until drain/retirement.
++    /// Synchronous execution and already claimed decode/landing remain unchanged.
+     fn cancel(&mut self, id: u64, mask: u64, value: u64) -> usize {
+         let Some(lane) = self.lanes.get_mut(&id) else { return 0 };
+         let before = lane.unsubmitted.len() + lane.reads.len();
+@@ -1416,9 +1457,9 @@
+         let cancelled = before - lane.unsubmitted.len() - lane.reads.len();
+         // A cancelled request is not an error. Existing earlier failures and
+         // running reads still govern the status/fence/event ordering in flush.
+-        lane.flush();
+-        cancelled
+-    }
++        lane.flush();
++        cancelled + self.completion.as_ref().map_or(0, |c| c.cancel(id, mask, value))
++    }
+ 
+     fn submit(&mut self, id: u64, early: bool) {
+         let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
+@@ -1557,8 +1598,13 @@
+     lane.closed = true;
+     lane.unsubmitted.clear();
+     lane.reads.clear();
+-    lane.statuses.clear();
+-    while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
++    lane.statuses.clear();
++    if let Some(completion) = &lanes.completion { completion.cancel(id, 0, 0); }
++    drop(lanes);
++    completion_io::wake();
++    scheduler.work.notify_all();
++    let mut lanes = scheduler.lock();
++    while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
+         lanes = scheduler
+             .finished
+             .wait(lanes)
+@@ -1998,7 +2044,8 @@
+ extern "system" fn cancel_with_tag(this: QueueRef, mask: u64, value: u64) {
+     let id = unsafe { &*this }.state.id;
+     let Some(scheduler) = scheduler() else { return };
+-    let cancelled = scheduler.lock().cancel(id, mask, value);
++    let cancelled = scheduler.lock().cancel(id, mask, value);
++    completion_io::wake();
+     // Removing a lane's front can expose a fitting request, and removing
+     // commands frees room for an enqueue blocked on queue capacity.
+     scheduler.work.notify_all();
+@@ -2008,7 +2055,7 @@
+         cancelled,
+         mask = format_args!("{mask:#x}"),
+         value = format_args!("{value:#x}"),
+-        "dstorage: cancelled pending reads by tag; running reads finish normally"
++        "dstorage: cancelled pending/pre-decode reads by tag; claimed decode and synchronous reads finish normally"
+     );
+ }
+ 
+@@ -2087,7 +2134,15 @@
+     }
+ }
+ 
+-fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
++fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
++    execute_prepared(request, landed, None)
++}
++
++fn execute_prepared(
++    request: &Request,
++    landed: impl FnOnce(),
++    prepared: Option<Result<Scratch, HRESULT>>,
++) -> Result<(), HRESULT> {
+     let options = request.options;
+     let fail = |hr: HRESULT, why: &str| {
+         tracing::warn!(
+@@ -2121,7 +2176,10 @@
+             .map_err(|hr| fail(hr, "copying"));
+     }
+     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+-    let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
++    let source = match prepared {
++        Some(bytes) => bytes.map(Held::Scratch),
++        None => read_source(request),
++    }.map_err(|hr| fail(hr, "reading the source"))?;
+     landed();
+     let source = if bc != 0 && options & ZLIB != 0 {
+         let mut packed = Scratch::overwritten(request.intermediate_size as usize, Purpose::Decoded)
+@@ -3657,7 +3715,8 @@
+             refused: 0,
+             bcpack: Default::default(),
+             since: None,
+-            running_since: HashMap::new(),
++            running_since: HashMap::new(),
++            completion: None,
+         }
+     }
+ 
+-- 
+2.39.5
