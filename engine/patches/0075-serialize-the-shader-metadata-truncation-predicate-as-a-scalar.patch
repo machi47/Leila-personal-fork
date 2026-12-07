@@ -1,0 +1,33 @@
+From 55f5189dd139b61f0686f5b9fe40f0ef6daa833a Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 6 Dec 2026 20:28:33 -0700
+Subject: [PATCH] Compute shader metadata truncation outside the JSON macro
+
+---
+ crates/leila-gpu/src/shader_cache.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index 7947b71..deede03 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -407,6 +407,7 @@ fn evidence_metadata(shader: Option<&HostShader>) -> serde_json::Value {
+     let samplers:Vec<_>=s.static_samplers.iter().take(MAX).map(|v|[
+         v.filter,v.address[0],v.address[1],v.address[2],v.mip_lod_bias.to_bits(),v.max_anisotropy,v.comparison,v.border,v.min_lod.to_bits(),v.max_lod.to_bits()
+     ]).collect();
++    let truncated = [s.user_data.len(),s.samplers.len(),s.static_samplers.len(),s.root_cbvs.len(),s.root_srvs.len(),s.root_uavs.len(),s.root_indexed_views.len(),s.ray_queries.tlas_srvs.len()].into_iter().any(|n|n>MAX);
+     json!({
+         "hostMetadataAvailable":true,"stage":format!("{:?}",s.stage),"dxilBytes":s.dxil.len(),
+         "userDataColumns":["index","slot","VSH1RootCode","dword"],"userData":user,"userDataCount":s.user_data.len(),
+@@ -419,7 +420,7 @@ fn evidence_metadata(shader: Option<&HostShader>) -> serde_json::Value {
+         "indexedViewColumns":["tableSlot","constantSlot","constantDword","byteOffset","shift"],"indexedViews":indexed,"indexedViewCount":s.root_indexed_views.len(),
+         "rayQueries":{"found":s.ray_queries.found,"lifted":s.ray_queries.lifted,"tlasSrvs":s.ray_queries.tlas_srvs.iter().take(MAX).collect::<Vec<_>>(),"tlasSrvCount":s.ray_queries.tlas_srvs.len(),"why":s.ray_queries.why.as_ref().map(|s|s.chars().take(512).collect::<String>())},
+         "arrayEntryLimit":MAX,
+-        "truncated": [s.user_data.len(),s.samplers.len(),s.static_samplers.len(),s.root_cbvs.len(),s.root_srvs.len(),s.root_uavs.len(),s.root_indexed_views.len(),s.ray_queries.tlas_srvs.len()].into_iter().any(|n|n>MAX)
++        "truncated":truncated
+     })
+ }
+ 
+-- 
+2.56.1
+

@@ -40,8 +40,8 @@
       "sha256": "dac9e302fd376bf0fa11f336b2de22178fcd8dad955ce93de4b8141ee961dbf4"
     },
     "VALIDATION.md": {
-      "bytes": 13073,
-      "sha256": "10508b0188b918b971a310da1bf3bdc4e70fe49a6c722b34dbc50a0ef0c39086"
+      "bytes": 13699,
+      "sha256": "7dbaedc186c12c1a1451dac07e05c6608036437acb8b381eb5eb20820eac89c1"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2175,6 +2175,10 @@
       "bytes": 5219,
       "sha256": "ba7e3a7cd7beada5387dd945990d45a4a4451192e0c4f6c1cc3681cb9208e016"
     },
+    "engine/patches/0075-serialize-the-shader-metadata-truncation-predicate-as-a-scalar.patch": {
+      "bytes": 2156,
+      "sha256": "20bfea76df817d483ba4a783c7ecfe4ebb6d380f4bcd70649cb107b94f669311"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2968,8 +2972,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 19397,
-      "sha256": "5a9e9b165e3eb5d5b2e10bc6c7774f35a5db11c24ecbce4cd39c90e589a2d140"
+      "bytes": 19642,
+      "sha256": "338e5238797ccedce27aa76bbaeaa8c5a83b794813a15dfe5d9adb4bc72e069a"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,

@@ -5,7 +5,7 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The preceding 63-patch Windows build succeeded. The current 74-patch source
+**The preceding 63-patch Windows build succeeded. The current 75-patch source
 adds automatic workload evidence and reports during play; its native Windows
 build is pending. No game FPS gain or repaired cutscene crash has been measured.**
 
@@ -45,6 +45,15 @@ Production lazy-commit handling and all existing guard/byte assertions remain.
 The [recorded failure](evidence/2026-12-06/automatic-evidence/windows-73-loader-fixture-failure.txt)
 is retained; the next native run must validate the corrected fixture and new
 GPU modules.
+
+The [74-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47741935765)
+then passed all **102 loader tests** (including the corrected guard and memory
+fixtures), all 110 formats tests and 26 pipeline tests, with existing ignored
+benchmarks unchanged. Windows engine checking found a syntax error in
+`evidence_metadata`: the JSON macro treated an array expression as a JSON array
+before its Rust method chain. Patch 0075 calculates the unchanged truncation
+predicate before constructing the JSON object. No runtime policy or validation
+gate changed. The new Windows collector/helper build remains pending.
 
 The new Windows workflow checks both the ordinary runtime and diagnostics
 helper, requires real WARP execution of the live-device capture-timeout test,

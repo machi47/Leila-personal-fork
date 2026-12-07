@@ -57,7 +57,8 @@
     "4ce8ca96f86643456cbaa9f810832a9bf6670a36",
     "279cb8d682b40c85e5e528dbea79cf74c1698dcf",
     "a8dd9677ea322c6b8759713eaa460432d47dad28",
-    "d7e2bfa33c15df3548135cf5fa8d5c630253f992"
+    "d7e2bfa33c15df3548135cf5fa8d5c630253f992",
+    "55f5189dd139b61f0686f5b9fe40f0ef6daa833a"
   ],
   "baselinePatches": [
     {
@@ -357,9 +358,13 @@
     {
       "path": "engine/patches/0074-use-an-unreusable-unmapped-address-for-windows-refusal-fixtures.patch",
       "sha256": "ba7e3a7cd7beada5387dd945990d45a4a4451192e0c4f6c1cc3681cb9208e016"
+    },
+    {
+      "path": "engine/patches/0075-serialize-the-shader-metadata-truncation-predicate-as-a-scalar.patch",
+      "sha256": "20bfea76df817d483ba4a783c7ecfe4ebb6d380f4bcd70649cb107b94f669311"
     }
   ],
-  "status": "Automatic 15-minute and final 448 MiB reports with shader/workload bytes and guarded replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release-promotion (13) gates passed. Prior73-patch Windows checkpoint failed a test-only reserved-page assertion; patch74 uses a verified permanently unallocatable MEM_FREE address without changing production lazy-commit behavior. Exact new Windows build pending; no Radeon/title/FPS validation.",
+  "status": "Automatic 15-minute and final 448 MiB reports with actual shader/workload bytes and guarded replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release (13) tests passed. The 74-patch Windows run passed all 102 loader tests and preceding native libraries, then found a shader metadata JSON-macro syntax error; patch 75 moves that unchanged predicate to a scalar. Exact new Windows build pending; no Radeon/title/FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -367,7 +372,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "8a61f748401bb77c6b0c93657b9e39d62bcf2cd1",
+  "preparedEngineTree": "81f0e010a0781ce640b576776473cee9354efcb4",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
