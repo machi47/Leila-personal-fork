@@ -4,11 +4,11 @@
 
 ## Delivered
 - `sources.json`: primary AMD/Microsoft evidence, pinned base-d source blob identities and selected patch inspection; explicit provenance limitations.
-- `eligibility.json` and `oracle/eligibility.mjs`: executable reject-by-default opcode/intent/mode/capability decision, including absence checks.
+- `opcode-contracts.json` and `oracle/eligibility.mjs`: executable reject-by-default opcode/intent/mode/capability decision, including absence checks.
 - `NATIVE16-CONTRACT.md`: immediately usable implementation contract for lane 03, and cache/capability obligations for lane 09.
 - `oracle/half.mjs`: independent BigInt binary16 arithmetic plus numeric and conversion reference checks. Raw results in evidence. Deterministic bounded checks; no external dependency.
 - `fixtures/cases.json`, `fixtures/fma-double-rounding.json`, and self-authored `kernels/packed.hlsl` with native/legacy, chains and raw reinterpretation; compiler runner `kernels/compile.py`. No title shader dumps.
-- `hypotheses.json`: source-bound pass hypotheses separated from direct title evidence; `acceptance.json`: measured promotion gates.
+- `hypotheses.json`: source-bound pass hypotheses separated from direct title evidence; `acceptance-matrix.json`: measured promotion gates.
 
 ## Executed CPU evidence
 65,536 unary patterns (2,046 NaN-class cases), 253,952 midpoint/mode comparisons, 280,576 binary arithmetic comparisons, 70,144 f32-expanded RNE comparisons, 1,024 packed modifier/selector/clamp checks, 9 fixed counterexamples, 5 abstract CFG joins, 21,298 ternary FMA comparisons. Model RTZ vs RNE mismatches: 31,190; model rounded f32 vs exact fused half mismatches: 5. Eligibility: 32 explicit cases and 20 absent-fact cases. All assertions passed in the JS execution environment. These are separate counts, not a unique total; expected mismatches are observed discriminators, not failures. NaN arithmetic class only, not payload equivalence.
