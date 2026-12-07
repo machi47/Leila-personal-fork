@@ -36,12 +36,12 @@
       "sha256": "a3291559373035a49d171bf4c198779acea3f3498016b78852b3b1a5f1d3fb6b"
     },
     "START-HERE.md": {
-      "bytes": 8959,
-      "sha256": "dac9e302fd376bf0fa11f336b2de22178fcd8dad955ce93de4b8141ee961dbf4"
+      "bytes": 9204,
+      "sha256": "6e266b810f83d440df41a265d7a9cdffe2707f495e054df45c820185a0b1cd4c"
     },
     "VALIDATION.md": {
-      "bytes": 15564,
-      "sha256": "04544958f187c66d5884172db12d32d78058b56f3616c4d3e311d3b4fa44e4d0"
+      "bytes": 16371,
+      "sha256": "660d5273875d1c65dee4ddb78dad6bf95283609af6240e7685c84d158d9116be"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2355,9 +2355,21 @@
       "bytes": 3854,
       "sha256": "a8c75af65a52ff1bdc5a77ade7163644eed78c3aac01c9769ca03222504f7fb2"
     },
+    "evidence/2026-12-06/automatic-evidence/windows-76-candidate.json": {
+      "bytes": 1338,
+      "sha256": "cc3ed6c759cbabd71609c4e2b40e86379983d954d67f35a5a615de60b7eacd55"
+    },
     "evidence/2026-12-06/automatic-evidence/windows-76-native-and-gui-result.txt": {
       "bytes": 17053,
       "sha256": "3a8b2eee111a61e17d39234e49ad70ac337b55f27d1f9fb7ca993df64f4aa908"
+    },
+    "evidence/2026-12-06/automatic-evidence/windows-76-native-replay.json": {
+      "bytes": 750,
+      "sha256": "5b522b576794c93eba5a28f09c7aae291ad72d2f751cb4365bcd992394f21a1b"
+    },
+    "evidence/2026-12-06/automatic-evidence/windows-76-native-replay.log": {
+      "bytes": 967,
+      "sha256": "febdab15f849b85e43ba918b1e1a6ead4a0f07fe2d0748df3deec43ffaaf8689"
     },
     "evidence/2026-12-06/capture-rt-profile/test-output.txt": {
       "bytes": 281,

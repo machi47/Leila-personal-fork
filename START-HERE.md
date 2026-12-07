@@ -8,12 +8,13 @@ cutscene-crash repair has been measured yet.
 
 ## Normal use: one launcher EXE
 
-The implemented user workflow is one GUI `leila.exe` from this fork's
-[Releases page](https://github.com/machi47/Leila-personal-fork/releases).
-Use a release explicitly containing the automatic live-report feature.
-[VALIDATION.md](VALIDATION.md) records which exact source has passed native
-checks and been published; this page does not claim that the new release is
-already ready.
+The complete GUI `leila.exe` is built and verified at source
+`0686ce042d347970a7163e0a883ec15570f579fd`. Download the
+[verified candidate artifact](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155/artifacts/16031615324)
+and extract its `leila.exe`. It includes the automatic live-report feature.
+The [Releases page](https://github.com/machi47/Leila-personal-fork/releases)
+is being finalized separately. [VALIDATION.md](VALIDATION.md) records the exact
+source, native check results, executable hash and publication status.
 
 1. Close the existing Leila launcher and game, then open the matching release's
    `leila.exe` under the same Windows account.
@@ -73,13 +74,16 @@ target validation. Exact-build modification manifests, guarded shader payloads
 and read-only outer-file overlays exist; they do not supply a game-specific
 optimized shader or arbitrary executable hooks.
 
-The preceding **63-patch candidate passed native Windows CPU/DXIL tests and full
-launcher packaging**. Its [download](https://github.com/machi47/Leila-personal-fork/actions/runs/47716049524/artifacts/16016428745)
-is an earlier checkpoint containing the [Round 3 work reductions](engineering/IMPLEMENTATION-ROUND-3.md).
-This branch now adds [automatic shader/workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
-The new collector's native build is tracked separately in [VALIDATION.md](VALIDATION.md).
-The manifest identifies the exact ordered source recipe; a prior binary does
-not contain subsequent source changes.
+The current **76-patch candidate passed native Windows CPU/DXIL checks, both
+embedded engine builds and complete GUI packaging**. It contains the
+[Round 3 work reductions](engineering/IMPLEMENTATION-ROUND-3.md) plus
+[automatic shader/workload evidence](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
+SM 6.6 WARP shader replay was unavailable and is not recorded as a pass.
+Radeon/game execution and FPS gains remain unverified. The manifest identifies
+the exact ordered source recipe; older binaries do not contain subsequent
+source changes. The [CNF/Larp comparison](engineering/CNF-LARP-COMPARISON.md)
+records additional unimplemented mechanisms; this audit did not import CNF
+runtime changes into the candidate.
 
 ## Evidence and current validation
 
@@ -98,8 +102,8 @@ fences. Archive completeness, trace coverage and a valid performance comparison
 are separate judgments; erased command lists invalidate equivalent-work gains.
 
 See [automatic diagnostics](engineering/AUTOMATIC-DIAGNOSTICS.md) for contents,
-limits, interpretation and Windows lifecycle acceptance. The earlier artifact
-linked above is a prior checkpoint, not a binary containing these later changes.
+limits, interpretation and Windows lifecycle acceptance. The verified artifact
+linked above contains the collector and its matching local analysis helper.
 
 ## Developer-only: build the full launcher
 

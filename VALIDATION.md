@@ -5,10 +5,20 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The 76-patch engine passed native Windows checks and both release engine builds.
-The GUI build then found an I/O-error-to-string conversion missing from the new
-helper supervisor. That launcher correction is implemented; the complete GUI
-release is still pending. No game FPS gain or cutscene repair has been measured.**
+**The complete 76-patch Windows GUI candidate is built and verified at source
+`0686ce042d347970a7163e0a883ec15570f579fd`. Native CPU/DXIL checks, both embedded
+engine builds and GUI packaging passed. SM 6.6 WARP shader replay was unavailable.
+No Radeon gameplay FPS gain or cutscene repair has been measured.**
+
+[Download the verified candidate artifact](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155/artifacts/16031615324)
+from [the exact Windows run](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155).
+Its `leila.exe` is the GUI launcher, 152,567,296 bytes, with SHA-256
+`7a11e550ea717106e1e942907a1dac3a88c650afd52d680623184829433ee7d6`.
+The artifact ZIP is 80,793,486 bytes with SHA-256
+`bc7aec319533ba2edea8b1d1679f5a28fbf4c76fe8c01a2957c78924d4d5798e`.
+Exact source, all 76 patch identities, the clean build, helper metadata and actual
+AMD64 PE32+ GUI/non-DLL header were verified. See the [candidate verification record](evidence/2026-12-06/automatic-evidence/windows-76-candidate.json).
+Release-page publication is tracked separately from this successful build.
 
 ## Automatic workload evidence checkpoint
 
@@ -44,8 +54,8 @@ handler. The follow-up uses a verified `MEM_FREE` address below Windows' minimum
 application allocation address, which another parallel fixture cannot reuse.
 Production lazy-commit handling and all existing guard/byte assertions remain.
 The [recorded failure](evidence/2026-12-06/automatic-evidence/windows-73-loader-fixture-failure.txt)
-is retained; the next native run must validate the corrected fixture and new
-GPU modules.
+is retained; the subsequent 76-patch native run validated the corrected fixture
+and new GPU modules.
 
 The [74-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47741935765)
 then passed all **102 loader tests** (including the corrected guard and memory
@@ -54,15 +64,15 @@ benchmarks unchanged. Windows engine checking found a syntax error in
 `evidence_metadata`: the JSON macro treated an array expression as a JSON array
 before its Rust method chain. Patch 0075 calculates the unchanged truncation
 predicate before constructing the JSON object. No runtime policy or validation
-gate changed. The new Windows collector/helper build remains pending.
+gate changed. The later 76-patch run completed the collector/helper builds.
 
 The [75-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47742770726)
 compiled the production GPU library. Its test target then found 12 numeric
 empty-collection assertions whose element type became ambiguous after adding
 `serde_json` (18 compiler diagnostics). Patch 0076 uses equivalent `is_empty()`
 assertions in descriptor, page-buffer and write-watch tests. No test condition,
-production behavior or validation gate was removed. This correction still
-requires the next complete native run.
+production behavior or validation gate was removed. The following 76-patch
+native run passed these checks.
 
 The [76-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47743763555)
 passed core (36), formats (110), loader (102) and pipeline (26) native tests, the
