@@ -8,13 +8,13 @@ cutscene-crash repair has been measured yet.
 
 ## Normal use: one launcher EXE
 
-The complete GUI `leila.exe` is built and verified at source
-`0686ce042d347970a7163e0a883ec15570f579fd`. Download the
-[verified candidate artifact](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155/artifacts/16031615324)
-and extract its `leila.exe`. It includes the automatic live-report feature.
-The [Releases page](https://github.com/machi47/Leila-personal-fork/releases)
-is being finalized separately. [VALIDATION.md](VALIDATION.md) records the exact
-source, native check results, executable hash and publication status.
+The complete GUI `leila.exe` is built, verified and published at source
+`0686ce042d347970a7163e0a883ec15570f579fd`.
+**[Download leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-0686ce042d34/leila.exe)**
+from the [preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34).
+It includes the automatic live-report feature. The EXE is the only program you
+need to download. [VALIDATION.md](VALIDATION.md) records the exact source,
+native check results, executable hash and verified publication.
 
 1. Close the existing Leila launcher and game, then open the matching release's
    `leila.exe` under the same Windows account.

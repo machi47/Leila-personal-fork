@@ -10,15 +10,26 @@ The authoritative source identity and ordered patch count are in
 engine builds and GUI packaging passed. SM 6.6 WARP shader replay was unavailable.
 No Radeon gameplay FPS gain or cutscene repair has been measured.**
 
-[Download the verified candidate artifact](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155/artifacts/16031615324)
-from [the exact Windows run](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155).
+[Download the published leila.exe](https://github.com/machi47/Leila-personal-fork/releases/download/performance-0686ce042d34/leila.exe)
+from the [preview release](https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34).
+The [exact Windows run](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155)
+completed both build and release publication successfully. The original
+[candidate artifact](https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155/artifacts/16031615324)
+is also retained.
 Its `leila.exe` is the GUI launcher, 152,567,296 bytes, with SHA-256
 `7a11e550ea717106e1e942907a1dac3a88c650afd52d680623184829433ee7d6`.
 The artifact ZIP is 80,793,486 bytes with SHA-256
 `bc7aec319533ba2edea8b1d1679f5a28fbf4c76fe8c01a2957c78924d4d5798e`.
 Exact source, all 76 patch identities, the clean build, helper metadata and actual
 AMD64 PE32+ GUI/non-DLL header were verified. See the [candidate verification record](evidence/2026-12-06/automatic-evidence/windows-76-candidate.json).
-Release-page publication is tracked separately from this successful build.
+Release `471838900` is published as a prerelease, with all nine assets uploaded.
+The actual tag `performance-0686ce042d34` points directly to the exact source
+above; GitHub's EXE asset digest and size match the locally verified binary.
+The release's bundled validation document is the source-time snapshot; this
+branch document records the subsequent completed build and publication.
+The [bounded native/build log](evidence/2026-12-06/automatic-evidence/windows-76-complete-build.txt)
+and [publication receipt](evidence/2026-12-06/automatic-evidence/windows-76-publication.json)
+retain the completed results and exact release assets.
 
 ## Automatic workload evidence checkpoint
 

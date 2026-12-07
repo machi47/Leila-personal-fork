@@ -1,0 +1,164 @@
+Leila exact-source native validation, complete GUI build and publication
+Source: 0686ce042d347970a7163e0a883ec15570f579fd
+Engine tree: e151d744af7556c18d4c3b4278d15184e1adae07 (76 verified patches)
+Workflow: https://github.com/machi47/Leila-personal-fork/actions/runs/47747604155
+Build job: 146392882434, completed SUCCESS
+Publish job: 146413927406, completed SUCCESS
+Overall run: completed SUCCESS, run attempt 1
+Release: https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34
+Release published: 2026-12-07T05:10:37Z
+
+Interpretation of the selected raw log lines below:
+- Native Windows suites: core 36 passed; formats 110 passed (7 pre-existing ignored);
+  loader 102 passed; pipeline 26 passed (1 pre-existing ignored benchmark).
+- The corrected guarded CLZERO, breakpoint bytes and unmapped-memory fixtures all passed.
+- Required native engine/tests (bench-remote) and diagnostics-helper cargo checks passed.
+- Required actual WARP capture-timeout test executed: 1 passed; the test was not skipped.
+- FSR lifetime tests 34 passed; automatic frame capture tests 22 passed;
+  original/translated shader evidence 12 passed; bounded replay/reference/parity 30 passed;
+  immutable shader-source fixture 3 passed (1 existing ignored benchmark).
+- Launcher streaming archive/recovery tests 38 passed; automatic evidence policy 5 passed.
+- Additional exact pipeline, shader/DXIL and host-integration selectors all passed.
+- WARP SM6.6 preflight reported only SM0x62 support. Its expected availability failure
+  is recorded as unavailable, NOT a successful shader/texture replay. The separate
+  basic-WARP live-device fence test above did execute and pass.
+- Ordinary runtime, diagnostics+record helper and GUI release builds completed.
+  The build script invokes the new helper's 'replay --help', requires zero exit,
+  and requires --export-evidence, --report-json, --require-complete and --no-merge
+  before metadata generation/GUI packaging. Its successful continuation proves
+  this capability probe passed; help text itself was captured and not printed.
+- Native gate ran approximately 15m22s. Release packaging ran approximately 29m14s:
+  runtime compile 10m04s, helper 14m28s, GUI 4m05s plus preparation.
+- Candidate artifact 16031615324: 80,793,486 bytes.
+  Artifact ZIP SHA256: bc7aec319533ba2edea8b1d1679f5a28fbf4c76fe8c01a2957c78924d4d5798e
+- GUI executable: 152,567,296 bytes, SHA256
+  7a11e550ea717106e1e942907a1dac3a88c650afd52d680623184829433ee7d6.
+  Independently downloaded artifact digest, exact source, AMD64 PE32+ GUI/non-DLL
+  header and GUI hash passed prepare-release.py without executing the EXE locally.
+- Native release-promotion Python checks: all 13 passed.
+- Release API and actual Git tag verified separately: release 471838900 is not a
+  draft, has nine uploaded assets, and tag points directly to the source above.
+  GUI release asset 843988174 matches the downloaded GUI size and SHA256.
+- Nonfatal cache-save timeout: compression produced 7,695,215,578 bytes;
+  upload reached 89% before its 10-minute limit. No successful cache save is
+  claimed. The required checks/build/upload were already successful; this
+  cache-only failure did not block the successfully completed publication.
+- No real Radeon, game, FPS, crash-reproduction or in-game replay result is claimed.
+
+Selected raw Windows build/test log lines (timestamps preserved)
+2026-12-07T04:13:06.2575547Z Verified 76 patches; source tree e151d744af7556c18d4c3b4278d15184e1adae07
+2026-12-07T04:14:57.3803270Z Required DXIL validator: C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxil.dll
+2026-12-07T04:14:57.6846951Z DXIL validator SHA256: DB108FFEF7BCECB984BDCCF2B4725719D65B2CE7F1EBC40019DBE6C5A7016E09
+2026-12-07T04:15:41.1108494Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_core-6a1d0fdb6ccba683.exe)
+2026-12-07T04:15:41.1843340Z test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+2026-12-07T04:15:41.1858734Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_formats-529b071d421ed5f9.exe)
+2026-12-07T04:16:03.4184422Z test result: ok. 110 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 22.23s
+2026-12-07T04:16:03.4208227Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_loader-a6d65ef1277290f9.exe)
+2026-12-07T04:16:03.4330542Z test console_insn::tests::clzero_on_a_guarded_line_goes_through_the_guard ... ok
+2026-12-07T04:16:03.4332708Z test crash::tests::a_breakpoint_is_reported_with_its_bytes ... ok
+2026-12-07T04:16:03.4369665Z test crash::tests::memory_at_names_what_an_access_hit ... ok
+2026-12-07T04:16:04.0965610Z test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+2026-12-07T04:16:04.1004478Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_pipeline-ceba4c5853d50f2a.exe)
+2026-12-07T04:16:04.2559088Z test result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.15s
+2026-12-07T04:17:00.4058510Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 56.09s
+2026-12-07T04:17:59.2308887Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 58.76s
+2026-12-07T04:20:14.0887405Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:20:14.1085397Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1917 filtered out; finished in 0.00s
+2026-12-07T04:20:32.0913000Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:20:32.1180132Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1916 filtered out; finished in 0.01s
+2026-12-07T04:20:49.5192990Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:20:49.5341476Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.00s
+2026-12-07T04:21:07.3111275Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:21:07.3157552Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1917 filtered out; finished in 0.02s
+2026-12-07T04:21:24.8496794Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:21:24.8528386Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.09s
+2026-12-07T04:21:42.0744622Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:21:42.0786723Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1918 filtered out; finished in 0.01s
+2026-12-07T04:21:59.3730452Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:21:59.3823903Z test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1906 filtered out; finished in 0.03s
+2026-12-07T04:22:05.0967276Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T04:22:05.1011732Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 592 filtered out; finished in 0.58s
+2026-12-07T04:22:05.3083979Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T04:22:05.3171809Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 592 filtered out; finished in 0.07s
+2026-12-07T04:22:05.5536816Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T04:22:05.5568607Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 593 filtered out; finished in 0.11s
+2026-12-07T04:22:22.7513625Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:22:22.7543017Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.01s
+2026-12-07T04:22:39.9809989Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:22:39.9841084Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.00s
+2026-12-07T04:22:57.3959095Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-cca2a64268538b45.exe)
+2026-12-07T04:22:57.3983069Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1919 filtered out; finished in 0.25s
+2026-12-07T04:24:54.0593927Z      Running unittests src\main.rs (D:\a\_temp\leila-tests\debug\deps\leila-3ba392039015dcb2.exe)
+2026-12-07T04:24:54.0622982Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.00s
+2026-12-07T04:28:26.8705965Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-a8a4cb55c595fbc8.exe)
+2026-12-07T04:28:26.8889477Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2032 filtered out; finished in 0.00s
+2026-12-07T04:28:26.9038475Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T04:28:26.9180511Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+2026-12-07T04:28:47.8107991Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-a8a4cb55c595fbc8.exe)
+2026-12-07T04:28:47.8127686Z test replay::gpu::capture_timeout_does_not_remove_live_game_device ... ok
+2026-12-07T04:28:47.8140709Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2032 filtered out; finished in 0.09s
+2026-12-07T04:28:48.3067874Z      Running unittests lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_fsr_lifetime_tests-1131dafddb864a5e.exe)
+2026-12-07T04:28:48.3211729Z test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T04:28:48.4518280Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:28:49.4198161Z      Running unittests src\main.rs (D:\a\_temp\leila-tests\debug\deps\leila_automatic_frame_capture_tests-c0b206068b196103.exe)
+2026-12-07T04:28:49.5637627Z test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+2026-12-07T04:29:31.0249388Z      Running unittests ..\..\src\shader_evidence.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader_evidence_portable-82eafbbd8c7a8ae1.exe)
+2026-12-07T04:29:31.0703684Z test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+2026-12-07T04:29:31.1352123Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:42.4229433Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_replay_evidence_tests-7605231bf837cf31.exe)
+2026-12-07T04:29:42.5355725Z test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+2026-12-07T04:29:42.6711039Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:43.2506244Z      Running unittests lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader_source_fixture-59f5501d4b25965b.exe)
+2026-12-07T04:29:43.2560061Z test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.10s
+2026-12-07T04:29:43.2599683Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:44.0467712Z test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:44.2935008Z test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:45.0003319Z test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T04:29:45.2286895Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:45.9278898Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+2026-12-07T04:29:46.4180784Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+2026-12-07T04:29:46.7818151Z test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:29:47.1868264Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T04:29:47.6306731Z test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+2026-12-07T04:29:47.9593721Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+2026-12-07T04:30:18.3345634Z      Running unittests ..\..\diagnostics.rs (D:\a\_temp\leila-tests\debug\deps\leila_diagnostics_tests-451e4605e5c4c34a.exe)
+2026-12-07T04:30:27.8108595Z test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.47s
+2026-12-07T04:30:27.9221116Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:30:32.6021333Z      Running unittests ..\..\evidence.rs (D:\a\_temp\leila-tests\debug\deps\leila_evidence_policy_tests-b78b5cba5fd88736.exe)
+2026-12-07T04:30:32.6221009Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-12-07T04:30:32.6610872Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-07T04:30:33.9729868Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-c85e6f407057297e.exe)
+2026-12-07T04:30:33.9779221Z native replay requires a WARP SM 6.6 device: "the device supports SM 0x62 only"
+2026-12-07T04:30:34.0065851Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 593 filtered out; finished in 0.07s
+2026-12-07T04:30:34.0339006Z WARNING: System WARP SM 6.6 is unavailable. Native replay is UNVALIDATED; see native-replay.log for the device error.
+2026-12-07T04:30:35.5703131Z SHA256 digest of uploaded artifact is 7f6cef0d96641af817f695c20bf3380d4661c802ad9b6c2c28fa5e3fb90732f9
+2026-12-07T04:30:36.0725026Z Artifact Leila-native-replay-0686ce042d347970a7163e0a883ec15570f579fd-attempt-1 successfully finalized. Artifact ID 16030175493
+2026-12-07T04:40:52.3823811Z     Finished `release` profile [optimized + debuginfo] target(s) in 10m 04s
+2026-12-07T04:55:21.3266011Z     Finished `release` profile [optimized + debuginfo] target(s) in 14m 28s
+2026-12-07T04:59:49.8399402Z     Finished `release` profile [optimized] target(s) in 4m 05s
+2026-12-07T04:59:49.8807956Z        Built application at: D:\a\Leila-personal-fork\Leila-personal-fork\target\launcher\release\leila.exe
+2026-12-07T04:59:50.0796209Z SHA-256 7a11e550ea717106e1e942907a1dac3a88c650afd52d680623184829433ee7d6
+2026-12-07T04:59:56.3637720Z SHA256 digest of uploaded artifact is bc7aec319533ba2edea8b1d1679f5a28fbf4c76fe8c01a2957c78924d4d5798e
+2026-12-07T04:59:56.9061921Z Artifact Leila-candidate-0686ce042d347970a7163e0a883ec15570f579fd-attempt-1 successfully finalized. Artifact ID 16031615324
+2026-12-07T05:09:56.8448643Z Sent 6845104128 of 7695215578 (89.0%), 260.8 MBs/sec
+2026-12-07T05:09:57.0591785Z ##[error]The action 'Preserve compiled targets after completed build attempts' has timed out after 10 minutes.
+
+Selected raw publication log lines (timestamps preserved)
+2026-12-07T05:10:15.5894518Z test_artifact_for_another_source_is_refused_before_download (test_prepare_release.ReleaseTests.test_artifact_for_another_source_is_refused_before_download) ... ok
+2026-12-07T05:10:15.5916888Z test_console_dll_and_wrong_architecture_cannot_pass_even_with_matching_hash (test_prepare_release.ReleaseTests.test_console_dll_and_wrong_architecture_cannot_pass_even_with_matching_hash) ... ok
+2026-12-07T05:10:15.5921652Z test_exact_candidate_publishes_clear_one_exe_instructions_and_hash (test_prepare_release.ReleaseTests.test_exact_candidate_publishes_clear_one_exe_instructions_and_hash) ... ok
+2026-12-07T05:10:15.7695881Z test_failed_upload_never_publishes_a_partial_release (test_prepare_release.ReleaseTests.test_failed_upload_never_publishes_a_partial_release) ... ok
+2026-12-07T05:10:15.7706247Z test_missing_helper_or_failed_native_gate_cannot_be_promoted (test_prepare_release.ReleaseTests.test_missing_helper_or_failed_native_gate_cannot_be_promoted) ... ok
+2026-12-07T05:10:15.7708835Z test_pe_validation_reads_only_fixed_headers (test_prepare_release.ReleaseTests.test_pe_validation_reads_only_fixed_headers) ... ok
+2026-12-07T05:10:16.0121114Z test_publish_retry_downloads_the_successful_build_attempt (test_prepare_release.ReleaseTests.test_publish_retry_downloads_the_successful_build_attempt) ... ok
+2026-12-07T05:10:16.4731802Z test_published_missing_tag_api_failure_and_cycles_fail_closed (test_prepare_release.ReleaseTests.test_published_missing_tag_api_failure_and_cycles_fail_closed) ... ok
+2026-12-07T05:10:16.6420415Z test_published_release_is_verified_and_preserved (test_prepare_release.ReleaseTests.test_published_release_is_verified_and_preserved) ... ok
+2026-12-07T05:10:16.6423566Z test_truncated_or_out_of_file_pe_headers_are_rejected (test_prepare_release.ReleaseTests.test_truncated_or_out_of_file_pe_headers_are_rejected) ... ok
+2026-12-07T05:10:16.7882556Z test_wrong_actual_tag_cannot_modify_an_existing_release (test_prepare_release.ReleaseTests.test_wrong_actual_tag_cannot_modify_an_existing_release) ... ok
+2026-12-07T05:10:16.7892560Z test_wrong_or_changed_executable_cannot_be_promoted (test_prepare_release.ReleaseTests.test_wrong_or_changed_executable_cannot_be_promoted) ... ok
+2026-12-07T05:10:16.7897534Z test_wrong_source_and_dirty_runtime_cannot_be_promoted (test_prepare_release.ReleaseTests.test_wrong_source_and_dirty_runtime_cannot_be_promoted) ... ok
+2026-12-07T05:10:16.7899435Z Ran 13 tests in 1.204s
+2026-12-07T05:10:16.7899776Z OK
+2026-12-07T05:10:25.4009635Z Verified GUI release payload: 7a11e550ea717106e1e942907a1dac3a88c650afd52d680623184829433ee7d6
+2026-12-07T05:10:37.2846151Z https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34
+2026-12-07T05:10:37.6268870Z https://github.com/machi47/Leila-personal-fork/releases/tag/performance-0686ce042d34
