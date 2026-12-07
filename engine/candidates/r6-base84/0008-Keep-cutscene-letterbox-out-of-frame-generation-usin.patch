@@ -1,0 +1,131 @@
+From 70de8ec2413ecf7fcd4a6500553d45fc63ab4127 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 14:44:13 -0700
+Subject: [PATCH 08/10] Keep cutscene letterbox out of frame generation using
+ the title's composite rows
+
+The letterbox is added by the title's scene composite into the presented
+image; depth and motion still hold full-frame scene content in those rows,
+so depth/motion bar detection (LEILA_FG_RECT=auto) never finds them and FSR
+warps scene motion into the bars. Take the first draw into the presented
+image each frame (the scene composite), its viewport narrowed by its
+scissor, as the picture band and give it to FSR as the generation rectangle.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/draw.rs           | 12 ++++++++++-
+ crates/leila-gpu/src/streamline.rs     | 29 ++++++++++++++++++++++++++
+ crates/leila-gpu/src/streamline/fsr.rs |  7 ++++++-
+ 3 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 56d7ed9..92cff1c 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -5658,7 +5658,17 @@ impl State {
+         if p.compute || p.mesh {
+             return;
+         }
+-        crate::streamline::before_target_draw(list, target as This, p, triangle);
++        // The rows this draw can touch: the title's viewport, narrowed by its scissor. For the
++        // scene composite into the presented image this is the picture between letterbox bars.
++        let rows = self.viewports.first().map(|v| {
++            let (mut top, mut bottom) = (v.TopLeftY.max(0.0), (v.TopLeftY + v.Height).max(0.0));
++            if let Some(r) = self.scissors.first() {
++                top = top.max(r.top as f32);
++                bottom = bottom.min(r.bottom as f32);
++            }
++            (top, bottom.max(top))
++        });
++        crate::streamline::before_target_draw(list, target as This, p, triangle, rows);
+     }
+ 
+     fn completes_rects(&self) -> bool {
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index 1c43691..8b3e14b 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2152,6 +2152,22 @@ fn fsr_hudless_texture(target: &ID3D12Resource) -> Option<Arc<HudlessSnapshot>>
+     Some(slot)
+ }
+ 
++static PICTURE_TAKEN: AtomicBool = AtomicBool::new(false);
++/// The latest scene composite's rows in the presented image, 16-bit fractions of its height:
++/// top << 16 | bottom.
++static PICTURE_ROWS: AtomicU64 = AtomicU64::new(0xffff);
++
++/// The picture band (top, bottom) in rows of a display `height` tall, when the title's scene
++/// composite leaves letterbox bars of at least 1% of the height; taken once per present.
++pub(crate) fn picture_band(height: u32) -> Option<(u32, u32)> {
++    PICTURE_TAKEN.store(false, Relaxed);
++    let rows = PICTURE_ROWS.load(Relaxed);
++    let scale = |f: u64| ((f as f64 / 65535.0) * f64::from(height)).round() as u32;
++    let (top, bottom) = (scale(rows >> 16 & 0xffff), scale(rows & 0xffff).min(height));
++    let bars = top + (height - bottom);
++    (bottom > top && bars >= height / 100 && bottom - top >= height / 2).then_some((top, bottom))
++}
++
+ static HUD_COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+ const HUD_COPIES: usize = 0;
+ const HUD_TAGGED: usize = 1;
+@@ -2169,12 +2185,25 @@ pub(crate) fn before_target_draw(
+     target: crate::object::This,
+     pipeline: &crate::pipeline::host::HostPipeline,
+     triangle: bool,
++    rows: Option<(f32, f32)>,
+ ) {
+     let Some(texture) = crate::resource::host_resource(target) else { return };
+     let shown = texture.as_raw() as usize;
+     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
+         return;
+     }
++    if let Some((top, bottom)) = rows
++        && !PICTURE_TAKEN.swap(true, Relaxed)
++    {
++        // First draw into the presented image this frame: the title's scene composite. Its rows
++        // are the picture; anything outside (cutscene letterbox) is not scene and must not be
++        // interpolated with scene motion.
++        let height = unsafe { texture.GetDesc() }.Height as f32;
++        if height > 0.0 {
++            let at = |y: f32| (y / height * 65535.0).round().clamp(0.0, 65535.0) as u64;
++            PICTURE_ROWS.store(at(top) << 16 | at(bottom), Relaxed);
++        }
++    }
+     let composite = triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
+     if !composite {
+         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Relaxed);
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index d930f1f..2cf27f6 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -279,6 +279,7 @@ static SWAP_CHAIN: AtomicBool = AtomicBool::new(false);
+ static ML_ACTIVE: AtomicBool = AtomicBool::new(false);
+ static GENERATED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
+ static ON: AtomicBool = AtomicBool::new(false);
++thread_local! { static LAST_PICTURE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) }; }
+ static LAST_VIDEO: AtomicBool = AtomicBool::new(false);
+ static PRESENTS_ON: AtomicU64 = AtomicU64::new(0);
+ static PRESENTS_OFF: AtomicU64 = AtomicU64::new(0);
+@@ -908,6 +909,10 @@ pub(crate) fn before_present(
+         let (depth_desc, motion_desc) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
+         live.bars.note(size, [depth_desc.Width as u32, depth_desc.Height], [motion_desc.Width as u32, motion_desc.Height]);
+     }
++    let picture = super::picture_band(size[1]);
++    if picture != LAST_PICTURE.with(|p| p.replace(picture)) {
++        tracing::info!(?picture, display_height = size[1], "FSR frame generation: picture band from the title's scene composite (letterbox kept out of generation)");
++    }
+     let eligible = current.is_some() && wanted;
+     let color = current.and_then(|frame| frame.owner.color.as_ref());
+     let has_color = color.is_some();
+@@ -918,7 +923,7 @@ pub(crate) fn before_present(
+         frame_generation_enabled: eligible, allow_async_workloads: eligible && async_requested(),
+         hudless_color: match (color, eligible) { (Some((texture, state)), true) => Resource::texture(texture, *state), _ => Resource::NONE },
+         flags: debug, only_present_generated: false,
+-        generation_rect: { let (top, bottom) = live.bars.band().unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
++        generation_rect: { let (top, bottom) = live.bars.band().or(picture).unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
+         frame_id,
+     };
+     // The SDK contract configures this frame before PrepareV2. In particular,
+-- 
+2.49.0.windows.1
+

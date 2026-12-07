@@ -1,0 +1,63 @@
+From 559fda507b8784cc2fb67f128d4f971ec44428db Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 12:46:29 -0700
+Subject: [PATCH 01/10] Throttle lists in the air outside the submission lock
+
+The lists-in-the-air bound (LEILA_LATE_WAIT_LISTS) only limits host
+resources; it is not an ordering or visibility contract, and the relay
+lands flights without taking the submission lock. Waiting for it while
+holding the lock stalled every other submitter (presents, texture-pass
+and card-step lists) behind landings of earlier frames, serializing the
+CPU with the card. LEILA_THROTTLE_UNLOCKED=0 restores the old wait.
+---
+ crates/leila-gpu/src/host.rs | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 1ca721f..07c64cc 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -4494,6 +4494,11 @@ fn late_most() -> usize {
+     })
+ }
+ 
++fn throttle_unlocked() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_THROTTLE_UNLOCKED").is_none_or(|v| v != "0"))
++}
++
+ fn late_writes() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+     *ON.get_or_init(|| std::env::var_os("LEILA_LATE_WAIT_WRITES").is_none_or(|v| v != "0"))
+@@ -8504,10 +8509,18 @@ impl Host {
+         }
+         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
+         RELAY_MOVED.notify_one();
++        // The lists-in-the-air bound is a throttle on host resources, not an
++        // ordering or visibility contract: the relay lands without the
++        // submission lock. Holding the lock through it stalled every other
++        // submitter (presents, our own lists) behind landings of earlier
++        // frames and serialized the CPU with the card.
++        let throttle = most && relay_exact() && !(told && !late_writes()) && !sizes && throttle_unlocked();
+         if told && !late_writes() {
+             self.settle(&mut submitted, WHY_WRITES);
+         } else if sizes {
+             self.settle(&mut submitted, WHY_READ);
++        } else if throttle {
++            LINE_MOVED.notify_one();
+         } else if most && relay_exact() {
+             relay_wait(WHY_MOST, |line| line.lists < late_most());
+         } else if most {
+@@ -8516,6 +8529,9 @@ impl Host {
+             LINE_MOVED.notify_one();
+         }
+         drop(submitted);
++        if throttle {
++            relay_wait(WHY_MOST, |line| line.lists < late_most());
++        }
+         if !helper_handles_landing(apart, relay(), LATE_HELPER_UP.load(Ordering::Acquire), async_land()) {
+             let _landing = crate::timeline::span("landed lists reset and given back");
+             land();
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,93 @@
+From 18dfb312dcc95cd17093a2390e33bf9d52adc6fb Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Mon, 7 Dec 2026 14:43:00 -0700
+Subject: [PATCH 07/10] Revert "Skip repeated presents while frame generation
+ runs"
+
+This reverts commit 110b66dee9bccce8325206487cb01ec92ccea222.
+---
+ crates/leila-gpu/src/host.rs           |  3 ---
+ crates/leila-gpu/src/streamline.rs     | 32 --------------------------
+ crates/leila-gpu/src/streamline/fsr.rs |  2 --
+ 3 files changed, 37 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 099ac54..07c64cc 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -15446,9 +15446,6 @@ impl Host {
+         frame: u64,
+         video: bool,
+     ) -> Option<bool> {
+-        if overlay.is_none() && crate::streamline::skip_repeat_present(texture, video) {
+-            return Some(true);
+-        }
+         let desc = unsafe { texture.GetDesc() };
+         let base_view = crate::compose::view(&desc);
+         let over = overlay.and_then(|(over, over_state)| {
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index 9a2b468..1c43691 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2175,7 +2175,6 @@ pub(crate) fn before_target_draw(
+     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
+         return;
+     }
+-    DRAWN_INTO_SHOWN.fetch_add(1, Relaxed);
+     let composite = triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
+     if !composite {
+         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Relaxed);
+@@ -2309,37 +2308,6 @@ pub(crate) fn hudless_held(shown: &ID3D12Resource) -> String {
+     format!("held [{}], pending {}", held.join(" "), lock(&HUD_PENDING).len())
+ }
+ 
+-static DRAWN_INTO_SHOWN: AtomicU64 = AtomicU64::new(0);
+-static DRAWN_AT_PRESENT: AtomicU64 = AtomicU64::new(0);
+-static REPEATS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+-static REPEAT_RUN: AtomicU64 = AtomicU64::new(0);
+-
+-/// A present that brings no new frame while frame generation is running: no upscale input since
+-/// the last present and nothing drawn into the presented image since then (the title repeating
+-/// its last image to hold a frame rate, as cutscenes do). Presenting it through generation without
+-/// fresh inputs turned generation off and reset its history every time; skipping it keeps the
+-/// generated cadence and the image on screen is the same. Bounded so menus and loads still show.
+-pub(crate) fn skip_repeat_present(shown: &ID3D12Resource, video: bool) -> bool {
+-    let drawn = DRAWN_INTO_SHOWN.load(Relaxed);
+-    let new_image = DRAWN_AT_PRESENT.swap(drawn, Relaxed) != drawn;
+-    let raw = shown.as_raw() as usize;
+-    let repeat = !new_image
+-        && !video
+-        && fsr::generating()
+-        && hudless_wanted()
+-        && SHOWN.iter().any(|s| s.load(Relaxed) == raw)
+-        && lock(&SUBMITTED).as_ref().is_some_and(|n| n.id == PRESENTED_ID.load(Relaxed));
+-    if !repeat || REPEAT_RUN.load(Relaxed) >= 8 {
+-        REPEAT_RUN.store(0, Relaxed);
+-        return false;
+-    }
+-    REPEAT_RUN.fetch_add(1, Relaxed);
+-    if REPEATS_SKIPPED.fetch_add(1, Relaxed) % 120 == 0 {
+-        tracing::info!(skipped = REPEATS_SKIPPED.load(Relaxed), "FidelityFX: repeated presents skipped while generating (no new input and nothing drawn), so generation is not turned off");
+-    }
+-    true
+-}
+-
+ fn expire_consumed_hudless() {
+     let mut submitted = lock(&HUD_SUBMITTED);
+     drop(fsr::take_hudless(&mut submitted, None, PRESENTED_ID.load(Relaxed)));
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index bb66bc6..d930f1f 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -769,8 +769,6 @@ fn fallback(live: &mut Live, reason: Option<&'static str>, frame: u64, input: Op
+     live.fallback_reason = reason;
+ }
+ 
+-pub(crate) fn generating() -> bool { ON.load(Relaxed) }
+-
+ pub(super) fn take_hudless(captures: &mut Vec<super::Copied>, shown: Option<usize>, consumed: u64) -> Option<super::Copied> {
+     ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id))
+ }
+-- 
+2.49.0.windows.1
+
