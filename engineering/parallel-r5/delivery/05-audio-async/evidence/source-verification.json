@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "baseline": {
+    "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+    "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+    "expectedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+    "manifestPatchHashesVerified": 84,
+    "manifestPatchCount": 84,
+    "patchesTouchingOwnedPaths": 0,
+    "fullTreeReconstructed": false,
+    "actualEngineTree": null
+  },
+  "verification": {
+    "environment": "GitHub connector, isolated JavaScript; no Rust toolchain or cloneable checkout",
+    "method": "SHA-256 known-answer abc; independent strict line-by-line hunk application with declared old/new counts and positions, path/index, exact whole preimages and postimages against immutable GitHub blobs, pinned vendor verification, source test-name preservation",
+    "checkpoint": "b1deaad89a7c5e58db8b46e6db1ba40244c4d3a5",
+    "patches": [
+      {
+        "path": "xma-carry.patch",
+        "enginePath": "crates/leila-hle/src/modules/audio.rs",
+        "sha256": "c6c2eb595dc4988286465a52db3f267d92bf180726b5ca79102c2434ff6a3b6a",
+        "bytes": 19663,
+        "beforeBlob": "547286a15c174bde0539146bb012e99e665881f6",
+        "afterBlob": "18a8d854ba44780bf064ebff94634b971e44a86d",
+        "hunks": 17,
+        "adds": 268,
+        "deletes": 39,
+        "contextLines": 130,
+        "exactPostimage": true
+      },
+      {
+        "path": "async-ownership.patch",
+        "enginePath": "crates/leila-hle/src/modules/xasync.rs",
+        "sha256": "2650af33e597dfb5087ed48b44b8c412195a374cdbbbf101a39b02de4f005c56",
+        "bytes": 37154,
+        "beforeBlob": "a8d3a05887e90bd39c39c078ff8a223c3883db20",
+        "afterBlob": "b1b3da9c6db9f7a9ad2ebfe5abec3c34cf05df92",
+        "hunks": 16,
+        "adds": 649,
+        "deletes": 112,
+        "contextLines": 175,
+        "exactPostimage": true
+      },
+      {
+        "path": "audio-bounded-pump.patch",
+        "enginePath": "crates/leila-hle/src/modules/audio.rs",
+        "sha256": "a73436f05fff6b9d85aaac3dc9653a89476089d4f19f3d7b758407eb1bcb2844",
+        "bytes": 12090,
+        "beforeBlob": "18a8d854ba44780bf064ebff94634b971e44a86d",
+        "afterBlob": "34ccd66ed061a663c67499d49ac90355464b156f",
+        "hunks": 20,
+        "adds": 121,
+        "deletes": 46,
+        "contextLines": 141,
+        "exactPostimage": true
+      }
+    ],
+    "testInventory": [
+      {
+        "module": "audio",
+        "originalTestNames": 12,
+        "finalTestNames": 17,
+        "removed": [],
+        "added": [
+          "r5_heap_frame_borrow_keeps_allocation_live_until_return",
+          "r5_overlap_marker_canaries_copies_and_channels",
+          "r5_carry_eviction_and_identity_exhaustion_refuse",
+          "r5_carry_reallocation_and_context_release_invalidate",
+          "r5_carry_refuses_unaligned_truncated_and_ring_aliases"
+        ]
+      },
+      {
+        "module": "xasync",
+        "originalTestNames": 35,
+        "finalTestNames": 40,
+        "removed": [],
+        "added": [
+          "r5_simultaneous_begin_admits_only_one_provider",
+          "r5_simultaneous_get_result_and_retry_claim_once",
+          "r5_result_provider_reuse_does_not_retire_new_generation",
+          "r5_completion_reservation_survives_result_and_queue_termination",
+          "r5_completion_callback_waits_for_provider_and_deferred_cleanup"
+        ]
+      }
+    ],
+    "selectorsVerified": 29,
+    "nativeTestsExecuted": 0,
+    "nativeTestsPassed": null,
+    "gitAmExecuted": false
+  },
+  "bounds": {
+    "guestCarryBytes": {
+      "oldMono": 522,
+      "oldStereo": 1034,
+      "new": 16
+    },
+    "guestCarryBytesAvoided": {
+      "mono": 506,
+      "stereo": 1018
+    },
+    "hostCarryEntriesMax": 1024,
+    "maxVoiceRingBlocksPerPass": 31,
+    "maxRingBlocksPerLockAcquisition": 1,
+    "maxDecodeAttemptsPerBlock": 8,
+    "codecScratch": "one retained Vec per voice, grown on demand",
+    "actualAllocationCount": null,
+    "actualDecodeThroughput": null,
+    "actualP95ControlWait": null,
+    "actualMaxControlWait": null,
+    "gameCrashReproduced": false,
+    "gameFPS": null
+  }
+}

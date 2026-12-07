@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "lane": "05-audio-async",
+  "environment": "Windows x86_64-pc-windows-msvc; frozen engine reconstructed and ordered lane patches applied",
+  "testHarness": "cargo test --locked -p leila-hle --lib <selector> -- --exact --nocapture",
+  "selectors": [
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::a_loop_skips_subframes_of_its_first_frame",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::audio::tests::xma_contexts_decode_into_their_output_rings",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup",
+      "expectedCount": 1,
+      "kind": "new"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::async_calls_complete_and_return_results",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::cleanup_waits_for_work_under_way",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_cancels_delayed_callbacks",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_cancels_what_is_queued",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_completes_once_running_callbacks_return",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_waiting_from_its_own_callback_returns",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    },
+    {
+      "crate": "leila-hle",
+      "selector": "modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end",
+      "expectedCount": 1,
+      "kind": "existing-regression"
+    }
+  ],
+  "requiredNewCount": 10,
+  "requiredExistingRegressionCount": 19,
+  "actualSelectedCount": null,
+  "status": "not_run",
+  "reason": "No local Rust toolchain or full engine checkout; use existing compiled-once native harness in integration and preserve all previous gates."
+}
