@@ -1,0 +1,14 @@
+{
+  "environment": "isolated Linux, V8, GitHub connector",
+  "gitLocal": true,
+  "githubDirectDns": false,
+  "rustc": false,
+  "cargo": false,
+  "dxc": false,
+  "dxilValidator": false,
+  "d3d12Device": false,
+  "windows": false,
+  "clang": "available",
+  "node": "available",
+  "scope": "Exact scoped Git blob replay in V8; Rust source tests not compiled or run. Lane07 exact oracle rerun in V8. Git-am-compatible patch envelope generated from exact source edit hunks, not git format-patch on full reconstructed tree. Full tree reconstruction unavailable."
+}

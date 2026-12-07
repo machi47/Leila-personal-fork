@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "requiredForPromotion": true,
+  "package": "leila-shader",
+  "tests": [
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding",
+      "command": "cargo test --locked -p leila-shader --lib emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Rust toolchain"
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer",
+      "command": "cargo test --locked -p leila-shader --lib emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Rust toolchain"
+    },
+    {
+      "selector": "emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast",
+      "command": "cargo test --locked -p leila-shader --lib emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Rust toolchain"
+    },
+    {
+      "selector": "emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings",
+      "command": "cargo test --locked -p leila-shader --lib emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Rust toolchain"
+    },
+    {
+      "selector": "emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop",
+      "command": "cargo test --locked -p leila-shader --lib emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Rust toolchain"
+    },
+    {
+      "selector": "emit::native_half::tests::native_half_fail_closed_contract_and_identity",
+      "command": "cargo test --locked -p leila-shader --lib emit::native_half::tests::native_half_fail_closed_contract_and_identity -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Rust toolchain"
+    },
+    {
+      "selector": "emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback",
+      "command": "cargo test --locked -p leila-shader --lib emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback -- --exact --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "result": "not-run",
+      "environment": "Windows Rust toolchain; validator where installed"
+    },
+    {
+      "selector": "emit::valu_tests::native_half_packed_hardware_required",
+      "command": "cargo test --locked -p leila-shader --lib emit::valu_tests::native_half_packed_hardware_required -- --exact --ignored --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "expectedPairedCases": 78,
+      "expectedDispatches": 156,
+      "actualPairedCases": 0,
+      "actualDispatches": 0,
+      "environment": "Windows SM 6.6 OPTIONS4 native16 hardware; DXIL validator",
+      "result": "not-run"
+    },
+    {
+      "selector": "emit::valu_tests::native_half_packed_warp_required",
+      "command": "cargo test --locked -p leila-shader --lib emit::valu_tests::native_half_packed_warp_required -- --exact --ignored --nocapture",
+      "expectedTests": 1,
+      "actualTests": 0,
+      "expectedPairedCases": 78,
+      "expectedDispatches": 156,
+      "actualPairedCases": 0,
+      "actualDispatches": 0,
+      "environment": "Windows SM 6.6 OPTIONS4 native16 warp; DXIL validator",
+      "result": "not-run"
+    }
+  ],
+  "rule": "List tests first and assert exact nonzero selection, strict validator and paired raw-bit readback; unsupported/missing device is unavailable or failure, not pass. WARP and Radeon receipts separate. Test-only proof tokens must never qualify production. 78 cases are bounded and insufficient for full-domain NaN/payload/exception proof."
+}

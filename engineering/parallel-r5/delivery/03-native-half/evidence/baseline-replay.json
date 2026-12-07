@@ -1,0 +1,432 @@
+{
+  "anchor": "74ab0c91b52e25231bab61e94c8d36bc3c43999f",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "expectedEngineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "actualEngineTree": null,
+  "patchesVerified": 84,
+  "recipe": [
+    {
+      "path": "engine/patches/0001.patch",
+      "sha256": "6ef723c48970741418c028854d193e214162df9ba0dc0b511da1ef0be7ab0846",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0002.patch",
+      "sha256": "dd97fbcafa6cec614f033c441359d8a4de4eb652c04683caa3c04f596ec22cdc",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0003.patch",
+      "sha256": "78892b2eeeba12a381cd4b86acf9a9b722219d825d10a51c19419b1fae16dfcf",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0004.patch",
+      "sha256": "f2b4b714122a6973e585f22c50bdf333598b391a46336d856c78b300a9d0e4e9",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0005.patch",
+      "sha256": "ed0ae6eb26aac90fe73cbbb86e6c521e7dc2ad3035c46108af34ce5b004e4208",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0006.patch",
+      "sha256": "23c8c505ce1be49a05292383ce42ff63bd95b588a052a6764e076932a58de629",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0007.patch",
+      "sha256": "6c20408ebc302479aa30252f0b2d228a3cf89b6ccae00738413179412980c75e",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0008.patch",
+      "sha256": "2adb98edf8e58a3f873a93662ed9fbfc70084e08e25bc5ecab098d37eb0cde1d",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0009.patch",
+      "sha256": "56592cc7144492381e62fbe9221b90d6f9b1a26aaec0ef3b604f8c518237f2f6",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0010.patch",
+      "sha256": "0e66e04d024064040ee7edcac18494ec23859b997c16f660d233e23ba001726c",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0011.patch",
+      "sha256": "b0881780b7988a7f6fc43390ee31afb3bb1929ce833293543a11ce7955b80575",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0012.patch",
+      "sha256": "42421518920d065b8a6e673ec028707a69c3af8d5cf3ae96d4e6f50baabe05f2",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0013.patch",
+      "sha256": "5256009017cf63ed1b2d3523f59f6ebad8fade3228ef6efbae44127c65249777",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0014.patch",
+      "sha256": "859a4b85638aa64821108f21a8f9e650d3d97b578451b7c3a9ad183a2a77fdf7",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0015.patch",
+      "sha256": "70720c7c2185cd93bfb7b99861d7c7d7730cd69be07f8aec5af6841f64bdc0a3",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0016.patch",
+      "sha256": "525594b4e342697b93bdc73e0dbc777ffcb463e243732a9c897c141964e1b338",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0017.patch",
+      "sha256": "b6b32d2244b8cffaa134ede424179e24a2c5aca9c6b3579bf9836a28b863d578",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0018.patch",
+      "sha256": "ef239c42db4670de23479f356bdeb08995f9384456ed1d161f4d0b411d40c000",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0019.patch",
+      "sha256": "d9b743da32964bf04914ebb4125db45ebd905c69b4d086bb03bae5228cfba3bf",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0020.patch",
+      "sha256": "55ab289de26813b4bdb8d1a73e3f1caa192bce4f2c3a9084232bac6584ab9ee9",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0021-cache-xor-copy-plans.patch",
+      "sha256": "b31ccefa8b94d163883d33f4609d46df60bbc8378942e5625c083fc10d241941",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0022-exact-integer-shader-lowering.patch",
+      "sha256": "12dde81759ab25542ee15a23cdab60e962c696e9f84ca0aa3dbe505f91eb58d0",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0023-dirty-mip-refresh.patch",
+      "sha256": "d9d6ff7002aeccd5784814f6c2e7f1260e2239a3b9025fd5e6a9a1c9cfa01145",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0024-native-integer-shader-lowering.patch",
+      "sha256": "4a1f20c55e327123ae33d97ea3c0e54b811cebd29765081e39e920c1cac57c08",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0025-fsr-lifecycle-and-fence-waits.patch",
+      "sha256": "f8eb2cb10c362815a9d4db5fb15d8660af879e3d6ec6a635b2193d93cc4ce4e0",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0026-bounded-automatic-diagnostics.patch",
+      "sha256": "0c2978b517400ef12f47d4e37147136c74a7ff050fd2b15a0582a65e071a03d7",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0027-share-compilation-work-and-add-exact-build-modification-contracts-and-phase-capture.patch",
+      "sha256": "8bcf452c4f80a75e9b9d2d822ea98f4f2788109bb9105afb0d643c1783aac6d5",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0028-restore-shader-translation-modes-when-a-worker-unwinds.patch",
+      "sha256": "c4b4cfba44fd22dc29576f7d753a20398e7ecec7d16bc2b1f35caac8b3963f8f",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0029-lower-software-bvh-node-addresses-with-exact-u32-limbs.patch",
+      "sha256": "8eb1382617c2d43dc17806da5dbae99c757186b3a601dc3a20652d088c3f731b",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0030-retire-gpu-queries-by-producer-fences-and-sample-hot-pipelines-automatically.patch",
+      "sha256": "3d90272168e4558cc81cb8c00e5098ad793c085ea5596b9fd296a22435f816c6",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0031-document-automatic-frame-schema-and-verify-every-column.patch",
+      "sha256": "ee833d8a4841058d31812d3aea918e9887c4646aced5d6921ca3f0b43371b166",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0032-reduce-repeated-texture-copies-with-atomic-dirty-spans-and-immutable-prelude-uploads.patch",
+      "sha256": "b3a8d8208d658d3809fb60d612fde48d6eeb4d2552bd7894fc18b485a7297127",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0033-document-texture-phase-two-acceptance-evidence-and-remaining-memory-opportunities.patch",
+      "sha256": "626d182b97cce4f3e09f2023ad1e9289f5547bab37daeeb96a11af1076b2327b",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0034-protect-fsr-frame-inputs-and-serialize-provider-presentation.patch",
+      "sha256": "703c9a63fab322f9873e263bc1c36d4a2bb65811c941fc06a3b01a7520d2b520",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0035-trace-provider-and-present-stalls-and-count-requested-work-age-correctly.patch",
+      "sha256": "362aff011db4a4671618e3bc1420155c6f7aee7a091a7686600ff270a147c7d4",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0036-keep-cpu-only-prelude-recording-parallel-without-constructing-a-gpu-detiler.patch",
+      "sha256": "9337b0effa9a6c7d5efe982e2ce7729a05056bc1403411d4719c00508ac58519",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0037-abort-fsr-presentation-when-list-recovery-erases-prepare.patch",
+      "sha256": "78c5c06a7562bc4c29040c6d47a2a621bfebdac4c0ab2075893fe49b4b60ea83",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0038-release-gpu-submission-and-name-locks-before-formatting-timing-reports.patch",
+      "sha256": "3b4f2d167ac13b34589101469e72c56c112058d5c36784b0ee39549a20fc0a06",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0039-distinguish-provider-disable-drain-and-destruction-in-stall-reports.patch",
+      "sha256": "cc5b89c4ada0db99e0eb98cb1c310012d40765fda7e74cf859f0018ac79526c6",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0040-run-complete-automatic-capture-schema-and-phase-tests-on-windows-too.patch",
+      "sha256": "41a59fe5f0fcdc33e970db24e1e4899b9fe0e4620ddfcd8a451c4071ef30aa91",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0041-discard-frame-inputs-when-their-producer-recording-is-erased.patch",
+      "sha256": "91abcd5c02972948a762f2c48d92559860df6f49a2c66d8eafdf9afe1c1184e1",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0042-expire-consumed-hud-captures-without-releasing-gpu-owners.patch",
+      "sha256": "cf48317e75e3396f51fded772e62a334d09b36d356a8fd5e154a2dda8d42ea43",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0043-index-exact-placed-view-coverage-and-expose-erased-command-list-work.patch",
+      "sha256": "007ed2d2dd3211bbb3bef5ff5206b7c6b0e3292fe854e85e759ab9de5bbe3dbc",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0044-preserve-shader-exclusions-and-saved-controls-across-f1-restarts.patch",
+      "sha256": "792ee6b2f00a155abf91c4647a71ee7312084da01e1c73a3cb57009b1ad31307",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0045-reduce-directstorage-scratch-clearing-and-add-owned-decode-replay-with-exact-write-notices.patch",
+      "sha256": "ad936fd2751f06640b48122d7ec3e0f9a571c023c8c6e141e11d620493cd9840",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0046-preserve-late-direct-srv-writes-through-submission-preparation.patch",
+      "sha256": "644ec17bf6bec38154105065c50ddc1e36313edfb3f57fd73892e584ce683bc5",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0047-track-native-sr-outcomes-and-prevent-stale-interpolation-after-failure.patch",
+      "sha256": "39a0c8290cc581c9021404df4d3aff2464a074eb6a5d7da2d4d1b83fbfbaf870",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0048-capture-blocked-native-super-resolution-callbacks-independently-of-frame-progress.patch",
+      "sha256": "45539ed1e4cd12284a1b7bf0b01491cf6f5bb0a3c5c312f265a44a0cc8a5a2c6",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0049-keep-native-scheduling-fixtures-independent-of-driver-initialization.patch",
+      "sha256": "371703d52be23b1c912922d3bdbc59921cfd12e0bc2f3c4c571c2fec754d37c8",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0050-fit-provider-panel-metadata-using-actual-font-metrics.patch",
+      "sha256": "65b59d222d49fdb97f4be7d88ea198c416b6d033eb4f8ce81531478287436f11",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0051-bound-saturated-compilation-cache-cleanup-instead-of-scanning-every-live-entry.patch",
+      "sha256": "81f72b84a561959376029ffcbe6f1afaea605ec9b166220ee84bc3aba0179b4c",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0052-share-immutable-shader-sources-and-eliminate-repeated-digest-and-role-scans.patch",
+      "sha256": "7fa8a8d5edbab5a42afc9a454f96d2b9565edf60beb8247b2cda30cdab53086f",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0053-refresh-sparse-texture-writes-by-immutable-row-band-geometry.patch",
+      "sha256": "7d56f3abe59f886346d6c811e6e6729c568c673ddbd485115853c510306da191",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0054-carry-sparse-texture-row-coverage-into-immutable-gpu-upload-versions.patch",
+      "sha256": "f3e70554db0a798c81c8a24f3c38181db173ac4735ff21caf81abadfb7b80287",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0055-preserve-sparse-shadow-reads-through-refresh-and-flight-dependency-planning.patch",
+      "sha256": "e92734c2a0d293c345b82b9611b694e0b18acee3239a7872fa024b0114721d68",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0056-reuse-validated-readback-copy-plans-in-their-existing-fetch-owners.patch",
+      "sha256": "e9d9ea455c01d2fefe41a522c634c6a76da8f27400ecfd66d3a9ec1730b975c3",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0057-reduce-duplicated-bvh-bounds-reads-and-emit-exact-native-word-shader-arithmetic.patch",
+      "sha256": "40624fc39ed20d8deb18d5e95bed6281df3dfe91715aa07a19df9afd29f5be98",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0058-reuse-every-proven-sparse-ahead-refresh-without-claiming-uninitialized-holes.patch",
+      "sha256": "e06237d08e4c76e30dcd5e4d4f8be5c3ab92b8652e21c336a3b7ec5437950a0b",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0059-end-native-readback-borrows-before-the-next-refresh-writes.patch",
+      "sha256": "1e6942d4207ee95291278e02f9461cfbd971cb8a558d6d2679ef82c83783a47f",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0060-separate-cached-shader-variants-for-shared-bounds-and-native-word-lowering.patch",
+      "sha256": "8d5a955b3b9a29fa2994cda2c01b8e6b3e11e9095e7e291b3462e97c21a2d60d",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0061-make-native-shader-replay-availability-explicit-and-honor-warp-only-selection.patch",
+      "sha256": "e61c7f6d9b34d0ee27a5524b23e79cf33260a42e6882e8bb4cf62c2fe5e23c14",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0062-require-cpu-oracle-texel-parity-for-native-immutable-upload-acceptance.patch",
+      "sha256": "bcc22b868e5a44bd9a5299d58d3cbaf151fb0ba12546dcb5104122a07d7df0aa",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0063-use-immutable-shader-bytes-and-retained-identity-in-known-pipeline-recording.patch",
+      "sha256": "3dc4ed9eb1c9311a553bec079b59399767104a4ff26daad9ea6564e58b065986",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0064-add-pinned-structured-evidence-serialization-dependencies.patch",
+      "sha256": "5060aa4076b578909835229d240c6fe7c050dd30dbb44c32fbad59987b59eb11",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0065-export-bounded-original-and-host-shader-evidence-from-cached-and-translated-results.patch",
+      "sha256": "e71866742e92568b35779a6c04570b87e1e434a3c2b188658d800e001c3fad81",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0066-keep-shader-analysis-truncation-separate-from-binary-publication-success.patch",
+      "sha256": "0d202c309ced1ad18fc9c4a8fac0860c0a7193c3c077f8077a397e4bdf9b17d2",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0067-drain-admitted-shader-evidence-on-ordinary-engine-and-title-exits.patch",
+      "sha256": "39669fa97504b68179919993c70f729ee7bc4cf26c1afb77c48b531a0822659c",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0068-export-bounded-gpu-workloads-with-structured-evidence-and-guarded-local-replay.patch",
+      "sha256": "7aa8cf9cef1b0d9d88b821cdc81de74551d5fea4d14e477c0d54e51a5261e20a",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0069-preserve-partial-snapshot-mappings-and-verify-actual-fence-completion.patch",
+      "sha256": "94acd5695a57aa75549359b91caa351d2913d46980b0e86d2b914faa1ac859f6",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0070-require-real-warp-fence-execution-for-capture-timeout-safety.patch",
+      "sha256": "c7bd780983839bbaa6786d73150de1df1f0c161e95087d721f527badc6045391",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0071-validate-replay-object-references-and-exact-output-parity-for-every-loop.patch",
+      "sha256": "e55ab0f3ea729a5102017844a1314204f762be732cef75aef78d14ffd4f84ab7",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0072-bound-evidence-serialization-and-preserve-finalized-captures-across-retries.patch",
+      "sha256": "8dcce6b7c5881bff0196773b51d990ae16d3ceadd7bcf28600a82eedcad68330",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0073-keep-the-clzero-invalid-page-fixture-reserved-during-its-assertion.patch",
+      "sha256": "e4aa840eb9c1a819a93bb5a4b9591709fcc72b558716f8a1a8d19158fb8fa335",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0074-use-an-unreusable-unmapped-address-for-windows-refusal-fixtures.patch",
+      "sha256": "ba7e3a7cd7beada5387dd945990d45a4a4451192e0c4f6c1cc3681cb9208e016",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0075-serialize-the-shader-metadata-truncation-predicate-as-a-scalar.patch",
+      "sha256": "20bfea76df817d483ba4a783c7ecfe4ebb6d380f4bcd70649cb107b94f669311",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0076-make-numeric-empty-collection-test-assertions-unambiguous-with-serde-json.patch",
+      "sha256": "99b63b33850efa8c96c6ffe759c7253ddc408c30d1fd0cabd2024131160c1e52",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0077-retain-first-use-graphics-pipelines-with-pressure-limits.patch",
+      "sha256": "a9d2b03a0fc6ee7c8c09165f22d1f8f82c9d9c1d8c1e3ed0b23ad512d01454a8",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0078-reuse-immutable-lane-analysis-and-changed-shader-facts.patch",
+      "sha256": "84cb89e8d835e671c8e16dda458345e55e9f23ff6a0221a82698736f27872141",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0079-scope-uncached-lane-oracles-to-tests.patch",
+      "sha256": "54381ef67010f8aa289d8409e41629cdf14ff7c31cd9b3b3e9a745bdba3ee6bd",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0080-avoid-abandoned-and-repeated-streaming-materialization.patch",
+      "sha256": "00c34abc3fac1c123f113282bdf716425ae86f40740478fdd89f219bd47ad255",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0081-make-title-physical-views-generation-safe.patch",
+      "sha256": "30312f5c623fabd8159ace33bd5c9330920417855dc0ba7ec9c255b2c5b86de2",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0082-record-shader-analysis-correctness-and-component-evidence.patch",
+      "sha256": "56508c1f4a7dcfcdc67a55341c6b017e6e7f972d6e4cd1d4900d1f483cc17016",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0083-document-bounded-pipeline-reuse-and-request-semantics.patch",
+      "sha256": "ff1a6e1dff6974df16b9f9de1313a64c61686f271fb98adac75dcc98bd5fbf78",
+      "verified": true
+    },
+    {
+      "path": "engine/patches/0084-bound-native-cancellation-test-handoff-on-unwind.patch",
+      "sha256": "80d75a43a5b117589defd5b3b8184f8eb17240ec480f54f4b87defaeca5419a3",
+      "verified": true
+    }
+  ],
+  "scope": "Replayed all matching hunks from every ordered patch against exact base-d file content; validated pre/post Git blob IDs for each affected path. Not a full source-tree reconstruction.",
+  "dependency": "c2acff2375260ca9b11565cab2ce012239e1fa90",
+  "dependencyArtifactsVerified": 16
+}
