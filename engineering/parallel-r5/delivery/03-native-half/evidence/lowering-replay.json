@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "scope": "exact pre/post Git blob replay only; not native build",
+  "receipts": [
+    {
+      "path": "crates/leila-shader/src/emit/native_half.rs",
+      "old": null,
+      "sha": "4323e09817ff67589db6521bfbbeedef643c92c0"
+    },
+    {
+      "path": "crates/leila-shader/src/emit/lower/round16.rs",
+      "old": "7de18c0b5d13fd973306e203c0a300ecfe752ad3",
+      "sha": "c3f3f1af0cb8fa3156261f2081e096d5056f79a9"
+    },
+    {
+      "path": "crates/leila-shader/src/emit/mod.rs",
+      "old": "1178b4c7154954215302451c85e186c8d37939db",
+      "sha": "321a97cb0d17e0d077807cf5ee1d305937ca8596"
+    },
+    {
+      "path": "crates/leila-shader/src/emit/lower.rs",
+      "old": "0bba094fa8f8702b8224f7983e8657428a7b35b2",
+      "sha": "317dd4c0e3b96bef6b21a9a83d3f4ca1497628ec"
+    }
+  ]
+}

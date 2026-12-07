@@ -1,0 +1,429 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leila R5 Lane 03 <lane03@leila.invalid>
+Date: Mon, 7 Dec 2026 18:00:00 +0000
+Subject: [PATCH] Gate real packed half ADD/MUL and retain proven adjacent half SSA
+
+---
+diff --git a/crates/leila-shader/src/emit/native_half.rs b/crates/leila-shader/src/emit/native_half.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4323e09817ff67589db6521bfbbeedef643c92c0
+--- /dev/null
++++ b/crates/leila-shader/src/emit/native_half.rs
+@@ -0,0 +1,163 @@
++//! Contract v1: transparent existing-output parity only, never FP32 demotion.
++//! A trusted caller supplies separately established device and guest proofs.
++//! Neither an environment flag nor a GPU model name is qualification.
++use std::cell::Cell;
++use crate::gfx10::{Operand, Valu};
++use crate::native::NativeProgram;
++
++pub const NATIVE_HALF_CONTRACT: u32 = 1;
++pub const HALF_ADD: u8 = 1;
++pub const HALF_MUL: u8 = 2;
++const ALL: u8 = HALF_ADD | HALF_MUL;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct NativeHalfDevice {
++    /// Actual selected device's OPTIONS4 query; failed query is false.
++    pub supported: bool,
++    /// D3D_SHADER_MODEL encoding (the current emitter emits SM 6.6).
++    pub shader_model: u32,
++    /// Exact adapter + driver + validator identity; zero is unknown.
++    pub identity: [u8; 32],
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct NativeHalfQualification {
++    pub version: u32,
++    pub device_identity: [u8; 32],
++    pub receipt: [u8; 32],
++    /// Masks are set only by a reviewed proof for the entire raw half domain.
++    /// No finite-only or NaN-class-only comparison qualifies here.
++    pub native_validated: u8,
++    pub legacy_bit_parity: u8,
++    pub nan_bits_and_exceptions: u8,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct NativeHalfGuest {
++    /// Scoped to the exact translated program, not a title-wide guess.
++    pub program: [u8; 32],
++    pub entry_mode: Option<u32>,
++    pub exceptions_unobservable: bool,
++    pub receipt: [u8; 32],
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct NativeHalfConfig {
++    pub requested: bool,
++    pub device: NativeHalfDevice,
++    pub qualification: Option<NativeHalfQualification>,
++    pub guest: Option<NativeHalfGuest>,
++}
++
++impl NativeHalfConfig {
++    pub fn may_lower(self) -> bool {
++        let (Some(q), Some(g)) = (self.qualification, self.guest) else { return false };
++        self.requested && self.device.supported && self.device.shader_model >= 0x66
++            && self.device.identity != [0; 32] && q.device_identity == self.device.identity
++            && q.version == NATIVE_HALF_CONTRACT && q.receipt != [0; 32]
++            && g.receipt != [0; 32] && g.program != [0; 32] && g.exceptions_unobservable
++            && (q.native_validated & q.legacy_bit_parity & q.nan_bits_and_exceptions & ALL) != 0
++    }
++
++    pub fn program_matches(self, program: &NativeProgram) -> bool {
++        self.may_lower() && self.guest.is_some_and(|g| g.program == native_half_program_id(program))
++    }
++
++    pub fn identity(self) -> Vec<u8> {
++        let mut v = b"leila-native-half:existing-bit-parity:mode-policy-1\0".to_vec();
++        v.extend_from_slice(&NATIVE_HALF_CONTRACT.to_le_bytes());
++        v.extend([u8::from(self.requested), u8::from(self.may_lower()), u8::from(self.device.supported)]);
++        v.extend_from_slice(&self.device.shader_model.to_le_bytes());
++        v.extend_from_slice(&self.device.identity);
++        if let Some(q) = self.qualification {
++            v.push(1);
++            v.extend_from_slice(&q.version.to_le_bytes());
++            v.extend_from_slice(&q.device_identity);
++            v.extend_from_slice(&q.receipt);
++            v.extend([q.native_validated, q.legacy_bit_parity, q.nan_bits_and_exceptions]);
++        } else { v.push(0); }
++        if let Some(g) = self.guest {
++            v.push(1);
++            v.extend_from_slice(&g.program);
++            v.push(u8::from(g.exceptions_unobservable));
++            v.extend_from_slice(&g.receipt);
++            if let Some(mode) = g.entry_mode {
++                v.push(1);
++                v.extend_from_slice(&mode.to_le_bytes());
++            } else { v.push(0); }
++        } else { v.push(0); }
++        v
++    }
++}
++
++/// Scope guest proof to the actual code consumed by IR, including PS patches.
++pub fn native_half_program_id(program: &NativeProgram) -> [u8; 32] {
++    let mut hash = blake3::Hasher::new();
++    hash.update(b"leila-native-half-program-v1\0");
++    hash.update(format!("{:?}", program.stage).as_bytes());
++    hash.update(&[u8::from(program.wave64)]);
++    hash.update(&program.code_for_ir());
++    *hash.finalize().as_bytes()
++}
++
++thread_local! {
++    static CONFIG: Cell<NativeHalfConfig> = const { Cell::new(NativeHalfConfig {
++        requested: false, device: NativeHalfDevice { supported: false, shader_model: 0, identity: [0; 32] },
++        qualification: None, guest: None,
++    }) };
++    static COUNTS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
++}
++
++pub fn native_half_config() -> NativeHalfConfig { CONFIG.get() }
++
++/// Same immutable copy must be used for cache identity and emission.
++/// A nested translation or panic restores the prior configuration.
++pub fn with_native_half_config<T>(config: NativeHalfConfig, f: impl FnOnce() -> T) -> T {
++    struct Restore(NativeHalfConfig);
++    impl Drop for Restore {
++        fn drop(&mut self) { CONFIG.set(self.0); }
++    }
++    let _restore = Restore(CONFIG.replace(config));
++    f()
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Decision {
++    Accepted = 0, HostOrQualification = 1, Opcode = 2,
++    GuestOrMode = 3, Modifiers = 4, Operand = 5, Parity = 6,
++}
++pub(crate) fn decide(config: NativeHalfConfig, program_ok: bool, mode_ok: bool, op: &str, v: &Valu) -> Decision {
++    if !config.may_lower() { return Decision::HostOrQualification; }
++    let bit = match op {
++        "add_f16" => HALF_ADD, "mul_f16" => HALF_MUL,
++        _ => return Decision::Opcode,
++    };
++    if !program_ok || !mode_ok { return Decision::GuestOrMode; }
++    if v.clamp || v.omod != 0 || v.neg != 0 || v.neg_hi != 0 || v.abs != 0
++        || v.sdwa.is_some() || v.dpp.is_some() || v.carry.is_some() {
++        return Decision::Modifiers;
++    }
++    // Exactly two VGPR operands; no inline constants, literals or special SGPRs.
++    // The third (unused) selector is ignored, as in the original two-source path.
++    if v.src.len() != 2 || !v.src.iter().all(|s| matches!(s, Operand::Vector { .. }))
++        || !matches!(v.dst, Some(Operand::Vector { .. })) || v.opsel & !7 != 0 || v.opsel_hi & !7 != 0 {
++        return Decision::Operand;
++    }
++    let Some(q) = config.qualification else { return Decision::HostOrQualification; };
++    if q.native_validated & q.legacy_bit_parity & q.nan_bits_and_exceptions & bit == 0 {
++        return Decision::Parity;
++    }
++    Decision::Accepted
++}
++
++pub(crate) fn note(d: Decision) {
++    if super::census::enabled() {
++        let mut c = COUNTS.get();
++        c[d as usize] = c[d as usize].saturating_add(1);
++        COUNTS.set(c);
++    }
++}
++
++/// Per-thread aggregate, opt-in via existing shader census setting.
++/// Order is Accepted, HostOrQualification, Opcode, GuestOrMode, Modifiers, Operand, Parity.
++pub fn take_native_half_counts() -> [u64; 7] { COUNTS.replace([0; 7]) }
+diff --git a/crates/leila-shader/src/emit/lower/round16.rs b/crates/leila-shader/src/emit/lower/round16.rs
+index 7de18c0b5d13fd973306e203c0a300ecfe752ad3..c3f3f1af0cb8fa3156261f2081e096d5056f79a9 100644
+--- a/crates/leila-shader/src/emit/lower/round16.rs
++++ b/crates/leila-shader/src/emit/lower/round16.rs
+@@ -1,5 +1,81 @@
+ use crate::gfx10::{Fields, Operand};
+-use crate::ir::{Inst, Program, reverse_postorder};
++use crate::ir::{Inst, Program, reverse_postorder};
++
++// Independent native eligibility facts. This never changes legacy Mode.
++// RNE, preserve both denorms, DX10_CLAMP off, IEEE on, no debug/traps,
++// no FP16 finite-overflow saturation. Guest status observability is
++// separately established by the caller's per-program proof.
++const NATIVE_MODE_MASK: u32 = (3 << 2) | (3 << 6) | (3 << 8) | (1 << 11) | (0x1ff << 12) | (1 << 23);
++const NATIVE_MODE_VALUE: u32 = (3 << 6) | (1 << 9);
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(super) struct NativeMode { known: u32, value: u32 }
++
++impl NativeMode {
++    pub(super) fn entry(mode: Option<u32>) -> Self {
++        mode.map_or_else(Self::default, |value| Self { known: NATIVE_MODE_MASK, value: value & NATIVE_MODE_MASK })
++    }
++    pub(super) fn eligible(self) -> bool {
++        self.known == NATIVE_MODE_MASK && self.value == NATIVE_MODE_VALUE
++    }
++    fn set(self, mask: u32, value: Option<u32>) -> Self {
++        let mask = mask & NATIVE_MODE_MASK;
++        Self {
++            known: (self.known & !mask) | if value.is_some() { mask } else { 0 },
++            value: (self.value & !mask) | (value.unwrap_or(0) & mask),
++        }
++    }
++    fn join(self, other: Self) -> Self {
++        let known = self.known & other.known & !(self.value ^ other.value);
++        Self { known, value: self.value & known }
++    }
++}
++
++pub(super) fn native_after(inst: &Inst, mode: NativeMode) -> NativeMode {
++    match (inst.name(), &inst.fields) {
++        ("s_round_mode", Fields::Sopp { imm }) => mode.set(3 << 2, Some(u32::from(*imm) & 12)),
++        ("s_denorm_mode", Fields::Sopp { imm }) => mode.set(3 << 6, Some((u32::from(*imm) & 12) << 4)),
++        (
++            "s_setreg_imm32_b32" | "s_setreg_b32",
++            Fields::Sop { src, imm: Some(h), .. },
++        ) => {
++            let (id, off, size) = (h & 0x3f, h >> 6 & 0x1f, (h >> 11 & 0x1f) + 1);
++            if id != 1 { return mode; }
++            if off + size > 32 { return NativeMode::default(); }
++            let mask = (((1u64 << size) - 1) << off) as u32;
++            let val = if inst.name() == "s_setreg_imm32_b32" {
++                match src.first() { Some(&Operand::Literal(x)) => Some(x << off), _ => None }
++            } else { None };
++            mode.set(mask, val)
++        }
++        (name, _) if name.starts_with("s_setreg") || matches!(name, "s_swappc_b64" | "s_setpc_b64" | "s_rfe_b64" | "s_trap") => NativeMode::default(),
++        _ => mode,
++    }
++}
++
++pub(super) fn native_block_entries(p: &Program, entry: Option<u32>) -> Vec<NativeMode> {
++    let mut entries = vec![None; p.blocks.len()];
++    if entries.is_empty() { return Vec::new(); }
++    entries[0] = Some(NativeMode::entry(entry));
++    let order = reverse_postorder(&p.blocks);
++    loop {
++        let mut changed = false;
++        for &b in &order {
++            let Some(m) = entries[b] else { continue };
++            let out = p.blocks[b].insts.iter().fold(m, |m, i| native_after(i, m));
++            for s in p.blocks[b].exit.successors() {
++                let next = entries[s].map_or(out, |old| old.join(out));
++                if entries[s] != Some(next) {
++                    entries[s] = Some(next);
++                    changed = true;
++                }
++            }
++        }
++        if !changed {
++            return entries.into_iter().map(|m| m.unwrap_or_default()).collect();
++        }
++    }
++}
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub(super) enum Mode {
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index 1178b4c7154954215302451c85e186c8d37939db..321a97cb0d17e0d077807cf5ee1d305937ca8596 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -26,8 +26,10 @@
+ mod lds;
+ #[cfg(test)]
+ mod lds_loop_tests;
+-mod lower;
+-mod own_bits;
++mod lower;
++mod native_half;
++mod own_bits;
++pub use native_half::{NativeHalfConfig, NativeHalfDevice, NativeHalfGuest, NativeHalfQualification, NATIVE_HALF_CONTRACT, HALF_ADD, HALF_MUL, native_half_config, native_half_program_id, take_native_half_counts, with_native_half_config};
+ #[cfg(all(test, windows))]
+ mod permlane_tests;
+ mod rect;
+@@ -312,8 +314,9 @@
+     out.extend_from_slice(&shader::raw_views().to_le_bytes());
+     out.extend_from_slice(&loop_limit().to_le_bytes());
+     out.push(group_sync());
+-    out.extend_from_slice(&shader_opt().to_le_bytes());
+-    out
++    out.extend_from_slice(&shader_opt().to_le_bytes());
++    out.extend_from_slice(&native_half_config().identity());
++    out
+ }
+ 
+ fn parse_shader_opt(value: Option<&str>) -> u32 {
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 0bba094fa8f8702b8224f7983e8657428a7b35b2..317dd4c0e3b96bef6b21a9a83d3f4ca1497628ec 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -424,7 +424,13 @@
+     cur_ir: usize,
+     sections: HashMap<usize, HashMap<usize, super::wave::Section>>,
+     section_out: HashSet<Value>,
+-    mode16: round16::Mode,
++    mode16: round16::Mode,
++    native_cfg: super::NativeHalfConfig,
++    native_program_ok: bool,
++    native_mode: round16::NativeMode,
++    native_site: usize,
++    // Immediate predecessor in this guest and host block, unguarded only.
++    native_previous: Option<(usize, usize, V, [V; 2])>,
+     code_table: Option<(V, u32, u32)>,
+     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+     particle_knee: Option<f32>,
+@@ -1438,7 +1444,12 @@
+             cur_ir: 0,
+             sections: HashMap::new(),
+             section_out: HashSet::new(),
+-            mode16: round16::Mode::Default,
++            mode16: round16::Mode::Default,
++            native_cfg: super::native_half_config(),
++            native_program_ok: false,
++            native_mode: round16::NativeMode::default(),
++            native_site: 0,
++            native_previous: None,
+             code_table: None,
+             particle_knee: None,
+             small_particle_weight: None,
+@@ -2020,7 +2031,9 @@
+ 
+     fn run(mut self, counted: bool) -> Result<Lowered, Stop> {
+         let p = self.x.p;
+-        let round_modes = round16::block_entries(p);
++        let round_modes = round16::block_entries(p);
++        self.native_program_ok = self.native_cfg.program_matches(self.x.native);
++        let native_modes = self.native_program_ok.then(|| round16::native_block_entries(p, self.native_cfg.guest.and_then(|g| g.entry_mode)));
+         self.pair_safe = !counted;
+         if self.s.lds_dwords > HOST_LDS_DWORDS && std::env::var_os("LEILA_WAVE_WHY").is_some() {
+             let own = match &self.x.native.io {
+@@ -2168,11 +2181,17 @@
+             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].0) {
+                 self.lds_meeting();
+             }
+-            self.mode16 = round_modes.as_ref().map_or(round16::Mode::Default, |modes| modes[b]);
+-            let mut i = 0;
++            self.mode16 = round_modes.as_ref().map_or(round16::Mode::Default, |modes| modes[b]);
++            self.native_mode = native_modes.as_ref().map_or_else(round16::NativeMode::default, |m| m[b]);
++            self.native_previous = None;
++            let mut i = 0;
+             while i < p.blocks[b].insts.len() {
+-                self.inst(b, i)?;
+-                if round_modes.is_some() {
++                self.native_site = i;
++                self.inst(b, i)?;
++                if native_modes.is_some() {
++                    self.native_mode = round16::native_after(&p.blocks[b].insts[i], self.native_mode);
++                }
++                if round_modes.is_some() {
+                     self.mode16 = round16::after(&p.blocks[b].insts[i], self.mode16);
+                 }
+                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
+@@ -2182,8 +2201,12 @@
+                         if whole_wave_side_effect(inst) {
+                             return Err(unsupported(inst.machine.offset, "a side effect in a whole-wave section"));
+                         }
+-                        self.section_inst(b, j, i);
+-                        if round_modes.is_some() {
++                        self.section_inst(b, j, i);
++                        self.native_previous = None;
++                        if native_modes.is_some() {
++                            self.native_mode = round16::native_after(&p.blocks[b].insts[j], self.native_mode);
++                        }
++                        if round_modes.is_some() {
+                             self.mode16 = round16::after(&p.blocks[b].insts[j], self.mode16);
+                         }
+                     }
+@@ -9922,7 +9945,53 @@
+         Ok(self.s.m.bin(c, Bin::And, x, m))
+     }
+ 
+-    fn packed16(&mut self, inst: &Inst, op: &str, guard: Option<V>) -> Result<(), Why> {
++    fn try_native_packed16(&mut self, inst: &Inst, op: &str, guard: Option<V>) -> Result<bool, Why> {
++        use super::native_half::{Decision, decide, note};
++        if !self.native_cfg.requested { return Ok(false); }
++        let Fields::Valu(v) = &inst.fields else { return Ok(false) };
++        let d = decide(self.native_cfg, self.native_program_ok, self.native_mode.eligible(), op, v);
++        note(d);
++        if d != Decision::Accepted {
++            self.native_previous = None;
++            return Ok(false);
++        }
++        let Some(Operand::Vector { reg, .. }) = v.dst else { return Ok(false) };
++        // Resolve both sources before writing a possibly aliased destination.
++        let words = [self.operand(inst, &v.src[0])?, self.operand(inst, &v.src[1])?];
++        let c = self.cur;
++        let previous = self.native_previous.take().filter(|(site, block, _, _)| {
++            site.checked_add(1) == Some(self.native_site) && *block == c
++        });
++        let arith = if op == "add_f16" { Bin::Add } else { Bin::Mul };
++        let mut input = [[None; 2]; 2]; // exact per-instruction selector reuse
++        let mut half = |l: &mut Self, k: usize, high: bool| {
++            let sel = ((if high { v.opsel_hi } else { v.opsel }) >> k & 1) as usize;
++            if let Some((_, _, packed, halves)) = previous {
++                if packed == words[k] { return halves[sel]; }
++            }
++            if let Some(x) = input[k][sel] { return x; }
++            let x = l.s.m.unpack_half(c, words[k], sel != 0);
++            input[k][sel] = Some(x);
++            x
++        };
++        let a0 = half(self, 0, false);
++        let b0 = half(self, 1, false);
++        let a1 = half(self, 0, true);
++        let b1 = half(self, 1, true);
++        let halves = [self.s.m.bin(c, arith, a0, b0), self.s.m.bin(c, arith, a1, b1)];
++        let packed = self.s.m.pack_halves(c, halves);
++        // The preexisting write handles EXEC, old-destination retention and SSA.
++        self.write(inst, Reg::V(reg), packed, guard);
++        // Keep half SSA values only across the immediately next instruction in
++        // the same host block, with no intervening mask/merge, effect or branch.
++        if guard.is_none() && inst.write(Reg::V(reg)).is_some() {
++            self.native_previous = Some((self.native_site, c, packed, halves));
++        }
++        Ok(true)
++    }
++
++    fn packed16(&mut self, inst: &Inst, op: &str, guard: Option<V>) -> Result<(), Why> {
++        if self.try_native_packed16(inst, op, guard)? { return Ok(()); }
+         let Fields::Valu(v) = &inst.fields else {
+             unreachable!()
+         };
+-- 
+2.43.0
