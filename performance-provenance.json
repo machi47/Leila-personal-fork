@@ -54,7 +54,9 @@
     "36068849983b775d60b7eaa5d65f27c09c2c7c65",
     "603c5c2e35720bc96944b785b854e573408961b6",
     "1b1c7864a43ae04e658b568ff2ddd8e5f4b2bd62",
-    "4ce8ca96f86643456cbaa9f810832a9bf6670a36"
+    "4ce8ca96f86643456cbaa9f810832a9bf6670a36",
+    "279cb8d682b40c85e5e528dbea79cf74c1698dcf",
+    "a8dd9677ea322c6b8759713eaa460432d47dad28"
   ],
   "baselinePatches": [
     {
@@ -342,9 +344,17 @@
     {
       "path": "engine/patches/0071-validate-replay-object-references-and-exact-output-parity-for-every-loop.patch",
       "sha256": "e55ab0f3ea729a5102017844a1314204f762be732cef75aef78d14ffd4f84ab7"
+    },
+    {
+      "path": "engine/patches/0072-bound-evidence-serialization-and-preserve-finalized-captures-across-retries.patch",
+      "sha256": "8dcce6b7c5881bff0196773b51d990ae16d3ceadd7bcf28600a82eedcad68330"
+    },
+    {
+      "path": "engine/patches/0073-keep-the-clzero-invalid-page-fixture-reserved-during-its-assertion.patch",
+      "sha256": "e4aa840eb9c1a819a93bb5a4b9591709fcc72b558716f8a1a8d19158fb8fa335"
     }
   ],
-  "status": "Automatic shader/workload evidence source checkpoint: streamed 448 MiB reports, retained original/host shader bytes, bounded workload capture, local helper and guarded replay. Portable archive/shader/policy gates passed. Final capture serialization/retry review fixes and exact native Windows build pending. No Radeon/title/FPS validation.",
+  "status": "Automatic 15-minute and final 448 MiB reports with actual original/host shader bytes, bounded workload capture and guarded local replay. Portable archive (40), shader (12), replay (30), policy (6), runtime-control (11) and release-promotion (13) gates passed. Previous native checkpoint failed a parallel CLZERO test-address lifetime race; fixture is corrected without weakening assertions. Exact new native Windows build pending. No Radeon/title/FPS validation.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "performance/7900xt-4k",
   "reconstruction": {
@@ -352,7 +362,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "aad7502dc428105864f3e6194bac33710fcd967e",
+  "preparedEngineTree": "6b81d2f104c3a4c1b6a4853e459faa1f0b984e94",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -360,7 +370,10 @@
     "launcherBuildScript": "scripts/build-auto-capture.ps1",
     "nativeWindowsValidated": false,
     "phaseSnapshotMaxBytes": 65536,
-    "modificationSummaryMaxBytes": 16384
+    "modificationSummaryMaxBytes": 16384,
+    "liveSnapshotIntervalSeconds": 900,
+    "retainedLiveReportsPerSession": 2,
+    "retainedLiveReportsGlobal": 16
   },
   "previousVerifiedRelease": {
     "sourceCommit": "c2f676199699e8de675e6bb809adc9f9bc8d6c93",
@@ -393,6 +406,8 @@
     "liveFpsAcceptanceEligible": false,
     "nativeWindowsValidated": false,
     "radeonValidated": false,
-    "gameValidated": false
+    "gameValidated": false,
+    "liveSnapshotIntervalSeconds": 900,
+    "periodicSnapshotsRunReplay": false
   }
 }

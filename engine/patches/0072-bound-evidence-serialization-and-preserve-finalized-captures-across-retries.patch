@@ -1,0 +1,546 @@
+From 279cb8d682b40c85e5e528dbea79cf74c1698dcf Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 6 Dec 2026 19:59:32 -0700
+Subject: [PATCH] Bound evidence serialization and preserve finalized captures
+ across retries
+
+---
+ crates/leila-gpu/src/replay/evidence.rs       | 162 +++++++++++++++---
+ .../src/replay/portable-tests/src/lib.rs      |   3 +
+ crates/leila-gpu/src/replay/snap.rs           |  20 ++-
+ crates/leila-gpu/src/replay/wire.rs           |  83 ++++++++-
+ 4 files changed, 234 insertions(+), 34 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/evidence.rs b/crates/leila-gpu/src/replay/evidence.rs
+index 2046f6e..e6bb3cc 100644
+--- a/crates/leila-gpu/src/replay/evidence.rs
++++ b/crates/leila-gpu/src/replay/evidence.rs
+@@ -2,7 +2,7 @@
+ //! created here. Exact command operands are exported; descriptor-access heuristics
+ //! are deliberately not promoted to a dependency proof.
+ use std::fs::File;
+-use std::io::{Read, Write};
++use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+ use std::path::Path;
+ use serde::Serialize;
+ use super::wire::{self, Cmd, Frame, Part, Va};
+@@ -11,6 +11,35 @@ const FRAME_LIMIT: u64 = 16 << 20;
+ const JSON_LIMIT: u64 = 12 << 20;
+ const COVERAGE_LIMIT: u64 = 2 << 20;
+ 
++struct LimitedWriter<'a> { file: &'a mut File, left: u64 }
++impl Write for LimitedWriter<'_> {
++    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
++        if bytes.len() as u64 > self.left { return Err(std::io::Error::other("evidence JSON byte budget exceeded")); }
++        let n = self.file.write(bytes)?; self.left -= n as u64; Ok(n)
++    }
++    fn flush(&mut self) -> std::io::Result<()> { self.file.flush() }
++}
++
++struct Hex<'a>(&'a [u8]);
++impl std::fmt::Display for Hex<'_> {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        for byte in self.0 { write!(f, "{byte:02x}")?; } Ok(())
++    }
++}
++impl Serialize for Hex<'_> {
++    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        // serde_json's collect_str adapter streams Display fragments into its writer.
++        serializer.collect_str(self)
++    }
++}
++
++fn encode_limited<T: wire::Wire>(value: &T, limit: usize) -> anyhow::Result<Option<Vec<u8>>> {
++    let Some(bytes) = value.encoded_len().filter(|&n| n <= limit) else { return Ok(None); };
++    let mut encoded = Vec::new(); encoded.try_reserve_exact(bytes)?; value.put(&mut encoded);
++    anyhow::ensure!(encoded.len() == bytes, "wire length preflight did not match serialization");
++    Ok(Some(encoded))
++}
++
+ #[derive(Debug, Clone, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct Coverage {
+@@ -65,6 +94,7 @@ pub fn inspect(frame: &Frame, folder: &Path) -> Coverage {
+     let size = |name| files.iter().find(|f| f.name == name).and_then(|f| f.bytes);
+     let summary = format!("{} submissions, {} lists, {} resources, {} pipelines;", frame.submits.len(), frame.lists.len(), frame.resources.len(), frame.pipelines.len());
+     let mut reasons: Vec<String> = frame.notes.iter().filter(|n| !n.starts_with(&summary)).cloned().collect();
++    reasons.extend(super::reference_validation::validate(frame));
+     if folder.join("failed.txt").exists() { reasons.push("recorder terminated with failed.txt".into()); }
+     if frame.submits.is_empty() { reasons.push("no captured submissions".into()); }
+     if frame.presents.is_empty() { reasons.push("no captured presentation for unchanged-output validation".into()); }
+@@ -101,7 +131,10 @@ pub fn inspect(frame: &Frame, folder: &Path) -> Coverage {
+ pub fn read_frame(folder: &Path) -> anyhow::Result<Frame> {
+     let path = folder.join("frame.bin");
+     anyhow::ensure!(length(folder, "frame.bin").is_some_and(|n| n <= FRAME_LIMIT), "frame.bin missing, nonregular or exceeds 16 MiB bounded decoder input");
+-    Frame::read(&path)
++    let mut bytes = Vec::new();
++    File::open(&path)?.take(FRAME_LIMIT + 1).read_to_end(&mut bytes)?;
++    anyhow::ensure!(bytes.len() as u64 <= FRAME_LIMIT, "frame.bin grew beyond bounded decoder input");
++    Frame::decode(&bytes)
+ }
+ 
+ pub fn export_folder(folder: &Path, into: &Path) -> anyhow::Result<Coverage> {
+@@ -122,7 +155,24 @@ pub struct Omission {
+     pub reason: String,
+ }
+ 
++/// The recording owns this immutable snapshot across publication failures. A retry
++/// writes the same submissions/content mappings even after the live vectors were moved.
++pub struct FinalizedCapture { frame: Frame }
++impl FinalizedCapture {
++    pub fn new(frame: Frame) -> Self { Self { frame } }
++    pub fn notes(&self) -> &[String] { &self.frame.notes }
++    pub fn publish(&self, folder: &Path, omitted: &[Omission]) -> anyhow::Result<(bool, Coverage)> {
++        let binary_written = write_frame(&self.frame, folder)?;
++        let coverage = export_frame(&self.frame, folder, folder, omitted)?;
++        Ok((binary_written, coverage))
++    }
++}
++
+ pub fn export_frame(frame: &Frame, folder: &Path, into: &Path, omitted: &[Omission]) -> anyhow::Result<Coverage> {
++    export_frame_with_command_limit(frame, folder, into, omitted, JSON_LIMIT)
++}
++
++fn export_frame_with_command_limit(frame: &Frame, folder: &Path, into: &Path, omitted: &[Omission], command_limit: u64) -> anyhow::Result<Coverage> {
+     std::fs::create_dir_all(into)?;
+     let mut coverage = inspect(frame, folder);
+     #[derive(Serialize)]
+@@ -152,15 +202,30 @@ pub fn export_frame(frame: &Frame, folder: &Path, into: &Path, omitted: &[Omissi
+         for (command_index, command) in commands.iter().enumerate() {
+             #[derive(Serialize)]
+             #[serde(rename_all = "camelCase")]
+-            struct Line<'a> { list: usize, command: usize, operation: &'a Cmd, wire_hex: String }
+-            use super::wire::Wire;
+-            let mut encoded = Vec::new(); command.put(&mut encoded);
+-            // Preserve exact floating-point/NaN payload bits as well as readable JSON fields.
+-            let wire_hex = encoded.iter().map(|b| format!("{b:02x}")).collect();
+-            let mut line = serde_json::to_vec(&Line { list: list_index, command: command_index, operation: command, wire_hex })?;
+-            line.push(b'\n');
+-            if used + line.len() as u64 > JSON_LIMIT { export_errors.push("commands JSONL stopped at complete-record boundary at 12 MiB".into()); break 'lists; }
+-            tmp.write_all(&line)?; used += line.len() as u64; coverage.commands_exported += 1;
++            struct Line<'a> { list: usize, command: usize, operation: &'a Cmd, wire_hex: Hex<'a> }
++            let left = command_limit.saturating_sub(used).saturating_sub(1);
++            // Hex alone needs twice the wire length. Reject before cloning/encoding an
++            // oversized command, then stream JSON directly into the bounded temp file.
++            let Some(encoded) = encode_limited(command, (left / 2) as usize)? else {
++                export_errors.push("command exceeds remaining JSONL budget; not serialized".into());
++                break 'lists;
++            };
++            let mut writer = LimitedWriter { file: tmp.as_file_mut(), left };
++            let result: anyhow::Result<()> = (|| {
++                let mut buffered = BufWriter::with_capacity(64 << 10, &mut writer);
++                serde_json::to_writer(&mut buffered, &Line { list: list_index, command: command_index, operation: command, wire_hex: Hex(&encoded) })?;
++                buffered.flush()?;
++                Ok(())
++            })();
++            let written = left - writer.left;
++            if let Err(error) = result {
++                tmp.as_file_mut().set_len(used)?;
++                tmp.as_file_mut().seek(SeekFrom::Start(used))?;
++                export_errors.push(format!("command JSONL stopped before an incomplete record: {error}"));
++                break 'lists;
++            }
++            tmp.write_all(b"\n")?;
++            used += written + 1; coverage.commands_exported += 1;
+         }
+     }
+     tmp.flush()?;
+@@ -177,23 +242,19 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T, limit: u64) -> anyhow::R
+     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+     std::fs::create_dir_all(parent)?;
+     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+-    struct Limited<'a> { file: &'a mut File, left: u64 }
+-    impl Write for Limited<'_> {
+-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+-            if bytes.len() as u64 > self.left { return Err(std::io::Error::other("evidence JSON byte budget exceeded")); }
+-            let n = self.file.write(bytes)?; self.left -= n as u64; Ok(n)
+-        }
+-        fn flush(&mut self) -> std::io::Result<()> { self.file.flush() }
++    {
++        let mut bounded = LimitedWriter { file: tmp.as_file_mut(), left: limit };
++        let mut buffered = BufWriter::with_capacity(64 << 10, &mut bounded);
++        serde_json::to_writer(&mut buffered, value)?;
++        buffered.flush()?;
+     }
+-    serde_json::to_writer(&mut Limited { file: tmp.as_file_mut(), left: limit }, value)?;
+     tmp.flush()?; tmp.persist(path)?; Ok(())
+ }
+ 
+ pub fn write_frame(frame: &Frame, folder: &Path) -> anyhow::Result<bool> {
+-    use super::wire::Wire;
+-    let mut bytes = wire::MAGIC.to_vec(); wire::VERSION.put(&mut bytes); frame.put(&mut bytes);
+-    if bytes.len() as u64 > FRAME_LIMIT { return Ok(false); }
++    let Some(bytes) = encode_limited(frame, FRAME_LIMIT as usize - wire::MAGIC.len() - size_of::<u32>())? else { return Ok(false); };
+     let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
++    tmp.write_all(&wire::MAGIC)?; tmp.write_all(&wire::VERSION.to_le_bytes())?;
+     tmp.write_all(&bytes)?; tmp.flush()?; tmp.persist(folder.join("frame.bin"))?; Ok(true)
+ }
+ 
+@@ -218,6 +279,63 @@ pub fn verify_shader_payloads(frame: &Frame, folder: &Path) -> anyhow::Result<()
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    #[test]
++    fn wire_preflight_rejects_oversize_and_overflow_without_encoding() {
++        struct TooBig(Option<usize>);
++        impl wire::Wire for TooBig {
++            fn encoded_len(&self) -> Option<usize> { self.0 }
++            fn put(&self, _: &mut Vec<u8>) { panic!("oversized value must not be serialized"); }
++            fn get(_: &mut wire::Dec) -> Result<Self, wire::Bad> { unreachable!() }
++        }
++        assert!(encode_limited(&TooBig(Some(1025)), 1024).unwrap().is_none());
++        assert!(encode_limited(&TooBig(None), 1024).unwrap().is_none());
++        assert_eq!(encode_limited(&123u32, 4).unwrap(), Some(123u32.to_le_bytes().to_vec()));
++    }
++
++    #[test]
++    fn oversized_frame_does_not_replace_published_capture() {
++        let dir = tempfile::tempdir().unwrap(); let mut frame = fixture(dir.path());
++        let before = std::fs::read(dir.path().join("frame.bin")).unwrap();
++        frame.adapter = "x".repeat(FRAME_LIMIT as usize);
++        assert!(!write_frame(&frame, dir.path()).unwrap());
++        assert_eq!(std::fs::read(dir.path().join("frame.bin")).unwrap(), before);
++    }
++
++    #[test]
++    fn late_publication_failure_retries_with_original_frame_mappings() {
++        let dir = tempfile::tempdir().unwrap(); let frame = fixture(dir.path());
++        let expected = frame.clone(); let finalized = FinalizedCapture::new(frame);
++        // Binary publication succeeds, then command publication fails. This is the
++        // same failure ordering that used to cause finish to overwrite an empty frame.
++        let blocker = dir.path().join("commands.jsonl"); std::fs::create_dir(&blocker).unwrap();
++        assert!(finalized.publish(dir.path(), &[]).is_err());
++        assert_eq!(read_frame(dir.path()).unwrap(), expected);
++        std::fs::remove_dir(&blocker).unwrap();
++        let (binary, coverage) = finalized.publish(dir.path(), &[]).unwrap();
++        assert!(binary); assert!(coverage.structured_export_complete);
++        let saved = read_frame(dir.path()).unwrap();
++        assert_eq!(saved, expected); assert_eq!(saved.submits.len(), 1);
++        assert_eq!(saved.contents.len(), 1); assert_eq!(saved.presents.len(), 1);
++        assert_eq!(coverage.commands_exported, 2);
++    }
++
++    #[test]
++    fn oversized_json_command_keeps_only_complete_record_prefix() {
++        use wire::Wire;
++        let dir = tempfile::tempdir().unwrap(); let mut frame = fixture(dir.path());
++        frame.lists[0].commands.0.clear();
++        Cmd::Pipeline { pso: 7 }.put(&mut frame.lists[0].commands.0);
++        Cmd::Constants { graphics: false, param: 0, offset: 0, values: vec![u32::MAX; 10] }.put(&mut frame.lists[0].commands.0);
++        let coverage = export_frame_with_command_limit(&frame, dir.path(), dir.path(), &[], 220).unwrap();
++        assert!(!coverage.structured_export_complete); assert_eq!(coverage.commands_exported, 1);
++        let text = std::fs::read_to_string(dir.path().join("commands.jsonl")).unwrap();
++        assert!(text.len() <= 220); assert!(text.ends_with('\n')); assert_eq!(text.lines().count(), 1);
++        let record: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
++        assert_eq!(record["operation"]["Pipeline"]["pso"], 7);
++        let report: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("coverage.json")).unwrap()).unwrap();
++        assert!(report["structuredExportErrors"][0].as_str().unwrap().contains("incomplete record"));
++    }
++
+     #[test]
+     fn extents_reject_missing_overflow_and_truncation() {
+         assert!(extent(Some(9), 4, 5)); assert!(!extent(Some(9), 4, 6));
+diff --git a/crates/leila-gpu/src/replay/portable-tests/src/lib.rs b/crates/leila-gpu/src/replay/portable-tests/src/lib.rs
+index 32b8748..2875da8 100644
+--- a/crates/leila-gpu/src/replay/portable-tests/src/lib.rs
++++ b/crates/leila-gpu/src/replay/portable-tests/src/lib.rs
+@@ -5,3 +5,6 @@ mod budget;
+ mod wire;
+ #[path = "../../evidence.rs"]
+ mod evidence;
++
++#[path="../../reference_validation.rs"] mod reference_validation;
++#[path="../../parity.rs"] mod parity;
+diff --git a/crates/leila-gpu/src/replay/snap.rs b/crates/leila-gpu/src/replay/snap.rs
+index e8fefa0..00bea6e 100644
+--- a/crates/leila-gpu/src/replay/snap.rs
++++ b/crates/leila-gpu/src/replay/snap.rs
+@@ -364,6 +364,7 @@ struct Capture {
+     started_unix_ms: u64,
+     started_host_frame: u64,
+     retained_gpu: Vec<ID3D12Resource>,
++    finalized: Option<super::evidence::FinalizedCapture>,
+     took: BTreeMap<&'static str, std::time::Duration>,
+ }
+ 
+@@ -409,6 +410,7 @@ impl Capture {
+             started_unix_ms: 0,
+             started_host_frame: 0,
+             retained_gpu: Vec::new(),
++            finalized: None,
+             took: BTreeMap::new(),
+         })
+     }
+@@ -982,7 +984,7 @@ impl Capture {
+         Ok(())
+     }
+ 
+-    fn finish(&mut self, r: &Recorder) -> Result<(), Fault> {
++    fn freeze(&mut self, r: &Recorder) -> Result<super::evidence::FinalizedCapture, Fault> {
+         let mut resources: Vec<wire::Resource> = Vec::new();
+         {
+             let names = lock(&r.names);
+@@ -1148,14 +1150,20 @@ impl Capture {
+             contents: std::mem::take(&mut self.contents),
+             presents: std::mem::take(&mut self.presents),
+         };
++        Ok(super::evidence::FinalizedCapture::new(frame))
++    }
++
++    fn finish(&mut self, r: &Recorder) -> Result<(), Fault> {
++        // Freeze before the first fallible publication. A late JSON/metadata I/O
++        // failure can retry finish without rebuilding from the moved-out vectors.
++        if self.finalized.is_none() { self.finalized = Some(self.freeze(r)?); }
++        let finalized = self.finalized.as_ref().ok_or("capture finalization missing")?;
+         r.close_shader_file();
+-        if !super::evidence::write_frame(&frame, &r.folder)? {
+-            r.problem("binary frame description exceeded 16 MiB budget");
+-        }
+         let omissions: Vec<_> = lock(&r.omitted).iter().map(|(&resource, (required_bytes, reason))| super::evidence::Omission {
+             resource, required_bytes: *required_bytes, reason: reason.clone(),
+         }).collect();
+-        super::evidence::export_frame(&frame, &r.folder, &r.folder, &omissions)?;
++        let (binary_written, _) = finalized.publish(&r.folder, &omissions)?;
++        if !binary_written { r.problem("binary frame description exceeded 16 MiB budget"); }
+         super::evidence::write_json(&r.folder.join("metadata.json"), &serde_json::json!({
+             "schema": 1, "payloadLimitBytes": r.payload.limit(), "payloadReservedBytes": r.payload.used(),
+             "frameLimitBytes": 16u64 << 20, "cpuSnapshotLimitBytes": r.cpu_capacity.limit(),
+@@ -1165,7 +1173,7 @@ impl Capture {
+             "startedUnixMillis": self.started_unix_ms, "finishedUnixMillis": unix_ms(),
+             "startedHostFrame": self.started_host_frame, "finishedHostFrame": crate::frame::current(),
+         }), 64 << 10)?;
+-        std::fs::write(r.folder.join("notes.txt"), notes.join("\n"))?;
++        std::fs::write(r.folder.join("notes.txt"), finalized.notes().join("\n"))?;
+         tracing::info!(folder = %r.folder.display(), unix_ms = unix_ms(), host_frame = crate::frame::current(), "frame recorder: the frame is captured");
+         Ok(())
+     }
+diff --git a/crates/leila-gpu/src/replay/wire.rs b/crates/leila-gpu/src/replay/wire.rs
+index 798e747..388a21f 100644
+--- a/crates/leila-gpu/src/replay/wire.rs
++++ b/crates/leila-gpu/src/replay/wire.rs
+@@ -12,13 +12,24 @@ impl std::fmt::Display for Bad {
+ 
+ impl std::error::Error for Bad {}
+ 
++// Decoded objects can be much larger than compact tags. Reserve their expanded
++// sizes before allocating so corrupt vector lengths cannot amplify a small input.
++const MAX_DECODED_ALLOCATION: usize = 128 << 20;
++
+ pub struct Dec<'a> {
+     pub bytes: &'a [u8],
++    allocation_left: usize,
+ }
+ 
+ impl<'a> Dec<'a> {
+     pub fn new(bytes: &'a [u8]) -> Self {
+-        Dec { bytes }
++        Dec { bytes, allocation_left: MAX_DECODED_ALLOCATION }
++    }
++
++    fn reserve_allocation(&mut self, bytes: usize) -> Result<(), Bad> {
++        self.allocation_left = self.allocation_left.checked_sub(bytes)
++            .ok_or(Bad("decoded allocations exceed 128 MiB budget"))?;
++        Ok(())
+     }
+ 
+     pub fn take(&mut self, n: usize) -> Result<&'a [u8], Bad> {
+@@ -32,6 +43,8 @@ impl<'a> Dec<'a> {
+ }
+ 
+ pub trait Wire: Sized {
++    /// Exact encoded length without allocating a serialized copy.
++    fn encoded_len(&self) -> Option<usize>;
+     fn put(&self, out: &mut Vec<u8>);
+     fn get(from: &mut Dec) -> Result<Self, Bad>;
+ }
+@@ -39,6 +52,7 @@ pub trait Wire: Sized {
+ macro_rules! numbers {
+     ($($t:ty),*) => {$(
+         impl Wire for $t {
++            fn encoded_len(&self) -> Option<usize> { Some(size_of::<Self>()) }
+             fn put(&self, out: &mut Vec<u8>) {
+                 out.extend_from_slice(&self.to_le_bytes());
+             }
+@@ -52,6 +66,7 @@ macro_rules! numbers {
+ numbers!(u8, u16, u32, i32, u64, f32);
+ 
+ impl Wire for bool {
++    fn encoded_len(&self) -> Option<usize> { Some(1) }
+     fn put(&self, out: &mut Vec<u8>) {
+         out.push(u8::from(*self));
+     }
+@@ -61,6 +76,10 @@ impl Wire for bool {
+ }
+ 
+ impl<T: Wire> Wire for Vec<T> {
++    fn encoded_len(&self) -> Option<usize> {
++        u32::try_from(self.len()).ok()?;
++        self.iter().try_fold(4usize, |sum, value| sum.checked_add(value.encoded_len()?))
++    }
+     fn put(&self, out: &mut Vec<u8>) {
+         (self.len() as u32).put(out);
+         for x in self {
+@@ -72,11 +91,19 @@ impl<T: Wire> Wire for Vec<T> {
+         if n > from.bytes.len() {
+             return Err(Bad("a list longer than the file"));
+         }
+-        (0..n).map(|_| T::get(from)).collect()
++        let allocation = n.checked_mul(size_of::<T>()).ok_or(Bad("decoded vector size overflow"))?;
++        from.reserve_allocation(allocation)?;
++        let mut out = Vec::new();
++        out.try_reserve_exact(n).map_err(|_| Bad("decoded vector allocation failed"))?;
++        for _ in 0..n { out.push(T::get(from)?); }
++        Ok(out)
+     }
+ }
+ 
+ impl<T: Wire> Wire for Option<T> {
++    fn encoded_len(&self) -> Option<usize> {
++        match self { Some(value) => 1usize.checked_add(value.encoded_len()?), None => Some(1) }
++    }
+     fn put(&self, out: &mut Vec<u8>) {
+         self.is_some().put(out);
+         if let Some(x) = self {
+@@ -93,6 +120,9 @@ impl<T: Wire> Wire for Option<T> {
+ }
+ 
+ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
++    fn encoded_len(&self) -> Option<usize> {
++        self.iter().try_fold(0usize, |sum, value| sum.checked_add(value.encoded_len()?))
++    }
+     fn put(&self, out: &mut Vec<u8>) {
+         for x in self {
+             x.put(out);
+@@ -108,13 +138,16 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
+ }
+ 
+ impl Wire for String {
++    fn encoded_len(&self) -> Option<usize> { u32::try_from(self.len()).ok()?; 4usize.checked_add(self.len()) }
+     fn put(&self, out: &mut Vec<u8>) {
+         (self.len() as u32).put(out);
+         out.extend_from_slice(self.as_bytes());
+     }
+     fn get(from: &mut Dec) -> Result<Self, Bad> {
+         let n = u32::get(from)? as usize;
+-        String::from_utf8(from.take(n)?.to_vec()).map_err(|_| Bad("a name that is not text"))
++        let bytes = from.take(n)?;
++        from.reserve_allocation(n)?;
++        String::from_utf8(bytes.to_vec()).map_err(|_| Bad("a name that is not text"))
+     }
+ }
+ 
+@@ -122,19 +155,23 @@ impl Wire for String {
+ pub struct Blob(pub Vec<u8>);
+ 
+ impl Wire for Blob {
++    fn encoded_len(&self) -> Option<usize> { 8usize.checked_add(self.0.len()) }
+     fn put(&self, out: &mut Vec<u8>) {
+         (self.0.len() as u64).put(out);
+         out.extend_from_slice(&self.0);
+     }
+     fn get(from: &mut Dec) -> Result<Self, Bad> {
+-        let n = u64::get(from)? as usize;
+-        Ok(Blob(from.take(n)?.to_vec()))
++        let n = usize::try_from(u64::get(from)?).map_err(|_| Bad("blob length exceeds address space"))?;
++        let bytes = from.take(n)?;
++        from.reserve_allocation(n)?;
++        Ok(Blob(bytes.to_vec()))
+     }
+ }
+ 
+ macro_rules! tuples {
+     ($($t:ident $i:tt),*) => {
+         impl<$($t: Wire),*> Wire for ($($t,)*) {
++            fn encoded_len(&self) -> Option<usize> { Some(0usize $(.checked_add(self.$i.encoded_len()?)?)* ) }
+             fn put(&self, out: &mut Vec<u8>) {
+                 $(self.$i.put(out);)*
+             }
+@@ -153,6 +190,7 @@ macro_rules! wire_struct {
+         #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+         pub struct $name { $($(#[$fmeta])* pub $f: $t),* }
+         impl Wire for $name {
++            fn encoded_len(&self) -> Option<usize> { Some(0usize $(.checked_add(self.$f.encoded_len()?)?)* ) }
+             fn put(&self, out: &mut Vec<u8>) {
+                 $(self.$f.put(out);)*
+             }
+@@ -169,6 +207,9 @@ macro_rules! wire_enum {
+         #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+         pub enum $name { $($(#[$vmeta])* $var { $($f: $t),* }),* }
+         impl Wire for $name {
++            fn encoded_len(&self) -> Option<usize> {
++                match self { $($name::$var { $($f),* } => Some(1usize $(.checked_add($f.encoded_len()?)?)* ),)* }
++            }
+             fn put(&self, out: &mut Vec<u8>) {
+                 match self {
+                     $($name::$var { $($f),* } => {
+@@ -259,6 +300,7 @@ impl Slot {
+ }
+ 
+ impl Wire for Slot {
++    fn encoded_len(&self) -> Option<usize> { Some(11 + self.desc.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)) }
+     fn put(&self, out: &mut Vec<u8>) {
+         out.push(self.kind);
+         out.push(self.described);
+@@ -355,11 +397,19 @@ wire_enum! {
+ #[cfg(test)]
+ const LAST_CMD: u8 = 36;
+ 
++pub const MAX_DECODED_COMMANDS: usize = 262_144;
++
+ impl Cmd {
+     pub fn all(bytes: &[u8]) -> Result<Vec<Cmd>, Bad> {
+         let mut from = Dec::new(bytes);
+         let mut all = Vec::new();
+         while !from.bytes.is_empty() {
++            if all.len() == MAX_DECODED_COMMANDS { return Err(Bad("command count exceeds bounded decoder limit")); }
++            if all.len() == all.capacity() {
++                let slots = all.capacity().max(64).min(MAX_DECODED_COMMANDS - all.len()).min(from.bytes.len());
++                from.reserve_allocation(slots * size_of::<Cmd>())?;
++                all.try_reserve_exact(slots).map_err(|_| Bad("command allocation failed"))?;
++            }
+             all.push(Cmd::get(&mut from)?);
+         }
+         Ok(all)
+@@ -543,7 +593,11 @@ impl Frame {
+     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+     pub fn read(path: &std::path::Path) -> anyhow::Result<Frame> {
+         let bytes = std::fs::read(path)?;
+-        let mut from = Dec::new(&bytes);
++        Self::decode(&bytes)
++    }
++
++    pub fn decode(bytes: &[u8]) -> anyhow::Result<Frame> {
++        let mut from = Dec::new(bytes);
+         if from.take(8)? != MAGIC {
+             return Err(Bad("it is not a frame").into());
+         }
+@@ -562,9 +616,26 @@ impl Frame {
+ pub(crate) mod tests {
+     use super::*;
+ 
++    #[test]
++    fn compact_command_stream_has_bounded_expansion() {
++        let bytes = vec![34; MAX_DECODED_COMMANDS + 1];
++        assert!(Cmd::all(&bytes).unwrap_err().0.contains("command count"));
++    }
++
++    #[test]
++    fn impossible_vector_expansion_is_rejected_before_element_decoding() {
++        let count = MAX_DECODED_ALLOCATION / size_of::<Resource>() + 1;
++        let mut bytes = (count as u32).to_le_bytes().to_vec();
++        bytes.resize(4 + count, 0);
++        let error = Vec::<Resource>::get(&mut Dec::new(&bytes)).unwrap_err();
++        assert!(error.0.contains("decoded allocations"));
++        assert!(Blob::get(&mut Dec::new(&u64::MAX.to_le_bytes())).is_err());
++    }
++
+     fn there_and_back<T: Wire + PartialEq + std::fmt::Debug>(x: &T) {
+         let mut out = Vec::new();
+         x.put(&mut out);
++        assert_eq!(x.encoded_len(), Some(out.len()), "allocation-free length must match wire bytes");
+         let mut from = Dec::new(&out);
+         assert_eq!(&T::get(&mut from).unwrap(), x);
+         assert!(from.bytes.is_empty(), "bytes left over");
+-- 
+2.56.1
+

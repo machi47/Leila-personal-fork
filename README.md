@@ -3,6 +3,14 @@
 This branch contains prepared engine, shader, texture and stability changes for
 Series X / 4K output / FSR Quality on a 7800X3D and RX 7900 XT.
 
+**Download the fork's `leila.exe` from [GitHub Releases](https://github.com/machi47/Leila-personal-fork/releases).**
+Close the old launcher and game, open the new EXE with the same Windows account,
+keep the existing folders, and press Play. The one EXE includes the runtime and
+report helper. Compatible shader preparation is automatic; updating this launcher
+does not require unpacking or rebuilding the game. Reports are saved about every
+15 minutes during play and on exit; **Show diagnostics** selects the latest ZIP
+for attaching to chat. See each release's validation and notes.
+
 - [Start here](START-HERE.md)
 - [Codex execution brief](CODEX-START-HERE.md)
 - [Implementation handoff and 22 engineering tasks](WINDOWS-PERFORMANCE-HANDOFF.md)
@@ -29,7 +37,7 @@ validation and the requested 60-rendered/120-displayed result remain open.
 </p>
 
 <p align="center">
-  <a href="https://github.com/tshadofr/Leila/releases/latest"><img src="https://img.shields.io/badge/Download-leila.exe-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download leila.exe"></a>
+  <a href="https://github.com/machi47/Leila-personal-fork/releases"><img src="https://img.shields.io/badge/Download-fork_leila.exe-111111?style=for-the-badge&logo=windows&logoColor=white" alt="Download fork leila.exe"></a>
   <a href="https://discord.gg/5TTPDJ26z"><img src="https://img.shields.io/badge/Discord-Join%20the%20Leila%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Leila Discord"></a>
 </p>
 
@@ -43,7 +51,7 @@ validation and the requested 60-rendered/120-displayed result remain open.
 
 ## How to use
 
-1. Download `leila.exe` from [Releases](https://github.com/tshadofr/Leila/releases/latest). Only get it there, and check its SHA-256 (see [Check your download](#check-your-download)).
+1. Download this fork's `leila.exe` from [Releases](https://github.com/machi47/Leila-personal-fork/releases). Each release includes its SHA-256 and build identity.
 2. Open it and pick your game folder.
 3. Press Play.
 

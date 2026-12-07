@@ -5,24 +5,37 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-**The preceding 63-patch Windows build succeeded. The new automatic shader and
-workload collector is a separate source checkpoint awaiting its own native
-result. No game FPS gain or repaired cutscene crash has been measured.**
+**The preceding 63-patch Windows build succeeded. The current 73-patch source
+adds automatic workload evidence and reports during play; its native Windows
+build is pending. No game FPS gain or repaired cutscene crash has been measured.**
 
 ## Automatic workload evidence checkpoint
 
 The new source adds actual original/host shader bytes, bounded raw GPU workloads,
-exact decoded operands, a bundled local analysis helper and one streamed
-448 MiB attachment. See [the complete implementation contract](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
+exact decoded operands, a bundled local analysis helper and streamed ZIPs capped
+at 448 MiB. Live reports are requested every 15 minutes after actual game spawn;
+the final report follows exit/Stop. The newest two live reports per session are
+retained. See [the complete implementation contract](engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md).
 
-Executed portable checks: 28 archive tests passed before the later idle-owner
-recovery addition; the focused recovery suite then passed 5 cases plus 3
-idle-owner identity cases. All 12 shader-export tests, 6 launcher-policy tests,
-and 11 runtime-control tests passed. The initial workload suite passed 14 cases;
-structural-reference and exact alpha/HDR parity checks passed in a separate
-12-test fixture. Final serialization/retry review fixes and integrated fixture
-results are pending at this checkpoint. These are data/ownership tests, not
-Radeon replay or gameplay measurements.
+Executed portable checks: **40 archive/lifecycle tests, 12 shader-export tests,
+30 integrated workload/replay tests, 6 launcher-policy tests, 11 runtime-control
+tests and 13 release-promotion tests passed**. Replay fixtures include bounded
+decoding/serialization, retained captures after a late publication failure,
+structural references and exact per-loop alpha/HDR output comparison. Live ZIP
+fixtures cover scheduling, ownership, cancellation, source changes, completion
+markers, failure recovery and retention. Release tests verify the actual x64
+GUI PE headers, producer-attempt artifact selection, annotated tag targets and
+no publication after failed uploads. These checks do not execute the game or
+establish Radeon performance.
+
+The [71-patch checkpoint run](https://github.com/machi47/Leila-personal-fork/actions/runs/47739113650)
+reconstructed its exact source and passed the performance-kit checks, then
+failed in the loader CPU suite. The CLZERO invalid-page test released its
+address before emulation, allowing another parallel fixture to reuse that
+address. Patch 0073 keeps the reservation while decommitting its contents and
+releases it only after the original refusal assertion. No assertion was removed
+and tests remain parallel. This correction and the new GPU modules still need
+the next native Windows result.
 
 The new Windows workflow checks both the ordinary runtime and diagnostics
 helper, requires real WARP execution of the live-device capture-timeout test,
@@ -140,7 +153,8 @@ actual title resource remapping and aliases, the reported intro/cutscene-skip
 crash, and a matched route using the unchanged 4K/Series X/FSR Quality/Software RT
 workload. No cutscene-crash cure or 60-rendered/120-displayed result is established.
 
-The launcher continues to produce one bounded diagnostic ZIP after exit/crash/Stop.
+The launcher produces bounded live ZIPs about every 15 minutes and a final ZIP
+after exit/crash/Stop. Periodic packaging does not run GPU replay during play.
 Host presents, title updates, requested FG factor and physical displayed frames
 remain separate measurements. `GPU QUEUE EST` can overlap CPU waits. Dropped or
 erased work, disabled lighting and target multipliers cannot establish an

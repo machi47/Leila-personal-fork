@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   build:
+    outputs:
+      candidate_artifact_name: ${{ steps.candidate_identity.outputs.name }}
     runs-on: windows-2022
     timeout-minutes: 120
     env:
@@ -267,7 +269,7 @@ jobs:
         if: always() && steps.warp_preflight.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
-          name: Leila-native-replay-${{ github.sha }}
+          name: Leila-native-replay-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leila-native-replay/
           if-no-files-found: error
           retention-days: 14
@@ -279,6 +281,7 @@ jobs:
           Copy-Item target/launcher/release/leila.exe $destination
           Copy-Item launcher/src-tauri/resources/engine/performance-build.json $destination
           Copy-Item VALIDATION.md $destination
+          Copy-Item LICENSE (Join-Path $destination 'LICENSE.txt')
           $nativeEvidence = Join-Path $env:RUNNER_TEMP 'leila-native-replay'
           Copy-Item (Join-Path $nativeEvidence 'native-replay.json') $destination
           Copy-Item (Join-Path $nativeEvidence 'native-replay.log') $destination
@@ -293,10 +296,37 @@ jobs:
             gameValidated = $false; hardwareGpuValidated = $false; radeonGpuValidated = $false
           } |
             ConvertTo-Json | Set-Content (Join-Path $destination 'candidate.json') -Encoding utf8
+      - name: Name this successful build attempt
+        id: candidate_identity
+        run: '"name=Leila-candidate-${env:GITHUB_SHA}-attempt-${env:GITHUB_RUN_ATTEMPT}" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8'
       - name: Upload candidate
         uses: actions/upload-artifact@v7
         with:
-          name: Leila-candidate-${{ github.sha }}
+          name: ${{ steps.candidate_identity.outputs.name }}
           path: ${{ runner.temp }}/leila-candidate/
           if-no-files-found: error
           retention-days: 14
+
+  # GitHub can require Workflows:write for releases targeting workflow changes
+  # relative to the default branch. GITHUB_TOKEN cannot receive that permission;
+  # a denied promotion leaves the verified candidate for an authorized publisher.
+  publish:
+    name: Publish downloadable fork EXE
+    needs: build
+    if: github.repository == 'machi47/Leila-personal-fork' && github.ref == 'refs/heads/performance/7900xt-4k'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify release-promotion checks
+        run: python3 -m unittest discover -s scripts/tests -p test_prepare_release.py -v
+      - name: Publish the exact successful Windows candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEILA_CANDIDATE_ARTIFACT: ${{ needs.build.outputs.candidate_artifact_name }}
+        run: bash scripts/publish-release.sh

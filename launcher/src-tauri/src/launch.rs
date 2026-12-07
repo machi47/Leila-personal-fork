@@ -144,7 +144,7 @@ pub fn recover_diagnostics(app: &AppHandle, shared: &Shared) {
     let mut view = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
     view.finalizing = false;
     view.archive_path = recent.iter().find_map(|entry| entry.archive_path.clone());
-    view.recovery_pending = (!safe_to_recover && recent.iter().any(|entry| entry.archive_path.is_none()))
+    view.recovery_pending = (!safe_to_recover && recent.iter().any(|entry| entry.state != "ready"))
         || recovered.iter().any(|entry| matches!(entry.state.as_str(), "preserved_live" | "preserved_uncertain"));
     view.error = recovered.iter().find_map(|entry| entry.error.clone()).or_else(|| runtime.err().map(|error| format!("Previous diagnostics are preserved: {error}")));
     drop(view);
@@ -849,6 +849,89 @@ fn leave_ours_to_us(cfg: &Config) {
     }
 }
 
+/// Packaging runs separately from child polling and never owns the game/Stop
+/// locks. At most one worker is active, and it participates in the same writer
+/// accounting that prevents unsafe finalization and recovery.
+struct LiveSnapshots {
+    started: Instant,
+    schedule: diagnostics::LiveSnapshotSchedule,
+    worker: Option<std::thread::JoinHandle<Result<PathBuf, String>>>,
+    cancellation: Option<Arc<AtomicBool>>,
+}
+
+impl LiveSnapshots {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(), schedule: diagnostics::LiveSnapshotSchedule::new(),
+            worker: None, cancellation: None,
+        }
+    }
+
+    fn reap(&mut self, app: &AppHandle, shared: &Shared) {
+        if !self.worker.as_ref().is_some_and(|worker| worker.is_finished()) { return; }
+        let cancelled = self.cancellation.take().is_some_and(|flag| flag.load(Ordering::Acquire));
+        let Some(worker) = self.worker.take() else { return; };
+        match worker.join() {
+            Ok(Ok(archive)) => {
+                // Keep recording and the game status unchanged. The existing
+                // Show diagnostics button remains available during gameplay.
+                shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).archive_path = Some(archive.to_string_lossy().into_owned());
+                emit_diagnostics(app, shared);
+            }
+            Ok(Err(_)) if cancelled => {},
+            Ok(Err(error)) => capture_error(app, shared, format!("Live report could not be saved; the last published report is still available: {error}")),
+            Err(_) => capture_error(app, shared, "Live report worker stopped unexpectedly; capture continues and the last published report is preserved."),
+        }
+    }
+
+    fn tick(&mut self, app: &AppHandle, shared: &Shared, capture: &diagnostics::DiagnosticsSession) {
+        self.reap(app, shared);
+        if !self.schedule.take_due(self.started.elapsed(), self.worker.is_some()) { return; }
+        let request = match capture.snapshot() {
+            Ok(request) => request,
+            Err(error) => { capture_error(app, shared, error); return; }
+        };
+        let cancellation = request.cancellation();
+        let writers = shared.capture_writers.clone();
+        writers.fetch_add(1, Ordering::AcqRel);
+        let worker_count = writers.clone();
+        match std::thread::Builder::new().name("diagnostics-live-report".into()).spawn(move || {
+            struct WriterGuard(Arc<AtomicUsize>);
+            impl Drop for WriterGuard {
+                fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
+            }
+            let _writer = WriterGuard(worker_count);
+            request.publish()
+        }) {
+            Ok(worker) => { self.worker = Some(worker); self.cancellation = Some(cancellation); }
+            Err(error) => {
+                writers.fetch_sub(1, Ordering::AcqRel);
+                capture_error(app, shared, format!("Could not start live report worker; capture continues: {error}"));
+            }
+        }
+    }
+
+    fn finish(mut self, app: &AppHandle, shared: &Shared) {
+        if let Some(cancel) = &self.cancellation { cancel.store(true, Ordering::Release); }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.worker.as_ref().is_some_and(|worker| !worker.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.reap(app, shared);
+        if self.worker.is_some() {
+            // The guard remains counted until the detached worker exits. Normal
+            // run finalization will preserve this session for safe recovery.
+            capture_error(app, shared, "Live report writer is still stopping; the session is preserved until its writer exits.");
+        }
+    }
+}
+
+impl Drop for LiveSnapshots {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancellation { cancel.store(true, Ordering::Release); }
+    }
+}
+
 fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, game_dir: &Path, capture: Option<&diagnostics::DiagnosticsSession>, process: &mut ProcessCapture) -> Result<(), String> {
     if shared.stop_requested.load(Ordering::Acquire) { return Err("Launch cancelled.".into()); }
     let exe = engine::exe(&cfg.install_dir);
@@ -909,10 +992,14 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
     drop(slot);
     let mut hidden = Some(Hidden::new(app));
     let mut query_warned = false;
+    let mut live_snapshots = capture.map(|_| LiveSnapshots::new());
     emit_status(app, "running", "Playing");
     let status = loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         process.sample(app, shared, capture, "game");
+        if let (Some(snapshots), Some(capture)) = (live_snapshots.as_mut(), capture) {
+            snapshots.tick(app, shared, capture);
+        }
         let poll = runtime_control::poll_child(&mut shared.child.lock().unwrap(), Child::try_wait);
         match poll {
             runtime_control::ChildPoll::Exited(status) => break Some(status),
@@ -936,6 +1023,9 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
     let mut descendants_warned = false;
     loop {
         process.sample(app, shared, capture, "waiting_for_runtime_exit");
+        if let (Some(snapshots), Some(capture)) = (live_snapshots.as_mut(), capture) {
+            snapshots.tick(app, shared, capture);
+        }
         match installed_runtime_running(cfg) {
             Ok(false) => break,
             Ok(true) => {},
@@ -950,6 +1040,7 @@ fn play(app: &AppHandle, shared: &Shared, cfg: &Config, specs: &system::Specs, g
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    if let Some(snapshots) = live_snapshots.take() { snapshots.finish(app, shared); }
     output.finish(app, shared);
     let exit = json!({
         "exitCode": status.as_ref().and_then(|s| s.code()),
@@ -984,6 +1075,8 @@ pub fn run(app: AppHandle, shared: Arc<Shared>, start_game: bool) {
             "launcherVersion": crate::update::current(), "launcher": launcher,
             "requestedSettings": cfg.options, "captureVersion": 1,
             "automatic": true, "networkUpload": false,
+            "periodicReportIntervalSeconds":diagnostics::LIVE_SNAPSHOT_INTERVAL_SECONDS,
+            "periodicReportPolicy":"Background live ZIPs during gameplay; latest two per session plus a separate final report. No automatic upload.",
         });
         match diagnostics::DiagnosticsSession::start(&diagnostics_root(&cfg), metadata, redactions(&cfg)) {
             Ok(capture) => {

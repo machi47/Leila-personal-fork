@@ -49,6 +49,17 @@ fn populated(root: &Path) -> DiagnosticsSession {
     .unwrap();
     session
 }
+
+fn finished_replay_fixture(s: &DiagnosticsSession) {
+    for leaf in REPLAY_BINARY_FILES {
+        fs::write(evidence_path(s, &format!("evidence/replay/capture-1/{leaf}")), b"payload").unwrap();
+    }
+    fs::write(evidence_path(s, "evidence/replay/capture-1/coverage.json"),
+        json!({"schema":1,"files":REPLAY_BINARY_FILES.iter().map(|leaf|
+            json!({"name":leaf,"bytes":7})).collect::<Vec<_>>()}).to_string()).unwrap();
+    fs::write(evidence_path(s, "evidence/replay/capture-1/metadata.json"),
+        json!({"schema":1,"finishedUnixMillis":123456}).to_string()).unwrap();
+}
 fn entry(path: &Path, name: &str) -> String {
     let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
     let mut value = String::new();
@@ -61,6 +72,192 @@ fn entry(path: &Path, name: &str) -> String {
 }
 fn manifest(path: &Path) -> Value {
     serde_json::from_str(&entry(path, "manifest.json")).unwrap()
+}
+
+#[test]
+fn live_snapshot_schedule_waits_fifteen_minutes_and_coalesces_busy_intervals() {
+    let mut schedule = LiveSnapshotSchedule::new();
+    assert!(!schedule.take_due(Duration::from_secs(899), false));
+    assert!(schedule.take_due(Duration::from_secs(900), false));
+    assert!(!schedule.take_due(Duration::from_secs(900), false));
+    assert!(!schedule.take_due(Duration::from_secs(1800), true));
+    assert!(!schedule.take_due(Duration::from_secs(3600), true));
+    assert!(schedule.take_due(Duration::from_secs(3601), false));
+    assert!(!schedule.take_due(Duration::from_secs(3601), false));
+    assert!(!schedule.take_due(Duration::from_secs(4500), false));
+    assert!(schedule.take_due(Duration::from_secs(4501), false));
+}
+
+#[test]
+fn live_snapshot_keeps_active_ownership_and_exit_produces_separate_final_report() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    s.set_pid(424242).unwrap();
+    let before = fs::read(s.directory().join("session.json")).unwrap();
+    let live = s.snapshot().unwrap().publish().unwrap();
+    assert_eq!(fs::read(s.directory().join("session.json")).unwrap(), before);
+    let report = manifest(&live);
+    assert_eq!(report["report_kind"], "live_snapshot");
+    assert_eq!(report["session_still_running"], true);
+    assert_eq!(report["session_state_at_snapshot"], "capturing");
+    assert!(report["termination"].is_null());
+    assert_eq!(report["completeness"], "partial");
+    assert!(safe_archive(&scratch.0, &live));
+    let status = latest(&scratch.0).unwrap();
+    assert_eq!(status.state, "capturing");
+    assert_eq!(status.archive_path, Some(live.to_string_lossy().into_owned()));
+    s.checkpoint("still_playing", json!({"frame":88})).unwrap();
+    fs::write(s.directory().join("frames-000.csv"), "sequence,frame_ms\n0,12.5\n1,16.6\n").unwrap();
+    let final_path = s.finish(json!({"kind":"exit","exit_code":0})).unwrap();
+    assert_ne!(live, final_path);
+    assert!(live.exists());
+    assert_eq!(manifest(&final_path)["report_kind"], "final_session");
+    assert_eq!(manifest(&final_path)["session_still_running"], false);
+    assert!(entry(&final_path, "frames-000.csv").contains("12.5"));
+    assert_eq!(latest(&scratch.0).unwrap().state, "ready");
+    assert!(s.snapshot().is_err());
+}
+
+#[test]
+fn live_snapshot_has_complete_stream_lines_and_does_not_hold_session_metadata_lock() {
+    let scratch = Scratch::new();
+    let s = Arc::new(populated(&scratch.0));
+    fs::write(s.directory().join("frames-000.csv"), "sequence,frame_ms\n0,16.6\n1,17.").unwrap();
+    fs::write(s.directory().join("stdout-000.log"), "finished line\nunfinished").unwrap();
+    let request = s.snapshot().unwrap();
+    let producer = s.clone();
+    let writer = std::thread::spawn(move || {
+        for sequence in 0..20 {
+            producer.checkpoint("playing", json!({"sequence":sequence})).unwrap();
+        }
+    });
+    let live = request.publish().unwrap();
+    writer.join().unwrap();
+    assert_eq!(entry(&live, "frames-000.csv"), "sequence,frame_ms\n0,16.6\n");
+    assert_eq!(entry(&live, "stdout-000.log"), "finished line\n");
+    assert_eq!(s.record.lock().unwrap().last_checkpoint["sequence"], 19);
+    let report = manifest(&live);
+    for name in ["frames-000.csv", "stdout-000.log", "events.jsonl"] {
+        let item = report["entries"].as_array().unwrap().iter().find(|entry| entry["name"] == name).unwrap();
+        assert_eq!(item["state"], "live_partial");
+    }
+    assert_eq!(report["live_snapshot"]["cross_file_atomic"], false);
+}
+
+#[test]
+fn live_snapshot_waits_for_complete_replay_publication_and_matching_sizes() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    finished_replay_fixture(&s);
+    fs::remove_file(s.directory().join("evidence/replay/capture-1/metadata.json")).unwrap();
+    let pending = s.snapshot().unwrap().publish().unwrap();
+    let pending_report = manifest(&pending);
+    assert_eq!(pending_report["raw_replay_groups"][0]["all_required_binary_files_included"], false);
+    let zip = zip::ZipArchive::new(File::open(&pending).unwrap()).unwrap();
+    assert!(!zip.file_names().any(|name| name.ends_with(".bin")));
+    drop(zip);
+    fs::write(s.directory().join("evidence/replay/capture-1/metadata.json"),
+        br#"{"schema":1,"finishedUnixMillis":123456}"#).unwrap();
+    let completed = s.snapshot().unwrap().publish().unwrap();
+    let report = manifest(&completed);
+    assert_eq!(report["raw_replay_groups"][0]["all_required_binary_files_included"], true);
+    assert_eq!(entry(&completed, "evidence/replay/capture-1/frame.bin"), "payload");
+    fs::write(s.directory().join("evidence/replay/capture-1/contents.bin"), b"changed payload").unwrap();
+    let changed = s.snapshot().unwrap().publish().unwrap();
+    assert_eq!(manifest(&changed)["raw_replay_groups"][0]["all_required_binary_files_included"], false);
+    assert!(manifest(&changed)["entries"].as_array().unwrap().iter().any(|entry|
+        entry["state"] == "omitted_pending_completion"));
+}
+
+#[test]
+fn failed_live_publish_preserves_prior_report_and_active_session() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let prior = s.snapshot().unwrap().publish().unwrap();
+    let request = s.snapshot().unwrap();
+    let blocked = scratch.0.join(live_archive_name(&request.record.session_id, request.live.sequence));
+    fs::create_dir(&blocked).unwrap();
+    assert!(request.publish().unwrap_err().contains("destination already exists"));
+    assert!(blocked.is_dir());
+    assert!(!blocked.with_extension("zip.partial").exists());
+    assert_eq!(latest(&scratch.0).unwrap().archive_path, Some(prior.to_string_lossy().into_owned()));
+    assert_eq!(s.record.lock().unwrap().state, "capturing");
+    assert!(s.record.lock().unwrap().error.is_none());
+    s.checkpoint("playing_after_snapshot_failure", json!({})).unwrap();
+    assert!(s.finish(json!({"kind":"exit"})).unwrap().exists());
+}
+
+#[test]
+fn finalization_cancels_queued_snapshot_without_publishing_after_exit() {
+    let scratch = Scratch::new();
+    let s = Arc::new(populated(&scratch.0));
+    let request = s.snapshot().unwrap();
+    let gate = s.publication_gate.lock().unwrap();
+    let live = std::thread::spawn(move || request.publish());
+    let finishing = s.clone();
+    let final_worker = std::thread::spawn(move || finishing.finish(json!({"kind":"exit"})));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !s.snapshot_closing.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(s.snapshot_closing.load(Ordering::Acquire));
+    drop(gate);
+    assert!(live.join().unwrap().unwrap_err().contains("cancelled"));
+    let path = final_worker.join().unwrap().unwrap();
+    assert!(safe_archive(&scratch.0, &path));
+    assert!(live_archives(&scratch.0).is_empty());
+}
+
+#[test]
+fn live_retention_keeps_latest_two_and_never_removes_final_or_unknown_files() {
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    let mut paths = Vec::new();
+    for _ in 0..4 { paths.push(s.snapshot().unwrap().publish().unwrap()); }
+    assert!(!paths[0].exists()); assert!(!paths[1].exists());
+    assert!(paths[2].exists()); assert!(paths[3].exists());
+    fs::write(scratch.0.join("unrelated-live-0000000000000001.zip"), b"keep").unwrap();
+    let final_path = s.finish(json!({})).unwrap();
+    retain_live_reports_globally(&scratch.0);
+    assert!(final_path.exists());
+    assert_eq!(live_archives(&scratch.0).len(), 2);
+    assert_eq!(fs::read(scratch.0.join("unrelated-live-0000000000000001.zip")).unwrap(), b"keep");
+}
+
+#[test]
+fn live_raw_source_mutation_during_streaming_removes_the_binary_group() {
+    struct MutatingWriter { inner: Cursor<Vec<u8>>, path: PathBuf, changed: bool }
+    impl Write for MutatingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if !self.changed {
+                OpenOptions::new().append(true).open(&self.path)?.write_all(b"changed during stream")?;
+                self.changed = true;
+            }
+            self.inner.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
+    }
+    impl Seek for MutatingWriter {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> { self.inner.seek(position) }
+    }
+    let scratch = Scratch::new();
+    let s = populated(&scratch.0);
+    finished_replay_fixture(&s);
+    let request = s.snapshot().unwrap();
+    let (mut files, mut entries, mut remaining, mut partial) =
+        (Vec::new(), Vec::new(), MAX_PAYLOAD_BYTES, false);
+    let (sources, _) = plan_evidence_with_live(s.directory(), &s.redactor,
+        &mut files, &mut entries, &mut remaining, &mut partial, Some(&request.live));
+    assert_eq!(sources.len(), 5);
+    let writer = MutatingWriter { inner: Cursor::new(Vec::new()), path: s.directory().join(&sources[0].name), changed: false };
+    let mut zip = zip::ZipWriter::new(writer);
+    assert!(!stream_binary_groups(&mut zip, s.directory(), &sources, &mut entries, &s.redactor).unwrap());
+    let mut cursor = zip.finish().unwrap().inner;
+    let length = cursor.position() as usize;
+    cursor.get_mut().truncate(length);
+    assert_eq!(zip::ZipArchive::new(cursor).unwrap().len(), 0);
+    assert_eq!(replay_export_coverage(&entries)[0]["all_required_binary_files_included"], false);
+    assert!(entries.iter().any(|entry| entry.state == "incomplete_source"));
 }
 
 #[test]

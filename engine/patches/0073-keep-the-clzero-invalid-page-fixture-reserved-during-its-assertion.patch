@@ -1,0 +1,44 @@
+From a8dd9677ea322c6b8759713eaa460432d47dad28 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 6 Dec 2026 20:03:18 -0700
+Subject: [PATCH] Keep the CLZERO invalid-page fixture reserved during its
+ assertion
+
+---
+ crates/leila-loader/src/console_insn.rs | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-loader/src/console_insn.rs b/crates/leila-loader/src/console_insn.rs
+index d78d0ba..506de14 100644
+--- a/crates/leila-loader/src/console_insn.rs
++++ b/crates/leila-loader/src/console_insn.rs
+@@ -728,7 +728,7 @@ mod tests {
+         use windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
+         use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler};
+         use windows_sys::Win32::System::Memory::{
+-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
++            MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+         };
+         static GUARDED: AtomicUsize = AtomicUsize::new(0);
+         static OPENED: AtomicUsize = AtomicUsize::new(0);
+@@ -786,11 +786,15 @@ mod tests {
+ 
+             RemoveVectoredExceptionHandler(handler);
+             GUARDED.store(0, Relaxed);
+-            VirtualFree(page as *mut _, 0, MEM_RELEASE);
++            // Keep this address reserved while testing the unmapped destination.
++            // Releasing it first lets a parallel test reuse it, and emulation could
++            // legitimately zero that other test's newly committed page.
++            assert_ne!(VirtualFree(page as *mut _, 4096, MEM_DECOMMIT), 0);
+             let mut context: CONTEXT = std::mem::zeroed();
+             context.Rip = code as u64 + 16;
+             context.Rax = page as u64;
+-            assert_eq!(emulate(&mut context), 0, "a clzero on free memory");
++            assert_eq!(emulate(&mut context), 0, "a clzero on decommitted memory");
++            assert_ne!(VirtualFree(page as *mut _, 0, MEM_RELEASE), 0);
+             VirtualFree(code as *mut _, 0, MEM_RELEASE);
+         }
+     }
+-- 
+2.56.1
+

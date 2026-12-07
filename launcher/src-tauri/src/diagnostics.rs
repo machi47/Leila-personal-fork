@@ -13,8 +13,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 
 const KIB: usize = 1024;
@@ -34,7 +34,26 @@ const MAX_METADATA_BYTES: usize = 128 * KIB;
 const MAX_SESSION_BYTES: usize = 256 * KIB;
 const MAX_EVENT_BYTES: u64 = 256 * KIB as u64;
 const MAX_COMPLETED: usize = 8;
+const MAX_LIVE_SNAPSHOTS: usize = 2;
+pub const LIVE_SNAPSHOT_INTERVAL_SECONDS: u64 = 15 * 60;
 static UNIQUE: AtomicU64 = AtomicU64::new(0);
+
+/// Missed intervals coalesce into one request; a slow writer never creates a
+/// backlog or concurrent packaging jobs. Time is elapsed from actual game spawn.
+pub struct LiveSnapshotSchedule {
+    next_due: Duration,
+}
+
+impl LiveSnapshotSchedule {
+    pub fn new() -> Self {
+        Self { next_due: Duration::from_secs(LIVE_SNAPSHOT_INTERVAL_SECONDS) }
+    }
+    pub fn take_due(&mut self, elapsed: Duration, worker_active: bool) -> bool {
+        if worker_active || elapsed < self.next_due { return false; }
+        self.next_due = elapsed.saturating_add(Duration::from_secs(LIVE_SNAPSHOT_INTERVAL_SECONDS));
+        true
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiagnosticsStatus {
@@ -84,6 +103,65 @@ pub struct DiagnosticsSession {
     record: Mutex<SessionRecord>,
     redactor: Redactor,
     finishing: AtomicBool,
+    snapshot_sequence: AtomicU64,
+    snapshot_closing: Arc<AtomicBool>,
+    publication_gate: Arc<Mutex<()>>,
+}
+
+#[derive(Clone)]
+struct SnapshotCancellation {
+    requested: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
+}
+
+impl SnapshotCancellation {
+    fn cancelled(&self) -> bool {
+        self.requested.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire)
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled() { Err("Live diagnostics snapshot cancelled".into()) } else { Ok(()) }
+    }
+}
+
+#[derive(Clone)]
+struct LiveArchive {
+    sequence: u64,
+    requested_unix_ms: u64,
+    cancellation: SnapshotCancellation,
+}
+
+/// An immutable metadata checkpoint that may be packaged on a background thread.
+/// It owns no game process, log drain, or mutable session record.
+pub struct DiagnosticsSnapshot {
+    root: PathBuf,
+    directory: PathBuf,
+    record: SessionRecord,
+    redactor: Redactor,
+    live: LiveArchive,
+    publication_gate: Arc<Mutex<()>>,
+}
+
+impl DiagnosticsSnapshot {
+    pub fn cancellation(&self) -> Arc<AtomicBool> { self.live.cancellation.requested.clone() }
+
+    pub fn publish(self) -> Result<PathBuf, String> {
+        let _publishing = self.publication_gate.lock().map_err(|_| "Diagnostics publication lock poisoned")?;
+        self.live.cancellation.check()?;
+        retain_live_snapshots(&self.root, &self.record.session_id, MAX_LIVE_SNAPSHOTS);
+        retain_live_reports_globally(&self.root);
+        let existing = live_archives(&self.root);
+        if existing.iter().filter(|(id, _, _)| id == &self.record.session_id).count() > MAX_LIVE_SNAPSHOTS
+            || existing.len() > MAX_COMPLETED * MAX_LIVE_SNAPSHOTS
+        {
+            return Err("Older live reports could not be retired; preserving them instead of growing snapshot storage".into());
+        }
+        let (archive, _) = build_archive_with_live(
+            &self.root, &self.directory, &self.record, &self.redactor, Some(&self.live),
+        )?;
+        retain_live_snapshots(&self.root, &self.record.session_id, MAX_LIVE_SNAPSHOTS);
+        retain_live_reports_globally(&self.root);
+        Ok(archive)
+    }
 }
 
 impl DiagnosticsSession {
@@ -145,6 +223,9 @@ impl DiagnosticsSession {
             record: Mutex::new(record),
             redactor,
             finishing: AtomicBool::new(false),
+            snapshot_sequence: AtomicU64::new(0),
+            snapshot_closing: Arc::new(AtomicBool::new(false)),
+            publication_gate: Arc::new(Mutex::new(())),
         };
         session.checkpoint("starting", json!({}))?;
         Ok(session)
@@ -161,6 +242,27 @@ impl DiagnosticsSession {
 
     pub fn events_path(&self) -> PathBuf {
         self.directory.join("events.jsonl")
+    }
+
+    /// Takes only a brief metadata lock. Publishing this request never changes
+    /// the live session state, its process identities, heartbeat, or termination.
+    pub fn snapshot(&self) -> Result<DiagnosticsSnapshot, String> {
+        let record = self.record.lock().map_err(|_| "Diagnostics lock poisoned")?;
+        if record.state != "capturing" || self.snapshot_closing.load(Ordering::Acquire) {
+            return Err("Diagnostics session is no longer available for live snapshots".into());
+        }
+        let sequence = self.snapshot_sequence.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+            |n| n.checked_add(1)).map_err(|_| "Diagnostics snapshot sequence exhausted")? + 1;
+        Ok(DiagnosticsSnapshot {
+            root: self.root.clone(), directory: self.directory.clone(), record: record.clone(),
+            redactor: self.redactor.clone(), publication_gate: self.publication_gate.clone(),
+            live: LiveArchive {
+                sequence, requested_unix_ms: now_ms(),
+                cancellation: SnapshotCancellation {
+                    requested: Arc::new(AtomicBool::new(false)), closing: self.snapshot_closing.clone(),
+                },
+            },
+        })
     }
 
     /// Persist full launch/build/hardware evidence independently of the smaller event record.
@@ -270,7 +372,11 @@ impl DiagnosticsSession {
         if self.finishing.swap(true, Ordering::AcqRel) {
             return Err("Diagnostics finalization already running".into());
         }
-        let result = self.finish_inner(outcome);
+        self.snapshot_closing.store(true, Ordering::Release);
+        let result = (|| {
+            let _publishing = self.publication_gate.lock().map_err(|_| "Diagnostics publication lock poisoned")?;
+            self.finish_inner(outcome)
+        })();
         self.finishing.store(false, Ordering::Release);
         if let Err(ref error) = result {
             if let Ok(mut record) = self.record.lock() {
@@ -302,6 +408,7 @@ impl DiagnosticsSession {
         record.completeness = completeness;
         record.error = None;
         self.persist(&record)?;
+        remove_live_partials(&self.root, &record.session_id);
         retain_completed(&self.root);
         Ok(archive)
     }
@@ -416,6 +523,9 @@ fn recover_with_idle_owner(
             record: Mutex::new(record),
             redactor: Redactor::new(redactions),
             finishing: AtomicBool::new(false),
+            snapshot_sequence: AtomicU64::new(0),
+            snapshot_closing: Arc::new(AtomicBool::new(false)),
+            publication_gate: Arc::new(Mutex::new(())),
         };
         let result = session.finish(json!({
             "kind":if owned_idle_recovery {"recovered_after_deferred_finalization"} else {"recovered_after_abrupt_exit"},
@@ -487,6 +597,10 @@ pub fn recent(root: &Path) -> Vec<DiagnosticsStatus> {
 fn status_for(root: &Path, record: &SessionRecord) -> DiagnosticsStatus {
     let archive = root.join(format!("{}.zip", record.session_id));
     let ready = safe_archive(root, &archive);
+    let available = if ready { Some(archive) } else {
+        live_archives(root).into_iter().filter(|(id, _, _)| id == &record.session_id)
+            .max_by_key(|(_, sequence, _)| *sequence).map(|(_, _, path)| path)
+    };
     DiagnosticsStatus {
         session_id: record.session_id.clone(),
         state: if ready {
@@ -494,7 +608,7 @@ fn status_for(root: &Path, record: &SessionRecord) -> DiagnosticsStatus {
         } else {
             record.state.clone()
         },
-        archive_path: ready.then(|| archive.to_string_lossy().into_owned()),
+        archive_path: available.map(|path| path.to_string_lossy().into_owned()),
         error: record.error.clone(),
         last_heartbeat_unix_ms: record.heartbeat_unix_ms,
         completeness: record.completeness.clone(),
@@ -676,6 +790,7 @@ fn discover_evidence(directory: &Path) -> EvidenceInventory {
     inventory
 }
 
+#[cfg(test)]
 fn plan_evidence(
     directory: &Path,
     redactor: &Redactor,
@@ -683,6 +798,39 @@ fn plan_evidence(
     entries: &mut Vec<EntryReport>,
     remaining: &mut usize,
     partial: &mut bool,
+) -> (Vec<BinarySource>, Value) {
+    plan_evidence_with_live(directory, redactor, files, entries, remaining, partial, None)
+}
+
+fn finished_replay_group(directory: &Path, group: &str, sources: &[EvidenceSource]) -> bool {
+    let read_json = |leaf: &str, limit| -> Option<Value> {
+        let name = format!("{group}/{leaf}");
+        let (bytes, _, truncated, changed) = read_archive_source(directory, &name, limit, true).ok()?;
+        if truncated || changed { return None; }
+        serde_json::from_slice(&bytes).ok()
+    };
+    let Some(metadata) = read_json("metadata.json", 64 * KIB) else { return false; };
+    if metadata.get("schema").and_then(Value::as_u64) != Some(1)
+        || !metadata.get("finishedUnixMillis").and_then(Value::as_u64).is_some_and(|time| time > 0)
+    { return false; }
+    let Some(coverage) = read_json("coverage.json", 2 * MIB) else { return false; };
+    if coverage.get("schema").and_then(Value::as_u64) != Some(1) { return false; }
+    let Some(files) = coverage.get("files").and_then(Value::as_array) else { return false; };
+    REPLAY_BINARY_FILES.iter().all(|leaf| {
+        let Some(source) = sources.iter().find(|source| source.name == format!("{group}/{leaf}")) else { return false; };
+        files.iter().any(|file| file.get("name").and_then(Value::as_str) == Some(*leaf)
+            && file.get("bytes").and_then(Value::as_u64) == Some(source.bytes))
+    })
+}
+
+fn plan_evidence_with_live(
+    directory: &Path,
+    redactor: &Redactor,
+    files: &mut Vec<(String, Vec<u8>)>,
+    entries: &mut Vec<EntryReport>,
+    remaining: &mut usize,
+    partial: &mut bool,
+    live: Option<&LiveArchive>,
 ) -> (Vec<BinarySource>, Value) {
     let inventory = discover_evidence(directory);
     let observed = inventory.sources.len();
@@ -693,6 +841,7 @@ fn plan_evidence(
     let mut groups: BTreeMap<String, Vec<EvidenceSource>> = BTreeMap::new();
     let mut independent = Vec::new();
     for source in inventory.sources {
+        if check_snapshot(live).is_err() { break; }
         if source.name.starts_with("evidence/replay/capture-") {
             groups.entry(source.name.rsplit_once('/').unwrap().0.to_owned()).or_default();
         }
@@ -704,15 +853,17 @@ fn plan_evidence(
                     Some("Structured evidence exceeded its bounded text allowance".into())));
                 continue;
             }
-            match read_bounded(directory, Path::new(&source.name), limit) {
-                Ok((bytes, original, truncated)) => {
+            match read_archive_source(directory, &source.name, limit, live.is_some()) {
+                Ok((bytes, original, truncated, changed)) => {
                     let (text, invalid) = sanitize_source(&source.name, &bytes, redactor);
                     let (text, clipped) = fit_source(&source.name, &text, limit);
                     let incomplete = truncated || clipped || invalid;
                     *partial |= incomplete;
+                    let live_stream = live.is_some() && line_stream(&source.name);
                     let mut report = evidence_report(source.name.clone(),
-                        if incomplete { "truncated" } else { "included" }, original,
-                        incomplete.then(|| "Structured evidence is incomplete; consult original size and marked excerpts".into()));
+                        if live_stream { "live_partial" } else if incomplete { "truncated" } else { "included" }, original,
+                        if live_stream { Some(format!("Bounded live stream excerpt; trailing partial line omitted. Changed during read: {changed}. No terminal or cross-file atomic checkpoint is claimed.")) }
+                        else { incomplete.then(|| "Structured evidence is incomplete; consult original size and marked excerpts".into()) });
                     report.included_bytes = text.len();
                     report.sha256 = Some(hex_hash(text.as_bytes()));
                     *remaining -= text.len();
@@ -737,13 +888,18 @@ fn plan_evidence(
     for source in independent {
         plan_binary(source, entries, &mut binaries, remaining, partial, None);
     }
+    let mut finished_groups = std::collections::BTreeSet::new();
     for (group, sources) in groups {
         let missing: Vec<_> = REPLAY_BINARY_FILES.iter().filter(|leaf| {
             !sources.iter().any(|s| s.name == format!("{group}/{leaf}"))
         }).collect();
         let bytes = sources.iter().try_fold(0u64, |sum, s| sum.checked_add(s.bytes));
+        let finished = live.is_none() || finished_replay_group(directory, &group, &sources);
+        if finished { finished_groups.insert(group.clone()); }
         let reason = if !missing.is_empty() {
             Some("Required raw replay files are missing; raw binary group was not included")
+        } else if !finished {
+            Some("Recorder group is not finished or its atomic completion metadata/coverage sizes do not match; live archive defers the entire raw group")
         } else if bytes.is_none_or(|bytes| bytes > *remaining as u64) {
             Some("Complete raw replay group exceeds the remaining payload allowance; none of its binary files were truncated or included")
         } else { None };
@@ -757,13 +913,17 @@ fn plan_evidence(
         }
     }
     for source in images {
-        plan_binary(source, entries, &mut binaries, remaining, partial, None);
+        let group = source.name.rsplit_once('/').map(|(group, _)| group);
+        let pending = live.is_some() && group.is_some_and(|group| !finished_groups.contains(group));
+        plan_binary(source, entries, &mut binaries, remaining, partial,
+            pending.then_some("Recorder group is not finished; image preview deferred until a completed capture is available"));
     }
     (binaries, json!({
         "schema_version":1, "observed_allowlisted_files":observed,
         "discovery_limited":inventory.limited,"unknown_or_incomplete_files_excluded":inventory.ignored,
         "binary_stream_buffer_bytes":EVIDENCE_STREAM_BYTES,
         "binary_policy":"Whole files only; required raw replay binaries admitted as a group. File completeness is not GPU replay validation.",
+        "live_requires_recorder_completion":live.is_some(),
         "raw_replay_required_files":REPLAY_BINARY_FILES,
         "gpu_replay_validation":"Not inferred by the archive writer; consult captured coverage and analysis results."
     }))
@@ -781,7 +941,9 @@ fn plan_binary(
         "Complete binary exceeds the remaining payload allowance; it was not truncated"));
     let mut report = evidence_report(source.name.clone(), "pending", source.bytes, None);
     if let Some(reason) = refusal {
-        report.state = if group_refusal.is_some_and(|reason| reason.contains("missing")) {
+        report.state = if group_refusal.is_some_and(|reason| reason.contains("not finished")) {
+            "omitted_pending_completion"
+        } else if group_refusal.is_some_and(|reason| reason.contains("missing")) {
             "omitted_incomplete_group"
         } else {
             "omitted_budget"
@@ -987,6 +1149,21 @@ fn build_archive(
     record: &SessionRecord,
     redactor: &Redactor,
 ) -> Result<(PathBuf, String), String> {
+    build_archive_with_live(root, directory, record, redactor, None)
+}
+
+fn check_snapshot(live: Option<&LiveArchive>) -> Result<(), String> {
+    live.map_or(Ok(()), |live| live.cancellation.check())
+}
+
+fn build_archive_with_live(
+    root: &Path,
+    directory: &Path,
+    record: &SessionRecord,
+    redactor: &Redactor,
+    live: Option<&LiveArchive>,
+) -> Result<(PathBuf, String), String> {
+    check_snapshot(live)?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut entries = Vec::new();
     let mut remaining = MAX_TEXT_PAYLOAD_BYTES;
@@ -997,7 +1174,7 @@ fn build_archive(
         .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
     let metadata_truncated =
         record.metadata.get("truncated").and_then(Value::as_bool) == Some(true);
-    let mut partial = record.recovered
+    let mut partial = live.is_some() || record.recovered
         || record.dropped_events != 0
         || record.error.is_some()
         || capture_error
@@ -1007,6 +1184,7 @@ fn build_archive(
     remaining = remaining.saturating_sub(metadata.len());
     files.push(("metadata.json".into(), metadata));
     for spec in source_specs() {
+        check_snapshot(live)?;
         let mut report = EntryReport {
             name: spec.name.clone(),
             priority: spec.priority,
@@ -1016,8 +1194,8 @@ fn build_archive(
             sha256: None,
             detail: None,
         };
-        match read_bounded(directory, Path::new(&spec.name), spec.limit) {
-            Ok((bytes, original, mut truncated)) => {
+        match read_archive_source(directory, &spec.name, spec.limit, live.is_some()) {
+            Ok((bytes, original, mut truncated, changed)) => {
                 report.source_bytes = original;
                 if remaining < 1024 {
                     report.state = "omitted_budget".into();
@@ -1030,10 +1208,13 @@ fn build_archive(
                     let limit = remaining.min(spec.limit);
                     let (included, output_truncated) = fit_source(&spec.name, &text, limit);
                     truncated |= output_truncated || invalid_json;
-                    report.state = if truncated { "truncated" } else { "included" }.into();
+                    let live_stream = live.is_some() && line_stream(&spec.name);
+                    report.state = if live_stream { "live_partial" } else if truncated { "truncated" } else { "included" }.into();
                     report.included_bytes = included.len();
                     report.sha256 = Some(hex_hash(included.as_bytes()));
-                    if invalid_json {
+                    if live_stream {
+                        report.detail = Some(format!("Live bounded stream excerpt; no terminal checkpoint or cross-file atomicity is claimed. Trailing incomplete line removed when present. Source changed during read: {changed}; size/output limits or incomplete records: {truncated}."));
+                    } else if invalid_json {
                         report.detail = Some("Invalid or incomplete JSON was retained as escaped diagnostic fragments; context and records may be missing".into());
                     } else if truncated {
                         report.detail = Some(
@@ -1058,13 +1239,15 @@ fn build_archive(
     }
     let text_used = MAX_TEXT_PAYLOAD_BYTES - remaining;
     remaining = MAX_PAYLOAD_BYTES.saturating_sub(text_used);
-    let (binaries, evidence_summary) = plan_evidence(
-        directory, redactor, &mut files, &mut entries, &mut remaining, &mut partial,
+    let (binaries, evidence_summary) = plan_evidence_with_live(
+        directory, redactor, &mut files, &mut entries, &mut remaining, &mut partial, live,
     );
+    check_snapshot(live)?;
     let (frame_coverage, coverage_has_loss) = frame_coverage(&files);
     partial |= coverage_has_loss;
     let mut completeness = if partial { "partial" } else { "complete" };
-    let name = format!("{}.zip", record.session_id);
+    let name = live.map_or_else(|| format!("{}.zip", record.session_id),
+        |live| live_archive_name(&record.session_id, live.sequence));
     let partial_name = format!("{name}.partial");
     let final_path = root.join(&name);
     let partial_path = root.join(&partial_name);
@@ -1074,11 +1257,14 @@ fn build_archive(
     remove_regular_if_exists(root, Path::new(&partial_name))?;
     let archive_file = safe_create(root, Path::new(&partial_name), false)?;
     let result = (|| -> Result<(), String> {
-        let mut zip = zip::ZipWriter::new(CappedWriter::new(archive_file, MAX_ARCHIVE_BYTES));
+        let mut writer = CappedWriter::new(archive_file, MAX_ARCHIVE_BYTES);
+        writer.cancellation = live.map(|live| live.cancellation.clone());
+        let mut zip = zip::ZipWriter::new(writer);
         let options = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o600);
         for (entry, bytes) in &files {
+            check_snapshot(live)?;
             if !safe_archive_entry_name(entry) {
                 return Err("Unsafe ZIP entry name".into());
             }
@@ -1090,6 +1276,16 @@ fn build_archive(
         let final_ms = now_ms();
         let manifest = json!({
             "schema_version":2,"session_id":record.session_id,"created_unix_ms":record.created_unix_ms,
+            "report_kind":if live.is_some() {"live_snapshot"} else {"final_session"},
+            "session_state_at_snapshot":record.state,"session_still_running":live.is_some(),
+            "live_snapshot":live.map(|live| json!({
+                "sequence":live.sequence,"requested_unix_ms":live.requested_unix_ms,
+                "published_unix_ms":final_ms,"interval_seconds":LIVE_SNAPSHOT_INTERVAL_SECONDS,
+                "terminal":false,"session_ownership_unchanged":true,
+                "cross_file_atomic":false,"logs_are_live_partial_excerpts":true,
+                "replay_policy":"Only finished recorder groups with matching coverage sizes; binary source changes remove the affected group. No GPU replay helper is run while gameplay is active.",
+                "retention":"Newest two live reports per session, plus its separate final report."
+            })),
             "last_heartbeat_unix_ms":record.heartbeat_unix_ms,"finalized_unix_ms":final_ms,
             "last_stage":record.stage,"termination":record.termination,"last_checkpoint":record.last_checkpoint,
             "completeness":completeness,
@@ -1135,12 +1331,14 @@ fn build_archive(
                 "Not reported by the launcher; do not infer a version from the GPU name.".into()
             });
         let readme = format!(
-            "LEILA LOCAL DIAGNOSTICS\n\nSession: {}\nArchive completeness (bounded snapshot): {}\nLast launcher capture heartbeat (Unix ms): {}\nFinalized (Unix ms): {}\nLast stage: {}\nTermination: {}\nRecovered after abrupt exit: {}\nDriver metadata: {}\nFrame coverage: {}\n\n\
+            "LEILA LOCAL DIAGNOSTICS\n\nReport: {}\nSession: {}\nArchive completeness (bounded snapshot): {}\nLast launcher capture heartbeat (Unix ms): {}\nZIP published (Unix ms): {}\nLast stage: {}\nTermination: {}\nRecovered session: {}\nDriver metadata: {}\nFrame coverage: {}\n\n\
              Read manifest.json for every included, missing, rejected, truncated or budget-omitted entry.\n\
              Read frame-summary.json for frame counts, rotation order, timestamp coverage and lost samples.\n\
              This is a bounded record, not a full execution trace. CSV/log endings may be partial after a crash.\n\
              Archive completeness does not mean that the entire game session or its final frames were captured.\n\
              A recording engine summary is a periodic checkpoint; only stopped confirms a terminal checkpoint.\n\
+             A live report leaves the game and capture running. Its stream excerpts are partial and are not one atomic instant.\n\
+             Live reports package completed evidence already available; post-run GPU analysis waits until gameplay ends.\n\
              Frame files retain engine-selected first/worst samples and a bounded rotating history.\n\
              Logs may contain only their beginning and end; truncation is explicit.\n\
              Known shader and replay evidence may include original title code and captured GPU resource bytes.\n\
@@ -1152,6 +1350,7 @@ fn build_archive(
              Binary files are streamed, never truncated to fit; raw replay binaries are admitted together.\n\
              Presence of every raw file does not establish replay correctness. Consult evidence coverage and analysis.\n\
              GPU queue estimates and CPU wait intervals overlap; never add them as independent costs.\n",
+            if live.is_some() {"LIVE SNAPSHOT — game/capture continue; separate exit ZIP follows"} else {"FINAL SESSION REPORT"},
             record.session_id,completeness,record.heartbeat_unix_ms,final_ms,record.stage,termination,record.recovered,driver,frame_coverage,
         );
         zip.start_file("README.txt", options).map_err(err)?;
@@ -1167,6 +1366,7 @@ fn build_archive(
             return Err("ZIP exceeds its hard byte limit".into());
         }
         drop(writer);
+        check_snapshot(live)?;
         // All paths are internally generated. Never replace an existing non-archive/reparse file.
         if fs::symlink_metadata(&final_path).is_ok() {
             return Err("Archive destination already exists".into());
@@ -1383,14 +1583,21 @@ fn fit_source(name: &str, text: &str, limit: usize) -> (String, bool) {
 struct CappedWriter<W> {
     inner: W,
     cap: u64,
+    cancellation: Option<SnapshotCancellation>,
 }
 impl<W> CappedWriter<W> {
     fn new(inner: W, cap: u64) -> Self {
-        Self { inner, cap }
+        Self { inner, cap, cancellation: None }
+    }
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self.cancellation.as_ref().is_some_and(SnapshotCancellation::cancelled) {
+            Err(io::Error::other("Live diagnostics snapshot cancelled"))
+        } else { Ok(()) }
     }
 }
 impl<W: Write + Seek> Write for CappedWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.check_cancelled()?;
         let pos = self.inner.stream_position()?;
         if pos
             .checked_add(bytes.len() as u64)
@@ -1402,11 +1609,13 @@ impl<W: Write + Seek> Write for CappedWriter<W> {
         self.inner.write(bytes)
     }
     fn flush(&mut self) -> io::Result<()> {
+        self.check_cancelled()?;
         self.inner.flush()
     }
 }
 impl<W: Write + Seek> Seek for CappedWriter<W> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.check_cancelled()?;
         let old = self.inner.stream_position()?;
         let new = self.inner.seek(pos)?;
         if new > self.cap {
@@ -1419,6 +1628,7 @@ impl<W: Write + Seek> Seek for CappedWriter<W> {
     }
 }
 
+#[derive(Clone)]
 struct Redactor {
     roots: Vec<(Regex, String)>,
     credential: Regex,
@@ -1740,10 +1950,40 @@ fn read_bounded(
 ) -> Result<(Vec<u8>, u64, bool), String> {
     let mut file = safe_open(root, relative)?;
     let size = file.metadata().map_err(err)?.len();
+    read_bounded_file(&mut file, size, limit)
+}
+
+fn line_stream(name: &str) -> bool {
+    name.ends_with(".csv") || name.ends_with(".jsonl") || name.ends_with(".log")
+}
+
+fn read_archive_source(root: &Path, name: &str, limit: usize, live: bool)
+    -> Result<(Vec<u8>, u64, bool, bool), String>
+{
+    if !live {
+        return read_bounded(root, Path::new(name), limit).map(|(bytes, size, clipped)| (bytes, size, clipped, false));
+    }
+    let mut file = safe_open(root, Path::new(name))?;
+    let before = file.metadata().map_err(err)?;
+    let (mut bytes, original, mut truncated) = read_bounded_file(&mut file, before.len(), limit)?;
+    let after = file.metadata().map_err(err)?;
+    let changed = before.len() != after.len() || before.modified().ok() != after.modified().ok();
+    if !line_stream(name) && changed {
+        return Err("Published structured evidence changed during live snapshot; deferred to a later report".into());
+    }
+    if line_stream(name) && !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        let complete = bytes.iter().rposition(|&byte| byte == b'\n').map_or(0, |at| at + 1);
+        bytes.truncate(complete);
+        truncated = true;
+    }
+    Ok((bytes, original, truncated, changed))
+}
+
+fn read_bounded_file(file: &mut File, size: u64, limit: usize) -> Result<(Vec<u8>, u64, bool), String> {
     if size <= limit as u64 {
         let mut bytes = Vec::with_capacity(size as usize);
-        (&mut file)
-            .take(limit as u64)
+        (&mut *file)
+            .take(size)
             .read_to_end(&mut bytes)
             .map_err(err)?;
         return Ok((bytes, size, false));
@@ -1757,7 +1997,7 @@ fn read_bounded(
     bytes.extend_from_slice(marker.as_bytes());
     file.seek(SeekFrom::Start(size - tail_len as u64))
         .map_err(err)?;
-    (&mut file)
+    (&mut *file)
         .take(tail_len as u64)
         .read_to_end(&mut bytes)
         .map_err(err)?;
@@ -1854,6 +2094,55 @@ fn read_record(root: &Path, directory: &Path) -> Result<SessionRecord, String> {
     }
     Ok(record)
 }
+
+fn live_archive_name(id: &str, sequence: u64) -> String {
+    format!("{id}-live-{sequence:016x}.zip")
+}
+
+fn live_archive_identity(name: &str) -> Option<(&str, u64)> {
+    let (id, sequence) = name.strip_suffix(".zip")?.rsplit_once("-live-")?;
+    if !session_name(id) || sequence.len() != 16 || !sequence.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let sequence = u64::from_str_radix(sequence, 16).ok()?;
+    (sequence != 0).then_some((id, sequence))
+}
+
+fn live_archives(root: &Path) -> Vec<(String, u64, PathBuf)> {
+    let Ok(entries) = fs::read_dir(root) else { return Vec::new(); };
+    entries.flatten().filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let (id, sequence) = live_archive_identity(&name)?;
+        safe_archive(root, &entry.path()).then(|| (id.to_owned(), sequence, entry.path()))
+    }).collect()
+}
+
+fn retain_live_snapshots(root: &Path, id: &str, keep: usize) {
+    let mut snapshots: Vec<_> = live_archives(root).into_iter().filter(|(owner, _, _)| owner == id).collect();
+    snapshots.sort_by_key(|(_, sequence, _)| std::cmp::Reverse(*sequence));
+    for (_, _, path) in snapshots.into_iter().skip(keep) {
+        if let Ok(relative) = path.strip_prefix(root) { let _ = remove_regular_if_exists(root, relative); }
+    }
+}
+
+fn retain_live_reports_globally(root: &Path) {
+    let mut snapshots = live_archives(root);
+    snapshots.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    for (_, _, path) in snapshots.into_iter().skip(MAX_COMPLETED * MAX_LIVE_SNAPSHOTS) {
+        if let Ok(relative) = path.strip_prefix(root) { let _ = remove_regular_if_exists(root, relative); }
+    }
+}
+
+fn remove_live_partials(root: &Path, id: &str) {
+    let Ok(entries) = fs::read_dir(root) else { return; };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.strip_suffix(".partial").and_then(live_archive_identity).is_some_and(|(owner, _)| owner == id) {
+            let _ = remove_regular_if_exists(root, Path::new(&name));
+        }
+    }
+}
+
 fn safe_archive(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
@@ -1892,10 +2181,18 @@ fn safe_archive(root: &Path, path: &Path) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
         return false;
     };
-    let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
-    value.get("session_id").and_then(Value::as_str) == Some(id)
+    if let Some((id, sequence)) = live_archive_identity(name) {
+        value.get("session_id").and_then(Value::as_str) == Some(id)
+            && value.get("report_kind").and_then(Value::as_str) == Some("live_snapshot")
+            && value.pointer("/live_snapshot/sequence").and_then(Value::as_u64) == Some(sequence)
+    } else {
+        let Some(id) = name.strip_suffix(".zip").filter(|id| session_name(id)) else { return false; };
+        value.get("session_id").and_then(Value::as_str) == Some(id)
+            && value.get("report_kind").and_then(Value::as_str) != Some("live_snapshot")
+    }
 }
 fn retain_completed(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {
@@ -1917,6 +2214,8 @@ fn retain_completed(root: &Path) {
         if fs::remove_file(path).is_err() {
             continue;
         }
+        retain_live_snapshots(root, &id, 0);
+        remove_live_partials(root, &id);
         let directory = root.join(id);
         if fs::symlink_metadata(&directory)
             .map(|m| m.is_dir() && !is_link(&m))

@@ -8,12 +8,12 @@
       "sha256": "0571234cb22d9baa2582bc25515d32f69eca07a9e43c77b1d654aa20f84b35db"
     },
     ".github/workflows/windows-candidate.yml": {
-      "bytes": 19413,
-      "sha256": "9a59ed08d5c7724c8edb8a478791a6ab2ef8fef86fe31c64351933c88d5dd1c6"
+      "bytes": 20854,
+      "sha256": "82a170bf4d533a23db7e40243729a7700cb9a19e0d17fea15a738930580c0125"
     },
     ".gitignore": {
-      "bytes": 164,
-      "sha256": "e44749e975c9c0da08871eff10c0b3b7f931b29d02a9efc8f8deebcdddf43387"
+      "bytes": 177,
+      "sha256": "e2b7b1839b48c2c89b13052489236ddddcbf2b8eb2946d13a53808fe3fc7d433"
     },
     "ASYNC-FG-DESIGN.md": {
       "bytes": 14435,
@@ -32,16 +32,16 @@
       "sha256": "6efbf22883d0b9bcec4346ef7ffef4ff4ca396bab180ebb7bf00aad0b8c7aa2d"
     },
     "README.md": {
-      "bytes": 6229,
-      "sha256": "fcb04f78793518c48e0fd0068b4d9b7e3332f576e953dc9f295df63377917dc3"
+      "bytes": 6811,
+      "sha256": "a3291559373035a49d171bf4c198779acea3f3498016b78852b3b1a5f1d3fb6b"
     },
     "START-HERE.md": {
       "bytes": 6356,
       "sha256": "17ca6be20bacd07cf844dab469141dfcd9db150b1a9dd2fa6acfd51ed0331a0f"
     },
     "VALIDATION.md": {
-      "bytes": 11372,
-      "sha256": "c2da600e2bb540e210d809c7c85282a4ced1028a5b0ae99726eb9b0a8e7ae724"
+      "bytes": 12365,
+      "sha256": "2f2e359aa18951d1034e00d89dd61d49f8f0cbcd3cde942d3e6b5f6b3605775e"
     },
     "WINDOWS-PERFORMANCE-HANDOFF.md": {
       "bytes": 52524,
@@ -2163,6 +2163,14 @@
       "bytes": 32240,
       "sha256": "e55ab0f3ea729a5102017844a1314204f762be732cef75aef78d14ffd4f84ab7"
     },
+    "engine/patches/0072-bound-evidence-serialization-and-preserve-finalized-captures-across-retries.patch": {
+      "bytes": 26121,
+      "sha256": "8dcce6b7c5881bff0196773b51d990ae16d3ceadd7bcf28600a82eedcad68330"
+    },
+    "engine/patches/0073-keep-the-clzero-invalid-page-fixture-reserved-during-its-assertion.patch": {
+      "bytes": 2270,
+      "sha256": "e4aa840eb9c1a819a93bb5a4b9591709fcc72b558716f8a1a8d19158fb8fa335"
+    },
     "engine/starter-pipelines.bin": {
       "bytes": 1679670,
       "sha256": "eda604ca70311d5279c7788da428fa26ee6158e938577eb6c2bd8c5453edcb6c"
@@ -2174,6 +2182,10 @@
     "engineering/AUTOMATIC-WORKLOAD-EVIDENCE.md": {
       "bytes": 10252,
       "sha256": "3bc2bfe040a9fa91463fbefccd22542ed35450a2edfa3ce8f404617a5e13e684"
+    },
+    "engineering/CNF-LARP-COMPARISON.md": {
+      "bytes": 12755,
+      "sha256": "8b9713d9fbacc37c26f54f087d09a61e0e43cc496d6a8e611d9b8cbe1c2c6621"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
@@ -2708,8 +2720,8 @@
       "sha256": "47b2fd47729545d147f28bbd33b0ec2ec8dc82e3d8d0ac15afd4e58adc2d2696"
     },
     "launcher/src-tauri/src/diagnostics.rs": {
-      "bytes": 83567,
-      "sha256": "619e3e00b4339acc2197c169b7428c3ba7f8ca5f2741dad7a0e7ea0b19a954c4"
+      "bytes": 98494,
+      "sha256": "34db6b7194189b8842a1f49ed2e74f434998254b5db9340d48fa49286aa38469"
     },
     "launcher/src-tauri/src/diagnostics/README.md": {
       "bytes": 6216,
@@ -2740,8 +2752,8 @@
       "sha256": "056dd9fc15ae67ece1b0f6e637e1e87df75c6f719c155fca8aafe6c0bca49917"
     },
     "launcher/src-tauri/src/diagnostics/tests.rs": {
-      "bytes": 40474,
-      "sha256": "0c622e064a3de98ca1b02b948417bdf1fa52e7c8f5b66c019684153ad1263a99"
+      "bytes": 50528,
+      "sha256": "cf1d03b0026195ea63b1d584639d1c6e727ce518a4619a6176fb1838aeeaed44"
     },
     "launcher/src-tauri/src/download.rs": {
       "bytes": 9631,
@@ -2768,8 +2780,8 @@
       "sha256": "3c511e7d5a29cdbf897a4033f92fde42317f30b31609cc354231f59c7c540b2e"
     },
     "launcher/src-tauri/src/launch.rs": {
-      "bytes": 69920,
-      "sha256": "8899820de72808105ed733c94635aaba3f18441abd465bec94f8224fe74d0bc1"
+      "bytes": 74570,
+      "sha256": "b346a33fa44a5c8e5043920f8fe22e8cf91e9bbf47a5d072ba79a159898f1c98"
     },
     "launcher/src-tauri/src/launch_log.rs": {
       "bytes": 13821,
@@ -2948,8 +2960,8 @@
       "sha256": "dce634e55e7b2850199964d9a5e3c096890a7108e7adbd5346c4631504fc3db1"
     },
     "performance-provenance.json": {
-      "bytes": 18296,
-      "sha256": "9f88e2be06c47aa56ac8eac4817a16c3729046cb3535821c90139054459e3942"
+      "bytes": 19134,
+      "sha256": "a6555e21965f7b5881a61838e77ab7b97e639b33010d00e464e91ee81cb6807d"
     },
     "scripts/build-auto-capture.ps1": {
       "bytes": 2479,
@@ -2966,6 +2978,18 @@
     "scripts/prepare-candidate.ps1": {
       "bytes": 2265,
       "sha256": "5f00ff32838f9564717ed069b495b8bd335079f6d9859b1e5ef0744e49f62c6c"
+    },
+    "scripts/prepare-release.py": {
+      "bytes": 8144,
+      "sha256": "f6b88a6d01cc5596553194ac65b6199e269ce54197e13e89eff1aac6e757ac40"
+    },
+    "scripts/publish-release.sh": {
+      "bytes": 5182,
+      "sha256": "2faf840e2d2d706fdeb60f6891c248b2c576859de1c04c0280d608a32c15c80f"
+    },
+    "scripts/tests/test_prepare_release.py": {
+      "bytes": 12457,
+      "sha256": "b9bb48e720003819880ee7190b17fb65791d474a3926d27869fb3ccd65a37912"
     },
     "shader-performance-audit.md": {
       "bytes": 10347,
