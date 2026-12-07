@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "campaign": "leila-r5-parallel-2026-12-07",
+  "repository": "machi47/Leila-personal-fork",
+  "sourceBaseline": "ab1c98144a06a684cceb48fa603e9a0bfddbf852",
+  "engineBaselineTree": "b0823df7f44df05c771124b520a733542162b979",
+  "anchorBranch": "parallel/r5-base",
+  "runtimeChangesMadeByThisPlan": false,
+  "integrationOwned": [
+    "all Cargo.toml/Cargo.lock files and feature/dependency changes",
+    "crates/leila-gpu/src/lib.rs; crates/leila-loader/src/lib.rs; crates/leila-hle/src/lib.rs; modules/mod.rs; apps/leila/src/main.rs",
+    "GPU capability discovery and GPU pipeline cache-key call sites needed by native-half",
+    "the fed-heap typed-SRV consumer seam in descriptor/host.rs after lane 02",
+    "launcher/**, performance-kit/**, scripts/**, .github/**",
+    "engine/patches/**, engine/base-d/**, performance-provenance.json, WORKPACK-SHA256.json",
+    "root README/START-HERE/CODEX-START-HERE/VALIDATION and shared engineering summaries",
+    "shared diagnostics schema and publication manifests"
+  ],
+  "lanes": [
+    {
+      "id": "01-producer-heap",
+      "title": "Producer-announced GPU heap",
+      "wave": 2,
+      "branch": "parallel/r5/01-producer-heap",
+      "dependencies": [
+        "02-descriptor-lifetimes",
+        "06-rage-streaming",
+        "08-cnf-delta"
+      ],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/01-producer-heap/",
+      "engineOwnedPaths": [
+        "apps/leila/src/heap_events.rs",
+        "apps/leila/src/heap_events/**",
+        "apps/leila/src/run.rs",
+        "crates/leila-game/src/lib.rs",
+        "crates/leila-game/src/hooks.rs",
+        "crates/leila-game/src/hooks/**",
+        "crates/leila-loader/src/detour.rs",
+        "crates/leila-loader/src/detour/**",
+        "crates/leila-gpu/src/heapfeed.rs",
+        "crates/leila-gpu/src/heapfeed/**",
+        "crates/leila-gpu/src/heap_twin.rs",
+        "crates/leila-gpu/src/heap_hooks.rs",
+        "crates/leila-gpu/src/heap_marks.rs",
+        "crates/leila-gpu/src/shadow.rs",
+        "crates/leila-gpu/src/shadow/**",
+        "crates/leila-gpu/src/host.rs",
+        "crates/leila-gpu/src/host/send.rs",
+        "crates/leila-gpu/src/host/send/**",
+        "crates/leila-gpu/src/host/upq.rs",
+        "crates/leila-gpu/src/host/card_copy.rs",
+        "crates/leila-gpu/src/host/heap_order.rs",
+        "crates/leila-gpu/src/watch.rs",
+        "crates/leila-gpu/src/watch/**",
+        "crates/leila-gpu/src/inplace.rs",
+        "crates/leila-gpu/src/inplace/**",
+        "crates/leila-gpu/src/queue.rs",
+        "crates/leila-gpu/src/queue/**",
+        "crates/leila-gpu/src/gpu_owned.rs",
+        "crates/leila-gpu/src/gpu_owned/**"
+      ],
+      "prompt": "engineering/parallel-r5/prompts/01-producer-heap.md"
+    },
+    {
+      "id": "02-descriptor-lifetimes",
+      "title": "Descriptor lifetime and deferred work",
+      "wave": 1,
+      "branch": "parallel/r5/02-descriptor-lifetimes",
+      "dependencies": [],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/02-descriptor-lifetimes/",
+      "engineOwnedPaths": [
+        "crates/leila-gpu/src/descriptor.rs",
+        "crates/leila-gpu/src/descriptor/**"
+      ],
+      "prompt": "engineering/parallel-r5/prompts/02-descriptor-lifetimes.md"
+    },
+    {
+      "id": "03-native-half",
+      "title": "Native half shader execution",
+      "wave": 2,
+      "branch": "parallel/r5/03-native-half",
+      "dependencies": [
+        "07-rdna-contracts"
+      ],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/03-native-half/",
+      "engineOwnedPaths": [
+        "crates/leila-shader/src/**",
+        "crates/leila-shader/tests/**",
+        "crates/leila-shader/examples/**"
+      ],
+      "prompt": "engineering/parallel-r5/prompts/03-native-half.md"
+    },
+    {
+      "id": "04-storage-io",
+      "title": "Completion-driven storage reads",
+      "wave": 1,
+      "branch": "parallel/r5/04-storage-io",
+      "dependencies": [],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/04-storage-io/",
+      "engineOwnedPaths": [
+        "crates/leila-hle/src/modules/dstorage.rs",
+        "crates/leila-hle/src/modules/dstorage/**"
+      ],
+      "prompt": "engineering/parallel-r5/prompts/04-storage-io.md"
+    },
+    {
+      "id": "05-audio-async",
+      "title": "Audio carry and async operation ownership",
+      "wave": 1,
+      "branch": "parallel/r5/05-audio-async",
+      "dependencies": [],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/05-audio-async/",
+      "engineOwnedPaths": [
+        "crates/leila-hle/src/modules/audio.rs",
+        "crates/leila-hle/src/modules/audio/**",
+        "crates/leila-hle/src/modules/xasync.rs",
+        "crates/leila-hle/src/modules/xasync/**",
+        "crates/leila-hle/src/modules/xaudio2.rs",
+        "crates/leila-hle/src/modules/xaudio2/**"
+      ],
+      "prompt": "engineering/parallel-r5/prompts/05-audio-async.md"
+    },
+    {
+      "id": "06-rage-streaming",
+      "title": "RAGE streaming, memory and VM contract research",
+      "wave": 1,
+      "branch": "parallel/r5/06-rage-streaming",
+      "dependencies": [],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/06-rage-streaming/",
+      "engineOwnedPaths": [],
+      "prompt": "engineering/parallel-r5/prompts/06-rage-streaming.md"
+    },
+    {
+      "id": "07-rdna-contracts",
+      "title": "RDNA3 rendering and shader semantic research",
+      "wave": 1,
+      "branch": "parallel/r5/07-rdna-contracts",
+      "dependencies": [],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/07-rdna-contracts/",
+      "engineOwnedPaths": [],
+      "prompt": "engineering/parallel-r5/prompts/07-rdna-contracts.md"
+    },
+    {
+      "id": "08-cnf-delta",
+      "title": "CNF/LARP mechanism and producer contract audit",
+      "wave": 1,
+      "branch": "parallel/r5/08-cnf-delta",
+      "dependencies": [],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/08-cnf-delta/",
+      "engineOwnedPaths": [],
+      "prompt": "engineering/parallel-r5/prompts/08-cnf-delta.md"
+    },
+    {
+      "id": "09-integration",
+      "title": "Integrate the eight isolated work packages",
+      "wave": 3,
+      "branch": "parallel/r5/09-integration",
+      "dependencies": [
+        "01-producer-heap",
+        "02-descriptor-lifetimes",
+        "03-native-half",
+        "04-storage-io",
+        "05-audio-async",
+        "06-rage-streaming",
+        "07-rdna-contracts",
+        "08-cnf-delta"
+      ],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/09-integration/",
+      "engineOwnedPaths": [],
+      "prompt": "engineering/parallel-r5/prompts/09-integration.md"
+    },
+    {
+      "id": "10-release",
+      "title": "Independent qualification and GUI release",
+      "wave": 4,
+      "branch": "parallel/r5/10-release",
+      "dependencies": [
+        "09-integration"
+      ],
+      "deliveryPrefix": "engineering/parallel-r5/delivery/10-release/",
+      "engineOwnedPaths": [],
+      "prompt": "engineering/parallel-r5/prompts/10-release.md"
+    }
+  ]
+}

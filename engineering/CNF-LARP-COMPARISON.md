@@ -12,6 +12,15 @@ PSO retention. The comparison tables below retain the audit's historical finding
 This is an implementation of eligible mechanisms in Leila's ownership model; the
 complete Larp producer-fed single-backing heap remains unported.
 
+## 7 December follow-up
+
+The [round-5 source audit](parallel-r5/SOURCE-AUDIT.md) and
+[ten-chat engineering campaign](parallel-r5/README.md) retain the remaining work.
+LARP v1.2.3 is newer than the original comparison; its release is NVIDIA/Windows
+and does not establish AMD acceptance. The audit also corrects the frame-heap
+exclusion below from the actual pinned hook tables: heap 4 is GPU-owned; heap 5
+contains CPU-written instance lists and must not be excluded wholesale.
+
 ## Exact projects and versions
 
 The name is real, but it identifies several related builds. The [CNF-Larp source mirror](https://git.gtahub.st/recklessfish/CNF-Larp) describes itself as a copy of CNF's published archive, maintained by someone other than CNF. The community repository formerly named `gamingwithhomie/larp` now resolves to [larpcity/larp](https://github.com/larpcity/larp). Its README identifies original source commit `1c2a608` and a preserved `stock-original` branch. Community changes must not all be attributed to the original CNF archive.
@@ -67,7 +76,7 @@ Larp's [heap-event installation][heap-events] requires these exact production ho
 
 There are **17 required production placements plus one optional diagnostics hit-record-builder hook**, not 18 production requirements. [Installation runs before title execution][larp-run]. Each [detour][detour] checks the expected entry bytes and displaced-instruction metadata; failure stops installation and leaves the feed inactive. Already installed wrappers only call the original functions until activation. Successful placement is necessary but does not itself prove that every relevant write is announced.
 
-Before enabling this mechanism in the fork, runtime evidence must establish the full original-executable identity, all 17 checked placements, and readable coverage of the whole fed range by the runtime's current memory views. [heapfeed::feeding][heapfeed] refuses the feed if hooks or [title-view coverage][titleviews] are missing and falls back to separate host copies. `titleviews::shown` is valid only while mapping changes over the range are excluded. A correctness run must additionally establish producer-event coverage, alias/remap handling, exclusion of GPU-owned frame heaps 4/5, and copy-queue waits before consumers. Larp's `LARP_HEAP_CHECK` diagnostics compare announced bytes with title memory, but explicitly distinguish unannounced writes, unused portions of wide views and later-frame writes; a low mismatch count is not a proof of asynchronous ownership.
+Before enabling this mechanism in the fork, runtime evidence must establish the full original-executable identity, all 17 checked placements, and readable coverage of the whole fed range by the runtime's current memory views. [heapfeed::feeding][heapfeed] refuses the feed if hooks or [title-view coverage][titleviews] are missing and falls back to separate host copies. `titleviews::shown` is valid only while mapping changes over the range are excluded. A correctness run must additionally establish producer-event coverage, alias/remap handling, the exact table's GPU-owned exclusions, and copy-queue waits before consumers. **Correction:** the inspected main and AMD `FrameHeapGlobals` tables use `cards: [4]`; heap 5 is CPU-written instance lists announced by `frameheap_view_finish_fill_items`. The earlier statement excluding both 4 and 5 followed stale prose rather than the table. Larp's `LARP_HEAP_CHECK` diagnostics compare announced bytes with title memory, but explicitly distinguish unannounced writes, unused portions of wide views and later-frame writes; a low mismatch count is not a proof of asynchronous ownership.
 
 ## Compiler, storage and audio: focused source audit
 

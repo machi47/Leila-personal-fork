@@ -2228,8 +2228,8 @@
       "sha256": "ab705838fd4b8bb37f550c7305e5dbb33b25b6e968ec9ddd50743eff5084cba2"
     },
     "engineering/CNF-LARP-COMPARISON.md": {
-      "bytes": 32197,
-      "sha256": "b27af1115f51ddb4d6ae1a3ce6e5a6dc6c01bd6d8428004d766a81deec95dcac"
+      "bytes": 32938,
+      "sha256": "63188e537b2ab7b437ffb323e7c86d375eddb4c1b78e2dbc52401b871e640cca"
     },
     "engineering/IMPLEMENTATION-ROUND-2.md": {
       "bytes": 30924,
@@ -2270,6 +2270,66 @@
     "engineering/late-table-write-handshake.md": {
       "bytes": 10200,
       "sha256": "f6a1d97cbccd156ce47c488bd6247ee93179f0ebf9929f590c6fc223a9f685ef"
+    },
+    "engineering/parallel-r5/PASTE-PROMPTS.md": {
+      "bytes": 7404,
+      "sha256": "913a45f053012f1f8323014f6203d174cb44e2fdf9b21a3be3ee46836ebfa5cf"
+    },
+    "engineering/parallel-r5/PROTOCOL.md": {
+      "bytes": 7596,
+      "sha256": "bd429612137081bd5ec41283d7bdd7634a1c900f2336fcaf52e3d8e4af1c51a1"
+    },
+    "engineering/parallel-r5/README.md": {
+      "bytes": 4726,
+      "sha256": "f17d1f07f12f9266b3f6a3957a2261e3605cedeca4aaaf4799c5beb79e3677b9"
+    },
+    "engineering/parallel-r5/SOURCE-AUDIT.md": {
+      "bytes": 5458,
+      "sha256": "6ccf395bbd15fbc97d38bf53ae6ef910a002edde769e62c4accc99a0e997c0e4"
+    },
+    "engineering/parallel-r5/campaign.json": {
+      "bytes": 7015,
+      "sha256": "7eaaad70932bdba535c308abd12a526097ed01730481be7517857204df8607aa"
+    },
+    "engineering/parallel-r5/prompts/01-producer-heap.md": {
+      "bytes": 14075,
+      "sha256": "0f154ec17c416b7c9b41443c8168af4a844a7096ee65156f29eddbd130884084"
+    },
+    "engineering/parallel-r5/prompts/02-descriptor-lifetimes.md": {
+      "bytes": 10833,
+      "sha256": "7e57cc4473b9b94e3e35e610ac3ab352cec8bf99774c0f7d9d10c0985247be4b"
+    },
+    "engineering/parallel-r5/prompts/03-native-half.md": {
+      "bytes": 12471,
+      "sha256": "2425208bdcf7e299e2ee464198d395ba74f028971fcfde73b404c0f9a5ec7bff"
+    },
+    "engineering/parallel-r5/prompts/04-storage-io.md": {
+      "bytes": 11346,
+      "sha256": "56139ad8f349ea232084b621f1190c03bf797a76588aa16e73bea22f017441f7"
+    },
+    "engineering/parallel-r5/prompts/05-audio-async.md": {
+      "bytes": 12183,
+      "sha256": "885a983307910ee462a40f1a4da49f4fb07f60177017118da9db585cad411296"
+    },
+    "engineering/parallel-r5/prompts/06-rage-streaming.md": {
+      "bytes": 10816,
+      "sha256": "17febb619a3be6b57b9c1e0e4eb8019ca61038d1f92b53d5606ad978ef5b7e72"
+    },
+    "engineering/parallel-r5/prompts/07-rdna-contracts.md": {
+      "bytes": 9942,
+      "sha256": "d3108ba386705a2d4c4e6720d0ce398cbb51afb7b51b4bcb25c61012916bddab"
+    },
+    "engineering/parallel-r5/prompts/08-cnf-delta.md": {
+      "bytes": 10013,
+      "sha256": "86e0f664e5d773ec6dc89f845b3e2e5fcbde48fe7164cfeeeac21575efa69609"
+    },
+    "engineering/parallel-r5/prompts/09-integration.md": {
+      "bytes": 11320,
+      "sha256": "01d30895ea3c6466eb4124462b476da537ca93ff590c72f24fcbae2e7f36d57f"
+    },
+    "engineering/parallel-r5/prompts/10-release.md": {
+      "bytes": 10876,
+      "sha256": "a288ef0e669ba537e74a41db360ae0b669dcaa211ad731fe895abc78a306d0fa"
     },
     "engineering/phase-two-native-queue-fixture.md": {
       "bytes": 1793,
