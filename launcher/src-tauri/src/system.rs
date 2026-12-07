@@ -208,6 +208,10 @@ pub fn rtx_series(gpu: &Gpu) -> Option<u32> {
     number_after(&gpu.name.to_uppercase(), "RTX").map(|n| n / 1000)
 }
 
+pub fn pipeline_driver_key(specs: &Specs) -> Option<String> {
+    crate::fork_profile::driver_key(&driver_metadata(), specs.gpu.as_ref().map(|gpu| gpu.name.as_str()))
+}
+
 pub fn personal_target(specs: &Specs) -> bool {
     specs.gpu.as_ref().is_some_and(|gpu| crate::fork_profile::matches_target(
         &specs.cpu, &gpu.vendor, &gpu.name, specs.ram_mb, gpu.vram_mb,

@@ -167,12 +167,13 @@ pub struct Config {
     pub install_dir: PathBuf,
     pub options: Options,
     pub preloaded: Option<String>,
+    pub preloaded_driver: Option<String>,
     pub starter_done: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { game_dir: None, install_dir: default_install_dir(), options: Options::default(), preloaded: None, starter_done: None }
+        Config { game_dir: None, install_dir: default_install_dir(), options: Options::default(), preloaded: None, preloaded_driver: None, starter_done: None }
     }
 }
 

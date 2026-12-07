@@ -27,6 +27,7 @@ struct View {
     engine_ready: bool,
     engine_version: Option<String>,
     shaders_ready: bool,
+    managed_performance: bool,
     dlss_ready: bool,
     busy: bool,
     settings_found: bool,
@@ -34,12 +35,21 @@ struct View {
 }
 
 fn view(shared: &Shared) -> View {
-    let config = Config::load();
+    let mut config = Config::load();
+    let managed = system::personal_target(specs());
+    fork_profile::manage_engine(&mut config.options, managed);
+    let translator = engine::translator();
+    let driver = system::pipeline_driver_key(specs());
+    let starter = translator.as_deref().and_then(|t| launch::starter_mark(&config, t));
+    let shaders_ready = engine::ready(&config.install_dir) && fork_profile::preparation_ready(
+        &config, translator.as_deref(), driver.as_deref(), starter.as_deref(),
+    );
     View {
         engine_bundled: engine::bundled(),
         engine_ready: engine::ready(&config.install_dir),
         engine_version: engine::version().map(|v| v.chars().take(12).collect()),
-        shaders_ready: engine::translator().is_some_and(|t| config.preloaded.as_deref() == Some(t.as_str())),
+        shaders_ready,
+        managed_performance: managed,
         dlss_ready: download::streamline_ready(&launch::streamline_dir(&config)),
         busy: *shared.busy.lock().unwrap(),
         settings_found: !game_settings::files(&config.data_dir()).is_empty(),
@@ -75,6 +85,7 @@ fn set_game_dir(path: String, shared: State<Arc<Shared>>) -> Result<View, String
     let mut cfg = Config::load();
     cfg.game_dir = Some(dir);
     cfg.preloaded = None;
+    cfg.preloaded_driver = None;
     cfg.starter_done = None;
     cfg.save()?;
     drop(busy);
@@ -92,6 +103,7 @@ fn set_install_dir(path: String, shared: State<Arc<Shared>>) -> Result<View, Str
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     cfg.install_dir = if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("leila")) { dir } else { dir.join("Leila") };
     cfg.preloaded = None;
+    cfg.preloaded_driver = None;
     cfg.starter_done = None;
     cfg.save()?;
     drop(busy);
@@ -109,6 +121,7 @@ fn save_options(options: Options, shared: State<Arc<Shared>>) -> Result<View, St
     }
     let mut cfg = Config::load();
     cfg.options = options;
+    fork_profile::manage_engine(&mut cfg.options, system::personal_target(specs()));
     cfg.save()?;
     game_settings::apply(&cfg.data_dir(), &cfg.options)
         .map_err(|error| format!("Launcher settings were saved, but the game settings file could not be updated: {error}"))?;
@@ -202,6 +215,7 @@ fn preload_again(shared: State<Arc<Shared>>) -> Result<View, String> {
     }
     let mut cfg = Config::load();
     cfg.preloaded = None;
+    cfg.preloaded_driver = None;
     cfg.save()?;
     drop(busy);
     Ok(view(&shared))

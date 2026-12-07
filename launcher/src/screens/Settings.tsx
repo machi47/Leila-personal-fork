@@ -284,7 +284,7 @@ export function Settings({
                       </Row>
                     )}
                     <Row title="Rendered frame cap" hint="Caps base frames. Generated frames are separate; a cap does not guarantee that frame rate.">
-                      <Choice value={o.fpsCap} onChange={(v) => set({ fpsCap: v })} options={[{ value: 30, label: "30 FPS" }, { value: 60, label: "60 FPS" }, { value: 0, label: "Unlocked" }]} />
+                      <Choice value={o.fpsCap} onChange={(v) => set({ fpsCap: v })} options={[{ value: 30, label: "30 FPS" }, { value: 60, label: "60 FPS" }, ...(!view.managedPerformance ? [{ value: 0, label: "Unlocked" }] : [])]} />
                     </Row>
                   </Card>
                   <Card title="Picture">
@@ -394,6 +394,25 @@ export function Settings({
 
               {tab === "engine" && (
                 <>
+                  {view.managedPerformance ? (
+                    <Card title="Managed performance" description="The fork manages runtime optimizations for your Ryzen 7 7800X3D and RX 7900 XT. Settings below describe the next launch, not estimated FPS. Changes to experiments are delivered with the next build.">
+                      <Row title="Readback copy coalescing" hint="Joins compatible adjacent copies; preserves the required bytes and waits.">
+                        <strong>{o.readbackJoin ? "Enabled" : "Disabled"}</strong>
+                      </Row>
+                      <Row title="Pipeline preparation" hint="Checks the current graphics driver and translator before reusing the preparation receipt. Existing shader files are kept.">
+                        <strong>{view.shadersReady ? "Prepared" : "Required"}</strong>
+                      </Row>
+                      <Row title="Rendered frame cap" hint="The 60 FPS ceiling is a target, not a measured result. Frame generation is separate.">
+                        <strong>{o.fpsCap} FPS</strong>
+                      </Row>
+                      <Row title="Experimental texture and FSR paths" hint="Held back pending native image and transition checks. Streaming admission experiments are also disabled in this policy.">
+                        <strong>Conservative</strong>
+                      </Row>
+                      <Row title="Automatic diagnostics" hint="Play collects a local report about every 15 minutes and on exit or crash. Use Show diagnostics on Play.">
+                        <strong>Enabled</strong>
+                      </Row>
+                    </Card>
+                  ) : (
                   <Card title="Performance experiments" description="These changes take effect on the next launch. Your run report records the choices so we can compare results with the same image quality.">
                     <Toggle title="Incremental texture updates" hint="Reuse unchanged texture levels and rows; reduce eligible CPU conversion and GPU uploads. Unsupported textures keep full updates. Experimental; turn off if textures become incorrect." checked={o.textureDirtyMips} onChange={(v) => set({ textureDirtyMips: v })} />
                     <Toggle title="Combine adjacent readback copies" hint="Reduce copy commands for adjacent ranges while keeping the same bytes and synchronization. Experimental; recorded separately for comparison." checked={o.readbackJoin} onChange={(v) => set({ readbackJoin: v })} />
@@ -401,6 +420,7 @@ export function Settings({
                     <Toggle title="Reuse decoded streaming data" hint="Avoid decoding content again when its destination moves. Experimental; can trade an extra copy for less CPU work." checked={o.dstorageReplay} onChange={(v) => set({ dstorageReplay: v })} />
                     <Toggle title="Asynchronous FSR frame generation" hint="Allow supported FSR providers to overlap work. Extra input snapshots protect frame contents; enable only when comparing pacing and image correctness." checked={o.fsrAsync} onChange={(v) => set({ fsrAsync: v })} />
                   </Card>
+                  )}
                   <Card title="Verified modification pack" description="Optional, exact-build shader, data and asset replacements. The engine verifies the manifest and preserves your original game files.">
                     <Row title={o.modManifest ? "Pack selected" : "No modification pack"} hint={o.modManifest ?? undefined}>
                       <button type="button" onClick={() => { void pickMod(); }}>Choose manifest</button>
@@ -411,6 +431,7 @@ export function Settings({
                   <Card title="Stability">
                     <Toggle title="Don't close on slow loads" hint="Recommended on slower PCs." checked={o.watchdogOff} onChange={(v) => set({ watchdogOff: v })} />
                   </Card>
+                  {!view.managedPerformance && (
                   <Card title="Starter pipelines">
                     <Toggle
                       title="Build pipelines ahead"
@@ -419,6 +440,7 @@ export function Settings({
                       onChange={(v) => set({ starterPipelines: v })}
                     />
                   </Card>
+                  )}
                   <Card title="Mod menu">
                     <Toggle title="Leila mod menu" hint="F4 in the game opens it. Off: nothing of it is in the game." checked={o.modMenu} onChange={(v) => set({ modMenu: v })} />
                   </Card>

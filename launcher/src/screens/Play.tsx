@@ -61,7 +61,7 @@ export function Play({
           : !hasBuild
             ? "Add your build in the Library first."
             : !view.shadersReady
-              ? "Build shaders first, or press Launch and they build before the game starts."
+              ? "Launch automatically prepares shaders and pipelines when the driver or translator changes."
               : "Ready";
 
   const label = running ? "Running" : preparing ? (pct != null ? `${pct.toFixed(0)}%` : progress?.label ?? "Getting ready") : hasBuild ? "Launch" : "Add build";
@@ -90,7 +90,7 @@ export function Play({
             {!running && !preparing && !finishRecovery && hasBuild && view.engineBundled && (
               <div className="home-banner-actions">
                 <button className={`home-stop home-build ${view.shadersReady ? "" : "needed"}`} onClick={onBuildShaders} disabled={view.shadersReady}>
-                  {view.shadersReady ? <Check size={14} /> : <Cpu size={14} />} {view.shadersReady ? "Shaders ready" : "Build shaders"}
+                  {view.shadersReady ? <Check size={14} /> : <Cpu size={14} />} {view.shadersReady ? "Pipelines prepared" : "Prepare shaders"}
                 </button>
               </div>
             )}

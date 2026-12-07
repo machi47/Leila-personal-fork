@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: windows-candidate-${{ github.ref }}
-  cancel-in-progress: true
+  # Do not discard a running verified release merely because a new candidate is queued.
+  cancel-in-progress: false
 
 jobs:
   build:

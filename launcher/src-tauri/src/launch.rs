@@ -274,7 +274,9 @@ pub fn environment(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)>
 }
 
 pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
-    let o = &cfg.options;
+    let mut effective = cfg.options.clone();
+    crate::fork_profile::manage_engine(&mut effective, system::personal_target(specs));
+    let o = &effective;
     let mut out: Vec<(String, String)> = Vec::new();
     let mut set = |k: &str, v: String| out.push((k.to_string(), v));
     set("LEILA_LAUNCHER", "1".into());
@@ -329,7 +331,9 @@ pub fn switches(cfg: &Config, specs: &system::Specs) -> Vec<(String, String)> {
 }
 
 pub fn play_args(cfg: &Config, specs: &system::Specs, game_exe: &Path) -> Vec<String> {
-    let o = &cfg.options;
+    let mut effective = cfg.options.clone();
+    crate::fork_profile::manage_engine(&mut effective, system::personal_target(specs));
+    let o = &effective;
     let mut args = vec!["play".to_string(), game_exe.to_string_lossy().into_owned()];
     if o.console == "series-s" {
         args.push("--series-s".into());
@@ -1298,6 +1302,11 @@ fn copy_current_crash_log(app: &AppHandle, shared: &Shared, capture: &diagnostic
     }
 }
 
+pub(crate) fn starter_mark(cfg: &Config, translator: &str) -> Option<String> {
+    let metadata = std::fs::metadata(engine::dir(&cfg.install_dir).join("starter-pipelines.bin")).ok()?;
+    (metadata.is_file() && metadata.len() > 0).then(|| format!("{translator}+{}", metadata.len()))
+}
+
 fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&diagnostics::DiagnosticsSession>, process: &mut ProcessCapture) -> Result<(), String> {
     let mut cfg = Config::load();
     if shared.child.lock().unwrap().is_some() || installed_runtime_running(&cfg)? {
@@ -1308,6 +1317,12 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
         return Err(format!("{GAME_EXE} is no longer in the build folder."));
     }
     let specs = system::specs();
+    let managed = system::personal_target(&specs);
+    crate::fork_profile::manage_engine(&mut cfg.options, managed);
+    capture_metadata(app, shared, capture, json!({
+        "managedPerformancePolicy": if managed { Some(crate::fork_profile::MANAGED_POLICY) } else { None },
+        "effectivePreparationSettings": cfg.options,
+    }));
     emit_status(app, "preparing", "Getting ready");
     prune_logs(&cfg);
 
@@ -1361,14 +1376,20 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
     });
     applied.map_err(|error| format!("The game settings file could not be updated: {error}"))?;
 
-    let version = engine::version().unwrap_or_default();
-    let translator = engine::translator().unwrap_or_default();
-    let starter_size = std::fs::metadata(engine::dir(&cfg.install_dir).join("starter-pipelines.bin")).map(|m| m.len()).unwrap_or(0);
-    let starter_mark = format!("{translator}+{starter_size}");
-    let starter_wanted = cfg.options.starter_pipelines == Some(true) && cfg.starter_done.as_deref() != Some(starter_mark.as_str());
-    let done = cfg.preloaded.as_deref().is_some_and(|p| p == translator || p == version) && !starter_wanted;
+    let translator = engine::translator().ok_or("Bundled engine translator identity is missing.")?;
+    let driver = system::pipeline_driver_key(&specs);
+    let starter = starter_mark(&cfg, &translator);
+    let done = crate::fork_profile::preparation_ready(&cfg, Some(&translator), driver.as_deref(), starter.as_deref());
+    checkpoint(app, shared, capture, "pipeline_preparation", json!({
+        "readyReceipt": done, "driverIdentityKnown": driver.is_some(),
+        "driverMatchesReceipt": driver.is_some() && cfg.preloaded_driver == driver,
+        "translatorMatchesReceipt": cfg.preloaded.as_deref() == Some(translator.as_str()),
+        "starterRequested": cfg.options.starter_pipelines == Some(true),
+        "starterMatchesReceipt": starter.is_some() && cfg.starter_done == starter,
+        "note": "Preparation receipt is advisory. The native driver still decides whether its pipeline library is compatible."
+    }));
     if !done {
-        emit_status(app, "preparing", "Preloading shaders. The first time takes a while.");
+        emit_status(app, "preparing", "Preparing shaders and pipelines for the current graphics driver.");
         let mut attempt = 0;
         let outcome = runtime_control::preload_with_retries(
             PRELOAD_TRIES,
@@ -1382,14 +1403,17 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
             return Err("The engine or game folder changed during shader preparation. Start again using the new folder.".into());
         }
         cfg = reloaded;
+        crate::fork_profile::manage_engine(&mut cfg.options, managed);
         match outcome {
             runtime_control::PreloadOutcome::Complete(starter_used) => {
                 // The receipt describes the successful process, even if the UI
                 // changed the starter option while that process was running.
                 if starter_used {
-                    cfg.starter_done = Some(starter_mark);
+                    cfg.starter_done = starter;
                 }
                 cfg.preloaded = Some(translator);
+                // A driver change during preparation must not bless the new driver.
+                cfg.preloaded_driver = if system::pipeline_driver_key(&specs) == driver { driver } else { None };
                 cfg.save()?;
             }
             runtime_control::PreloadOutcome::Deferred(error) => {
@@ -1397,9 +1421,6 @@ fn steps(app: &AppHandle, shared: &Shared, start_game: bool, capture: Option<&di
                 emit_status(app, "preparing", "Shader preparation is incomplete. Continuing with the saved cache; unfinished shaders will compile during play and be retried next launch.");
             }
         }
-    } else if cfg.preloaded.as_deref() != Some(translator.as_str()) {
-        cfg.preloaded = Some(translator);
-        cfg.save()?;
     }
 
     if !start_game {
@@ -1535,6 +1556,29 @@ mod tests {
             cfg.options.watchdog_off = off;
             let args = play_args(&cfg, &specs("NVIDIA GeForce RTX 4070"), Path::new("game.exe"));
             assert!(args.windows(2).any(|pair| pair[0] == "--set" && pair[1] == format!("LEILA_TITLE_WATCHDOG={value}")));
+        }
+    }
+
+
+    #[test]
+    fn personal_hardware_launch_enforces_managed_switches_even_for_legacy_saved_options() {
+        let mut cfg = Config::default();
+        cfg.options.texture_dirty_mips = true;
+        cfg.options.fsr_async = true;
+        cfg.options.fps_cap = 0;
+        let mut amd = specs("AMD Radeon RX 7900 XT");
+        amd.cpu = "AMD Ryzen 7 7800X3D 8-Core Processor".into();
+        amd.ram_mb = 61088;
+        amd.gpu.as_mut().unwrap().vendor = "AMD".into();
+        amd.gpu.as_mut().unwrap().vram_mb = 20420;
+        let args = play_args(&cfg, &amd, Path::new("game.exe"));
+        assert!(args.windows(2).any(|w| w[0] == "--fps" && w[1] == "60"));
+        let values: std::collections::HashMap<_, _> = switches(&cfg, &amd).into_iter().collect();
+        assert_eq!(values["LEILA_READBACK_JOIN"], "1");
+        for key in ["LEILA_TEXTURE_DIRTY_MIPS", "LEILA_TEXTURE_DIRTY_PARTS", "LEILA_TEXTURE_SOURCE_SPANS",
+                    "LEILA_TEXTURE_LOCAL_MAPPING", "LEILA_TEXTURE_SELECTIVE_UPLOADS", "LEILA_TEXTURE_ROW_BANDS",
+                    "LEILA_DSTORAGE_LIVE_STAGING", "LEILA_DSTORAGE_REPLAY", "LEILA_FSR_ASYNC"] {
+            assert_eq!(values[key], "0", "{key}");
         }
     }
 

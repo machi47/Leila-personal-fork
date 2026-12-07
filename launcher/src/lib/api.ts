@@ -56,6 +56,7 @@ export type Config = {
   installDir: string;
   options: Options;
   preloaded: string | null;
+  preloadedDriver?: string | null;
   starterDone: string | null;
 };
 
@@ -65,6 +66,7 @@ export type View = {
   engineReady: boolean;
   engineVersion: string | null;
   shadersReady: boolean;
+  managedPerformance: boolean;
   dlssReady: boolean;
   busy: boolean;
   settingsFound: boolean;
