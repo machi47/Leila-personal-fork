@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "lane": "04-storage-io",
+  "platform": "Windows x86_64 MSVC; reconstructed candidate engine",
+  "required": [
+    {
+      "package": "leila-hle",
+      "selector": "modules::dstorage::completion_io::tests",
+      "expectedCount": 10,
+      "command": "cargo test -p leila-hle --lib modules::dstorage::completion_io::tests -- --test-threads=1",
+      "status": "not-run",
+      "actualCount": null
+    },
+    {
+      "package": "leila-hle",
+      "selector": "modules::dstorage::tests::round4",
+      "expectedCount": 11,
+      "command": "cargo test -p leila-hle --lib modules::dstorage::tests::round4 -- --test-threads=1",
+      "status": "not-run",
+      "actualCount": null
+    },
+    {
+      "package": "leila-hle",
+      "selector": "modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written",
+      "expectedCount": 1,
+      "command": "cargo test -p leila-hle --lib modules::dstorage::tests::a_list_that_changes_during_the_write_has_its_new_pages_written -- --exact --test-threads=1",
+      "status": "not-run",
+      "actualCount": null
+    }
+  ],
+  "newTestNames": [
+    "fake_out_of_order_matches_sequential_bytes_and_marks",
+    "fake_cancel_before_submission_during_io_ready_and_landing",
+    "fake_close_keeps_file_and_pending_owner_until_drain",
+    "fake_partial_eof_retry_and_first_error_order",
+    "fake_owner_limit_and_oversized_winner_progress",
+    "native_temporary_file_iocp_parity_and_eof",
+    "native_cancel_after_issue_before_actual_drain",
+    "native_allocation_failure_and_cached_association_fallback",
+    "fake_prepared_partial_read_reuses_decode_through_fragmented_remap",
+    "fake_cancel_after_admission_before_kernel_submission"
+  ],
+  "additionalAcceptance": [
+    "List selected tests; reject zero selection. Run full native storage and existing native GPU gates; do not remove selectors.",
+    "Run full storage suite with LEILA_DSTORAGE_IOCP=0 and 1 and LEILA_DSTORAGE_IO=handles; require byte parity and no new failures/hangs.",
+    "Qualify true pending and immediate-success packets, cancellation races, actual submission failures, close/drain, and live-byte bounds. Cached files need not generate ERROR_IO_PENDING.",
+    "Capture native source/decode occupancy and memory counters before default activation; measure game separately."
+  ]
+}
