@@ -5,8 +5,9 @@
   "canonical_candidate_tree": "6d51a29e6130eea2eba23d992533f16fc91144a1",
   "portable_tests": {
     "closure": 18,
-    "completion_oracle": 36,
-    "historical_excerpt": 1
+    "completion_oracle": 38,
+    "historical_excerpt": 1,
+    "probe_summary": 8
   },
   "executed_in": "V8 exact committed function source, historical full-window arithmetic independently recomputed in Python",
   "source_checks": [
@@ -18,5 +19,5 @@
   "native_probe_execute": false,
   "production_runtime_modified": false,
   "gameplay_run": false,
-  "notes": "The native C++ and PowerShell runner are source-reviewed only; no Windows SDK or target Radeon is available here. The portable oracles are not native integration proof."
+  "notes": "The native C++ and PowerShell runner are source-reviewed only; no Windows SDK or target Radeon is available here. The portable oracles are not native integration proof. Added lifetime-exclusive proof and unpublished-prefix checks; synthetic native-result summary checked."
 }

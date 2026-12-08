@@ -45,17 +45,17 @@ class CompletionLedger{
   need(f.generation===mapping_generation&&publication_proven===true,"stale or unproved CPU publication");
   f.published=true;this.landingUsed-=f.bytes;this.releaseLists(f);
  }
- createGuest({epoch,id,generation,initial,exclusive_queue}){
+ createGuest({epoch,id,generation,initial,exclusive_queue,lifetime_exclusive_signal_proven}){
   this.alive(epoch);need(typeof id==="string"&&id&&!this.guests.has(id),"duplicate guest id");
   need(typeof generation==="string"&&generation,"missing guest generation");this.queue(exclusive_queue);
-  this.guests.set(id,{generation,value:u64(initial),exclusive_queue,eligible:true,addressExposed:false,pending:[],lastQueued:u64(initial)});
+  this.guests.set(id,{generation,value:u64(initial),exclusive_queue,eligible:lifetime_exclusive_signal_proven===true,addressExposed:false,pending:[],lastQueued:u64(initial)});
  }
  exposeAddress({epoch,id,generation}){this.alive(epoch);const g=this.guest(id,generation);g.addressExposed=true;g.eligible=false}
  cpuSignal({epoch,id,generation,value}){this.alive(epoch);const g=this.guest(id,generation);g.value=u64(value);g.eligible=false}
  queuedSignal({epoch,id,generation,value,flight,covered_flights,signal_order_proven}){
   this.alive(epoch);const g=this.guest(id,generation),f=this.flight(flight),v=u64(value);
   const covered=Array.isArray(covered_flights)?covered_flights:[];
-  const coverage=covered.includes(flight)&&covered.every(x=>this.flights.has(x)&&this.flight(x).queue===f.queue&&this.flight(x).token<=f.token);
+  const coverage=covered.includes(flight)&&covered.every(x=>this.flights.has(x)&&this.flight(x).queue===f.queue&&this.flight(x).token<=f.token)&&[...this.flights.values()].filter(p=>p.queue===f.queue&&p.token<=f.token&&!p.published).every(p=>covered.includes(p.id));
   // No speculative token or same-pointer reuse. A native ticket only follows real accepted submission.
   if(!g.eligible||g.addressExposed||f.queue!==g.exclusive_queue||v<=g.lastQueued||!coverage||signal_order_proven!==true){g.eligible=false;return false}
   g.pending.push({value:v,queue:f.queue,token:f.token,flight,covered:[...new Set(covered)]});g.lastQueued=v;return true;
@@ -103,7 +103,7 @@ function completionTests(){
  throws(()=>a.publish({epoch:ep,id:"A",mapping_generation:"m1",publication_proven:true}),"double publication");
  throws(()=>a.complete({epoch:"old",queue:"direct",value:"2"}),"stale device epoch");
  throws(()=>a.complete({epoch:ep,queue:"direct",value:"3"}),"unsubmitted completion");
- a.createGuest(g({initial:"0",exclusive_queue:"direct"}));
+ a.createGuest(g({initial:"0",exclusive_queue:"direct",lifetime_exclusive_signal_proven:true}));
  eq(a.queuedSignal(g({value:"10",flight:"C",covered_flights:["A","C"],signal_order_proven:true})),true,"ticket");
  eq(a.gpuWait(g({value:"10",consumer_queue:"compute",proof:full})).decision,"native_queue_wait","GPU-only dependency");
  eq(a.gpuWait(g({value:"10",consumer_queue:"direct",proof:full})).decision,"same_native_queue_order","direct order");
@@ -120,8 +120,14 @@ function completionTests(){
  a.cpuSignal(g({value:"1"}));eq(a.snapshot().guests[0].value,"1","guest rewind retained");
  eq(a.queuedSignal(g({value:"12",flight:"C",covered_flights:["C"],signal_order_proven:true})),false,"no fast path after external signal");
  throws(()=>a.gpuWait(g({generation:"g2",value:"1",consumer_queue:"copy",proof:full})),"stale guest generation");
+ const uncertified=new CompletionLedger(cfg);uncertified.admit(x("A","direct","1"));
+ uncertified.createGuest(g({initial:"0",exclusive_queue:"direct"}));
+ eq(uncertified.queuedSignal(g({value:"2",flight:"A",covered_flights:["A"],signal_order_proven:true})),false,"absence of past CPU signals is not a lifetime proof");
+ const prefix=new CompletionLedger(cfg);prefix.admit(x("A","direct","1"));prefix.admit(x("B","direct","2"));
+ prefix.createGuest(g({initial:"0",exclusive_queue:"direct",lifetime_exclusive_signal_proven:true}));
+ eq(prefix.queuedSignal(g({value:"2",flight:"B",covered_flights:["B"],signal_order_proven:true})),false,"omitted unpublished producer prefix");
  const b=new CompletionLedger(cfg);b.admit(x("A","direct","1"));
- b.createGuest(g({initial:"0",exclusive_queue:"direct"}));
+ b.createGuest(g({initial:"0",exclusive_queue:"direct",lifetime_exclusive_signal_proven:true}));
  eq(b.queuedSignal(g({value:"2",flight:"A",covered_flights:["A"],signal_order_proven:true})),true,"monotonic signal");
  eq(b.queuedSignal(g({value:"1",flight:"A",covered_flights:["A"],signal_order_proven:true})),false,"rewind disqualifies");
  eq(b.gpuWait(g({value:"2",consumer_queue:"compute",proof:full})).decision,"legacy_wait","stale ticket cannot route");
