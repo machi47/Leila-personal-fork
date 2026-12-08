@@ -79,13 +79,15 @@
   {
    "what": "existing in-place/lazy switches",
    "result": "insufficient coverage / no gain"
-  }
+  },
+  "2026-12-08 resident decoded stream: exact (199,562 verified hits, 0 mismatches), removes 15.4 GB of read+decode per 200 s, FPS neutral (26.69 on vs 27.54 off vs 26.78 control) -> streaming decode is not the frame limiter; earlier streaming/frame-time correlation was scene-driven. Keep code, make opt-in (12 GB RAM for no FPS gain) unless a pop-in/latency benefit is measured.",
+  "2026-12-08 precise barrier access scopes: FPS neutral (26.69 vs 26.79 with LEILA_PRECISE_ACCESS=0); consistent with barrier-drop ceiling (25.99). Cut D closed for FPS."
  ],
  "unresolved": [
   "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
- "current_milestone": "r6-m2: resident decoded stream (exploits 64 GB host RAM: removes re-read + re-decode of immutable archive ranges) + precise barrier access scopes; series40 running (verify oracle, A/B each mechanism, m1d control)",
+ "current_milestone": "GPU execution is the limiter: legacy-mul, barriers, streaming decode all measured neutral. Next: hardware engine utilization (u109), redundancy census, shader memory/occupancy work.",
  "next_action": "1) series40 results: accept/reject resident stream and precise access on FPS + p95/p99; 2) redundancy census (diagnostic): per-pass output hashes frame-to-frame -> GPU ms of memoizable/dead work (equivalent output, less work); 3) offline GPU-native conversion of streamed data (BCPack->BCn, zlib->GDeflate or pre-decoded) and prewarming resident stream from a recorded access log; 4) owner-steering lanes (research/r6-boundary-causality, research/r7-*): hardware engine utilization (re-expanding sampler) decides Cuts A/B/C/E",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
@@ -280,6 +282,36 @@
    "rereads": "53% of decoded bytes are re-requests of identical (file,offset) ranges; median 10 s after first load, p90 102 s; unique working set 13.6 GB",
    "frame_correlation": "highest-streaming quarter of seconds: mean frame 47.8 ms, worst/s 73.5; lowest quarter: 37.8 / 47.6",
    "gpu_distribution": "~225 title lists/frame, top list 2.96 ms, top-10 ~15.8 ms of ~40 (serialized): broad per-pipeline cost, no single hotspot"
+  },
+  "series40_r6m2": {
+   "build": "r6-m2 (leila-r6m e5b62d0, tree ebf13522, exe 25BD9287)",
+   "v104_verify": {
+    "fps": 27.28,
+    "resident_hits_verified": 199562,
+    "mismatches": 0,
+    "hit_mb": 15366,
+    "resident_mb": 12270
+   },
+   "m105_m2_both_on": {
+    "fps": 26.69,
+    "p95": 45.9,
+    "p99": 54.4
+   },
+   "m106_resident_off": {
+    "fps": 27.54,
+    "p95": 45.0,
+    "p99": 50.7
+   },
+   "m107_precise_off": {
+    "fps": 26.79,
+    "p95": 47.8,
+    "p99": 57.1
+   },
+   "m108_m1d_control": {
+    "fps": 26.78,
+    "p95": 47.1,
+    "p99": 54.1
+   }
   }
  },
  "critical_path_finding": {
