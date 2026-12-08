@@ -3,7 +3,8 @@
 param(
     [string]$EngineDirectory,
     [string]$ManifestPath = (Join-Path $PSScriptRoot '../engineering/parallel-r5/delivery/09-integration/native-tests.json'),
-    [string]$ResultPath
+    [string]$ResultPath,
+    [string]$ExpectedCampaign = 'leila-r5-parallel-2026-12-07'
 )
 
 # Kept injectable so the gate's failure/count behavior can be tested without
@@ -12,10 +13,11 @@ function Invoke-R5NativeGate {
     param(
         [Parameter(Mandatory=$true)][string]$ManifestPath,
         [Parameter(Mandatory=$true)][string]$ResultPath,
-        [Parameter(Mandatory=$true)][scriptblock]$InvokeTest
+        [Parameter(Mandatory=$true)][scriptblock]$InvokeTest,
+        [string]$ExpectedCampaign = 'leila-r5-parallel-2026-12-07'
     )
     $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
-    if ($manifest.schema -ne 1 -or $manifest.campaign -ne 'leila-r5-parallel-2026-12-07' -or
+    if (-not $ExpectedCampaign -or $manifest.schema -ne 1 -or $manifest.campaign -cne $ExpectedCampaign -or
         @($manifest.required).Count -eq 0) { throw 'Invalid or empty R5 native manifest' }
     $seen = [Collections.Generic.HashSet[string]]::new()
     foreach ($case in $manifest.required) {
@@ -23,6 +25,20 @@ function Invoke-R5NativeGate {
         if (-not $case.crate -or -not $case.selector -or ($case.expectedCount -isnot [long] -and $case.expectedCount -isnot [int]) -or
             $case.expectedCount -le 0 -or -not $seen.Add($key)) {
             throw "Invalid, duplicate or zero-count R5 native selector: $key"
+        }
+    }
+    if ($manifest.requiredSelectors -ne @($manifest.required).Count -or
+        $manifest.requiredTests -ne ($manifest.required | Measure-Object -Property expectedCount -Sum).Sum) {
+        throw 'Native manifest declared counts do not match its required selectors'
+    }
+    $requiredEnvironment = [ordered]@{}
+    if ($manifest.PSObject.Properties.Name -contains 'requiredEnvironment') {
+        foreach ($property in $manifest.requiredEnvironment.PSObject.Properties) {
+            if ($property.Name -cnotmatch '^LEILA_[A-Z0-9_]+$' -or $property.Value -isnot [string] -or
+                [Environment]::GetEnvironmentVariable($property.Name, 'Process') -cne $property.Value) {
+                throw "Required native environment is missing or differs: $($property.Name)"
+            }
+            $requiredEnvironment[$property.Name] = $property.Value
         }
     }
     $rows = [Collections.Generic.List[object]]::new()
@@ -34,16 +50,20 @@ function Invoke-R5NativeGate {
         nativeHalfProductionEnabled = $false; producerHeapProductionEnabled = $false
         storageIocpDefaultEnabled = $false; targetGpuValidated = $false; gameValidated = $false
         results = $rows
+        requiredEnvironment = $requiredEnvironment
     }
     try {
         foreach ($case in $manifest.required) {
+            $runIgnored = ($case.PSObject.Properties.Name -contains 'runIgnored') -and $case.runIgnored -eq $true
             $row = [ordered]@{
                 crate = $case.crate; features = $case.features; selector = $case.selector
                 expectedCount = $case.expectedCount; selectedCount = 0; passed = 0; failed = 0; ignored = 0
                 status = 'not-run'
+                runIgnored = $runIgnored
             }
             $rows.Add($row)
             $listArguments = @('--list')
+            if ($runIgnored) { $listArguments += '--ignored' }
             if ($case.exact) { $listArguments += '--exact' }
             $listing = & $InvokeTest $case $listArguments
             if ($listing.ExitCode -ne 0) { $row.status = 'list-failed'; throw "Cannot list required selector: $($case.selector)" }
@@ -55,6 +75,7 @@ function Invoke-R5NativeGate {
                 throw "R5 selector selected $selected tests; expected $($case.expectedCount): $($case.selector)"
             }
             $arguments = @('--nocapture', '--test-threads=1')
+            if ($runIgnored) { $arguments += '--ignored' }
             if ($case.exact) { $arguments += '--exact' }
             $run = & $InvokeTest $case $arguments
             $summaries = [regex]::Matches(($run.Output -join "`n"), '(?m)^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;[^\r\n]*\r?$')
@@ -92,7 +113,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     . (Join-Path $PSScriptRoot 'native-test-helpers.ps1')
     Push-Location $EngineDirectory
     try {
-        Invoke-R5NativeGate -ManifestPath $ManifestPath -ResultPath $ResultPath -InvokeTest {
+        Invoke-R5NativeGate -ManifestPath $ManifestPath -ResultPath $ResultPath -ExpectedCampaign $ExpectedCampaign -InvokeTest {
             param($case, $arguments)
             Invoke-NativeCargoTest -CrateName $case.crate -Selector $case.selector -Features $case.features -HarnessArguments $arguments
         }

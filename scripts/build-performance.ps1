@@ -3,6 +3,7 @@
 param(
     [ValidateSet('Candidate', 'Baseline', 'Both')][string]$Variant = 'Candidate',
     [string]$OutputDirectory,
+    [ValidateRange(0, 9999)][int]$BaselinePatchCount = 0,
     [switch]$SkipSdk
 )
 Set-StrictMode -Version 2.0
@@ -11,6 +12,11 @@ $ProgressPreference = 'SilentlyContinue'
 if ($env:OS -ne 'Windows_NT') { throw 'Build the runtime on Windows with Rust, Git, and Visual Studio C++ Build Tools installed.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $provenance = Get-Content -LiteralPath (Join-Path $root 'performance-provenance.json') -Raw | ConvertFrom-Json
+$completeRecipe = @($provenance.baselinePatches) + @($provenance.performancePatches)
+if ($BaselinePatchCount -ne 0 -and
+    ($BaselinePatchCount -lt @($provenance.baselinePatches).Count -or $BaselinePatchCount -ge $completeRecipe.Count)) {
+    throw 'BaselinePatchCount must retain the complete original baseline and be smaller than the candidate recipe.'
+}
 foreach ($command in @('git', 'cargo', 'rustup')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "Missing $command. Install the prerequisites listed in performance-kit/README.md." }
 }
@@ -64,7 +70,11 @@ try {
         $source = Join-Path $destination 'source'
         Copy-Item -LiteralPath (Join-Path $root 'engine/base-d') -Destination $source -Recurse
         $patches = @($provenance.baselinePatches)
-        if ($selected -eq 'Candidate') { $patches += @($provenance.performancePatches) }
+        if ($selected -eq 'Candidate') {
+            $patches = $completeRecipe
+        } elseif ($BaselinePatchCount -gt 0) {
+            $patches = @($completeRecipe | Select-Object -First $BaselinePatchCount)
+        }
         $applied = @()
         Push-Location $source
         try {
@@ -77,6 +87,15 @@ try {
                 if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne [string]$patch.sha256) { throw "Patch integrity check failed: $($patch.path)" }
                 Invoke-Checked 'git' ($gitOptions + @('am','--quiet',$path))
                 $applied += [ordered]@{ path = $patch.path; sha256 = $patch.sha256 }
+            }
+            $preparedTree = (& git rev-parse 'HEAD^{tree}' | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $preparedTree -cnotmatch '^[0-9a-f]{40}$') { throw 'Prepared engine tree could not be identified.' }
+            if ($selected -eq 'Candidate' -and $preparedTree -cne [string]$provenance.preparedEngineTree) {
+                throw 'Candidate engine tree differs from the complete source recipe.'
+            }
+            if ($selected -eq 'Baseline' -and $BaselinePatchCount -eq 120 -and
+                $preparedTree -cne 'dd7f5f6a3307f21f84356aa2a3a331c06c1040e4') {
+                throw 'R6 baseline does not preserve the exact 106+14 exported engine.'
             }
             $env:CARGO_TARGET_DIR = Join-Path $destination 'target'
             Invoke-Checked 'cargo' @('+1.98.1','build','--release','--locked','--target','x86_64-pc-windows-msvc','-p','leila','--features','bench-remote')
@@ -104,6 +123,7 @@ try {
         $manifest = [ordered]@{
             schema = 1; variant = $selected; upstreamCommit = $provenance.upstreamCommit
             sourcePatches = $applied; rustToolchain = '1.98.1'; target = 'x86_64-pc-windows-msvc'
+            preparedEngineTree = $preparedTree; sourcePatchCount = $applied.Count
             profile = 'release'; features = @('record','bench-remote'); sdkCopied = (-not $SkipSdk)
             executableSha256 = (Get-FileHash -LiteralPath (Join-Path $runtime 'leila.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
             builtUtc = [DateTime]::UtcNow.ToString('o'); gameValidated = $false

@@ -273,6 +273,9 @@ foreach ($name in @('LEILA_TEXTURE_DIRTY_MIPS','LEILA_TEXTURE_DIRTY_PARTS','LEIL
     Assert-True ($integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_TEXTURE_LOCAL_MAPPING -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_TEXTURE_ROW_BANDS -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_RANGE_LOCK -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_READBACK_JOIN -eq '1' -and $integratedAnalysis.requestedProfile.optimizationSwitches.LEILA_FSR_ASYNC -eq '1') 'Standalone analyzer retains exact optimization switch identity'
     Assert-True ($integratedAnalysis.runtimeEvidence.Count -eq 8) 'Standalone analyzer retains texture/readback activity, actual FG context/provider records and FG failures as runtime observations'
     Assert-True ($integratedAnalysis.engine.sha256 -eq 'fixture-only' -and $null -eq $integratedAnalysis.presentation.displayedFps) 'Additional controls preserve build identity and never invent displayed FPS'
+    $snapshotHash = (Get-FileHash -LiteralPath (Join-Path $integration 'engine-frames.snapshot.csv') -Algorithm SHA256).Hash.ToLowerInvariant()
+    Assert-True ($integratedAnalysis.inputIdentity.sha256 -eq $snapshotHash) 'Analysis identifies the actual stable CSV bytes for later comparisons'
+    Assert-True ($integratedAnalysis.inputIdentity.bytes -eq (Get-Item -LiteralPath (Join-Path $integration 'engine-frames.snapshot.csv')).Length) 'Analysis retains the stable CSV byte length'
     Write-Host "PASS: $script:checks analysis/quoting/syntax checks. Synthetic fixtures only; no game performance was measured."
 } finally {
     # Only this test's uniquely created temporary directory is removed.

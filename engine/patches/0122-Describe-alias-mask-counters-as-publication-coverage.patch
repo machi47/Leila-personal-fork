@@ -1,0 +1,28 @@
+From fcc5142c08e5130c05cbeb09c65edd60bb03cd9c Mon Sep 17 00:00:00 2001
+From: Leila Engineering <leila@localhost>
+Date: Mon, 7 Dec 2026 19:14:46 -0700
+Subject: [PATCH 122/124] Describe alias mask counters as publication coverage,
+ not measured transfer savings
+
+---
+ crates/leila-gpu/src/land.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/land.rs b/crates/leila-gpu/src/land.rs
+index 19aa4d3..2a06989 100644
+--- a/crates/leila-gpu/src/land.rs
++++ b/crates/leila-gpu/src/land.rs
+@@ -80,8 +80,8 @@ pub(crate) fn log(frames: f64) {
+         tracing::info!(
+             alias_blocks,
+             alias_parts,
+-            avoided_subpages = alias_blocks.saturating_mul(16).saturating_sub(alias_parts),
+-            "physical alias landings: exact 4 KiB publication instead of whole 64 KiB refresh/upload"
++            publication_subpages_excluded = alias_blocks.saturating_mul(16).saturating_sub(alias_parts),
++            "physical alias landings: publication mask coverage at 4 KiB granularity (refresh savings require LEILA_PAGE_PARTS)"
+         );
+     }
+     let t: Vec<f64> = TAKEN.iter().map(|t| t.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+-- 
+2.56.1
+

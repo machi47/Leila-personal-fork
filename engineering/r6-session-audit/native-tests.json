@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "campaign": "leila-r6-session-repair-2026-12-07",
+  "requiredSelectors": 8,
+  "requiredTests": 37,
+  "required": [
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view",
+      "exact": true,
+      "expectedCount": 1,
+      "origin": "exact-landing-publication"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy",
+      "exact": true,
+      "expectedCount": 1,
+      "origin": "exact-landing-publication"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "watch::landing_publication::tests::",
+      "exact": false,
+      "expectedCount": 6,
+      "origin": "exact-landing-publication"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "landing_cache::tests::",
+      "exact": false,
+      "expectedCount": 7,
+      "origin": "completed-landing-snapshots"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "shadow::landing_snapshot_tests::",
+      "exact": false,
+      "runIgnored": true,
+      "expectedCount": 4,
+      "origin": "completed-landing-snapshots-production-adapters"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "streamline::ui::tests::",
+      "exact": false,
+      "expectedCount": 16,
+      "origin": "transactional-ui-and-submission-order"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations",
+      "exact": true,
+      "expectedCount": 1,
+      "origin": "letterbox-observation-reset"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels",
+      "exact": true,
+      "runIgnored": true,
+      "expectedCount": 1,
+      "origin": "native-d3d12-capture-state-and-pixels"
+    }
+  ],
+  "requiredEnvironment": {
+    "LEILA_ALIAS_SNAPSHOTS": "1",
+    "LEILA_D3D12_WARP": "1"
+  }
+}

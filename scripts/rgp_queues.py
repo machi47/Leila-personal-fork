@@ -19,6 +19,8 @@ def chunks(name):
             f.seek(e[5]); yield f.read(e[6])
 asic = next(chunks('AsicInfo'))
 freq = struct.unpack('<Q', asic[24:32])[0]
+if freq == 0:
+    raise ValueError('Capture has no valid GPU timestamp frequency')
 queues = {}
 for q in chunks('QueueInfo'):
     queues[len(queues)] = q[:48].hex()
@@ -37,7 +39,7 @@ if not subs:
     sys.exit()
 for q in sorted(set(r[1] for r in subs)):
     s = sorted((r[5], r[6], r[3]) for r in subs if r[1] == q)
-    span = (s[-1][1] - s[0][0]) / freq * 1e3
+    span = (max(b for _, b, _ in s) - s[0][0]) / freq * 1e3
     busy = 0; idle = []; end = s[0][0]
     for a, b, _ in s:
         if a > end:
@@ -57,26 +59,18 @@ for q in sorted(set(r[1] for r in subs)):
 pres = sorted(r[4] for r in recs if r[0] == 3)
 print('presents', len(pres))
 
-# Starved or backlogged: GPU start minus CPU submit (clock calibration maps CPU ticks to GPU ticks).
-cal = next(chunks('ClockCalibration'))
-cpu_ref, gpu_ref = struct.unpack('<QQ', cal[8:24])
-import ctypes
-qpf = ctypes.c_int64(); ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(qpf))
+# Do not map capture timestamps using this analysis computer's QPC frequency.
+# The original r62 clock-calibration interpretation was withdrawn in R6-STATE.
+# Queue timestamps support interval/gap analysis, but do not by themselves say
+# whether a gap was CPU starvation or a dependency on a different GPU queue.
+print('CPU-to-GPU submit latency: unavailable (capture clock mapping is not validated)')
 main = max(set(r[1] for r in subs), key=lambda q: sum(1 for r in subs if r[1] == q))
 s = sorted((r[5], r[6], r[4]) for r in subs if r[1] == main)
-lags = []
-for t0, t1, cpu in s:
-    gpu_of_cpu = gpu_ref + (cpu - cpu_ref) * freq / qpf.value
-    lags.append((t0 - gpu_of_cpu) / freq * 1e3)
-lags.sort()
-n = len(lags)
-print('GPU start after CPU submit, ms (main queue): p10 %.2f p50 %.2f p90 %.2f p99 %.2f; share starting within 0.05 ms of submit (GPU was waiting): %.0f%%' % (
-    lags[n // 10], lags[n // 2], lags[n * 9 // 10], lags[n * 99 // 100], 100 * sum(1 for l in lags if l < 0.05) / n))
 
-# Bubbles between consecutive submissions while work was already queued (the GPU had the next one).
+# Observed gaps between queue intervals; the causal wait is not known.
 gaps = []
 end = s[0][1]
-for (t0, t1, cpu), lag in zip(s[1:], lags[1:] if False else [None] * (len(s) - 1)):
+for t0, t1, _ in s[1:]:
     if t0 > end:
         gaps.append((t0 - end) / freq * 1e3)
     end = max(end, t1)

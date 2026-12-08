@@ -1,0 +1,445 @@
+From a3bc2a7d10834a643760b711c8d5fb65713b9e1b Mon Sep 17 00:00:00 2001
+From: Leila Engineering <leila@localhost>
+Date: Mon, 7 Dec 2026 19:08:02 -0700
+Subject: [PATCH 121/124] Preserve exact physical-alias landing masks and
+ reject incomplete held-source stamps
+
+---
+ crates/leila-gpu/src/inplace.rs               |   8 +-
+ crates/leila-gpu/src/land.rs                  |   9 +
+ crates/leila-gpu/src/watch.rs                 | 117 +++++++----
+ .../src/watch/landing_publication.rs          | 196 ++++++++++++++++++
+ 4 files changed, 289 insertions(+), 41 deletions(-)
+ create mode 100644 crates/leila-gpu/src/watch/landing_publication.rs
+
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index ddac080..1cf23b9 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -627,6 +627,12 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
+ /// write: it must not map memory or re-enter this table. Unlike guard planning,
+ /// write propagation has no MANY_VIEWS cutoff.
+ pub(crate) fn visit_other_views(start: usize, end: usize, mut visit: impl FnMut(usize)) {
++    visit_other_view_blocks(start, end, |_, other| visit(other));
++}
++
++/// As `visit_other_views`, retaining the source block so an exact subpage
++/// publication can be projected through physical identity without widening.
++pub(crate) fn visit_other_view_blocks(start: usize, end: usize, mut visit: impl FnMut(usize, usize)) {
+     if start >= end
+         || PAGES_TWICE.load(Ordering::Acquire) == 0
+         || end <= VIEWS_MIN.load(Ordering::Acquire)
+@@ -647,7 +653,7 @@ pub(crate) fn visit_other_views(start: usize, end: usize, mut visit: impl FnMut(
+             let page = base + (physical_offset - offset) as usize;
+             for &other in shown {
+                 if other != page {
+-                    visit(other);
++                    visit(page, other);
+                 }
+             }
+         }
+diff --git a/crates/leila-gpu/src/land.rs b/crates/leila-gpu/src/land.rs
+index 4891d7b..19aa4d3 100644
+--- a/crates/leila-gpu/src/land.rs
++++ b/crates/leila-gpu/src/land.rs
+@@ -75,6 +75,15 @@ pub(crate) fn spent(which: usize, from: std::time::Instant) -> std::time::Instan
+ pub(crate) fn log(frames: f64) {
+     reads::log(frames);
+     leave::log(frames);
++    let [alias_blocks, alias_parts] = crate::watch::take_landing_alias_stats();
++    if alias_blocks != 0 {
++        tracing::info!(
++            alias_blocks,
++            alias_parts,
++            avoided_subpages = alias_blocks.saturating_mul(16).saturating_sub(alias_parts),
++            "physical alias landings: exact 4 KiB publication instead of whole 64 KiB refresh/upload"
++        );
++    }
+     let t: Vec<f64> = TAKEN.iter().map(|t| t.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+     if t[0] > 0.0 {
+         tracing::info!(
+diff --git a/crates/leila-gpu/src/watch.rs b/crates/leila-gpu/src/watch.rs
+index 376d145..73e163e 100644
+--- a/crates/leila-gpu/src/watch.rs
++++ b/crates/leila-gpu/src/watch.rs
+@@ -8,6 +8,9 @@ pub(crate) const KERNEL_PAGE: usize = 4096;
+ #[path = "watch/parts_projection.rs"]
+ mod parts_projection;
+ 
++#[path = "watch/landing_publication.rs"]
++mod landing_publication;
++
+ const PARTS: usize = PAGE / KERNEL_PAGE;
+ const WHOLE: u16 = u16::MAX;
+ 
+@@ -240,27 +243,31 @@ pub(crate) fn record_write_epoch_spans(spans: &[(usize, usize)]) -> u64 {
+         return current_write_epoch();
+     }
+     let aliases = elsewhere_in(spans.iter().copied());
++    record_write_epoch_expanded(spans.iter().copied().chain(aliases.into_iter().flat_map(|(_, others)| {
++        others.into_iter().map(|other| (other, BLOCK))
++    })))
++}
++
++/// The caller already projected these exact spans to all physical aliases.
++/// Re-expanding them would widen subpage writes and duplicate the epoch log.
++fn record_write_epoch_expanded(spans: impl IntoIterator<Item = (usize, usize)>) -> u64 {
++    let mut spans = spans.into_iter().peekable();
++    if spans.peek().is_none() {
++        return current_write_epoch();
++    }
+     let mut log = WRITE_LOG.lock().unwrap_or_else(|e| e.into_inner());
+     let ep = begin_write_epoch();
+     if ep != log.last_ep + 1 {
+         log.min_lost_ep = log.min_lost_ep.max(ep - 1);
+     }
+     log.last_ep = ep;
+-    let push_entry = |log: &mut WriteLog, start: usize, end: usize| {
++    for (at, len) in spans {
+         if log.entries.len() >= WRITE_LOG_CAP
+             && let Some((old_ep, _, _)) = log.entries.pop_front()
+         {
+             log.min_lost_ep = log.min_lost_ep.max(old_ep);
+         }
+-        log.entries.push_back((ep, start, end));
+-    };
+-    for &(at, len) in spans {
+-        push_entry(&mut log, at, at.saturating_add(len));
+-    }
+-    for (_, others) in aliases {
+-        for other in others {
+-            push_entry(&mut log, other, other.saturating_add(BLOCK));
+-        }
++        log.entries.push_back((ep, at, at.saturating_add(len)));
+     }
+     ep
+ }
+@@ -3473,50 +3480,62 @@ pub(crate) fn landed_direct(spans: &[(usize, usize)]) {
+ }
+ 
+ pub(crate) fn landed_beside(pages: &[usize], spans: &[(usize, usize)]) -> (u64, Vec<(usize, u64)>) {
++    let mut plan = landing_publication::Plan::new(pages);
++    // Physical identity includes the section generation. Unlike guard planning,
++    // publication must reach every alias, including blocks with MANY_VIEWS or
++    // more mappings. Do not widen a 4 KiB landing to a 64 KiB alias write.
++    let blocks: Vec<_> = plan.source_blocks().collect();
++    for block in blocks {
++        let start = block * BLOCK;
++        crate::inplace::visit_other_view_blocks(start, start.saturating_add(BLOCK), |source, destination| {
++            plan.alias(source, destination);
++        });
++    }
++    let ranges = plan.ranges();
+     if epochs_on() {
+-        record_write_epoch_spans(spans);
++        record_write_epoch_expanded(ranges.iter().copied());
+     }
++    let frame = crate::frame::current();
+     let mut before = Vec::with_capacity(spans.len());
+-    let noted;
+-    let elsewhere = elsewhere_in(spans.iter().copied());
+-    {
+-        let frame = crate::frame::current();
+-        for &page in pages {
+-            LANDED.note(page, frame);
+-        }
+-        for (block, others) in &elsewhere {
+-            let first = block / KERNEL_PAGE;
+-            for &page in pages.iter().filter(|&&page| (first..first + BLOCK / KERNEL_PAGE).contains(&page)) {
+-                others.iter().for_each(|other| LANDED.note(page - first + other / KERNEL_PAGE, frame));
++    let mut aliases = [0u64; 2];
++    for (block, publication) in plan.publications() {
++        for part in 0..PARTS {
++            if publication.parts & (1 << part) != 0 {
++                LANDED.note(block * PARTS + part, frame);
+             }
+         }
++        if publication.from_alias {
++            aliases[0] += 1;
++            aliases[1] += u64::from(publication.parts.count_ones());
++        }
+     }
++    let noted;
+     {
+         let mut j = journal_mut();
+-        let now = next_asking();
+-        noted = now;
+-        let mut blocks: Vec<(usize, u16)> = Vec::with_capacity(spans.len());
+-        for &page in pages {
+-            let (block, part) = (page / PARTS, 1u16 << (page % PARTS));
+-            match blocks.last_mut() {
+-                Some((last, parts)) if *last == block => *parts |= part,
+-                _ => blocks.push((block, part)),
+-            }
+-        }
+-        for (block, parts) in blocks {
+-            before.push((block, j.note(block, parts, now)));
+-        }
+-        for (_, others) in &elsewhere {
+-            for other in others {
+-                j.note(other / PAGE, WHOLE, now);
++        noted = next_asking();
++        for (block, publication) in plan.publications() {
++            let previous = j.note(block, publication.parts, noted);
++            if plan.held_by_source(block) {
++                before.push((block, previous));
+             }
+         }
+     }
+-    let aliases = elsewhere.into_iter().flat_map(|(_, others)| others).map(|other| (other, BLOCK));
+-    crate::descriptor::host::remapped_ranges(spans.iter().copied().chain(aliases));
++    for (count, amount) in LANDING_ALIAS.iter().zip(aliases) {
++        count.fetch_add(amount, std::sync::atomic::Ordering::Relaxed);
++    }
++    // Invalidate precisely the same publications, including every physical
++    // alias. A source stamp is not advanced when another alias producer's bytes
++    // may be absent from that Shadow's held CPU copy.
++    crate::descriptor::host::remapped_ranges(ranges);
+     (noted, before)
+ }
+ 
++static LANDING_ALIAS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
++
++pub(crate) fn take_landing_alias_stats() -> [u64; 2] {
++    LANDING_ALIAS.each_ref().map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed))
++}
++
+ pub(crate) fn block_published(block: usize) -> bool {
+     published(block * BLOCK, (block + 1) * BLOCK)
+ }
+@@ -6507,12 +6526,30 @@ mod tests {
+         let (before, _) = writes(two, two + BLOCK, true).expect("a view");
+         assert!(published(two, two + BLOCK));
+         landed_beside(&[one / 4096 + 3], &[(one + 3 * 4096, 16)]);
++        assert_eq!(parts_written(&[(two / PAGE, before)]), vec![1 << 3], "only the physically written subpage is stale");
+         let (_, told) = writes(two, two + BLOCK, true).expect("a view");
+         assert!(told.iter().any(|w| w.0 == two / PAGE && w.1 > before), "{told:?} after {before}");
+         assert!(landed_lately(two + 3 * 4096, 16, 1) && !landed_lately(two + 4 * 4096, 16, 1));
+         drop_views(section, &[one, two], BLOCK);
+     }
+ 
++    #[test]
++    fn simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy() {
++        let _one = crate::watch::one_view_test();
++        let (section, one, two) = two_views(BLOCK);
++        for at in [one, two, one, two] {
++            writes(at, at + BLOCK, true).expect("a view");
++        }
++        let before = latest_asking();
++        let (_, held) = landed_beside(
++            &[one / KERNEL_PAGE + 2, two / KERNEL_PAGE + 11],
++            &[(one + 2 * KERNEL_PAGE, 8), (two + 11 * KERNEL_PAGE, 8)],
++        );
++        assert!(held.is_empty(), "neither source holds the other alias producer's bytes");
++        assert_eq!(parts_written(&[(one / PAGE, before), (two / PAGE, before)]), vec![(1 << 2) | (1 << 11); 2]);
++        drop_views(section, &[one, two], BLOCK);
++    }
++
+     #[test]
+     fn a_view_being_split_leaves_its_pages_unguarded_elsewhere() {
+         let _one = crate::watch::one_view_test();
+diff --git a/crates/leila-gpu/src/watch/landing_publication.rs b/crates/leila-gpu/src/watch/landing_publication.rs
+new file mode 100644
+index 0000000..1359432
+--- /dev/null
++++ b/crates/leila-gpu/src/watch/landing_publication.rs
+@@ -0,0 +1,196 @@
++//! Exact publication of a GPU landing through the title's physical aliases.
++//!
++//! `sources` describes the 4 KiB pages actually merged into title memory. Alias
++//! edges come from the generation-qualified physical view table. Keeping that
++//! mask, rather than invalidating an entire 64 KiB block, also keeps unrelated
++//! CPU bytes out of the next Shadow refresh/upload/hash pass.
++
++use std::collections::BTreeMap;
++
++pub(super) const PARTS: usize = 16;
++pub(super) const KERNEL_PAGE: usize = 4096;
++pub(super) const BLOCK: usize = PARTS * KERNEL_PAGE;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(super) struct Publication {
++    pub(super) parts: u16,
++    /// A different virtual source also landed into this physical block. Its
++    /// bytes are not necessarily held by the Shadow of this virtual source.
++    pub(super) from_alias: bool,
++}
++
++pub(super) struct Plan {
++    sources: BTreeMap<usize, u16>,
++    all: BTreeMap<usize, Publication>,
++}
++
++impl Plan {
++    /// Kernel page numbers, in any order, with duplicates permitted.
++    pub(super) fn new(pages: &[usize]) -> Self {
++        let mut sources = BTreeMap::new();
++        for &page in pages {
++            // A page number whose byte address overflows cannot denote memory.
++            if page.checked_mul(KERNEL_PAGE).is_none() {
++                continue;
++            }
++            *sources.entry(page / PARTS).or_insert(0) |= 1u16 << (page % PARTS);
++        }
++        let all = sources.iter().map(|(&block, &parts)| (block, Publication { parts, from_alias: false })).collect();
++        Self { sources, all }
++    }
++
++    pub(super) fn source_blocks(&self) -> impl Iterator<Item = usize> + '_ {
++        self.sources.keys().copied()
++    }
++
++    /// Apply one edge from the physical view table. Both addresses identify
++    /// aligned 64 KiB virtual blocks. Edges never recursively spread a mask:
++    /// only original writes are propagated, so iteration order is irrelevant.
++    pub(super) fn alias(&mut self, source: usize, destination: usize) {
++        if source == destination || !source.is_multiple_of(BLOCK) || !destination.is_multiple_of(BLOCK) {
++            return;
++        }
++        let Some(&parts) = self.sources.get(&(source / BLOCK)) else { return };
++        let publication = self.all.entry(destination / BLOCK).or_default();
++        publication.parts |= parts;
++        publication.from_alias = true;
++    }
++
++    pub(super) fn publications(&self) -> impl Iterator<Item = (usize, Publication)> + '_ {
++        self.all.iter().map(|(&block, &publication)| (block, publication))
++    }
++
++    /// The same-Shadow landing shortcut is valid only if no other virtual
++    /// source published through an alias in this batch. Returning false forces
++    /// the established read/merge path; it never suppresses a required refresh.
++    pub(super) fn held_by_source(&self, block: usize) -> bool {
++        self.sources.contains_key(&block) && self.all.get(&block).is_some_and(|p| !p.from_alias)
++    }
++
++    pub(super) fn ranges(&self) -> Vec<(usize, usize)> {
++        let mut ranges: Vec<(usize, usize)> = Vec::new();
++        for (block, publication) in self.publications() {
++            for part in 0..PARTS {
++                if publication.parts & (1 << part) == 0 { continue }
++                let Some(address) = block.checked_mul(BLOCK).and_then(|b| b.checked_add(part * KERNEL_PAGE)) else { continue };
++                match ranges.last_mut() {
++                    Some((start, len)) if start.checked_add(*len) == Some(address) => *len += KERNEL_PAGE,
++                    _ => ranges.push((address, KERNEL_PAGE)),
++                }
++            }
++        }
++        ranges
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const A: usize = 4 * BLOCK;
++    const B: usize = 19 * BLOCK;
++    const C: usize = 64 * BLOCK;
++
++    fn mask(plan: &Plan, address: usize) -> u16 {
++        plan.publications().find(|&(b, _)| b == address / BLOCK).map_or(0, |(_, p)| p.parts)
++    }
++
++    #[test]
++    fn one_subpage_never_invalidates_fifteen_unmodified_subpages() {
++        for part in 0..PARTS {
++            let mut plan = Plan::new(&[A / KERNEL_PAGE + part]);
++            plan.alias(A, B);
++            plan.alias(A, C);
++            let expected = 1u16 << part;
++            assert_eq!((mask(&plan, A), mask(&plan, B), mask(&plan, C)), (expected, expected, expected));
++            assert_eq!(plan.ranges().iter().map(|r| r.1).sum::<usize>(), 3 * KERNEL_PAGE);
++            assert!(plan.held_by_source(A / BLOCK));
++            assert!(!plan.held_by_source(B / BLOCK));
++        }
++    }
++
++    #[test]
++    fn concurrent_alias_producers_cannot_stamp_each_others_held_copies_current() {
++        // The A shadow merged part 2, the B shadow merged part 11. Neither
++        // necessarily contains the other producer's bytes after both land.
++        let mut plan = Plan::new(&[A / KERNEL_PAGE + 2, B / KERNEL_PAGE + 11]);
++        plan.alias(A, B);
++        plan.alias(B, A);
++        plan.alias(A, C);
++        plan.alias(B, C);
++        let expected = (1 << 2) | (1 << 11);
++        for address in [A, B, C] { assert_eq!(mask(&plan, address), expected); }
++        assert!(!plan.held_by_source(A / BLOCK));
++        assert!(!plan.held_by_source(B / BLOCK));
++    }
++
++    #[test]
++    fn every_dirty_mask_is_preserved_across_aliases_and_duplicate_edges() {
++        for bits in 1u32..=u16::MAX as u32 {
++            let pages: Vec<_> = (0..PARTS).rev().filter(|&p| bits & (1 << p) != 0).map(|p| A / KERNEL_PAGE + p).collect();
++            let mut plan = Plan::new(&pages);
++            for _ in 0..2 {
++                plan.alias(A, B);
++                plan.alias(A, C);
++            }
++            assert_eq!(mask(&plan, B), bits as u16);
++            assert_eq!(mask(&plan, C), bits as u16);
++            assert_eq!(plan.ranges().iter().map(|r| r.1).sum::<usize>(), bits.count_ones() as usize * 3 * KERNEL_PAGE);
++        }
++    }
++
++    #[test]
++    fn multiple_origins_match_an_independent_per_kernel_page_oracle() {
++        // Four physical blocks, each mapped at three unrelated virtual bases.
++        let bases = [0x10_0000usize, 0x90_0000, 0x170_0000];
++        let mut seed = 0x7a7b_9821u64;
++        for _ in 0..256 {
++            let mut pages = Vec::new();
++            let mut physical = [[false; PARTS]; 4];
++            let mut origins = [[false; 3]; 4];
++            for _ in 0..37 {
++                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
++                let view = (seed as usize >> 8) % 3;
++                let block = (seed as usize >> 15) % 4;
++                let part = seed as usize % PARTS;
++                pages.push(bases[view] / KERNEL_PAGE + block * PARTS + part);
++                physical[block][part] = true;
++                origins[block][view] = true;
++            }
++            let mut plan = Plan::new(&pages);
++            for source in (0..3).rev() {
++                for target in 0..3 {
++                    for block in 0..4 { plan.alias(bases[source] + block * BLOCK, bases[target] + block * BLOCK); }
++                }
++            }
++            for view in 0..3 {
++                for block in 0..4 {
++                    let actual = mask(&plan, bases[view] + block * BLOCK);
++                    for part in 0..PARTS { assert_eq!(actual & (1 << part) != 0, physical[block][part]); }
++                    let own_only = origins[block][view] && origins[block].iter().filter(|&&x| x).count() == 1;
++                    assert_eq!(plan.held_by_source(bases[view] / BLOCK + block), own_only);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn large_alias_fanout_is_not_silently_dropped() {
++        let mut plan = Plan::new(&[A / KERNEL_PAGE + 7]);
++        for view in 128..256 { plan.alias(A, view * BLOCK); }
++        assert_eq!(plan.publications().count(), 129);
++        assert!(plan.publications().all(|(_, p)| p.parts == 1 << 7));
++    }
++
++    #[test]
++    fn duplicate_unsorted_pages_and_invalid_edges_are_bounded() {
++        let mut plan = Plan::new(&[A / KERNEL_PAGE + 15, A / KERNEL_PAGE + 1, A / KERNEL_PAGE + 15, usize::MAX]);
++        plan.alias(A + 1, B);
++        plan.alias(A, B + 1);
++        plan.alias(B, C);
++        plan.alias(A, A);
++        assert_eq!(plan.publications().count(), 1);
++        assert!(plan.held_by_source(A / BLOCK));
++        assert_eq!(mask(&plan, A), (1 << 1) | (1 << 15));
++    }
++}
+-- 
+2.56.1
+

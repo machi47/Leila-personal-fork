@@ -12,6 +12,32 @@ from pathlib import Path
 from typing import BinaryIO
 
 
+# The complete ordered 106-patch R5 recipe at fa7f2f8405c1c41a5bbf0286b6c60258cd0548aa.
+# Later campaigns may append patches, but may not silently drop or replace that
+# baseline. Hash canonical JSON rather than depending on indentation/key order.
+R5_PATCH_COUNT = 106
+R5_RECIPE_SHA256 = "c1bb1b515491191e9deaf31556f8a4a962dc3a5830a708617d28278043f63ffa"
+R6_CAMPAIGN = "leila-r6-session-repair-2026-12-07"
+R6_MANIFEST = "engineering/r6-session-audit/native-tests.json"
+R6_INHERITED_PATCH_COUNT = 120
+R6_INHERITED_RECIPE_SHA256 = "4d00c68a3f3bb5a022c9e583835b4063ad996e7c26bac79afd5d4e0c9299eb65"
+
+
+def validate_patch_series(patches: list[dict]) -> None:
+    if not isinstance(patches, list) or len(patches) < R5_PATCH_COUNT:
+        raise ValueError("R5 source tree or ordered patch inventory is incomplete")
+    for sequence, patch in enumerate(patches, 1):
+        if not isinstance(patch, dict) or set(patch) != {"path", "sha256"}:
+            raise ValueError("R5 source tree or ordered patch inventory has malformed entries")
+        match = re.fullmatch(r"engine/patches/(\d{4})(?:-[^/\\]+)?\.patch", str(patch["path"]))
+        if (not match or int(match[1]) != sequence
+                or not re.fullmatch(r"[0-9a-f]{64}", str(patch["sha256"]))):
+            raise ValueError("R5 source tree or ordered patch inventory has a gap, duplicate or invalid hash")
+    prefix = json.dumps(patches[:R5_PATCH_COUNT], sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(prefix).hexdigest() != R5_RECIPE_SHA256:
+        raise ValueError("R5 source tree or ordered patch inventory changed the inherited baseline")
+
+
 
 def validate_gui_pe(stream: BinaryIO, file_size: int) -> None:
     """Read only 200 header bytes; reject a console runtime, DLL or wrong target."""
@@ -57,8 +83,8 @@ def validate_r5(folder: Path, source: str, candidate: dict, build: dict, read) -
     receipt = read("r5-native-results.json")
     campaign = "leila-r5-parallel-2026-12-07"
     patches = provenance["baselinePatches"] + provenance["performancePatches"]
+    validate_patch_series(patches)
     if (provenance.get("round5", {}).get("campaign") != campaign
-            or len(patches) != 106 or len({p["path"] for p in patches}) != 106
             or build.get("preparedEngineTree") != provenance.get("preparedEngineTree")
             or build.get("sourcePatches") != patches
             or build.get("upstreamCommit") != provenance.get("upstreamCommit")):
@@ -110,6 +136,63 @@ def validate_r5(folder: Path, source: str, candidate: dict, build: dict, read) -
         raise ValueError("R5 GUI size does not match the validated candidate")
 
 
+def validate_r6(folder: Path, source: str, candidate: dict, build: dict, read) -> dict | None:
+    """Require the appended campaign's own native receipt, not just the R5 gate."""
+    if len(build["sourcePatches"]) == R5_PATCH_COUNT:
+        return None
+    root = Path(__file__).resolve().parents[1]
+    provenance = json.loads((root / "performance-provenance.json").read_text(encoding="utf-8-sig"))
+    campaign = provenance.get("round6", {})
+    inherited = build["sourcePatches"][:R6_INHERITED_PATCH_COUNT]
+    inherited_hash = hashlib.sha256(json.dumps(inherited, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if (campaign.get("campaign") != R6_CAMPAIGN or campaign.get("nativeTests") != R6_MANIFEST
+            or len(inherited) != R6_INHERITED_PATCH_COUNT or inherited_hash != R6_INHERITED_RECIPE_SHA256):
+        raise ValueError("R6 campaign or preserved exported engine patch inventory is inconsistent")
+    manifest = json.loads((root / R6_MANIFEST).read_text(encoding="utf-8-sig"))
+    required = manifest.get("required")
+    if (manifest.get("schema") != 1 or manifest.get("campaign") != R6_CAMPAIGN
+            or not isinstance(required, list) or not required):
+        raise ValueError("R6 trusted native manifest is invalid")
+    for row in required:
+        if (not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k]
+                for k in ("crate", "features", "selector"))
+                or type(row.get("expectedCount")) is not int or row["expectedCount"] <= 0
+                or type(row.get("runIgnored", False)) is not bool):
+            raise ValueError("R6 trusted native manifest contains an invalid selector")
+    selectors = len(required)
+    count = sum(row["expectedCount"] for row in required)
+    if manifest.get("requiredSelectors") != selectors or manifest.get("requiredTests") != count:
+        raise ValueError("R6 trusted native manifest declared counts are inconsistent")
+    receipt = read("r6-native-results.json")
+    if (receipt.get("schema") != 1 or receipt.get("campaign") != R6_CAMPAIGN
+            or receipt.get("requiredEnvironment", {}) != manifest.get("requiredEnvironment", {})
+            or receipt.get("sourceCommit") != source or receipt.get("status") != "passed"
+            or receipt.get("requiredSelectors") != selectors
+            or any(receipt.get(k) != count for k in ("expectedTests", "selectedTests", "executedTests"))
+            or candidate.get("r6NativeStatus") != "passed" or candidate.get("r6NativeTests") != count):
+        raise ValueError("R6 required native receipt is failed, incomplete or from another source")
+    actual = receipt.get("results")
+    if not isinstance(actual, list) or len(actual) != selectors:
+        raise ValueError("R6 native selector results are missing or incomplete")
+    seen = set()
+    for expected, result in zip(required, actual):
+        key = tuple(expected[k] for k in ("crate", "features", "selector"))
+        if (key in seen or not isinstance(result, dict)
+                or result.get("runIgnored", False) is not expected.get("runIgnored", False)
+                or tuple(result.get(k) for k in ("crate", "features", "selector")) != key
+                or result.get("status") != "passed"
+                or any(result.get(k) != expected["expectedCount"] for k in ("expectedCount", "selectedCount", "passed"))
+                or result.get("failed") != 0 or result.get("ignored") != 0):
+            raise ValueError("R6 native selector identity or result mismatch")
+        seen.add(key)
+    if any(receipt.get(k) is not False for k in ("nativeHalfProductionEnabled",
+            "producerHeapProductionEnabled", "storageIocpDefaultEnabled", "targetGpuValidated", "gameValidated")):
+        raise ValueError("R6 unqualified activation or target hardware claim")
+    if candidate.get("r6NativeSha256") != hashlib.sha256((folder / "r6-native-results.json").read_bytes()).hexdigest():
+        raise ValueError("R6 artifact metadata hash mismatch")
+    return receipt
+
+
 def prepare(folder: Path, source: str, repository: str, run_id: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("release source must be a complete Git commit SHA")
@@ -149,6 +232,7 @@ def prepare(folder: Path, source: str, repository: str, run_id: str) -> str:
     if executable.is_symlink() or not executable.is_file():
         raise ValueError("GUI launcher executable is missing or nonregular")
     validate_r5(folder, source, candidate, build, read)
+    r6 = validate_r6(folder, source, candidate, build, read)
     digest = hashlib.sha256()
     with executable.open("rb") as stream:
         validate_gui_pe(stream, os.fstat(stream.fileno()).st_size)
@@ -188,6 +272,8 @@ This is an experimental performance/evidence build. Native Windows build/tests
 passed; no particular Radeon gameplay FPS or cutscene repair is promised.
 """
     (folder / "READ-ME-FIRST.txt").write_text(instructions, encoding="utf-8")
+    r6_summary = (f"- R6 runtime and evidence gates: **{r6['executedTests']} required tests across "
+                  f"{r6['requiredSelectors']} selectors passed**; exact receipt attached.\n" if r6 else "")
     notes = f"""## Download and play
 
 Download **leila.exe** below. Close the old launcher/game, open the new EXE using
@@ -238,7 +324,7 @@ implementation report is in `engineering/IMPLEMENTATION-ROUND-4.md`.
 - [Windows build and checks](https://github.com/{repository}/actions/runs/{run_id})
 - Native Windows CPU and DXIL checks passed.
 - R5 ownership and semantic gates: **68 required tests across 59 selectors passed**; exact receipt attached.
-- Software WARP shader replay: **{native['status']}**.
+{r6_summary}- Software WARP shader replay: **{native['status']}**.
 - Actual Radeon/game performance of this candidate remains unmeasured. This preview does not promise 60/120 FPS or a repaired GPU hang.
 - `leila.exe` SHA-256: `{sha256}`
 

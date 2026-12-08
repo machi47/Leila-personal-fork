@@ -22,7 +22,13 @@ if ($null -eq $EndUnixUs) { $EndUnixUs = $manifest.capture.endUnixUs }
 if ($null -eq $StartUnixUs -or $null -eq $EndUnixUs) {
     throw 'No completed gameplay markers. Start and finish a capture in the helper, or pass explicit -StartUnixUs and -EndUnixUs. Startup/menu frames are not selected automatically.'
 }
+$inputBefore = Get-LeilaFileIdentity $CsvPath
 $analysis = Get-LeilaAnalysis -CsvPath $CsvPath -StartUnixUs $StartUnixUs -EndUnixUs $EndUnixUs
+$inputAfter = Get-LeilaFileIdentity $CsvPath
+if ($inputBefore.sha256 -ne $inputAfter.sha256 -or $inputBefore.bytes -ne $inputAfter.bytes) {
+    throw 'CSV changed during analysis. Analyze engine-frames.snapshot.csv after the helper has completed its snapshot; no report was replaced.'
+}
+$analysis['inputIdentity'] = $inputAfter
 $analysis['runLabel'] = $manifest.runLabel
 $analysis['mode'] = $manifest.mode
 $analysis['engine'] = $manifest.engine

@@ -174,4 +174,4 @@ FG, letterbox, instrumentation, unchanged builds and switch experiments do not c
 - A milestone means production code, tests, artifact, activation evidence and comparative gameplay measurement.
 - Failed approach: preserve the evidence and take the best alternative.
 - Continue until the objective is met or a genuine external blocker. No completion by persuasion.
-- Time box from the goal: 12 elapsed hours, then an explicitly incomplete status if the target is unmet.
+- The user subsequently removed the 12-hour time box. Continue toward the goal; distinguish implemented source, executed tests and measured target-hardware results at every checkpoint.

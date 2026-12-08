@@ -1,0 +1,1971 @@
+From 20bea03f6846c52d7fa3a3b4c1440c9344e16123 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 19:46:02 -0700
+Subject: [PATCH 124/124] Make frame generation capture, UI fallback and
+ snapshot replay transactional
+
+Restore cached render-target state after capture; admit only a proven pure UI replay and retain UI owners independently of generation. Invalidate stale captures by submission order, synchronize snapshot-producing closed-list replay, preserve host overlay ordering, and validate output-sized generation rectangles. Add portable failure/lifetime tests and a native pixel/state regression, with pinned SDK evidence and explicit remaining hardware gates.
+---
+ crates/leila-gpu/src/draw.rs                  |  60 ++-
+ crates/leila-gpu/src/host.rs                  | 113 +++--
+ crates/leila-gpu/src/host/leila.rs            |   2 +
+ crates/leila-gpu/src/host/menu.rs             |   2 +
+ crates/leila-gpu/src/host/panel.rs            |   6 +
+ crates/leila-gpu/src/host/splash.rs           |   2 +
+ crates/leila-gpu/src/list.rs                  |   1 +
+ crates/leila-gpu/src/pipeline/host.rs         |  34 +-
+ crates/leila-gpu/src/streamline.rs            | 116 ++++--
+ crates/leila-gpu/src/streamline/fg_rect.rs    |  22 +
+ crates/leila-gpu/src/streamline/fsr.rs        | 202 ++++++---
+ crates/leila-gpu/src/streamline/probe/fg.rs   |   5 +-
+ .../src/streamline/probe/fidelityfx.rs        |   2 +-
+ crates/leila-gpu/src/streamline/ui.rs         | 389 ++++++++++++++++++
+ .../src/streamline/ui_state_tests.rs          |  93 +++++
+ crates/leila-gpu/src/texture.rs               |   1 +
+ docs/fsr-ui-contract-audit.md                 | 254 ++++++++++++
+ tests/fixtures/fsr-ui.rs                      |   3 +
+ 18 files changed, 1162 insertions(+), 145 deletions(-)
+ create mode 100644 crates/leila-gpu/src/streamline/ui.rs
+ create mode 100644 crates/leila-gpu/src/streamline/ui_state_tests.rs
+ create mode 100644 docs/fsr-ui-contract-audit.md
+ create mode 100644 tests/fixtures/fsr-ui.rs
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 90a5f54..a84071f 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -4278,6 +4278,7 @@ impl State {
+     }
+ 
+     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
++        self.note_hudless_writes(list, true);
+         self.window = None;
+         #[cfg(feature = "diagnostics")]
+         if crate::pipeline::is_skipped(self.pipeline as This) {
+@@ -4922,6 +4923,7 @@ impl State {
+     }
+ 
+     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, groups: [u32; 3]) {
++        self.note_hudless_writes(list, false);
+         self.window = None;
+         let grid = direct_mesh_grid(groups);
+         if grid.map(|(dims, _)| dims) != Some(groups) {
+@@ -5595,6 +5597,7 @@ impl State {
+         first: u32,
+         first_instance: u32,
+     ) {
++        self.note_hudless_writes(list, false);
+         self.window = None;
+         #[cfg(feature = "diagnostics")]
+         self.trace("draw", vertices, first);
+@@ -5629,9 +5632,8 @@ impl State {
+                 list.list
+                     .DrawInstanced(count, instances, from, first_instance)
+             };
+-            if let Some(ui) = &ui_layer {
+-                self.replay_into_ui_layer(list, ui, count, instances, from, first_instance);
+-            }
++            let replayed = ui_layer.as_ref().is_some_and(|ui| self.replay_into_ui_layer(list, ui, count, instances, from, first_instance));
++            crate::streamline::finish_ui_layer(list.hudless(), replayed);
+             if frontend.is_some() {
+                 viewports(list, &self.viewports);
+             }
+@@ -5642,7 +5644,7 @@ impl State {
+             self.finish_depth_writes(list);
+             DRAWN.fetch_add(1, Ordering::Relaxed);
+         }
+-        if !ran && ui_layer.is_some() {
++        if !ran {
+             crate::streamline::spoil_ui_layer(list.hudless());
+         }
+         if !ran {
+@@ -5664,20 +5666,41 @@ impl State {
+         if p.compute || p.mesh {
+             return None;
+         }
+-        let ui = crate::streamline::before_target_draw(list, target as This, p, triangle)?;
+-        // The UI layer is made in the presented texture's own format: the composite's view must not reinterpret it.
+-        let view = self.host_targets.as_ref().and_then(|t| t.colour.first()).and_then(|(_, desc)| *desc);
+-        let own = unsafe { ui.GetDesc() }.Format;
+-        view.is_none_or(|d| d.Format == own && d.ViewDimension == D3D12_RTV_DIMENSION_TEXTURE2D).then_some(ui)
++        crate::streamline::before_target_draw(list, target as This, p, triangle)
+     }
+ 
+     /// Draw the title's interface composite once more, alone, into a target cleared to zero: its
+     /// premultiplied blend leaves the interface's colour and coverage (FSR's UI layer). The title's
+     /// own draw is untouched; its targets are bound again afterwards.
+-    fn replay_into_ui_layer(&self, list: &HostList, ui: &ID3D12Resource, count: u32, instances: u32, from: u32, first_instance: u32) {
++    fn replay_into_ui_layer(&self, list: &HostList, ui: &ID3D12Resource, count: u32, instances: u32, from: u32, first_instance: u32) -> bool {
+         let (Some(host), Some(bound)) = (crate::host::host(), self.host_targets.as_ref()) else {
+-            return;
++            return false;
+         };
++        // Validate AFTER prepare() has bound this draw's actual views. Neither
++        // a stale view nor a failed replay may publish an uninitialized layer.
++        let [(Some(target), view)] = bound.colour.as_slice() else { return false; };
++        let Some(pipeline) = crate::pipeline::host_pipeline(self.pipeline as This) else { return false; };
++        let own = unsafe { ui.GetDesc() };
++        let same_target = self.targets.as_slice().first().and_then(|&t| crate::resource::host_resource(t as This))
++            .is_some_and(|texture| texture.as_raw() == target.as_raw());
++        if self.targets.len() != 1 || !same_target || bound.depth.is_some() || crate::query::enabled()
++            || (count, instances, from, first_instance) != (3, 1, 0, 0)
++            || pipeline.ui_target_format != Some(own.Format) {
++            return false;
++        }
++        if let Some(view) = view {
++            if view.Format != own.Format || view.ViewDimension != D3D12_RTV_DIMENSION_TEXTURE2D { return false; }
++            let texture = unsafe { view.Anonymous.Texture2D };
++            if texture.MipSlice != 0 || texture.PlaneSlice != 0 { return false; }
++        }
++        // The exact shader pair must also read independent inputs. Unknown /
++        // indexed descriptors, UAVs and sampling the just-written target all
++        // refuse replay. Native title draws are not predicated; upload helpers
++        // clear their temporary predicate before returning to the draw path.
++        let Some(access) = self.barstat_access(pipeline, false) else { return false; };
++        if access.0.iter().any(|&(key, writes)| writes || key == crate::barstat::Key::Texture(target.as_raw() as usize)) {
++            return false;
++        }
+         let rtv = host.rtv(Some(ui), None);
+         unsafe {
+             list.list.ClearRenderTargetView(rtv, &[0.0; 4], None);
+@@ -5686,6 +5709,19 @@ impl State {
+         }
+         list.keep(ui);
+         bound.restore(list, host);
++        true
++    }
++
++    fn note_hudless_writes(&self, list: &HostList, compute: bool) {
++        if !crate::streamline::hudless_wanted() { return; }
++        if !compute {
++            for &target in &self.targets { crate::streamline::hudless_target_written(list, target as This); }
++        }
++        if crate::pipeline::host_pipeline(self.pipeline as This).is_some_and(|p| p.stages.iter().any(|s| s.translated().writes)) {
++            // Addressed/unknown UAV writes may alias a shown texture. Refuse
++            // stale reconstruction even when the binding cache skips prepare.
++            crate::streamline::hudless_unknown_write(list);
++        }
+     }
+ 
+     fn completes_rects(&self) -> bool {
+@@ -5793,6 +5829,7 @@ impl State {
+         base: i32,
+         first_instance: u32,
+     ) {
++        self.note_hudless_writes(list, false);
+         self.window = None;
+         #[cfg(feature = "diagnostics")]
+         self.trace("indexed", indices, first);
+@@ -6020,6 +6057,7 @@ impl State {
+         arguments: u64,
+         count: Option<u64>,
+     ) -> bool {
++        self.note_hudless_writes(list, signature.0 == 2);
+         self.root_args.clear();
+         let ran = self.execute_indirect_inner(list, signature, arguments, count);
+         self.root_args.clear();
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 97e8f42..4928384 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -4096,6 +4096,9 @@ enum Step {
+ #[derive(Default)]
+ struct Deferred {
+     framegen_camera: crate::streamline::fsr::camera::Recording,
++    hudless_target_writes: Vec<(usize, ID3D12Resource)>,
++    hudless_unknown_write: bool,
++    fg_recording_writes: crate::streamline::ui::RecordingWrites,
+     host_upscales: Vec<u64>,
+     copies: Vec<Step>,
+     late_table_prefix: usize,
+@@ -4185,6 +4188,9 @@ impl Deferred {
+         self.budget_zeroed = false;
+         self.indirect_readable = 0;
+         self.framegen_camera = Default::default();
++        self.hudless_target_writes.clear();
++        self.hudless_unknown_write = false;
++        self.fg_recording_writes = Default::default();
+         self.fg_snapshots.clear();
+         self.fg_colors.clear();
+         self.detiles.clear();
+@@ -8879,6 +8885,47 @@ impl Host {
+         late: bool,
+         publish: bool,
+     ) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
++        let replayed = runs.iter().fold(false, |repeated, run| {
++            let replay = run.deferred().fg_recording_writes.submitting();
++            repeated || replay
++        });
++        // Re-executing a recording writes the same snapshot bytes again. Pool
++        // Arc counts only prevent allocation reuse; they do not prevent this.
++        // Serialize against the complete presenter transaction and drain its
++        // consumers before any repeated writes can reach the queue.
++        let _replay_presentation = replayed.then(|| {
++            let presentation = loop {
++                wait_sent(); // Published Show completion needs presenter; wait outside it.
++                let presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
++                if !sends_pending() { break presentation; }
++                drop(presentation);
++            };
++            if present_aside::on() { present_aside::wait(); }
++            {
++                let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
++                self.settle(&mut submitted, WHY_SYNC);
++                // Also covers the native Streamline proxy: its default
++                // eBlockPresentingClientQueue completes DLSSG before this
++                // same presenting queue can reach our fence. The actual
++                // published/aside Present was awaited above, not its handoff.
++                *submitted += 1;
++                if let Err(error) = crate::cardmeter::signal(&self.queue, &self.fence, *submitted) {
++                    fail(format_args!("snapshot producer replay: queue signal failed: {error}"));
++                }
++                if let Err(error) = unsafe { wait_host_fence_result(&self.fence, *submitted, self.event) } {
++                    fail(format_args!("{}", fence_wait_error("snapshot producer replay", *submitted, error)));
++                }
++            }
++            // No host-worker wait is permitted while FFX API/LIVE is locked.
++            if !crate::streamline::fsr::resubmitting_snapshot_writes() {
++                fail(format_args!("snapshot producer replay blocked: FidelityFX could not retire its consumers; title work was not executed over live input pixels"));
++            }
++            tracing::info!("snapshot producer recording replay: prior consumers drained before executing title work again");
++            presentation
++        });
++        // Keep the presenter lock until the real queue submission, not a
++        // deferred publisher handoff whose execution could race a new Present.
++        let publish = publish && !replayed;
+         if coming_at_submit() {
+             for list in runs {
+                 list.take_coming();
+@@ -8917,6 +8964,13 @@ impl Host {
+         }
+         next("submit: upscaling bookkeeping");
+         for run in runs {
++            // Keep this journal on a closed list: resubmitting its writes
++            // invalidates newer captures too, even after take_hudless() was consumed.
++            let (hudless_writes, unknown) = {
++                let recording = run.deferred();
++                (recording.hudless_target_writes.iter().map(|(target, _)| *target).collect::<Vec<_>>(), recording.hudless_unknown_write)
++            };
++            crate::streamline::hudless_targets_submitted(&hudless_writes, unknown);
+             for id in run.take_host_upscales() { crate::streamline::host_upscale_submitted(id); }
+             let before_upscale = crate::streamline::submitted_input_id();
+             let id = run.take_upscale();
+@@ -8931,6 +8985,7 @@ impl Host {
+                 crate::streamline::hudless_submitted(id, before_upscale);
+             }
+         }
++        if replayed { crate::streamline::invalidate_replayed_inputs(); }
+         let was_working = working(true);
+         submitting(1, runs.len());
+         let heaps_mark = if late { crate::heap_marks::needed() } else { 0 };
+@@ -10672,15 +10727,29 @@ impl HostList {
+     }
+ 
+     pub(crate) fn texture_written(&self, resource: crate::object::This) {
++        crate::streamline::hudless_target_written(self, resource);
+         self.want_back(resource);
+     }
+ 
+     pub(crate) fn target_written(&self, resource: crate::object::This) {
++        crate::streamline::hudless_target_written(self, resource);
+         if crate::toggled!("LEILA_TEXTURE_BACK_TARGETS") {
+             self.want_back(resource);
+         }
+     }
+ 
++    pub(crate) fn note_hudless_target_write(&self, texture: &ID3D12Resource) {
++        let mut deferred = self.deferred();
++        let target = texture.as_raw() as usize;
++        if !deferred.hudless_target_writes.iter().any(|(written, _)| *written == target) {
++            deferred.hudless_target_writes.push((target, texture.clone()));
++        }
++    }
++
++    pub(crate) fn note_hudless_unknown_write(&self) {
++        self.deferred().hudless_unknown_write = true;
++    }
++
+     fn want_back(&self, resource: crate::object::This) {
+         if !crate::texback::wanted(resource) {
+             return;
+@@ -11650,6 +11719,10 @@ impl HostList {
+         self.deferred().fg_snapshots.push(snapshot);
+     }
+ 
++    pub(crate) fn mark_fg_snapshot_write(&self) {
++        self.deferred().fg_recording_writes.produced();
++    }
++
+     pub(crate) fn keep_fg_color(&self, color: std::sync::Arc<crate::streamline::HudlessSnapshot>) {
+         self.deferred().fg_colors.push(color);
+     }
+@@ -15716,17 +15789,21 @@ impl Host {
+                     D3D12_RESOURCE_STATE_COPY_DEST,
+                 ));
+                 crate::barstat::rb(list, &pre);
+-                // With the title's interface going to the FSR swap chain as its own layer, the back
+-                // buffer shows the HUD-less colour and the swap chain composites the interface over it.
+-                if let Some(scene) = crate::streamline::fsr::scene_for_present(texture, video) {
+-                    crate::barstat::rb(list, &[transition(&scene, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+-                    { let _m = crate::marks::copy(list, "ours: present placed (HUD-less, interface as FSR layer)"); list.CopyResource(&back, &scene); }
+-                    crate::barstat::rb(list, &[transition(&scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+-                    copy.keep(&scene);
+-                } else {
+-                    let _m = crate::marks::copy(list, "ours: present placed");
+-                    list.CopyResource(&back, texture);
+-                }
++                let _m = crate::marks::copy(list, "ours: present placed");
++                list.CopyResource(&back, texture);
++            }
++            // Keep the title's complete image unless UI registration succeeds.
++            // This must precede overlays and letterbox snapshot reconstruction.
++            // Proxy UI is drawn last; while Leila draws menus/status over the
++            // title, preserve that order using the complete original image.
++            let host_overlays = p.splash.may_draw() || p.panel.may_draw() || p.notice.may_draw() || p.menu.may_draw() || p.leila.may_draw();
++            if !crate::streamline::fsr::before_present(
++                &self.device, &p.swap_chain, copy, [width, height], format,
++                (scene, scene_state.0 as u32), composed && overlay.is_some(), video, frame,
++                if composed { Err("composed_image") } else if host_overlays { Err("host_overlay_visible") } else { Ok(&back) },
++            ) {
++                copy.close();
++                return None;
+             }
+             #[cfg(feature = "diagnostics")]
+             let capture = read_now
+@@ -15815,20 +15892,6 @@ impl Host {
+             }
+             let sampled_copied = crate::sampled::on_present(self, list, frame);
+             let defrag_copied = crate::resource::tex_defrag_on_present(self, list, frame);
+-            if !crate::streamline::fsr::before_present(
+-                &self.device,
+-                &p.swap_chain,
+-                copy,
+-                [width, height],
+-                format,
+-                (scene, scene_state.0 as u32),
+-                composed && overlay.is_some(),
+-                video,
+-                frame,
+-            ) {
+-                copy.close();
+-                return None;
+-            }
+             let recording_kept = copy.close_with_status();
+             if !crate::streamline::fsr::recording_ready(&p.swap_chain, frame, recording_kept) {
+                 // Configure/Prepare described this recording. Recovery may
+diff --git a/crates/leila-gpu/src/host/leila.rs b/crates/leila-gpu/src/host/leila.rs
+index 077e906..28b94fb 100644
+--- a/crates/leila-gpu/src/host/leila.rs
++++ b/crates/leila-gpu/src/host/leila.rs
+@@ -233,6 +233,8 @@ fn clock(seconds: u64) -> String {
+ const SAID_FOR: Duration = Duration::from_secs(4);
+ 
+ impl Leila {
++    pub(super) fn may_draw(&self) -> bool { wanted() && Self::open() }
++
+     pub(super) fn new() -> Leila {
+         if wanted() {
+             let _ = keys();
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index 7cda871..d29492a 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -1518,6 +1518,8 @@ pub(super) struct Menu {
+ }
+ 
+ impl Menu {
++    pub(super) fn may_draw(&self) -> bool { Self::open() || fps_line_on().load(Ordering::Relaxed) }
++
+     pub(super) fn new() -> Menu {
+         watch_keys();
+         if std::env::var_os("LEILA_MENU_OPEN").is_some_and(|v| v == "1") {
+diff --git a/crates/leila-gpu/src/host/panel.rs b/crates/leila-gpu/src/host/panel.rs
+index bdd11f0..b01582e 100644
+--- a/crates/leila-gpu/src/host/panel.rs
++++ b/crates/leila-gpu/src/host/panel.rs
+@@ -1013,6 +1013,10 @@ pub(super) struct Panel {
+ }
+ 
+ impl Panel {
++    pub(super) fn may_draw(&self) -> bool {
++        shown().load(Ordering::Relaxed) && self.made && (!self.rows.is_empty() || self.graphs || !self.below.is_empty())
++    }
++
+     pub(super) fn new() -> Panel {
+         watch_f3();
+         let now = Instant::now();
+@@ -1187,6 +1191,8 @@ pub(super) struct Notice {
+ }
+ 
+ impl Notice {
++    pub(super) fn may_draw(&self) -> bool { !self.done }
++
+     pub(super) fn new() -> Notice {
+         let lines: Vec<String> = super::menu::warmup_seconds()
+             .map(super::menu::warmup_notice)
+diff --git a/crates/leila-gpu/src/host/splash.rs b/crates/leila-gpu/src/host/splash.rs
+index d407ff3..27981bd 100644
+--- a/crates/leila-gpu/src/host/splash.rs
++++ b/crates/leila-gpu/src/host/splash.rs
+@@ -129,6 +129,8 @@ pub(super) struct Splash {
+ }
+ 
+ impl Splash {
++    pub(super) fn may_draw(&self) -> bool { !self.done && !self.failed }
++
+     pub(super) fn new() -> Splash {
+         Splash { began: None, done: !wanted(), failed: false, buffers: None }
+     }
+diff --git a/crates/leila-gpu/src/list.rs b/crates/leila-gpu/src/list.rs
+index 18cc60f..21508eb 100644
+--- a/crates/leila-gpu/src/list.rs
++++ b/crates/leila-gpu/src/list.rs
+@@ -2166,6 +2166,7 @@ fn clear_uav_on_host(
+                 .ClearUnorderedAccessViewFloat(gpu, cpu, &texture, &values, rects),
+         }
+     }
++    crate::streamline::hudless_target_written(list, resource);
+     crate::external::output_written(resource);
+     true
+ }
+diff --git a/crates/leila-gpu/src/pipeline/host.rs b/crates/leila-gpu/src/pipeline/host.rs
+index e804f26..d6e4a1b 100644
+--- a/crates/leila-gpu/src/pipeline/host.rs
++++ b/crates/leila-gpu/src/pipeline/host.rs
+@@ -443,8 +443,8 @@ pub(crate) struct HostPipeline {
+     pub(crate) inputs: Vec<Input>,
+     pub(crate) rects: bool,
+     pub(crate) name: String,
+-    /// First render target's blend: [enable, src, dst, op, src alpha, dst alpha, op alpha, write mask].
+-    pub(crate) blend0: [u32; 8],
++    /// A replay is allowed only for the identified, side-effect-free UI composite.
++    pub(crate) ui_target_format: Option<DXGI_FORMAT>,
+     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+     pub(crate) state: String,
+ }
+@@ -689,7 +689,7 @@ impl HostPipeline {
+                 slots: 0,
+                 inputs: Vec::new(),
+                 rects: false,
+-                blend0: [0; 8],
++                ui_target_format: None,
+                 state: String::new(),
+             });
+         }
+@@ -778,7 +778,7 @@ impl HostPipeline {
+                 slots: 0,
+                 inputs: Vec::new(),
+                 rects: false,
+-                blend0: [0; 8],
++                ui_target_format: None,
+                 state: String::new(),
+             });
+         }
+@@ -883,6 +883,26 @@ impl HostPipeline {
+             cull = g.rasterizer.CullMode.0,
+             "host graphics state"
+         );
++        let blend = &desc.BlendState.RenderTarget[0];
++        let ui_target_format = crate::streamline::ui::ReplayPipeline {
++            identified: crate::streamline::INTERFACE_COMPOSITE.iter().all(|hash| bound.iter().any(|s| s.shader.hash == *hash)),
++            shader_side_effects: bound.iter().any(|s| s.translated().stores || s.translated().writes || !s.root_uavs.is_empty()),
++            extra_stages: bound.len() != 2 || desc.GS.BytecodeLength != 0 || desc.StreamOutput.NumEntries != 0,
++            alpha_to_coverage: desc.BlendState.AlphaToCoverageEnable.as_bool(),
++            logic_op: blend.LogicOpEnable.as_bool(),
++            depth_stencil: desc.DepthStencilState.DepthEnable.as_bool() || desc.DepthStencilState.StencilEnable.as_bool() || depth_bounds,
++            render_targets: desc.NumRenderTargets,
++            samples: desc.SampleDesc.Count,
++            sample_quality: desc.SampleDesc.Quality,
++            sample_mask: desc.SampleMask,
++            blend: [blend.BlendEnable.0 as u32, blend.SrcBlend.0 as u32, blend.DestBlend.0 as u32, blend.BlendOp.0 as u32,
++                blend.SrcBlendAlpha.0 as u32, blend.DestBlendAlpha.0 as u32, blend.BlendOpAlpha.0 as u32, u32::from(blend.RenderTargetWriteMask)],
++        }.safe().then_some(desc.RTVFormats[0]).filter(|format| {
++            // UI coverage needs an alpha channel with adequate precision, in
++            // the same SDR encoding as the backbuffer. No X8 / 2-bit alpha or
++            // sRGB view reinterpretation is silently treated as RGBA8.
++            matches!(*format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM)
++        });
+         Some(HostPipeline {
+             compute: false,
+             mesh: false,
+@@ -893,11 +913,7 @@ impl HostPipeline {
+             slots: g.slots(),
+             inputs: g.elements(),
+             rects: rect_gs.is_some(),
+-            blend0: {
+-                let b = &g.blend.RenderTarget[0];
+-                [b.BlendEnable.0 as u32, b.SrcBlend.0 as u32, b.DestBlend.0 as u32, b.BlendOp.0 as u32,
+-                    b.SrcBlendAlpha.0 as u32, b.DestBlendAlpha.0 as u32, b.BlendOpAlpha.0 as u32, u32::from(b.RenderTargetWriteMask)]
+-            },
++            ui_target_format,
+             state: {
+                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
+                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index 69fdb72..be90d42 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -144,6 +144,9 @@ macro_rules! once {
+ 
+ pub(crate) mod fg_rect;
+ pub(crate) mod fsr;
++pub(crate) mod ui;
++#[cfg(test)]
++mod ui_state_tests;
+ 
+ struct Library(windows_sys::Win32::Foundation::HMODULE);
+ 
+@@ -1440,6 +1443,7 @@ fn snapshot_fg_inputs(
+         });
+     }
+     list.keep_fg_snapshot(snapshot.clone());
++    list.mark_fg_snapshot_write();
+     Some(snapshot)
+ }
+ 
+@@ -2084,7 +2088,7 @@ pub fn upscaler_destroyed(context: usize) {
+     tracing::info!(code, result = abi::result_name(code), "DLSS: the title's upscaler was destroyed; DLSS let go of its resources");
+ }
+ 
+-const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088fa55aa495"];
++pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088fa55aa495"];
+ 
+ #[inline]
+ pub(crate) fn hudless_wanted() -> bool {
+@@ -2099,11 +2103,12 @@ static SHOWN_NEXT: AtomicU32 = AtomicU32::new(0);
+ struct Copied {
+     id: u64,
+     target: usize,
++    _target_owner: ID3D12Resource,
+     texture: ID3D12Resource,
+     input_id: u64,
+     owner: Option<Arc<HudlessSnapshot>>,
+     /// The title's interface composite was also drawn into `owner`'s UI layer for this capture.
+-    ui: bool,
++    ui: ui::Replay,
+ }
+ 
+ unsafe impl Send for Copied {}
+@@ -2150,15 +2155,6 @@ pub(crate) fn ui_layer_on() -> bool {
+     *ON.get_or_init(|| std::env::var("LEILA_FG_UI_LAYER").map_or(true, |v| v.trim() != "0"))
+ }
+ 
+-/// The composite blends premultiplied: colour ONE / INV_SRC_ALPHA, alpha from ONE, all channels written.
+-/// Replayed into a target cleared to zero it then leaves exactly the interface's colour and coverage.
+-fn premultiplied_over(b: &[u32; 8]) -> bool {
+-    const ONE: u32 = 2;
+-    const INV_SRC_ALPHA: u32 = 6;
+-    const ADD: u32 = 1;
+-    b[0] == 1 && b[1] == ONE && b[2] == INV_SRC_ALPHA && b[3] == ADD && b[4] == ONE && b[6] == ADD && b[7] & 0xf == 0xf
+-}
+-
+ unsafe impl Send for HudlessSnapshot {}
+ unsafe impl Sync for HudlessSnapshot {}
+ 
+@@ -2201,15 +2197,65 @@ pub(crate) fn spoil_ui_layer(id: u64) {
+     if id == 0 {
+         return;
+     }
+-    if let Some(c) = lock(&HUD_PENDING).iter_mut().find(|c| c.id == id && c.ui) {
+-        c.ui = false;
++    if let Some(c) = lock(&HUD_PENDING).iter_mut().find(|c| c.id == id && c.ui != ui::Replay::Invalid) {
++        c.ui.invalidate();
+         UI_SPOILED.fetch_add(1, Relaxed);
+-        once!(warn, "FSR UI layer: a draw followed the interface composite into the presented texture; that frame keeps the title's image");
++        once!(warn, "FSR capture invalidated; that frame keeps the title's image");
++    }
++}
++
++pub(crate) fn finish_ui_layer(id: u64, replayed: bool) {
++    if let Some(c) = lock(&HUD_PENDING).iter_mut().find(|c| c.id == id) { c.ui.finish(replayed); }
++}
++
++/// Journal writes per recording, but invalidate other recordings' captures at
++/// submission: recording threads need not run in GPU execution order.
++pub(crate) fn hudless_target_written(list: &crate::host::HostList, target: crate::object::This) {
++    if !hudless_wanted() { return; }
++    // Observing a write must not allocate a texture for a dropped/unprepared draw.
++    let Some(texture) = crate::resource::made_copy(target) else { return; };
++    hudless_host_target_written(list, &texture.texture);
++}
++
++pub(crate) fn hudless_host_target_written(list: &crate::host::HostList, texture: &ID3D12Resource) {
++    if !hudless_wanted() { return; }
++    let target = texture.as_raw() as usize;
++    // SHOWN is only a discovery heuristic. Journal every concrete write: an
++    // older still-live capture can have fallen out of that small ring. The
++    // journal retains each resource once so its identity cannot be recycled.
++    list.note_hudless_target_write(texture);
++    let id = list.hudless();
++    if id == 0 { return; }
++    if let Some(c) = lock(&HUD_PENDING).iter_mut().find(|c| c.id == id && c.target == target) {
++        c.ui.target_written();
+     }
+ }
+ 
++pub(crate) fn hudless_unknown_write(list: &crate::host::HostList) {
++    if !hudless_wanted() { return; }
++    list.note_hudless_unknown_write();
++    spoil_ui_layer(list.hudless());
++}
++
++pub(crate) fn hudless_targets_submitted(targets: &[usize], unknown_write: bool) {
++    let mut captures = lock(&HUD_SUBMITTED);
++    ui::invalidate_targets(&mut captures, targets, unknown_write, |c| c.target, |c| c.ui.invalidate());
++}
++
+ pub(crate) static UI_SPOILED: AtomicU64 = AtomicU64::new(0);
+ 
++fn copy_hudless_scene(list: &crate::host::HostList, target: crate::object::This, copy: &ID3D12Resource, texture: &ID3D12Resource) {
++    const COPY_SOURCE: u32 = 0x800;
++    crate::alias_rt::layer(crate::alias_rt::Site::HudCopy, || crate::list::ensure_state(list, target, COPY_SOURCE));
++    unsafe { list.list.CopyResource(copy, texture) };
++    // Cached draw targets can already be marked synchronized and skip the
++    // following prepare transition. Restore even without an admitted replay.
++    crate::alias_rt::restoring(|| crate::list::ensure_state(list, target, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32));
++    list.keep(copy);
++    list.keep(texture);
++    list.mark_fg_snapshot_write();
++}
++
+ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+     mutex.lock().unwrap_or_else(|e| e.into_inner())
+ }
+@@ -2258,19 +2304,17 @@ pub(crate) fn before_target_draw(
+     let owner = fsr::noting().then(|| fsr_hudless_texture(texture)).flatten();
+     let copy = if fsr::noting() { owner.as_ref().map(|slot| slot.texture.clone()) } else { hudless_texture(texture, id) };
+     let Some(copy) = copy else { return None };
+-    const COPY_SOURCE: u32 = 0x800;
+-    crate::alias_rt::layer(crate::alias_rt::Site::HudCopy, || crate::list::ensure_state(list, target, COPY_SOURCE));
+-    unsafe { list.list.CopyResource(&copy, texture) };
+-    list.keep(&copy);
+-    list.keep(texture);
++    copy_hudless_scene(list, target, &copy, texture);
+     if let Some(owner) = &owner { list.keep_fg_color(owner.clone()); }
+-    let mut pending = lock(&HUD_PENDING);
+-    pending.retain(|c| id.saturating_sub(c.id) < 16);
+     let ui_layer = owner.as_ref().filter(|_| {
+-        ui_layer_on() && fsr::live_swap_chain() && !crate::host::hdr_active() && premultiplied_over(&pipeline.blend0)
++        ui_layer_on() && fsr::live_swap_chain() && !crate::host::hdr_active()
++            && pipeline.ui_target_format == Some(unsafe { texture.GetDesc() }.Format)
+     }).and_then(|slot| slot.ui_layer().cloned());
+     if let Some(ui) = &ui_layer { list.keep(ui); }
+-    pending.push(Copied { id, target: shown, texture: copy, input_id: list.recorded_upscale(), owner, ui: ui_layer.is_some() });
++    let mut pending = lock(&HUD_PENDING);
++    if !hudless_wanted() { return None; }
++    pending.retain(|c| id.saturating_sub(c.id) < 16);
++    pending.push(Copied { id, target: shown, _target_owner: texture.clone(), texture: copy, input_id: list.recorded_upscale(), owner, ui: ui::Replay::Recording });
+     drop(pending);
+     list.mark_hudless(id);
+     HUD_COUNTS[HUD_COPIES].fetch_add(1, Relaxed);
+@@ -2347,6 +2391,14 @@ pub(crate) fn hudless_submitted(id: u64, before_upscale: u64) {
+     }
+ }
+ 
++/// A repeated producer list has no new input identity. Its recorded copies may
++/// replace old pixels, so none of the batch's old observations may be admitted.
++pub(crate) fn invalidate_replayed_inputs() {
++    *lock(&SUBMITTED) = None;
++    lock(&HUD_SUBMITTED).clear();
++    fsr::camera::clear();
++}
++
+ fn fsr_hudless_for(shown: &ID3D12Resource, input_id: u64) -> Option<Copied> {
+     let shown = shown.as_raw() as usize;
+     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) { SHOWN[SHOWN_NEXT.fetch_add(1, Relaxed) as usize % SHOWN.len()].store(shown, Relaxed); }
+@@ -2370,15 +2422,13 @@ fn expire_consumed_hudless() {
+     drop(fsr::take_hudless(&mut submitted, None, PRESENTED_ID.load(Relaxed)));
+ }
+ 
+-fn hudless_for(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
++fn hudless_for(shown: &ID3D12Resource, input_id: u64) -> Option<ID3D12Resource> {
+     let shown = shown.as_raw() as usize;
+     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
+         SHOWN[SHOWN_NEXT.fetch_add(1, Relaxed) as usize % SHOWN.len()].store(shown, Relaxed);
+     }
+     let mut submitted = lock(&HUD_SUBMITTED);
+-    let first = submitted.iter().position(|c| c.target == shown).map(|i| submitted.remove(i));
+-    submitted.retain(|c| c.target != shown);
+-    first.map(|c| c.texture)
++    fsr::take_hudless(&mut submitted, Some(shown), input_id).map(|c| c.texture)
+ }
+ 
+ pub(crate) struct Planes<'a> {
+@@ -2402,7 +2452,6 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
+         once!(warn, "DLSS Frame Generation: the line of submissions did not start; frame generation stays off");
+         return None;
+     }
+-    let hudless = if planes.overlay.is_none() && hudless_wanted() { hudless_for(planes.base.0) } else { None };
+     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else {
+         once!(warn, "DLSS Frame Generation: present_begins: Streamline or its functions not set");
+         return None;
+@@ -2442,6 +2491,9 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
+             .filter(|n| n.id > PRESENTED_ID.load(Relaxed))
+             .map(|n| (n.id, n.depth.clone(), n.motion.clone(), n.camera))
+     };
++    let hudless = if planes.overlay.is_none() && hudless_wanted() {
++        fresh.as_ref().and_then(|(id, ..)| hudless_for(planes.base.0, *id))
++    } else { None };
+     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+     let mut snapshot = None;
+     let on = if let Some((id, depth, motion, camera)) = fresh {
+@@ -2672,6 +2724,12 @@ pub(crate) fn framegen_kind() -> Option<&'static str> {
+ 
+ pub(crate) fn set_framegen(times: u32) {
+     FG_WANTED.store(if times == 0 { 0 } else { times.clamp(2, 6) }, Relaxed);
++    if times == 0 {
++        // FG-off rendering need not journal every write. No capture from before
++        // that interval may be reused on re-enable; GPU owners remain separate.
++        lock(&HUD_PENDING).clear();
++        lock(&HUD_SUBMITTED).clear();
++    }
+     tracing::info!(times, kind = framegen_kind().unwrap_or("none"), "frame generation: asked from the settings menu");
+ }
+ 
+@@ -3011,7 +3069,7 @@ fn check_run(output: [u32; 2], device: bool, present: bool) -> Vec<String> {
+                 pose: None,
+             });
+             if let Some(copy) = &copy {
+-                lock(&HUD_SUBMITTED).push(Copied { id: frame, target: base.as_raw() as usize, texture: copy.clone(), input_id: 0, owner: None, ui: false });
++                lock(&HUD_SUBMITTED).push(Copied { id: frame, target: base.as_raw() as usize, _target_owner: base.clone(), texture: copy.clone(), input_id: id, owner: None, ui: ui::Replay::Disabled });
+             }
+             host.present_planes(&base, 0, None, frame, false);
+             std::thread::sleep(std::time::Duration::from_millis(16));
+diff --git a/crates/leila-gpu/src/streamline/fg_rect.rs b/crates/leila-gpu/src/streamline/fg_rect.rs
+index c40be92..00cb4f1 100644
+--- a/crates/leila-gpu/src/streamline/fg_rect.rs
++++ b/crates/leila-gpu/src/streamline/fg_rect.rs
+@@ -631,6 +631,11 @@ impl Letterbox {
+ 
+     pub(crate) fn invalidate(&mut self) {
+         self.slots.iter_mut().flatten().for_each(|slot| slot.2 = None);
++        // Forget observations as well as readback layouts. A previous shot's
++        // held band must not keep mirroring new scene rows for BAR_HOLD frames.
++        self.held = None;
++        self.short = 0;
++        self.logged = None;
+     }
+ 
+     /// Bars that grow are taken at once; a band that would shrink or vanish must do so for
+@@ -869,6 +874,23 @@ fn read_color(buffer: &ID3D12Resource, size: u64, l: &ColorLayout, display: u32)
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn letterbox_invalidation_forgets_held_shot_without_releasing_allocations() {
++        let mut letterbox = Letterbox::new();
++        letterbox.slots.resize_with(LETTERBOX_SLOTS, || None);
++        letterbox.frame = 17;
++        letterbox.feed(Some((140, 940)));
++        letterbox.feed(None);
++        letterbox.logged = Some(letterbox.held);
++        assert!(letterbox.band(1080).is_some());
++        letterbox.invalidate();
++        assert_eq!(letterbox.band(1080), None);
++        assert_eq!(letterbox.short, 0);
++        assert_eq!(letterbox.logged, None);
++        assert_eq!(letterbox.slots.len(), LETTERBOX_SLOTS);
++        assert_eq!(letterbox.frame, 17);
++    }
++
+     #[test]
+     fn parses() {
+         assert_eq!(parse(""), Ok(Mode::Off));
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index dc4b219..6cb3953 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -33,7 +33,9 @@ const UI_COMPOSITION_PREMULTIPLIED: u32 = 1 << 0;
+ const UI_COMPOSITION_DOUBLE_BUFFERED: u32 = 1 << 1;
+ 
+ /// ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12: the swap chain composites this
+-/// resource over every frame it presents (real and generated) at the next Present, then forgets it.
++/// resource over real and generated frames, including when generation is off.
++/// Internal double buffering consumes the application pointer after its copy;
++/// failed/ambiguous calls must not be assumed to have cleared the binding.
+ #[repr(C)]
+ struct RegisterUi {
+     header: Header,
+@@ -41,23 +43,30 @@ struct RegisterUi {
+     flags: u32,
+ }
+ 
+-/// Inputs and HUD-less capture matched for the coming present, before the presented texture is
+-/// copied to the back buffer (the back buffer then shows the HUD-less colour when the title's
+-/// interface goes to the swap chain as its own layer).
+-struct Matched {
+-    base: usize,
+-    fresh: Option<super::Inputs>,
+-    captured: Option<super::Copied>,
+-    ui: Option<(ID3D12Resource, Arc<super::HudlessSnapshot>)>,
+-}
++static UI_PRESENTS: AtomicU64 = AtomicU64::new(0);
++static UI_FAILED: AtomicU64 = AtomicU64::new(0);
++static UI_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+ 
+-thread_local! {
+-    static MATCHED: std::cell::RefCell<Option<Matched>> = const { std::cell::RefCell::new(None) };
++struct UiOwner {
++    texture: ID3D12Resource,
++    _snapshot: Arc<super::HudlessSnapshot>,
+ }
+ 
+-static UI_REGISTERED: AtomicBool = AtomicBool::new(false);
+-static UI_PRESENTS: AtomicU64 = AtomicU64::new(0);
+-static UI_FAILED: AtomicU64 = AtomicU64::new(0);
++fn configure_ui(ffx: &Ffx, context: &mut Context, owner: Option<&UiOwner>) -> bool {
++    let register = RegisterUi {
++        header: Header::new(CONFIGURE_SWAPCHAIN_REGISTER_UI_DX12),
++        ui: owner.map_or(Resource::NONE, |owner| Resource::texture(&owner.texture, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32)),
++        flags: if owner.is_some() { UI_COMPOSITION_PREMULTIPLIED | UI_COMPOSITION_DOUBLE_BUFFERED } else { 0 },
++    };
++    let code = unsafe { (ffx.configure)(context, &register.header) };
++    if code != OK {
++        let count = UI_FAILED.fetch_add(1, Relaxed) + 1;
++        if count <= 8 || count.is_power_of_two() {
++            tracing::warn!(code, count, registering = owner.is_some(), "FidelityFX UI registration failed; preserve the original image or defer Present if clearing also fails");
++        }
++    }
++    code == OK
++}
+ 
+ fn framegen_present_wanted(video: bool) -> (bool, bool) {
+     let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
+@@ -74,18 +83,6 @@ fn match_inputs(base: &ID3D12Resource, two_planes: bool, video: bool) -> (Option
+     (fresh, captured)
+ }
+ 
+-/// Before the presented texture is copied into the back buffer: when this frame's capture carries
+-/// the title's interface as a separate layer, returns the HUD-less colour to copy instead; the swap
+-/// chain then composites the interface over it exactly as the title's premultiplied composite did.
+-pub(crate) fn scene_for_present(base: &ID3D12Resource, video: bool) -> Option<ID3D12Resource> {
+-    if !SWAP_CHAIN.load(Acquire) || FFX.get().is_none() || !super::ui_layer_on() { return None; }
+-    let (fresh, captured) = match_inputs(base, false, video);
+-    let ui = captured.as_ref().filter(|c| c.ui && [c.texture.as_raw()] != [base.as_raw()])
+-        .and_then(|c| c.owner.clone()).and_then(|owner| Some((owner.ui_layer()?.clone(), owner)));
+-    let scene = ui.as_ref().and(captured.as_ref()).map(|c| c.texture.clone());
+-    MATCHED.with_borrow_mut(|m| *m = Some(Matched { base: base.as_raw() as usize, fresh, captured, ui }));
+-    scene
+-}
+ const CREATE_SWAPCHAIN_FOR_HWND_DX12: u64 = 0x0003_0006;
+ const CREATE_SWAPCHAIN_VERSION_DX12: u64 = 0x0003_000b;
+ const DISPATCH_WAIT_FOR_PRESENTS_DX12: u64 = 0x0003_0007;
+@@ -189,6 +186,9 @@ const _: () = {
+     assert!(size_of::<Versions>() == 56);
+     assert!(size_of::<ProviderOverride>() == 24);
+     assert!(size_of::<ProviderVersion>() == 32);
++    assert!(size_of::<RegisterUi>() == 72);
++    assert!(std::mem::offset_of!(RegisterUi, ui) == 16);
++    assert!(std::mem::offset_of!(RegisterUi, flags) == 64);
+ };
+ 
+ #[derive(Clone, Copy)]
+@@ -444,6 +444,7 @@ struct Live {
+     bars: super::fg_rect::Bars,
+     letterbox: super::fg_rect::Letterbox,
+     frames: ownership::Frames<FrameOwner>,
++    ui: super::ui::Composition<UiOwner>,
+     colors: Vec<Arc<ColorSnapshot>>,
+     fallback_reason: Option<&'static str>,
+ }
+@@ -719,7 +720,7 @@ fn make_swap_chain(
+         frame_id: 0, refused: None, ml, missing_camera: Default::default(), history: Default::default(),
+         bars: super::fg_rect::Bars::new(),
+         letterbox: super::fg_rect::Letterbox::new(),
+-        frames: Default::default(), colors: Vec::with_capacity(2), fallback_reason: None,
++        frames: Default::default(), ui: Default::default(), colors: Vec::with_capacity(2), fallback_reason: None,
+     });
+     ML_ACTIVE.store(ml.is_some(), Release);
+     SWAP_CHAIN.store(true, Release);
+@@ -752,6 +753,15 @@ pub(crate) fn resizing() -> bool {
+     true
+ }
+ 
++/// Caller owns the host presenter and has already settled producer submissions
++/// and actual Present calls. Never acquire that lock or wait a host worker here.
++pub(crate) fn resubmitting_snapshot_writes() -> bool {
++    let Some(ffx) = FFX.get() else { return true; };
++    let _api = api();
++    let mut guard = live();
++    guard.as_mut().is_none_or(|live| retire(ffx, live))
++}
++
+ pub(crate) fn drop_swap_chain() -> bool {
+     let Some(ffx) = FFX.get() else { return true };
+     let _api = api();
+@@ -781,6 +791,13 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+     use lifecycle::RetireStep;
+ 
+     live.history.invalidate();
++    // The proxy owns UI independently of the generation context. Disable both
++    // consumers before draining, including provider-creation failure / FG off.
++    if !live.ui.unregister(|owner| configure_ui(ffx, &mut live.swap_chain_context, owner)) {
++        live.frames.failed();
++        return false;
++    }
++    let had_generator = live.framegen.is_some();
+     if live.framegen.is_some() {
+         live.frame_id += 1;
+     }
+@@ -826,11 +843,21 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+     });
+     if let Err(failure) = result {
+         live.frames.failed();
++        live.ui.failed();
+         tracing::warn!(step = ?failure.step, code = failure.error, frame_id = live.frame_id,
+             "FidelityFX context retirement failed; keeping its callback storage and buffers alive");
+         return false;
+     }
++    if !had_generator && (live.ui.has_owners() || live.ui.quarantined()) {
++        let code = unsafe { (ffx.dispatch)(&mut *live.swap_chain_context, &raw mut wait) };
++        if code != OK {
++            live.frames.failed(); live.ui.failed();
++            tracing::warn!(code, "FidelityFX UI-only drain failed; retaining UI owners");
++            return false;
++        }
++    }
+     live.frames.drained(true);
++    live.ui.drained(true);
+     live.bars.invalidate(); live.letterbox.invalidate();
+     live.colors.clear();
+     live.refused = None;
+@@ -868,7 +895,7 @@ fn fallback(live: &mut Live, reason: Option<&'static str>, frame: u64, input: Op
+ pub(crate) fn camera_wanted() -> bool { ml_active() || noting() && super::framegen_wanted() != 0 }
+ 
+ pub(super) fn take_hudless(captures: &mut Vec<super::Copied>, shown: Option<usize>, consumed: u64) -> Option<super::Copied> {
+-    ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id))
++    ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id)).filter(|capture| capture.ui.usable())
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+@@ -882,14 +909,25 @@ pub(crate) fn before_present(
+     two_planes: bool,
+     video: bool,
+     host_frame: u64,
++    // The original image is already copied here, in COPY_DEST. Only an exact
++    // single-plane copy path permits replacement; other paths explain refusal.
++    ui_target: Result<&ID3D12Resource, &'static str>,
+ ) -> bool {
+     if !SWAP_CHAIN.load(Acquire) { return true; }
+     let Some(ffx) = FFX.get() else { return true };
+     let (line, wanted) = framegen_present_wanted(video);
+-    let matched = MATCHED.with_borrow_mut(Option::take).filter(|m| m.base == base.0.as_raw() as usize);
+-    let (ui_layer, (mut fresh, captured)) = match matched {
+-        Some(m) => (m.ui, (m.fresh, m.captured)),
+-        None => (None, match_inputs(base.0, two_planes, video)),
++    let (mut fresh, captured) = match_inputs(base.0, two_planes, video);
++    let back = match ui_target {
++        Ok(back) => Some(back),
++        Err(reason) => {
++            if captured.as_ref().is_some_and(|copy| copy.ui == super::ui::Replay::Ready) {
++                let count = UI_FALLBACKS.fetch_add(1, Relaxed) + 1;
++                if count == 1 || count.is_multiple_of(600) {
++                    tracing::info!(reason, count, host_frame, "FSR UI layer admission refused; the title's complete image and host overlay order are preserved");
++                }
++            }
++            None
++        }
+     };
+     let input_id = fresh.as_ref().map(|input| input.id);
+     let mut reason = if video { Some("movie") } else if !line { Some("submission_line_unavailable") }
+@@ -913,7 +951,7 @@ pub(crate) fn before_present(
+         })
+     });
+     let transition = live().as_ref().is_some_and(|live| {
+-        live.framegen.is_some() && (entering_movie || stale(live) || live.frames.quarantined())
++        live.ui.quarantined() || live.framegen.is_some() && (entering_movie || stale(live) || live.frames.quarantined())
+     });
+     // Both movie and size/format retirement settle OUTSIDE API/LIVE. The old
+     // stale-context path settled with LIVE held and could deadlock a presenter.
+@@ -922,34 +960,44 @@ pub(crate) fn before_present(
+     let mut guard = live();
+     let Some(live) = guard.as_mut() else { return true };
+     if live.swap_chain != swap_chain.as_raw() {
+-        if ui_layer.is_some() { UI_FAILED.fetch_add(1, Relaxed); }
+         return true;
+     }
+     if transition && !retire(ffx, live) { return false; }
+-    // The interface for this Present (or none): registered every frame, since the swap chain
+-    // consumes the registration at Present and would otherwise composite a stale copy.
+-    if ui_layer.is_some() || UI_REGISTERED.load(Relaxed) {
+-        let register = RegisterUi {
+-            header: Header::new(CONFIGURE_SWAPCHAIN_REGISTER_UI_DX12),
+-            ui: ui_layer.as_ref().map_or(Resource::NONE, |(ui, _)| Resource::texture(ui, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32)),
+-            flags: if ui_layer.is_some() { UI_COMPOSITION_PREMULTIPLIED | UI_COMPOSITION_DOUBLE_BUFFERED } else { 0 },
+-        };
+-        let code = unsafe { (ffx.configure)(&mut *live.swap_chain_context, &register.header) };
+-        if code == OK {
+-            UI_REGISTERED.store(ui_layer.is_some(), Relaxed);
+-        } else {
+-            UI_FAILED.fetch_add(1, Relaxed);
+-            once!(warn, code, "FidelityFX: registering the title's interface layer failed");
+-        }
+-        if let Some((ui, owner)) = &ui_layer {
+-            host_list.keep(ui);
+-            host_list.keep_fg_color(owner.clone());
+-            if UI_PRESENTS.fetch_add(1, Relaxed) % 600 == 0 {
+-                tracing::info!(presents = UI_PRESENTS.load(Relaxed), failed = UI_FAILED.load(Relaxed),
+-                    spoiled = super::UI_SPOILED.load(Relaxed), "FSR UI layer: the title's interface composited by the swap chain over real and generated frames");
++    let ui_owner = captured.as_ref().filter(|copy| {
++        super::ui_layer_on() && copy.ui == super::ui::Replay::Ready && back.is_some()
++            && copy.texture.as_raw() != base.0.as_raw() && hudless.is_some()
++            && back.is_some_and(|back| {
++                let (to, from) = unsafe { (back.GetDesc(), copy.texture.GetDesc()) };
++                to.Format == from.Format && to.Width == from.Width && to.Height == from.Height
++                    && to.SampleDesc == from.SampleDesc && to.DepthOrArraySize == from.DepthOrArraySize && to.MipLevels == from.MipLevels
++            })
++    }).and_then(|copy| {
++        let snapshot = copy.owner.as_ref()?;
++        let texture = snapshot.ui.get()?.as_ref()?.clone();
++        Some(UiOwner { texture, _snapshot: snapshot.clone() })
++    });
++    let explicit_ui = match live.ui.register(host_frame, ui_owner, |owner| configure_ui(ffx, &mut live.swap_chain_context, owner)) {
++        super::ui::Selection::Blocked => { live.frames.failed(); live.history.invalidate(); return false; }
++        super::ui::Selection::Original => false,
++        super::ui::Selection::Layer => {
++            // Only the successful foreign registration commits the replacement.
++            // Copy BEFORE letterbox reconstruction mutates our HUD-less snapshot.
++            let scene = &captured.as_ref().unwrap().texture;
++            let back = back.unwrap();
++            unsafe {
++                host_list.list.ResourceBarrier(&[crate::host::transition(scene, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++                host_list.list.CopyResource(back, scene);
++                host_list.list.ResourceBarrier(&[crate::host::transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+             }
++            host_list.keep(scene);
++            host_list.keep(back);
++            if UI_PRESENTS.fetch_add(1, Relaxed).is_multiple_of(600) {
++                tracing::info!(registrations = UI_PRESENTS.load(Relaxed), failed = UI_FAILED.load(Relaxed),
++                    spoiled = super::UI_SPOILED.load(Relaxed), "FSR UI layer: registered the title's interface for proxy composition");
++            }
++            true
+         }
+-    }
++    };
+     LAST_VIDEO.store(video, Relaxed);
+     if video != was_video {
+         tracing::info!(video, host_frame, provider_frame = live.frame_id, "FidelityFX movie-present state changed");
+@@ -1025,11 +1073,21 @@ pub(crate) fn before_present(
+     let current = live.frames.latest().filter(|frame| frame.provider == frame_id);
+     let debug = debug_flags();
+     let mut prepared = false;
++    let mut generation_rect = None;
+     let context = &mut live.framegen.as_mut().unwrap().0;
+     if let Some(frame) = current {
+         let inputs = &frame.owner.inputs;
++        if live.history.needs_reset(inputs.camera.reset) {
++            live.bars.invalidate(); live.letterbox.invalidate();
++        }
+         live.bars.before_prepare(&host_list.list, &inputs.camera, size, (&inputs.depth.0, inputs.depth.1), (&inputs.motion.0, inputs.motion.1));
+-        if let Some((color, state)) = &frame.owner.color {
++        generation_rect = super::ui::generation_rect(size, inputs.camera.output, live.bars.band());
++        if generation_rect.is_none() {
++            reason = Some("generation_rect_output_mismatch");
++            once!(warn, display = ?size, output = ?inputs.camera.output, band = ?live.bars.band(),
++                "FidelityFX generation rectangle does not match the actual upscaler output; ordinary presentation retained");
++        }
++        if generation_rect.is_some() && !explicit_ui && let Some((color, state)) = &frame.owner.color {
+             live.letterbox.before_prepare(&host_list.list, (color, *state), size[1]);
+             // Only Leila's own snapshot of the HUD-less colour is ever filled, never the title's image.
+             if frame.owner._captured_color.as_ref().is_some_and(|snap| snap.texture.as_raw() == color.as_raw()) {
+@@ -1039,7 +1097,7 @@ pub(crate) fn before_present(
+         let (depth_desc, motion_desc) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
+         live.bars.note(size, [depth_desc.Width as u32, depth_desc.Height], [motion_desc.Width as u32, motion_desc.Height]);
+     }
+-    let eligible = current.is_some() && wanted;
++    let eligible = current.is_some() && wanted && generation_rect.is_some();
+     let color = current.and_then(|frame| frame.owner.color.as_ref());
+     let has_color = color.is_some();
+     let mut configure = ConfigureFrameGeneration {
+@@ -1049,18 +1107,18 @@ pub(crate) fn before_present(
+         frame_generation_enabled: eligible, allow_async_workloads: eligible && async_requested(),
+         hudless_color: match (color, eligible) { (Some((texture, state)), true) => Resource::texture(texture, *state), _ => Resource::NONE },
+         flags: debug, only_present_generated: false,
+-        generation_rect: { let (top, bottom) = live.bars.band().unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
++        generation_rect: generation_rect.map_or(Rect::default(), |[left, top, width, height]| Rect { left, top, width, height }),
+         frame_id,
+     };
+     // The SDK contract configures this frame before PrepareV2. In particular,
+     // async resources are selected using the same ID in both API operations.
+     let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrConfigure, host_frame, frame_id); unsafe { (ffx.configure)(&mut **context, &configure.header) } };
+     if code != OK {
+-        FAILED.fetch_add(1, Relaxed); live.frames.failed(); live.history.invalidate(); ON.store(false, Relaxed);
++        FAILED.fetch_add(1, Relaxed); live.frames.failed(); live.ui.failed(); live.history.invalidate(); ON.store(false, Relaxed);
+         tracing::warn!(code, frame_id, host_frame, "FidelityFX configure failed; defer Present and retain inputs until a verified drain");
+         return false;
+     }
+-    if let Some(frame) = current {
++    if let Some(frame) = current.filter(|_| eligible) {
+         let inputs = &frame.owner.inputs;
+         // Frame generation linearises depth from the planes, as upscaling does: the title gives
+         // them reversed (reverse-Z), and upscaling already puts them in order.
+@@ -1111,7 +1169,7 @@ pub(crate) fn before_present(
+         configure.frame_generation_callback_user = std::ptr::null_mut();
+         let code = { let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::FsrConfigure, host_frame, frame_id); unsafe { (ffx.configure)(&mut **context, &configure.header) } };
+         if code != OK {
+-            FAILED.fetch_add(1, Relaxed); live.frames.failed(); live.history.invalidate(); ON.store(false, Relaxed);
++            FAILED.fetch_add(1, Relaxed); live.frames.failed(); live.ui.failed(); live.history.invalidate(); ON.store(false, Relaxed);
+             tracing::warn!(code, frame_id, host_frame, "FidelityFX could not disable a failed Prepare; defer Present and retain input owners");
+             return false;
+         }
+@@ -1147,10 +1205,12 @@ pub(crate) fn recording_ready(swap_chain: &IDXGISwapChain3, host_frame: u64, rec
+     let _api = api();
+     let mut guard = live();
+     let Some(live) = guard.as_mut().filter(|live| live.swap_chain == swap_chain.as_raw()) else { return recording_kept; };
+-    // With no generator there are no admitted provider inputs to quarantine.
+-    // Still omit this ordinary proxy Present: its backbuffer copy was erased.
+-    let ready = if live.framegen.is_some() { live.frames.authorize_present(recording_kept) } else { recording_kept };
++    // UI composition has its own asynchronous consumer even without a generator.
++    let inputs_ready = if live.framegen.is_some() { live.frames.authorize_present(recording_kept) } else { recording_kept };
++    let ui_ready = live.ui.authorize_present(recording_kept);
++    let ready = inputs_ready && ui_ready;
+     if !ready {
++        live.ui.failed();
+         live.history.invalidate(); live.bars.invalidate(); live.letterbox.invalidate(); ON.store(false, Relaxed);
+         FAILED.fetch_add(1, Relaxed);
+         tracing::warn!(host_frame, provider_frame=live.frame_id, recording_kept,
+@@ -1170,17 +1230,18 @@ pub(crate) fn presented(swap_chain: &IDXGISwapChain3, frame: u64, code: i32, att
+     let accepted = code == 0;
+     if accepted { PRESENT_ACCEPTED.fetch_add(1, Relaxed); }
+     if live.frames.latest().is_some_and(|pending| pending.provider == live.frame_id && pending.owner.host_frame != frame) {
+-        live.frames.failed(); live.history.invalidate();
++        live.frames.failed(); live.ui.failed(); live.history.invalidate();
+         tracing::warn!(frame, provider_frame=live.frame_id, "FidelityFX host/provider frame identity mismatch; retaining all inputs");
+     }
+     if CALLBACK_FAILED.swap(false, Relaxed) {
+-        live.frames.failed(); live.history.invalidate(); ON.store(false, Relaxed);
++        live.frames.failed(); live.ui.failed(); live.history.invalidate(); ON.store(false, Relaxed);
+         tracing::warn!(frame, provider_frame = live.frame_id, "FidelityFX callback failed; retaining all input owners until retirement");
+     }
+     // A retry can follow a partially executed failed Present. The final API
+     // success alone does not identify which invocation's GPU work completed.
+     let completion_known = accepted && attempts == 1;
+     live.frames.presented(live.frame_id, completion_known);
++    live.ui.presented(frame, completion_known);
+     if !completion_known {
+         live.history.invalidate();
+         ON.store(false, Relaxed);
+@@ -1202,9 +1263,14 @@ pub(crate) fn check_drain() -> bool {
+     let _api = api();
+     let mut guard = live();
+     let Some(live) = guard.as_mut() else { return false; };
++    if !live.ui.unregister(|owner| configure_ui(ffx, &mut live.swap_chain_context, owner)) {
++        live.frames.failed();
++        return false;
++    }
+     let mut wait = Header::new(DISPATCH_WAIT_FOR_PRESENTS_DX12);
+     let code = unsafe { (ffx.dispatch)(&mut *live.swap_chain_context, &raw mut wait) };
+     live.frames.drained(code == OK);
++    live.ui.drained(code == OK);
+     if code != OK { tracing::warn!(code, "FidelityFX fixture drain failed; owners retained"); }
+     code == OK
+ }
+diff --git a/crates/leila-gpu/src/streamline/probe/fg.rs b/crates/leila-gpu/src/streamline/probe/fg.rs
+index 835a557..d0432aa 100644
+--- a/crates/leila-gpu/src/streamline/probe/fg.rs
++++ b/crates/leila-gpu/src/streamline/probe/fg.rs
+@@ -140,10 +140,11 @@ fn run(size: [u32; 2], frames: u32, lifecycle: bool, focus_wait: std::time::Dura
+             } else if let Some(fixture) = &fixture {
+             let camera = plan::Camera { jitter:[0.0;2], motion_scale:[1.0;2], render:output, output,
+                 near:0.15, far:10_000.0, fov_y:1.0, reset:round==0, flags:plan::FFX_DEPTH_INVERTED };
+-            *lock(&SUBMITTED) = Some(Noted { id:NEXT_ID.fetch_add(1,Relaxed)+1,
++            let input_id = NEXT_ID.fetch_add(1, Relaxed) + 1;
++            *lock(&SUBMITTED) = Some(Noted { id:input_id,
+                 depth:Source::Fixed(fixture.depth.clone(),SHADER_READ),
+                 motion:Source::Fixed(fixture.motion.clone(),SHADER_READ),camera,frame_ms:16.7,view_space_to_meters:1.0,pose:None });
+-            lock(&HUD_SUBMITTED).push(Copied { id:frame,target:fixture.base.as_raw() as usize,texture:fixture.hud.clone(),input_id:0,owner:None,ui:false });
++            lock(&HUD_SUBMITTED).push(Copied { id:frame,target:fixture.base.as_raw() as usize,_target_owner:fixture.base.clone(),texture:fixture.hud.clone(),input_id,owner:None,ui:ui::Replay::Disabled });
+             host.present_planes(&fixture.base, SHADER_READ, None, frame, false).ok_or("present/resize failed")?;
+             }
+             let presented = Instant::now();
+diff --git a/crates/leila-gpu/src/streamline/probe/fidelityfx.rs b/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
+index 239310c..f91e720 100644
+--- a/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
++++ b/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
+@@ -122,7 +122,7 @@ fn phase(host: &crate::host::Host, fixture: &mut Fixture, name: &str, mode: u32,
+                 motion: Source::Snapshot(fixture.inputs.clone(), 1), camera, frame_ms: 16.667, view_space_to_meters: 1.0,
+                 pose: Some(fsr::camera::Pose::LEGACY) });
+             lock(&HUD_SUBMITTED).push(Copied { id: *frame, target: fixture.base.as_raw() as usize,
+-                texture: fixture.hud.clone(), input_id: id, owner: None, ui: false });
++                _target_owner: fixture.base.clone(), texture: fixture.hud.clone(), input_id: id, owner: None, ui: ui::Replay::Disabled });
+         }
+         let presenting = Instant::now();
+         host.present_planes(&fixture.base, SHADER_READ, None, *frame, movie).ok_or_else(|| format!("phase {name} round {round}: Present/resize refused"))?;
+diff --git a/crates/leila-gpu/src/streamline/ui.rs b/crates/leila-gpu/src/streamline/ui.rs
+new file mode 100644
+index 0000000..b3d5a30
+--- /dev/null
++++ b/crates/leila-gpu/src/streamline/ui.rs
+@@ -0,0 +1,389 @@
++//! Fail-closed admission and ownership for the proxy's UI resource.
++//! This module has no GPU dependency so failure ordering can be tested directly.
++
++use std::collections::VecDeque;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Replay {
++    Recording,
++    Disabled,
++    Ready,
++    Invalid,
++}
++
++impl Replay {
++    pub fn finish(&mut self, replayed: bool) {
++        if *self == Self::Recording {
++            *self = if replayed { Self::Ready } else { Self::Disabled };
++        }
++    }
++
++    pub fn invalidate(&mut self) { *self = Self::Invalid; }
++
++    // Preparation of the original composite also reports target writes. Its
++    // capture is still Recording; subsequent title writes invalidate it.
++    pub fn target_written(&mut self) {
++        if *self != Self::Recording { self.invalidate(); }
++    }
++
++    pub fn usable(self) -> bool { matches!(self, Self::Disabled | Self::Ready) }
++}
++
++pub(crate) fn invalidate_targets<T>(captures: &mut [T], targets: &[usize], unknown_write: bool, identity: impl Fn(&T) -> usize, mut invalidate: impl FnMut(&mut T)) {
++    for capture in captures {
++        if unknown_write || targets.contains(&identity(capture)) { invalidate(capture); }
++    }
++}
++
++#[derive(Default)]
++pub(crate) struct RecordingWrites {
++    producer: bool,
++    submitted: bool,
++}
++
++impl RecordingWrites {
++    pub fn produced(&mut self) { self.producer = true; }
++    /// Mark while scanning, so the same list twice in one batch is a replay too.
++    pub fn submitting(&mut self) -> bool {
++        let repeated = self.producer && self.submitted;
++        self.submitted = true;
++        repeated
++    }
++}
++
++pub(crate) struct ReplayPipeline {
++    pub identified: bool,
++    pub shader_side_effects: bool,
++    pub extra_stages: bool,
++    pub alpha_to_coverage: bool,
++    pub logic_op: bool,
++    pub depth_stencil: bool,
++    pub render_targets: u32,
++    pub samples: u32,
++    pub sample_quality: u32,
++    pub sample_mask: u32,
++    pub blend: [u32; 8],
++}
++
++impl ReplayPipeline {
++    pub fn safe(&self) -> bool {
++        // D3D12: ONE, INV_SRC_ALPHA, ADD for both colour and alpha. Checking
++        // the entire write mask avoids silently changing the alpha contract.
++        self.identified && !self.shader_side_effects && !self.extra_stages
++            && !self.alpha_to_coverage && !self.logic_op && !self.depth_stencil
++            && self.render_targets == 1 && self.samples == 1 && self.sample_quality == 0
++            && self.sample_mask == u32::MAX && self.blend == [1, 2, 6, 1, 2, 6, 1, 15]
++    }
++}
++
++/// SDK 2.4.0: the rectangle may have a display offset, but its dimensions must
++/// equal the actual upscaler output. Depth/motion still start at their origin.
++pub(crate) fn generation_rect(display: [u32; 2], output: [u32; 2], band: Option<(u32, u32)>) -> Option<[i32; 4]> {
++    let (top, bottom) = band.unwrap_or((0, display[1]));
++    if display.contains(&0) || output.contains(&0) || top >= bottom || bottom > display[1]
++        || output != [display[0], bottom - top] { return None; }
++    Some([0, i32::try_from(top).ok()?, i32::try_from(display[0]).ok()?, i32::try_from(bottom - top).ok()?])
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Selection { Original, Layer, Blocked }
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++enum Registration { #[default] Empty, Active, Unknown }
++
++/// UI composition remains active when generation is disabled or unavailable.
++/// Its owners therefore cannot be conditional on a generation-context owner.
++pub(crate) struct Composition<T> {
++    owners: VecDeque<(u64, T)>,
++    epoch: u64,
++    host_frame: Option<u64>,
++    registration: Registration,
++    quarantined: bool,
++}
++
++impl<T> Default for Composition<T> {
++    fn default() -> Self {
++        Self { owners: VecDeque::with_capacity(2), epoch: 0, host_frame: None,
++            registration: Registration::Empty, quarantined: false }
++    }
++}
++
++impl<T> Composition<T> {
++    pub fn quarantined(&self) -> bool { self.quarantined }
++    pub fn has_owners(&self) -> bool { !self.owners.is_empty() }
++
++    /// Retain before entering the foreign API: even an error may have taken
++    /// the resource. Only a successful registration permits replacing the
++    /// original backbuffer. On error, explicitly clear the uncertain binding.
++    pub fn register(&mut self, host_frame: u64, owner: Option<T>, mut configure: impl FnMut(Option<&T>) -> bool) -> Selection {
++        if self.quarantined { return Selection::Blocked; }
++        self.epoch = self.epoch.checked_add(1).expect("UI presentation epoch exhausted");
++        self.host_frame = Some(host_frame);
++        let owner = owner.filter(|_| self.owners.len() < 2);
++        let layer = owner.is_some();
++        if let Some(owner) = owner { self.owners.push_back((self.epoch, owner)); }
++        if !layer && self.registration == Registration::Empty { return Selection::Original; }
++        let current = layer.then(|| &self.owners.back().unwrap().1);
++        if configure(current) {
++            self.registration = if layer { Registration::Active } else { Registration::Empty };
++            return if layer { Selection::Layer } else { Selection::Original };
++        }
++        self.registration = Registration::Unknown;
++        if layer && self.unregister(&mut configure) { Selection::Original }
++        else { self.quarantined = true; Selection::Blocked }
++    }
++
++    pub fn unregister(&mut self, mut configure: impl FnMut(Option<&T>) -> bool) -> bool {
++        if self.registration == Registration::Empty { return true; }
++        if configure(None) {
++            self.registration = Registration::Empty;
++            true
++        } else {
++            self.registration = Registration::Unknown;
++            self.quarantined = true;
++            false
++        }
++    }
++
++    pub fn failed(&mut self) { self.quarantined = true; }
++
++    pub fn authorize_present(&mut self, recording_kept: bool) -> bool {
++        if !recording_kept { self.failed(); }
++        !self.quarantined
++    }
++
++    pub fn presented(&mut self, host_frame: u64, completion_known: bool) {
++        if !completion_known || self.host_frame != Some(host_frame) { self.failed(); }
++        if self.quarantined { return; }
++        // A successful proxy Present completes the preceding interpolation and
++        // UI consumer; retain the new owner through the following Present.
++        while self.owners.front().is_some_and(|(epoch, _)| *epoch < self.epoch) { self.owners.pop_front(); }
++    }
++
++    pub fn drained(&mut self, success: bool) -> bool {
++        if !success || self.registration != Registration::Empty { self.failed(); return false; }
++        self.owners.clear();
++        self.quarantined = false;
++        self.host_frame = None;
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{cell::Cell, rc::Rc};
++
++    struct Owner(Rc<Cell<usize>>);
++    impl Drop for Owner { fn drop(&mut self) { self.0.set(self.0.get() + 1); } }
++    fn owner(drops: &Rc<Cell<usize>>) -> Owner { Owner(drops.clone()) }
++
++    #[test]
++    fn replay_is_unavailable_until_recorded_and_invalidation_cannot_be_undone() {
++        let mut replay = Replay::Recording;
++        assert!(!replay.usable());
++        replay.target_written();
++        replay.finish(true);
++        assert_eq!(replay, Replay::Ready);
++        replay.target_written();
++        replay.finish(true);
++        assert_eq!(replay, Replay::Invalid);
++        assert!(!replay.usable());
++        let mut failed = Replay::Recording;
++        failed.invalidate();
++        failed.finish(true);
++        assert_eq!(failed, Replay::Invalid);
++    }
++
++    #[test]
++    fn failed_replay_keeps_original_composite_and_later_writes_invalidate_capture() {
++        let mut replay = Replay::Recording;
++        replay.finish(false);
++        assert_eq!(replay, Replay::Disabled);
++        assert!(replay.usable());
++        replay.target_written();
++        assert!(!replay.usable());
++    }
++
++    #[test]
++    fn submission_order_invalidates_older_captures_without_poisoning_new_recordings() {
++        let mut submitted = vec![(7, Replay::Ready), (8, Replay::Ready)];
++        let later_recording = (7, Replay::Ready);
++        // The later recording may already exist on another CPU thread. Only
++        // captures preceding the currently submitted write are invalidated.
++        invalidate_targets(&mut submitted, &[7], false, |c| c.0, |c| c.1.invalidate());
++        assert_eq!(submitted[0].1, Replay::Invalid);
++        assert_eq!(submitted[1].1, Replay::Ready);
++        submitted.push(later_recording);
++        assert_eq!(submitted[2].1, Replay::Ready);
++        // A subsequent clear/copy or closed-list resubmission invalidates it.
++        invalidate_targets(&mut submitted, &[7], false, |c| c.0, |c| c.1.invalidate());
++        assert_eq!(submitted[2].1, Replay::Invalid);
++    }
++
++    #[test]
++    fn invalidation_covers_targets_outside_the_present_discovery_ring() {
++        let mut captures: Vec<_> = (1..=25).map(|target| (target, Replay::Ready)).collect();
++        invalidate_targets(&mut captures, &[1], false, |c| c.0, |c| c.1.invalidate());
++        assert_eq!(captures[0].1, Replay::Invalid);
++        assert_eq!(captures[24].1, Replay::Ready);
++        invalidate_targets(&mut captures, &[], true, |c| c.0, |c| c.1.invalidate());
++        assert!(captures.iter().all(|c| c.1 == Replay::Invalid));
++    }
++
++    #[test]
++    fn producer_reexecution_requires_drain_including_duplicates_in_one_batch() {
++        let mut recording = RecordingWrites::default();
++        recording.produced();
++        assert!(!recording.submitting());
++        assert!(recording.submitting());
++        assert!(recording.submitting());
++        recording = RecordingWrites::default();
++        recording.produced();
++        assert!(!recording.submitting());
++        let mut consumer = RecordingWrites::default();
++        assert!(!consumer.submitting());
++        assert!(!consumer.submitting());
++    }
++
++    fn safe_pipeline() -> ReplayPipeline {
++        ReplayPipeline { identified: true, shader_side_effects: false, extra_stages: false,
++            alpha_to_coverage: false, logic_op: false, depth_stencil: false, render_targets: 1,
++            samples: 1, sample_quality: 0, sample_mask: u32::MAX, blend: [1, 2, 6, 1, 2, 6, 1, 15] }
++    }
++
++    #[test]
++    fn every_blend_component_is_required_for_recomposition() {
++        assert!(safe_pipeline().safe());
++        for index in 0..8 {
++            let mut p = safe_pipeline();
++            p.blend[index] ^= 1;
++            assert!(!p.safe(), "blend component {index}");
++        }
++    }
++
++    #[test]
++    fn generation_rect_matches_actual_output_including_a_genuine_display_offset() {
++        assert_eq!(generation_rect([1920, 1080], [1920, 1080], None), Some([0, 0, 1920, 1080]));
++        assert_eq!(generation_rect([1920, 1080], [1920, 800], Some((140, 940))), Some([0, 140, 1920, 800]));
++        assert_eq!(generation_rect([1920, 1080], [1920, 1080], Some((140, 940))), None);
++        assert_eq!(generation_rect([1920, 1080], [1280, 720], None), None);
++    }
++
++    #[test]
++    fn malformed_generation_rect_is_never_sent_to_provider() {
++        for band in [Some((200, 100)), Some((100, 100)), Some((0, 1081))] {
++            assert!(generation_rect([1920, 1080], [1920, 1080], band).is_none());
++        }
++        assert!(generation_rect([0, 0], [0, 0], None).is_none());
++        assert!(generation_rect([u32::MAX, 1080], [u32::MAX, 1080], None).is_none());
++    }
++
++    #[test]
++    fn side_effects_extra_stages_and_nonordinary_targets_refuse_replay() {
++        let cases: [fn(&mut ReplayPipeline); 11] = [
++            |p| p.identified = false, |p| p.shader_side_effects = true, |p| p.extra_stages = true,
++            |p| p.alpha_to_coverage = true, |p| p.logic_op = true, |p| p.depth_stencil = true,
++            |p| p.render_targets = 2, |p| p.samples = 4, |p| p.sample_quality = 1,
++            |p| p.sample_mask = 0, |p| p.render_targets = 0,
++        ];
++        for change in cases { let mut p = safe_pipeline(); change(&mut p); assert!(!p.safe()); }
++    }
++
++    #[test]
++    fn registration_failure_keeps_original_and_retains_potentially_consumed_owner() {
++        let drops = Rc::new(Cell::new(0));
++        let mut ui = Composition::default();
++        let mut calls = Vec::new();
++        assert_eq!(ui.register(1, Some(owner(&drops)), |layer| { calls.push(layer.is_some()); layer.is_none() }), Selection::Original);
++        assert_eq!(calls, [true, false]);
++        assert_eq!(drops.get(), 0);
++        ui.presented(1, true);
++        assert_eq!(drops.get(), 0);
++        assert_eq!(ui.register(2, None, |_| panic!("already cleared")), Selection::Original);
++        ui.presented(2, true);
++        assert_eq!(drops.get(), 1);
++    }
++
++    #[test]
++    fn failed_registration_and_failed_clear_block_present_until_successful_drain() {
++        let drops = Rc::new(Cell::new(0));
++        let mut ui = Composition::default();
++        assert_eq!(ui.register(1, Some(owner(&drops)), |_| false), Selection::Blocked);
++        assert!(!ui.authorize_present(true));
++        ui.presented(1, true);
++        assert!(!ui.drained(true)); // A live/unknown binding still owns the resource.
++        assert_eq!(drops.get(), 0);
++        assert!(ui.unregister(|layer| layer.is_none()));
++        assert!(!ui.drained(false));
++        assert_eq!(drops.get(), 0);
++        assert!(ui.drained(true));
++        assert_eq!(drops.get(), 1);
++    }
++
++    #[test]
++    fn disabling_generation_or_ui_clears_previous_registration_before_original_present() {
++        let drops = Rc::new(Cell::new(0));
++        let mut ui = Composition::default();
++        assert_eq!(ui.register(1, Some(owner(&drops)), |_| true), Selection::Layer);
++        ui.presented(1, true);
++        let mut cleared = false;
++        assert_eq!(ui.register(2, None, |layer| { cleared = layer.is_none(); true }), Selection::Original);
++        assert!(cleared);
++        assert_eq!(drops.get(), 0);
++        ui.presented(2, true);
++        assert_eq!(drops.get(), 1);
++    }
++
++    #[test]
++    fn failed_clear_never_presents_stale_ui_over_original_image() {
++        let drops = Rc::new(Cell::new(0));
++        let mut ui = Composition::default();
++        assert_eq!(ui.register(1, Some(owner(&drops)), |_| true), Selection::Layer);
++        ui.presented(1, true);
++        assert_eq!(ui.register(2, None, |_| false), Selection::Blocked);
++        assert!(!ui.authorize_present(true));
++        assert_eq!(drops.get(), 0);
++    }
++
++    #[test]
++    fn failed_close_or_ambiguous_present_retains_ui_without_a_generator() {
++        for failed_close in [false, true] {
++            let drops = Rc::new(Cell::new(0));
++            let mut ui = Composition::default();
++            assert_eq!(ui.register(7, Some(owner(&drops)), |_| true), Selection::Layer);
++            if failed_close { assert!(!ui.authorize_present(false)); }
++            else { ui.presented(7, false); }
++            assert!(ui.quarantined());
++            assert_eq!(ui.register(8, None, |_| panic!("quarantined")), Selection::Blocked);
++            assert_eq!(drops.get(), 0);
++            assert!(ui.unregister(|_| true));
++            assert!(ui.drained(true));
++            assert_eq!(drops.get(), 1);
++        }
++    }
++
++    #[test]
++    fn owners_are_bounded_and_current_pixels_survive_successful_present() {
++        let drops = Rc::new(Cell::new(0));
++        let mut ui = Composition::default();
++        assert_eq!(ui.register(1, Some(owner(&drops)), |_| true), Selection::Layer);
++        ui.presented(1, true);
++        assert_eq!(drops.get(), 0);
++        assert_eq!(ui.register(2, Some(owner(&drops)), |_| true), Selection::Layer);
++        assert_eq!(ui.register(3, Some(owner(&drops)), |layer| layer.is_none()), Selection::Original);
++        assert_eq!(drops.get(), 1); // Only the never-registered overflow owner.
++        ui.presented(3, true);
++        assert_eq!(drops.get(), 3);
++    }
++
++    #[test]
++    fn host_frame_mismatch_quarantines_ui() {
++        let drops = Rc::new(Cell::new(0));
++        let mut ui = Composition::default();
++        assert_eq!(ui.register(10, Some(owner(&drops)), |_| true), Selection::Layer);
++        ui.presented(11, true);
++        assert!(ui.quarantined());
++        assert_eq!(drops.get(), 0);
++    }
++}
+diff --git a/crates/leila-gpu/src/streamline/ui_state_tests.rs b/crates/leila-gpu/src/streamline/ui_state_tests.rs
+new file mode 100644
+index 0000000..8777d2c
+--- /dev/null
++++ b/crates/leila-gpu/src/streamline/ui_state_tests.rs
+@@ -0,0 +1,93 @@
++//! Native regression for capture ordering and restoration of a cached target.
++//! Explicitly opt in: this executes D3D12 and must not silently pass without it.
++
++use super::*;
++use crate::object::{S_OK, This};
++use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
++
++struct TitleTarget(This);
++
++impl Drop for TitleTarget {
++    fn drop(&mut self) {
++        crate::object::slot::<extern "system" fn(This) -> u32>(self.0, 0x10)(self.0);
++    }
++}
++
++fn target() -> TitleTarget {
++    let null = std::ptr::null();
++    let resource_iid = crate::object::guid(
++        0x696442be, 0xa72e, 0x4059, [0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad],
++    );
++    let heap: [u32; 5] = [1, 0, 0, 0, 0];
++    // A title-owned 16x16 RGBA8 render target, using the same native title ABI
++    // exercised by draw::tests::render_and_depth_targets_stay_alive_until_list_reset.
++    #[repr(C, align(8))]
++    struct AlignedDescription([u32; 14]);
++    let description = AlignedDescription([3, 0, 0, 0, 16, 0, 16, 1 | (1 << 16), 28, 1, 0, 0, 1, 0]);
++    let mut object = null;
++    assert_eq!(crate::resource::create_committed(
++        null, heap.as_ptr().cast(), 0, description.0.as_ptr().cast(), 0,
++        null.cast(), &resource_iid, &mut object,
++    ), S_OK);
++    assert!(!object.is_null());
++    TitleTarget(object)
++}
++
++fn pixels(buffer: &ID3D12Resource, layout: D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Vec<[u8; 4]> {
++    let mut mapped = std::ptr::null_mut();
++    unsafe { buffer.Map(0, None, Some(&mut mapped)) }.expect("map completed native readback");
++    assert!(!mapped.is_null());
++    let footprint = layout.Footprint;
++    let mut result = Vec::with_capacity((footprint.Width * footprint.Height) as usize);
++    for row in 0..footprint.Height as usize {
++        let start = layout.Offset as usize + row * footprint.RowPitch as usize;
++        let bytes = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(start), footprint.Width as usize * 4) };
++        result.extend(bytes.chunks_exact(4).map(|rgba| <[u8; 4]>::try_from(rgba).unwrap()));
++    }
++    unsafe { buffer.Unmap(0, None) };
++    result
++}
++
++#[test]
++#[ignore = "requires native Windows D3D12; run this selector explicitly with --ignored --test-threads=1"]
++fn hudless_copy_restores_cached_render_target_and_preserves_capture_pixels() {
++    let host = crate::host::host().expect("native D3D12 host required for this acceptance test");
++    let _ = host.log_messages();
++    let target = target();
++    let original = crate::resource::host_resource(target.0).cloned().expect("host render target");
++    let snapshot = texture(
++        &host.device, [16, 16], DXGI_FORMAT_R8G8B8A8_UNORM,
++        D3D12_RESOURCE_FLAG_NONE, COPY_DEST,
++    ).expect("HUD-less snapshot texture");
++    let list = host.new_list().expect("native recording");
++    let rtv = host.rtv(Some(&original), None);
++    crate::list::ensure_state(&list, target.0, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32);
++    unsafe { list.list.ClearRenderTargetView(rtv, &[1.0, 0.0, 0.0, 1.0], None) };
++
++    // Exercise the production capture operation itself. No prepare() follows:
++    // that is exactly what happens when State::targets_synced is already true.
++    copy_hudless_scene(&list, target.0, &snapshot, &original);
++    assert!(
++        list.transition(target.0, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32).is_none(),
++        "capture must restore the tracked render-target state before returning, even without UI replay",
++    );
++    unsafe { list.list.ClearRenderTargetView(rtv, &[0.0, 1.0, 0.0, 1.0], None) };
++
++    crate::list::ensure_state(&list, target.0, D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32);
++    unsafe { list.list.ResourceBarrier(&[crate::host::transition(
++        &snapshot, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
++    )]) };
++    let original_readback = crate::screenshot::read_back(&host.device, &list.list, &original, 0)
++        .expect("original image readback");
++    let snapshot_readback = crate::screenshot::read_back(&host.device, &list.list, &snapshot, 0)
++        .expect("captured image readback");
++    assert!(list.close_with_status(), "acceptance recording must not recover as an empty list");
++    assert_eq!(host.log_messages(), None, "capture and subsequent clear must record without D3D12 validation errors");
++    host.execute(&[&list]);
++
++    assert_eq!(pixels(&snapshot_readback.0, snapshot_readback.1), vec![[255, 0, 0, 255]; 16 * 16],
++        "snapshot must retain the complete pre-composite image");
++    assert_eq!(pixels(&original_readback.0, original_readback.1), vec![[0, 255, 0, 255]; 16 * 16],
++        "a later write with cached target bindings must still execute in the restored state");
++    assert_eq!(host.log_messages(), None);
++}
+diff --git a/crates/leila-gpu/src/texture.rs b/crates/leila-gpu/src/texture.rs
+index 8eb58c9..082b8fd 100644
+--- a/crates/leila-gpu/src/texture.rs
++++ b/crates/leila-gpu/src/texture.rs
+@@ -1822,6 +1822,7 @@ pub(crate) static UPLOADS_OVER_WRITES: [std::sync::atomic::AtomicU64; 2] =
+     [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+ 
+ pub(crate) fn host_write_listed(list: &HostList, resource: This) {
++    crate::streamline::hudless_target_written(list, resource);
+     let r = resource as usize;
+     list.defer_host(move || {
+         WRITE_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(r);
+diff --git a/docs/fsr-ui-contract-audit.md b/docs/fsr-ui-contract-audit.md
+new file mode 100644
+index 0000000..2d74941
+--- /dev/null
++++ b/docs/fsr-ui-contract-audit.md
+@@ -0,0 +1,254 @@
++# Frame generation UI and input contract repair
++
++This repair is based on the exported `r6-dev-9259a4c` engine work, reconstructed
++at `609b92de458c002bfd29e67e4919ff70786cd22e`. It preserves its camera matching,
++input snapshots, provider selection and diagnostics. It also reviews the later
++overlay patch `e96e2c1b6094738b54f3e0f36a3f7b8f020a5bef`, exported in
++`r6-m1-14cbff4`; its overlay-removal approach is superseded for the reason below.
++
++The fixes establish source-level admission, fallback and ownership rules. They
++do not establish that the game's rubber banding, cutscene skip crash or native
++frame rate is fixed. Those outcomes still require the game, its pinned runtime
++DLLs, Windows and the target GPU.
++
++## Confirmed defects and resulting behavior
++
++### A capture was declared usable before its UI draw existed
++
++The imported code set `Copied.ui = true` when it allocated a UI texture. The
++subsequent draw could fail preparation, use a different RTV format, or return
++before recording the replay. The present path could then use a previous frame's
++pixels or an uninitialized layer.
++
++Captures now start in `Recording`. A successful original composite and validated
++replay are required to publish `Ready`. If replay is refused, the title's
++complete original image remains available; a valid HUD-less capture can still
++serve the SDK's difference-based UI handling. A failed original draw or a later
++write invalidates the capture. Finishing a replay cannot resurrect an invalid
++capture. The actual RTV is checked after `prepare` binds it.
++
++The snapshot copy also restores the source to `RENDER_TARGET` immediately.
++Previously it left the resource in `COPY_SOURCE`, assuming the next draw would
++transition it back. A previous draw to the same target can leave
++`State.targets_synced = true`, so `prepare` legitimately skips that transition.
++The original UI draw could consequently execute in the wrong D3D12 state even
++when separate UI replay was disabled. Restoration belongs to the capture helper;
++it no longer depends on whether cached bindings are prepared again.
++
++Replay is restricted to the identified VS/PS pair, with all of these conditions:
++
++- Premultiplied `ONE / INV_SRC_ALPHA / ADD` for both RGB and alpha, with every
++  channel written; no logic operation or alpha-to-coverage.
++- One ordinary, single-sample render target, no depth/stencil, generated
++  geometry or stream-output stage, and the complete sample mask.
++- No declared shader stores, image stores/atomics, or root UAVs, including
++  instrumentation UAVs. Unknown resource addressing also refuses replay.
++- A matching resource and mip-zero, plane-zero RTV in SDR RGBA8/BGRA8 UNORM;
++  formats without an alpha channel, 2-bit alpha, HDR and sRGB reinterpretations
++  are not treated as equivalent UI surfaces.
++- The exact direct fullscreen draw, no active query mode, and resolved resource
++  accesses that neither write external resources nor read the output target.
++
++The native draw path does not predicate title draws. Its temporary upload
++predicate is explicitly removed before returning to draw recording. If that
++architecture changes, replay eligibility must also change. The rules deliberately
++refuse unproved cases rather than duplicating arbitrary game shader side effects.
++
++### Registration failure could remove the HUD from the real image
++
++The old `scene_for_present` helper substituted the HUD-less image before the SDK
++accepted the UI resource. Registration failure merely logged an error, so the
++frame could present without its HUD. The helper also passed a match between two
++calls through thread-local state keyed only by a resource pointer.
++
++The host now records the title's original image first. Input matching, registration
++and substitution are one presenter transaction. Only a successful registration
++permits the HUD-less replacement. Registration failure attempts to clear the
++binding and leaves the original image intact. If clearing is also uncertain,
++the host does not call Present and retains the potential consumers until a
++verified retirement. No thread-local cross-call match remains.
++
++SDK UI composition can run when frame generation is disabled or its generator
++context could not be created. A separate bounded UI owner queue therefore
++retains the source snapshot independently of generation-input admission.
++Owners are retained before entering the foreign configure call, including an
++attempt that returns an error. Failed Close, a callback error, a host-frame
++mismatch, a failed or retried Present, and an unsuccessful drain quarantine
++owners. Retirement clears UI registration and drains the proxy even if there
++was no generation context. The registered descriptor has ABI size/offset checks.
++
++Internal UI double buffering is requested. AMD permits UI reuse after successful
++Present returns in that mode; this implementation is deliberately more
++conservative and retains the current owner through a subsequent successful
++Present, or a verified clear-and-drain.
++
++In the pinned analytical proxy, `copyUiResource` clears the application resource
++pointer after its synchronous internal-buffer copy. It is therefore inaccurate
++to say that this pointer necessarily persists after every successful Present.
++The adapter tracks a binding conservatively until explicit replacement/clear,
++because a failed registration or ambiguous Present is not proof that the normal
++consumption path occurred.
++
++### Subsequent writes could leave a stale reconstruction
++
++Capture invalidation now follows actual submission order. A recording journals
++concrete render-target/copy/resolve/UAV-clear writes and retains each written
++resource identity. Draw, indexed, mesh and indirect paths also cover cached
++bindings. Unknown addressed shader writes invalidate all earlier submitted
++captures. The four-entry `SHOWN` discovery ring is not used as the complete set
++of live captures. A target that has left that ring is still invalidated.
++
++The observer uses an already-created host resource and does not allocate a new
++GPU texture merely to inspect a dropped draw. The journal survives closed-list
++resubmission and is cleared when the recording resets. Switching FG off clears
++unconsumed captures, so disabled rendering cannot leave an old capture eligible
++on re-enable. GPU ownership remains separate from these CPU observations.
++
++FSR and native Streamline HUD-less selection now both require the latest usable
++capture for the matching target and input identity. The synthetic fixtures were
++updated to provide their actual input IDs.
++
++### Closed-list replay could overwrite an immutable snapshot
++
++An Arc lease prevents pool reuse, but does not stop a closed command list from
++executing its already-recorded `CopyResource` into the same snapshot again.
++Producer recordings are now distinguished from consumers. Re-execution,
++including the same producer twice in one submission batch, synchronizes the
++complete presenter transaction before those writes are queued again.
++
++Published Present completion is awaited without the presenter or FFX locks.
++The presenter lock is then obtained with a pending-work recheck. The separate
++aside worker is awaited while holding presenter; that worker never acquires
++presenter. Both waits occur outside FFX API/LIVE.
++Host submission settlement and a checked queue fence occur before entering FFX
++API/LIVE. FSR consumers are retired and drained, old input observations are
++invalidated, and the repeated title work reaches the actual queue before the
++presenter lock is released. Deferred publication is disabled for this replay.
++A failed fence or provider retirement reports a host error; it does not silently
++discard the title's work or execute over resource contents still in use.
++
++The native Streamline route uses the same queue behind its presentation proxy
++and sets `DLSSGQueueParallelismMode = 0`. NVIDIA documents that this mode blocks
++the presenting client queue until DLSSG work completes. The checked fence after
++the actual Present therefore supplies the bound for re-execution on this queue.
++This reasoning does not authorize writes on another queue, or a future
++`eBlockNoClientQueues` mode; those require the provider's input-completion fence.
++`slFreeResources` is not used as a substitute for GPU completion.
++
++### Host overlay ordering needs a guarded fallback
++
++The proxy draws registered UI after the backbuffer. Drawing Leila's menu or FPS
++line into a HUD-less backbuffer first would put title UI on top of those overlays.
++The later `e96e2c1` patch tries to fix this by clearing rectangles out of the title
++UI texture. That only preserves the intended image if the host overlay is fully
++opaque at every pixel in each cleared rectangle. Translucent margins lose the
++title UI beneath them. Its Leila panel marks the entire screen, so clearing that
++rectangle can remove all title UI from the final image.
++
++This repair preserves the complete original image while host overlays may draw,
++and clears any prior SDK UI binding. An admitted capture refused for this reason
++is counted and logged as `host_overlay_visible`; placement/composition refuses
++it as `composed_image`. The existing SDK HUD-less difference path remains
++available. This is a correctness fallback, not a claim that all title UI is now
++isolated from interpolation.
++
++**The FPS line defaults on.** Separate UI composition therefore requires
++`LEILA_FPS_LINE=0`, closed host panels, and expired splash/notice overlays, in
++addition to all replay guards. Composing host overlays into the same registered
++premultiplied UI layer remains a separate change requiring alpha and layout
++tests. This patch neither clears rectangular holes nor silently reorders UI.
++
++### Letterbox state and generation rectangle were different issues
++
++`Letterbox::invalidate` previously discarded readback layouts but retained its
++held band and shrink timer. A new shot could inherit the old band's mirrored
++rows for up to `BAR_HOLD` observations. Invalidation now clears the observation,
++timer and logged band while retaining allocations. Camera/history resets also
++invalidate those observations before using them again.
++
++The rectangle's width and height must equal `Camera.output`, not an estimated
++visible region painted over a full-size upscale. An invalid or mismatched
++rectangle disables generation for that frame, preserves ordinary presentation
++and reports `generation_rect_output_mismatch`. A genuinely smaller upscaler
++output placed within a larger display is permitted when dimensions agree.
++
++Mirrored letterbox fill is not applied when explicit UI composition is used:
++otherwise generated pixels could expose mirrored scene rows where that UI
++texture does not actually provide bar coverage. Guarding an invalid rectangle
++and forgetting stale observations are not proof that bar-edge interpolation
++artifacts have been solved.
++
++## Claims checked against the bundled providers
++
++The launcher pins FidelityFX SDK **2.4.0**, commit
++`7539ae8b6568ad29ed78a753404351daf3b5cca7`. Its analytical FSR3 provider copies
++the PrepareV2 pose vectors into local arrays for diagnostics but does not pass
++them to `FfxFrameInterpolationPrepareDescription`. The analytical interpolation
++core does not consume those pose fields. The earlier claim that a frozen pose
++was the demonstrated cause of FSR3 rubber banding is therefore not supported
++by this provider's implementation. The matched pose plumbing remains relevant
++to the ML provider and is preserved.
++
++Motion-vector scale is copied from the title's actual FSR upscale dispatch.
++The analytical core normalizes the supplied scale by the selected render/display
++dimensions. A `[1, 1]` scale alone does not prove an incorrect motion-vector
++contract. Texture contents, active extents, direction, jitter and frame identity
++still need capture validation.
++
++FSR upscaling and FSR frame generation also have different hardware support.
++AMD's SDK 2.3 announcement explicitly supports ML FSR Upscaling 4.1.1 on RX7000,
++while its ML frame-generation requirement remains RX9000. SDK 2.4 extends ML
++upscaling further. This fork already asks the SDK to select its upscaler and
++logs the provider identity. A GPU model alone is not evidence of the selected
++provider, and no extra GPU-name denylist is introduced here.
++
++## Primary sources
++
++- [Pinned AMD frame-generation API, UI, resource lifetime, thread safety and rectangle contract](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/techniques/frame-interpolation-api.md), blob `df8b9ea7d892c1e98d4b254e626cae4f86d880dd`.
++- [Pinned analytical provider PrepareV2 adapter](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp), blob `5df09b9e95089b8f28e255c1a3b1654d05faa461`.
++- [Pinned analytical interpolation implementation](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp), blob `45668249af3acee34cee23f53f653186a623973e`.
++- [Pinned analytical proxy UI registration and synchronous UI copy](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/framegeneration/fsr3/dx12/FrameInterpolationSwapchainDX12.cpp), blob `0796cd1207db5d5fbb909df6662b8aeb82782ff0`.
++- [AMD SDK 2.3 RX7000 ML upscaling support announcement](https://gpuopen.com/learn/amd-fsr-sdk-2-3-blog/).
++- [Streamline 2.14.16 DLSSG queue contract](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_dlss_g.h), blob `67ba0a0505e4df314aeb9695f61ea3787dc26132`.
++- [NVIDIA DLSSG programming guide](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md), input lifetime and queue synchronization.
++
++## Validation and remaining native checks
++
++The portable fixture compiles the same production module:
++
++```sh
++rustc --edition=2024 --test tests/fixtures/fsr-ui.rs -o fsr-ui-tests
++./fsr-ui-tests
++```
++
++It covers incomplete/failed replay, permanent invalidation, all blend fields,
++shader/state rejection, target discovery-ring eviction, submission ordering,
++producer replay/reset, valid and invalid rectangles, register/clear failures,
++bounded owners, failed Close/Present, identity mismatch and UI operation without
++a generator. The native module also tests full letterbox observation reset.
++
++Native selectors are `streamline::ui::tests::` (16 tests) and
++`streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations`
++(one test). The additional native pixel/state test is
++`streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels`:
++run it explicitly with `--ignored --exact --test-threads=1`. It uses the production
++capture helper, omits a second prepare, and checks every captured pixel remains
++red while every pixel of the subsequently modified target becomes green. It
++also checks the D3D12 validation log and fails if a native host is unavailable.
++Cross-target type-checking exercises the Windows adapter but does not execute
++D3D12, FidelityFX or game code. The final integration receipt records the exact
++tree, commands and test counts.
++
++On Windows, compare original-image fallback and successfully registered UI with
++the exact title composite, including transparent edges. Exercise registration
++failure and failure to clear, FG off/on, missing generator, a failed recovered
++Close, callback failure, retried Present, resize, movie entry/exit, producer
++resubmission and reuse of a target outside the discovery ring. Run both overlay
++states and verify the expected admission log. Preserve the D3D12 debug-layer
++and provider-validation output.
++
++The existing pre-Present source/backbuffer screenshots do not show the proxy's
++generated frames or its final UI composition. Validate those with an actual
++post-composition capture and display/presentation evidence. Dispatch counts and
++accepted Present calls are not monitor frame counts. Rendered-FPS acceptance
++continues to require frame generation disabled.
+diff --git a/tests/fixtures/fsr-ui.rs b/tests/fixtures/fsr-ui.rs
+new file mode 100644
+index 0000000..b6d128a
+--- /dev/null
++++ b/tests/fixtures/fsr-ui.rs
+@@ -0,0 +1,3 @@
++//! Portable tests for the same UI / presentation contracts used by the GPU adapter.
++#[path = "../../crates/leila-gpu/src/streamline/ui.rs"]
++mod ui;
+-- 
+2.56.1
+

@@ -1,189 +1,266 @@
 {
- "updated": "2026-12-07",
- "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
- "development_source": {
-  "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
-  "worktree": "D:/Dev/leila-r6",
-  "branch": "r6-dev",
-  "base_commit": "070c33b",
-  "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
-  "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
-  "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker",
-  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): 823f2f1 section card memory (reserved buffers tiled onto per-section heaps), 8a1ff56 landing mirrors into sharing aliases' host copies; not yet built"
- },
- "regression_control": {
-  "branch": "r6-base84",
-  "base_commit": "a2eb1fd (patch 84, installed engine sourceCommit 8db2921)",
-  "control_exe": "D:/Dev/leila-out/installed-8db2921/leila.exe",
-  "cache": "D:/Dev/leila-bench/cache-8db2921"
- },
- "tooling": {
-  "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
-  "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
-  "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
-  "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)",
-  "rgp": "Radeon Developer Tool Suite 2026-10-02 at D:/Dev/tools/rdts (portable). scripts/rgp_capture.py RUN OUT.rgp [extra_s] (start before the bench); scripts/rgp_queues.py FILE.rgp (RDF v3 QueueEvent chunks: per-submission GPU start/end at 100 MHz). No CLI export of event timing; ETW not configured (needs admin group) - not changed"
- },
- "baseline_measurements": {
-  "84_installed_fg_on_gameplay": {
-   "title_fps": 19.4,
-   "frame_ms_p50": 52,
-   "card_lists_ms": 36.1,
-   "waited_card_ms": 22.8,
-   "copyback_ms": 34.6,
-   "copyback_mb": 1.03,
-   "prep_ms": 12.9,
-   "submit_before_prep_ms": 11.0,
-   "title_in_present_ms": 7.7,
-   "draws": 4150,
-   "dispatches": 1780
+  "updated": "2026-12-07",
+  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
+  "development_source": {
+    "fork_branch": "dev/r6-session-repair",
+    "fork_parent": "db390069dee12070c1e0d9c99d62c08913c65ee9",
+    "base_description": "106 ordered patches, followed by all 14 actual exported R6 patches from engine head 9259a4c, then the session repairs",
+    "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+    "exported_engine_head": "9259a4c",
+    "exported_engine_tree": "dd7f5f6a3307f21f84356aa2a3a331c06c1040e4",
+    "recipe": "performance-provenance.json",
+    "report": "engineering/r6-session-audit/REPORT.md",
+    "windows_worktree_history": {
+      "repo": "D:/Dev/leila-engine",
+      "worktree": "D:/Dev/leila-r6",
+      "branch": "r6-dev",
+      "base_commit": "070c33b"
+    },
+    "preserved_m1_export": "engine/candidates/r6-m1-14cbff4",
+    "m1_disposition": "Retain all 18 original patches as an isolated candidate; shared section memory and raw sibling mirroring are not in the canonical recipe. See engineering/r6-session-audit/m1-candidate-memory-review.md.",
+    "candidate_engine_tree": "b440602b28ebf6837a60903c3ac626c75202e93a",
+    "ordered_patch_count": 124
   },
-  "106_dev_fg_off_gameplay": {
-   "run": "r61-r6base-nofg",
-   "exe": "D:/Dev/leila-out/r6-dev-base/leila.exe (tree 68f04360)",
-   "cache": "cache-r6 (warmed by r60)",
-   "title_fps": 20.02,
-   "frame_ms_mean": 49.9,
-   "p50": 53.1,
-   "p95": 83.5,
-   "p99": 90.6,
-   "card_lists_ms": 36.2,
-   "card_idle_ms": 8.5,
-   "waited_card_ms": 23.1,
-   "copyback_ms": 32.7,
-   "copyback_mb": 1.04,
-   "prep_ms": 13.0,
-   "submit_before_prep_ms": 10.5,
-   "title_in_present_ms": 8.5,
-   "draws": 4161,
-   "dispatches": 1793
-  }
- },
- "confirmed_facts": [
-  "Title manages GPU memory as physical pages (XMemAllocatePhysicalPages, XMemMapPhysicalPages(Scatter), D3D12ConfigureVirtualMemoryX); aliases by design",
-  "Leila: CPU-side aliasing native (section views, inplace.rs view table); GPU shadows keyed by virtual address (shadow.rs lookup_buffer); coherence between aliases through CPU: landing -> watch -> update_free/copy_stale re-upload",
-  "~466 of ~476 landed pages a frame first touched by Leila's own fan-out (78%+ copy_stale/take_landed); title touches ~1%",
-  "copyback is waiting, not transfer: 34.6 ms for 1.0 MB a frame",
-  "GPU: 36-38 ms a frame over ~1,400 pipelines, no hot spot",
-  "Existing switches cover little: LEILA_INPLACE=3 14 MB, +INPLACE_VIEW=2 20 MB (section views refused); LAZY_BACK no reproducible gain (r55 34 FPS was a scene artefact, r57 18.8)",
-  "Frame generation artefacts are generated frames only (dxcam captures); camera pose and generation rectangle fixed on r6-base84 (2f093b7), fading titles still warp (needs FSR UI resource) - deferred by spec",
-  "r61 (106, NOFG): GPU executes title lists 36.2 ms/frame + 8.5 ms idle; ~223 lists/frame; title thread settles ~1x/frame for '256 lists in the air' (20-27 ms waiting for the card); relay thread waits 32.6 ms for card fetches; per frame 5 MB sent up, ~800 pieces compared on the card, ~200 fetched (6 MB). => GPU busy time is the ceiling (removing all CPU waits caps at ~27 FPS); 60 FPS needs GPU work per frame < ~15 ms"
- ],
- "failed_or_neutral": [
-  {
-   "what": "throttle outside submission lock (559fda5)",
-   "result": "no gain"
+  "regression_control": {
+    "branch": "r6-base84",
+    "base_commit": "a2eb1fd (patch 84, installed engine sourceCommit 8db2921)",
+    "control_exe": "D:/Dev/leila-out/installed-8db2921/leila.exe",
+    "cache": "D:/Dev/leila-bench/cache-8db2921"
   },
-  {
-   "what": "existing in-place/lazy switches",
-   "result": "insufficient coverage / no gain"
-  }
- ],
- "unresolved": [
-  "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
-  "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
- ],
- "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "after r63 (FG validation run) ends: read RGP event breakdown (GUI via pywinauto); build r6-m1; NOFG A/B r6-m1 vs r6-fgui",
- "pending_presentation_work_deferred": [
-  "FSR UI resource for fading titles",
-  "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
- ],
- "m1_design": {
-  "name": "GPU-to-GPU alias forwarding by physical page",
-  "evidence": "landing is eager (land.rs; LEILA_LAND_READS is only a meter); alias shadows re-read landed guest pages in Shadow::update_free -> copy_stale -> take/take_landed and upload diffs during prep, so B's preparation depends on A's landing",
-  "mechanism": [
-   "1. landing (host.rs relay_land / shadow.copy_back_done) records for each physical page (section,offset via inplace::section_pages) the producing shadow id, its card resource and offset, and the watch stamp of the landing write",
-   "2. copy_stale in shadow B: for a written page whose newest write is a recorded GPU landing from shadow A != B with A's card copy still current, push a GPU copy A->B (CopyBufferRegion on the list B is prepared for, A's resource in COPY_SOURCE via the existing barrier machinery) and stamp the page as copied; no read_plain, no compare, no upload",
-   "3. everything else (CPU-written pages, A gone, A overwritten, textures, non-card shadows) keeps the current path",
-   "4. then: make the landing itself lazy for pages only aliases consumed (title reads ~1%)"
+  "tooling": {
+    "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
+    "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
+    "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
+    "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)",
+    "rgp": "Radeon Developer Tool Suite 2026-10-02 at D:/Dev/tools/rdts (portable). scripts/rgp_capture.py RUN OUT.rgp [extra_s] (start before the bench); scripts/rgp_queues.py FILE.rgp (RDF v3 QueueEvent chunks: per-submission GPU start/end at 100 MHz). No CLI export of event timing; ETW not configured (needs admin group) - not changed"
+  },
+  "baseline_measurements": {
+    "84_installed_fg_on_gameplay": {
+      "title_fps": 19.4,
+      "frame_ms_p50": 52,
+      "card_lists_ms": 36.1,
+      "waited_card_ms": 22.8,
+      "copyback_ms": 34.6,
+      "copyback_mb": 1.03,
+      "prep_ms": 12.9,
+      "submit_before_prep_ms": 11.0,
+      "title_in_present_ms": 7.7,
+      "draws": 4150,
+      "dispatches": 1780
+    },
+    "106_dev_fg_off_gameplay": {
+      "run": "r61-r6base-nofg",
+      "exe": "D:/Dev/leila-out/r6-dev-base/leila.exe (tree 68f04360)",
+      "cache": "cache-r6 (warmed by r60)",
+      "title_fps": 20.02,
+      "frame_ms_mean": 49.9,
+      "p50": 53.1,
+      "p95": 83.5,
+      "p99": 90.6,
+      "card_lists_ms": 36.2,
+      "card_idle_ms": 8.5,
+      "waited_card_ms": 23.1,
+      "copyback_ms": 32.7,
+      "copyback_mb": 1.04,
+      "prep_ms": 13.0,
+      "submit_before_prep_ms": 10.5,
+      "title_in_present_ms": 8.5,
+      "draws": 4161,
+      "dispatches": 1793
+    }
+  },
+  "confirmed_facts": [
+    "Physical views are indexed with section generation; GPU shadow resources remain predominantly keyed by virtual address.",
+    "Existing own-shadow landing already merges the CPU-held bytes. The alias refresh path can still read those landed bytes from title memory and upload dirty ranges.",
+    "The exact landing publication repair preserves actual 4 KiB masks through every physical alias, including fanout beyond MANY_VIEWS; mixed alias producers cannot mark an incomplete held source current.",
+    "The bundled FSR3 analytical provider accepts PrepareV2 camera pose fields but does not pass them to its interpolation core. Their previous placeholder values do not establish the cause of the observed artifacts.",
+    "The frame-generation motion-vector scale is forwarded from the title upscaler dispatch. Do not replace it with an assumed constant without verifying units and resource alignment.",
+    "Card list GPU time, CPU wait, relay copyback and preparation counters overlap and have different attribution/retirement boundaries. They cannot be summed or labelled pure translation cost.",
+    "The 106-patch source plus the 14 exported patches is reconstructed and retained. The older 84-patch experiment is only a historical control.",
+    "The newer 18-patch M1 export reconstructs but an exact-method portable counterexample shows its full-span sibling mirroring overwrites an independent newer CPU byte. It is retained outside the canonical recipe."
   ],
-  "activation_evidence": "counter of bytes forwarded GPU->GPU vs re-uploaded per frame in the host per-frame line",
-  "acceptance": "NOFG gameplay title FPS and frame-time p50/p95 vs r6-dev-base, same cache warmth; no device removal; dxcam frames identical in kind",
-  "code_anchors_r6_dev": {
-   "alias_refresh": "shadow.rs update_free ~7486 -> copy_stale ~7598 -> take_all/take ~7842 / take_landed ~7768 (own landings: noted bits; aliases: self.copy(from,to) full CPU copy + card_changed_runs)",
-   "landing_merge": "shadow.rs ~8670-8690: land::piece(... self.data ...) then note_landing(lo,hi); copy_back_done ~6928",
-   "card_upload_gather": "shadow.rs:1347 card_dirty() drains Card.dirty via TOUCHED -> host.rs:7043 CardTake {declared, looked, dirty, whole, own (send::take), befores, sealed}",
-   "card_struct_fields": "Card { staging, before, dirty, sent, touched, me, seen, paged, ... }",
-   "plan": "add Card.forward: Mutex<Vec<Forward{src: Arc<Shadow>, src_off, dst_off, len, stamp}>>; copy_stale pushes forwards for alias pages whose newest write is a recorded GPU landing from another card shadow; host card take records CopyBufferRegion(src.buffer -> dst.buffer) on the same list before the staging copies, with src promoted to COPY_SOURCE by the existing barrier helper"
-  }
- },
- "fg_work": {
-  "why": "user requires working FG; not counted toward acceptance",
-  "done": [
-   "camera pose to PrepareV2 (3cb9923)",
-   "HUD-less pool 12",
-   "letterbox fill",
-   "UI layer: title interface composite (blend ONE/INV_SRC_ALPHA) replayed into per-slot RT, back buffer = HUD-less, interface registered via FFX_API_CONFIGURE_DESC_TYPE_FGSWAPCHAIN_REGISTERUIRESOURCE_DX12 0x30002 premul|double-buffered (5c38309)",
-   "LEILA_FG_DEBUG_CHECK=1: FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING + GlobalDebug callback"
+  "failed_or_neutral": [
+    {
+      "what": "throttle outside submission lock (559fda5)",
+      "result": "no gain"
+    },
+    {
+      "what": "existing in-place/lazy switches",
+      "result": "insufficient coverage / no gain"
+    }
   ],
-  "next": "run r6-fgui with FG on + LEILA_FG_DEBUG_CHECK=1 + dxcam bursts; read checker warnings; fix every reported input violation (motion vectors scale/coverage, depth, distortion)",
-  "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md",
-  "r63_result": "UI layer active every present (spoiled=0); AMD debug checker reported no input violations; user confirms hat ghosting fixed. Remaining: 'Chapter' title card drawn into scene (not the interface composite) - low priority per user"
- },
- "m1_design_v2": {
-  "name": "section GPU memory: reserved buffers whose 64 KB tiles map onto one device-local heap set per physical section (inplace::section_pages gives section + page list), so every virtual alias shares GPU bytes as on the console",
-  "eligibility": "buffer entry start 64K-aligned, single section, aliased pages; reserved buffer replaces card_for() buffer in lookup_buffer via buffer_sides make_card",
-  "mapping": "crate::host::with_copy_queue_sync + UpdateTileMappings (pattern alias_rt.rs/pagebuf.rs); heaps in 32 MB chunks per section created on demand, dropped at title_memory_section_gone; heaps kept alive by the shadow",
-  "fan_out": "sibling landing marks shared pages; take_landed copies title->mirror without card upload for them",
-  "worktree": "D:/Dev/leila-r6m branch r6-m1"
- },
- "rgp_r62": {
-  "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",
-  "exe": "r6-fgui (tree dd7f5f6a), NOFG gameplay",
-  "main_queue": "4634 submissions in a 444 ms window (~8 frames incl. 2 stretched by capture): busy 243 ms, idle 201 ms in 333 gaps (largest 45 ms); submission p50 3 us, p90 58 us, p99 1.0 ms, max 6 ms",
-  "other_queues": "2 queues with 18 and 12 submissions, 2-3 ms busy",
-  "reading": "~30-35 ms GPU busy/frame confirmed; ~580 submissions/frame mostly tiny -> per-submission overhead (cache flush/drain at command buffer boundaries) is itself a GPU-time suspect; need event-level breakdown (SQTT) via RGP GUI",
-  "gui_frame_summary": {
-   "frame_ms": 44.96,
-   "gpu_idle_pct": 48.99,
-   "verdict": "The application is CPU bound (RGP)",
-   "events_per_frame": {
-    "ResourceBarrier": 3535,
-    "Dispatch": 2595,
-    "DispatchMesh": 1464,
-    "CopyTextureRegion": 887,
-    "DrawInstanced": 844,
-    "timestamp_stall_barriers": 268,
-    "query_resolve_copies": 268,
-    "other": 760
-   },
-   "command_buffers_graphics": 829,
-   "submissions_graphics": 62,
-   "barriers": "3527 application (translated title) barriers; 11518 cache invalidations (K/L0/L1 3006 each, L2 688, CB 905, DB 907), 2501 flushes; summed barrier duration 31.3 ms (overlapping), drain 2.5 ms",
-   "most_expensive": [
-    "Dispatch(20,15,1) 3.25 ms",
-    "Dispatch(130,1,1) indirect 2.53 ms",
-    "Dispatch(608,1,1) indirect 2.39 ms",
-    "Dispatch(3312,1,1) indirect 1.45 ms",
-    "Dispatch(3600,1,1) 1.05 ms",
-    "DrawInstanced(720) indirect 0.99 ms"
-   ],
-   "conclusion": "GPU does ~23 ms of work per 45 ms frame; the rest is the GPU waiting on fences/CPU (ping-pong between submissions and landing/memory waits). Leila's card_lists_ms (36) overstates GPU work. First lever: CPU/sync critical path (settles for 256 lists in the air, ~25 title memory waits/frame met by GPU writes, ~23 fence signals behind flights, relay landing waits). Second: ~3500 translated barriers/frame."
+  "unresolved": [
+    "Early cutscene-skip compute-dispatch GPU hang: no exact failing shader/resource/state trace and no demonstrated repair.",
+    "FG image quality: exact per-present depth/MV alignment, motion coverage, reset/cuts, letterbox semantics and actual provider selection need Radeon/game validation.",
+    "Target rendered performance: no new same-save, same-scene, warmed FG-off measurements; 60 rendered FPS has not been demonstrated.",
+    "General alias coherence across remaps between deferred landing merge and publication predates this repair; do not infer full generation-safe GPU forwarding from exact invalidation masks."
+  ],
+  "current_milestone": "Integrate bounded production repairs on the complete 106+14 source, require exact-source Windows native qualification, then validate FG imagery and matched FG-off performance on the target PC.",
+  "next_action": "Exact 124-patch source reconstructed and MSVC production/test targets checked; execute Windows candidate native gates. Then validate default/fallback and separate-UI imagery plus matched FG-off costs on target hardware.",
+  "pending_presentation_work_deferred": [],
+  "m1_design": {
+    "name": "GPU-to-GPU alias forwarding by physical page",
+    "evidence": "landing is eager (land.rs; LEILA_LAND_READS is only a meter); alias shadows re-read landed guest pages in Shadow::update_free -> copy_stale -> take/take_landed and upload diffs during prep, so B's preparation depends on A's landing",
+    "mechanism": [
+      "1. landing (host.rs relay_land / shadow.copy_back_done) records for each physical page (section,offset via inplace::section_pages) the producing shadow id, its card resource and offset, and the watch stamp of the landing write",
+      "2. copy_stale in shadow B: for a written page whose newest write is a recorded GPU landing from shadow A != B with A's card copy still current, push a GPU copy A->B (CopyBufferRegion on the list B is prepared for, A's resource in COPY_SOURCE via the existing barrier machinery) and stamp the page as copied; no read_plain, no compare, no upload",
+      "3. everything else (CPU-written pages, A gone, A overwritten, textures, non-card shadows) keeps the current path",
+      "4. then: make the landing itself lazy for pages only aliases consumed (title reads ~1%)"
+    ],
+    "activation_evidence": "counter of bytes forwarded GPU->GPU vs re-uploaded per frame in the host per-frame line",
+    "acceptance": "NOFG gameplay title FPS and frame-time p50/p95 vs r6-dev-base, same cache warmth; no device removal; dxcam frames identical in kind",
+    "code_anchors_r6_dev": {
+      "alias_refresh": "shadow.rs update_free ~7486 -> copy_stale ~7598 -> take_all/take ~7842 / take_landed ~7768 (own landings: noted bits; aliases: self.copy(from,to) full CPU copy + card_changed_runs)",
+      "landing_merge": "shadow.rs ~8670-8690: land::piece(... self.data ...) then note_landing(lo,hi); copy_back_done ~6928",
+      "card_upload_gather": "shadow.rs:1347 card_dirty() drains Card.dirty via TOUCHED -> host.rs:7043 CardTake {declared, looked, dirty, whole, own (send::take), befores, sealed}",
+      "card_struct_fields": "Card { staging, before, dirty, sent, touched, me, seen, paged, ... }",
+      "plan": "add Card.forward: Mutex<Vec<Forward{src: Arc<Shadow>, src_off, dst_off, len, stamp}>>; copy_stale pushes forwards for alias pages whose newest write is a recorded GPU landing from another card shadow; host card take records CopyBufferRegion(src.buffer -> dst.buffer) on the same list before the staging copies, with src promoted to COPY_SOURCE by the existing barrier helper"
+    },
+    "status": "Historical GPU-to-GPU forwarding proposal, not implemented in the canonical runtime. The subsequently exported shared-reserved-buffer approach is recorded separately below."
   },
-  "note": "rgp_queues.py lag estimate (11 ms backlog) used a wrong clock mapping; superseded by RGP's frame summary"
- },
- "benchmarks": {
-  "r64-m1": {
-   "exe": "r6-m1 (14cbff4)",
-   "nofg": true,
-   "title_fps": 19.32,
-   "frame_ms": [
-    51.8,
-    56.7,
-    86.1,
-    92.2
-   ],
-   "card_lists_ms": 37.69,
-   "waited_card_ms": 25.09,
-   "copyback_ms": 34.83,
-   "note": "section card memory active (~504 MB homed); no gain - landing round trip still gates"
+  "fg_work": {
+    "why": "user requires working FG; not counted toward acceptance",
+    "done": [
+      "camera pose to PrepareV2 (3cb9923)",
+      "HUD-less pool 12",
+      "letterbox fill",
+      "UI layer: title interface composite (blend ONE/INV_SRC_ALPHA) replayed into per-slot RT, back buffer = HUD-less, interface registered via FFX_API_CONFIGURE_DESC_TYPE_FGSWAPCHAIN_REGISTERUIRESOURCE_DX12 0x30002 premul|double-buffered (5c38309)",
+      "LEILA_FG_DEBUG_CHECK=1: FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING + GlobalDebug callback"
+    ],
+    "next": "Run the candidate with actual FSR provider logging and debug checker on the target PC, identify presented frame types independently, review same-scene generated imagery. Use a separate FG-off run for performance acceptance.",
+    "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md",
+    "status": "Complete prior 14-patch series retained. Transactional UI capture/registration, independent provider ownership, submission-order write journal, closed-list replay drain, resource-state restoration and geometry/reset guards implemented and under final integration qualification. No Radeon visual success claimed.",
+    "host_overlay_policy": "FPS/menu/panel visibility retains the original composite with existing SDK difference handling. FPS line is on by default; LEILA_FPS_LINE=0 and closed overlays are required to exercise separate title UI. M1 overlay-hole patch e96e2c1 is preserved but superseded.",
+    "r63_result": "UI layer active every present (spoiled=0); AMD debug checker reported no input violations; user confirms hat ghosting fixed. Remaining: 'Chapter' title card drawn into scene (not the interface composite) - low priority per user",
+    "r63_evidence_status": "Prior session report, including its report of user visual confirmation; not independently reproduced or a qualification of this repair candidate."
+  },
+  "m1_design_v2": {
+    "name": "section GPU memory: reserved buffers whose 64 KB tiles map onto one device-local heap set per physical section (inplace::section_pages gives section + page list), so every virtual alias shares GPU bytes as on the console",
+    "eligibility": "buffer entry start 64K-aligned, single section, aliased pages; reserved buffer replaces card_for() buffer in lookup_buffer via buffer_sides make_card",
+    "mapping": "crate::host::with_copy_queue_sync + UpdateTileMappings (pattern alias_rt.rs/pagebuf.rs); heaps in 32 MB chunks per section created on demand, dropped at title_memory_section_gone; heaps kept alive by the shadow",
+    "fan_out": "sibling landing marks shared pages; take_landed copies title->mirror without card upload for them",
+    "worktree": "D:/Dev/leila-r6m branch r6-m1",
+    "status": "Implementation exported by the other session at fork 2eb12e8; all 18 patches retained. Excluded from canonical activation after concrete alias-barrier, generation, CPU-byte overwrite, lock and physical-budget defects were found.",
+    "export": "engine/candidates/r6-m1-14cbff4",
+    "reported_result": {
+      "run": "r64",
+      "title_fps": 19.32,
+      "homed_virtual_buffer_mb": 504,
+      "source": "engine/candidates/r6-m1-14cbff4/README.md",
+      "qualification": "Reported local build/run; actual capture not available. Homed virtual bytes are not unique physical heap bytes or saved bandwidth. No gain established."
+    },
+    "review": "engineering/r6-session-audit/m1-candidate-memory-review.md"
+  },
+  "baseline_measurements_status": "Historical values reported by the attached session, retained without treating them as a matched A/B or independently reproduced measurements.",
+  "reported_observations": [
+    "r61-r6base-nofg reports 20.02 title FPS, mean 49.9 ms, p50 53.1 ms, p95 83.5 ms, p99 90.6 ms; hardware conditions and actual CSV are not available in this session.",
+    "The prior session reported roughly 466/476 landed pages first touched by Leila; this locates fanout activity but does not quantify the critical-path savings obtainable by eliminating it.",
+    "The 34 FPS lazy-back result did not reproduce in a comparable scene; the later report was about 18.8 FPS.",
+    "Generated-frame identity was inferred from image damage and assumed alternating DXCam frames. The desktop capture and these inferences are insufficient visual qualification.",
+    "The other session reports RGP r62: 44.96 ms frame, 48.99% GPU idle, 3527 application barriers and CPU-bound classification. The raw 204 MB local capture is not available here."
+  ],
+  "corrected_claims": [
+    {
+      "claim": "Camera and generation rectangle fixed the FG artifact cause",
+      "status": "unproven; the session retracted the camera causal diagnosis after visible iguana corruption remained"
+    },
+    {
+      "claim": "36 ms is pure translation overhead, not title GPU work",
+      "status": "unsupported by the available counters; attribute actual shader/copy/barrier/queue work with GPU traces"
+    },
+    {
+      "claim": "Removing all CPU waits caps the architecture at 27 FPS",
+      "status": "conditional arithmetic for an unchanged 36.2 ms workload, not a measured ceiling for a redesigned workload"
+    },
+    {
+      "claim": "CLI fsr4 establishes the actual active provider or GPU capability",
+      "status": "selector only; use loaded provider version/capability logs. FSR upscaling and frame-generation support are separate"
+    },
+    {
+      "claim": "M1 shared physical GPU memory is implemented",
+      "status": "The original transcript only had proposals; later fork 2eb12e8 supplies actual M1 code. Preserve that code but keep it isolated because its ownership and CPU coherence have concrete defects."
+    },
+    {
+      "claim": "RGP CPU-to-GPU lag proves an 11 ms backlog",
+      "status": "Withdrawn clock mapping; rgp_queues.py now refuses to infer CPU/GPU latency without a validated clock correlation."
+    }
+  ],
+  "validation": {
+    "nativeWindowsExecuted": false,
+    "targetHardwareMeasured": false,
+    "releasePublished": false,
+    "requiredNativeTests": "engineering/r6-session-audit/native-tests.json",
+    "sourceChecks": "engineering/r6-session-audit/source-checks.json"
+  },
+  "rgp_r62": {
+    "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",
+    "exe": "r6-fgui (tree dd7f5f6a), NOFG gameplay",
+    "main_queue": "4634 submissions in a 444 ms window (~8 frames incl. 2 stretched by capture): busy 243 ms, idle 201 ms in 333 gaps (largest 45 ms); submission p50 3 us, p90 58 us, p99 1.0 ms, max 6 ms",
+    "other_queues": "2 queues with 18 and 12 submissions, 2-3 ms busy",
+    "reading": "~30-35 ms GPU busy/frame confirmed; ~580 submissions/frame mostly tiny -> per-submission overhead (cache flush/drain at command buffer boundaries) is itself a GPU-time suspect; need event-level breakdown (SQTT) via RGP GUI",
+    "gui_frame_summary": {
+      "frame_ms": 44.96,
+      "gpu_idle_pct": 48.99,
+      "verdict": "The application is CPU bound (RGP)",
+      "events_per_frame": {
+        "ResourceBarrier": 3535,
+        "Dispatch": 2595,
+        "DispatchMesh": 1464,
+        "CopyTextureRegion": 887,
+        "DrawInstanced": 844,
+        "timestamp_stall_barriers": 268,
+        "query_resolve_copies": 268,
+        "other": 760
+      },
+      "command_buffers_graphics": 829,
+      "submissions_graphics": 62,
+      "barriers": "3527 application (translated title) barriers; 11518 cache invalidations (K/L0/L1 3006 each, L2 688, CB 905, DB 907), 2501 flushes; summed barrier duration 31.3 ms (overlapping), drain 2.5 ms",
+      "most_expensive": [
+        "Dispatch(20,15,1) 3.25 ms",
+        "Dispatch(130,1,1) indirect 2.53 ms",
+        "Dispatch(608,1,1) indirect 2.39 ms",
+        "Dispatch(3312,1,1) indirect 1.45 ms",
+        "Dispatch(3600,1,1) 1.05 ms",
+        "DrawInstanced(720) indirect 0.99 ms"
+      ],
+      "conclusion": "GPU does ~23 ms of work per 45 ms frame; the rest is the GPU waiting on fences/CPU (ping-pong between submissions and landing/memory waits). Leila's card_lists_ms (36) overstates GPU work. First lever: CPU/sync critical path (settles for 256 lists in the air, ~25 title memory waits/frame met by GPU writes, ~23 fence signals behind flights, relay landing waits). Second: ~3500 translated barriers/frame."
+    },
+    "note": "rgp_queues.py lag estimate (11 ms backlog) used a wrong clock mapping; superseded by RGP's frame summary",
+    "evidence_status": "Reported by the other session, preserved verbatim above; raw local capture is not available here. The single-frame GUI observation does not certify the whole-run critical path.",
+    "current_interpretation": "The reported 44.96 ms frame and 48.99% GPU idle contradict a pure 36 ms GPU ceiling. CPU/queue dependency and translated-barrier attribution are next targets. Do not sum overlapping durations or use the withdrawn CPU/GPU clock conversion."
+  },
+  "completed_landing_snapshot": {
+    "control": "LEILA_ALIAS_SNAPSHOTS=1",
+    "default_enabled": false,
+    "mechanism": "Generation-qualified immutable completed 4 KiB CPU pages, exact predecessor/current watch stamps and production merge/publication/Shadow refresh integration. CPU writes, remaps, partial or competing producers and incomplete held data fall back.",
+    "capacity": "256 blocks, at most 4096 live 4 KiB pages (16 MiB); acquired leases survive eviction.",
+    "synchronization": "Replay refuses active unpublished mutation batches; brief replay lease excludes new mutators during owned-byte copy, never across GPU waits.",
+    "tradeoff": "Adds capture copy/allocation and may dirty full pages instead of smaller word-diffs. Retains GPU waits and uploads. Requires native correctness and paired target cost checks before default activation."
+  },
+  "benchmarks": {
+    "r64-m1": {
+      "exe": "r6-m1 (14cbff4)",
+      "nofg": true,
+      "title_fps": 19.32,
+      "frame_ms": [
+        51.8,
+        56.7,
+        86.1,
+        92.2
+      ],
+      "card_lists_ms": 37.69,
+      "waited_card_ms": 25.09,
+      "copyback_ms": 34.83,
+      "note": "section card memory active (~504 MB homed); no gain - landing round trip still gates"
+    }
+  },
+  "benchmarks_evidence_status": "Reported target-machine results preserved from db39006; raw captures unavailable here.",
+  "critical_path_finding_reported": {
+    "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
+    "code": "host.rs relay_card_back (~7975 `ahead = line().target`), sender cap host.rs:8519/8531 late_most()",
+    "test": "r67 LEILA_RELAY_COPY=1, r68 + LEILA_LATE_WAIT_LISTS=1024 (diagnostics, not the milestone)",
+    "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers",
+    "status": "New source diagnosis reported by the other session. Dedicated-queue safety and the claimed causal connection to idle time require review and paired evidence; not a demonstrated architectural repair.",
+    "source_review": "The non-copy-queue readback is enqueued on the direct queue behind existing work. ahead=line().target only records fetch dedup history; it is not a fence wait target. The AMD launcher override predates this session. No change to the default is justified solely by that assignment."
   }
- },
- "critical_path_finding": {
-  "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
-  "code": "host.rs relay_card_back (~7975 `ahead = line().target`), sender cap host.rs:8519/8531 late_most()",
-  "test": "r67 LEILA_RELAY_COPY=1, r68 + LEILA_LATE_WAIT_LISTS=1024 (diagnostics, not the milestone)",
-  "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers"
- }
 }

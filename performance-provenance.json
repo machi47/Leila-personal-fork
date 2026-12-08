@@ -89,7 +89,25 @@
     "87b87762d9e1ec914f6c2739756cd3cb6f5df007",
     "c4593494011ecd477669894569cee663c1e10dc0",
     "aaea89940a04f252a9ca4a6887a9a9d4bae8bbed",
-    "01f19bee0f66fa647c82c5af7cdac135bfdd2cf9"
+    "01f19bee0f66fa647c82c5af7cdac135bfdd2cf9",
+    "12b4af38e0535fdb2dbb3ada20d9aaded277c650",
+    "f94e3034f989c3c2c2bf072189a1b1b5287fd432",
+    "59adb333f32d7d13c1c44533d647a4c320c8d957",
+    "eb1cca4ff1e745e2a5915a3a79b2e1d6b59ce3e3",
+    "6049642b5aa9712c1efba48d1b6e78964ed5150d",
+    "cfd76f2777cf9363908a1fd3cd3f4f13b1f172d8",
+    "b3b8c6f5468d14188bdaf95fe742bf45fed9cb77",
+    "d730c82315fb17139221a4782bf2a6d438c06092",
+    "0924aca32f7edd59fc024c2652a363ff16adf0f7",
+    "bbf07072799de6c49c3f873fcc295f204a354b09",
+    "9ff529f5dff820295e62e7517e4087fc84c43552",
+    "3cb9923b5b759b6da02beeb046852fe82a88e068",
+    "5c3830918b353a427169dc63daf14690fb6c5fee",
+    "9259a4c531184a81f593c9cac5144d25addccc0b",
+    "a3bc2a7d10834a643760b711c8d5fb65713b9e1b",
+    "fcc5142c08e5130c05cbeb09c65edd60bb03cd9c",
+    "c70deefe549c134bfbc4a67b02c8372a6cb10b1e",
+    "20bea03f6846c52d7fa3a3b4c1440c9344e16123"
   ],
   "baselinePatches": [
     {
@@ -517,17 +535,89 @@
     {
       "path": "engine/patches/0106-r5-record-r5-source-attribution-and-explicit-activation-boundaries.patch",
       "sha256": "d1579c6af0c3cba30ef63b090954a34f759faa317aa99bd3ca9cbc3c352f135f"
+    },
+    {
+      "path": "engine/patches/0107-r6-Attribute-our-first-touches-of-landed-pages-to-call-.patch",
+      "sha256": "a46633160f6f0880fd63b707853c292441f1a56dc19fe5179fff34c1f9fa3bc9"
+    },
+    {
+      "path": "engine/patches/0108-r6-Name-the-identities-held-when-FG-finds-no-matching-H.patch",
+      "sha256": "a028c6b7d4b9e6c95fa73ef1c09ebac82267e6ddd14384f71ff74e9789dc1d04"
+    },
+    {
+      "path": "engine/patches/0109-r6-Generate-frames-without-HUD-less-colour-instead-of-r.patch",
+      "sha256": "0fb5871d4136cc496471eb88ee057f026bce3f37187b2533093a635239509a3d"
+    },
+    {
+      "path": "engine/patches/0110-r6-Size-the-HUD-less-snapshot-pool-for-the-submission-d.patch",
+      "sha256": "5e862b0b362eee41293e34ffb59943aa8f3d924f79cd2306e247248c0ce9194d"
+    },
+    {
+      "path": "engine/patches/0111-r6-Find-the-cutscene-letterbox-in-the-colour-and-keep-i.patch",
+      "sha256": "7e08131896b3e2eb4ff8b8aa81e83fa298fdce7d515a2fb539ea93197311153a"
+    },
+    {
+      "path": "engine/patches/0112-r6-LEILA_FSR_FRAMEGEN_DEBUG-view-FSR-s-debug-view-of-it.patch",
+      "sha256": "fa049aea80f81fe0110fe630d77866a110b989563ec3695e02ab4b0908744e21"
+    },
+    {
+      "path": "engine/patches/0113-r6-Log-what-the-letterbox-scan-sees-at-the-frame-edges.patch",
+      "sha256": "de0f22524a0d2e8c0e5949cba012eba294044bf20d01642604277efff36616ee"
+    },
+    {
+      "path": "engine/patches/0114-r6-Letterbox-rows-are-dark-and-flat-not-one-exact-value.patch",
+      "sha256": "a06358a5ea87465f977eba29ca8b0b5c1223b1e005a13fa25d11da31fac7940f"
+    },
+    {
+      "path": "engine/patches/0115-r6-Hold-the-letterbox-at-its-full-extent.patch",
+      "sha256": "ca5dd19c82e4f111c618b347760034a34545192eea2423d4419a4873eaa7f738"
+    },
+    {
+      "path": "engine/patches/0116-r6-Treat-the-letterbox-as-interface-mirror-picture-rows.patch",
+      "sha256": "b1fd781f667354f69f98aa99e59ce089b786c20ef205e15b2c15c58ea46f93a0"
+    },
+    {
+      "path": "engine/patches/0117-r6-Frame-generation-depth-planes-in-order-and-log-the-c.patch",
+      "sha256": "d48188c74152de4c29ceb36af0537991a0f7a63aefb7b3d155d505db3182ceec"
+    },
+    {
+      "path": "engine/patches/0118-r6-Frame-generation-give-Prepare-the-title-s-real-camer.patch",
+      "sha256": "0ffea09a0e31f461d8a47467b0c1c9f65bb0ecfb2c16ec62b1d181f099686c79"
+    },
+    {
+      "path": "engine/patches/0119-r6-FSR-frame-generation-give-the-swap-chain-the-title-s.patch",
+      "sha256": "1a2e5a0d1a4b609450c9da928ed306014cd6e3117e0eb3d43bb799bead39874f"
+    },
+    {
+      "path": "engine/patches/0120-r6-UI-layer-probe-fixtures-carry-no-interface-layer.patch",
+      "sha256": "0c93254570cd95474332eae5f87b7b8fede9cd8da2518d521f5e292231ebbf53"
+    },
+    {
+      "path": "engine/patches/0121-Preserve-exact-physical-alias-landing-masks-and-reje.patch",
+      "sha256": "ebd876b9bc0fda666f6b4c5ae6cbbca8883e47c6e2744fc1104a7f2234ee54ec"
+    },
+    {
+      "path": "engine/patches/0122-Describe-alias-mask-counters-as-publication-coverage.patch",
+      "sha256": "ea4aaec4cc3aa7a34d710020db67dfef6351314ed10eabf08d09294e30f8a5a1"
+    },
+    {
+      "path": "engine/patches/0123-Replay-completed-physical-alias-landing-snapshots-th.patch",
+      "sha256": "b506dc516de48817820c6869832874e1792415efa80095086ca9aa3d42b34767"
+    },
+    {
+      "path": "engine/patches/0124-Make-frame-generation-capture-UI-fallback-and-snapsh.patch",
+      "sha256": "8d737606b9cde9e445ace49da0e9a34dc20d240165dbb8afa0f17d2062eb9518"
     }
   ],
-  "status": "106-patch R5 source integration candidate for lane10 independent Windows qualification. Audio/async and descriptor fixes use ordinary guarded paths; IOCP is experimental/default-off; native-half representation/cache foundations are integrated with production lowering disabled; producer-fed heap is excluded because no production packet exists. All eight original receipts remain partial and immutable. Portable source tests and Windows-target Rust checks are recorded in lane09 evidence; native execution, DXIL validation, GPU/game results and release publication remain pending.",
+  "status": "R6 session repair: 124 hash-pinned patches, reviewed production repairs and opt-in bounded alias snapshots. Native Windows qualification and target gameplay validation are recorded separately.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
-  "forkBranch": "parallel/r5/09-integration",
+  "forkBranch": "dev/r6-session-repair",
   "reconstruction": {
     "archiveSha256": "c3fdb9bedbd2e01f4c3ec1367de9583af16ffa910816437d31234cc521247bff",
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "preparedEngineTree": "b440602b28ebf6837a60903c3ac626c75202e93a",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -607,5 +697,25 @@
     "targetHardwareMeasured": false,
     "releasePublished": false,
     "publisherLane": "10-release"
+  },
+  "round6": {
+    "campaign": "leila-r6-session-repair-2026-12-07",
+    "sourceBaseline": "db390069dee12070c1e0d9c99d62c08913c65ee9",
+    "engineBaselineTree": "dd7f5f6a3307f21f84356aa2a3a331c06c1040e4",
+    "inheritedRecipeCount": 106,
+    "preservedR6PatchCount": 14,
+    "exportedEngineHead": "9259a4c",
+    "nativeTests": "engineering/r6-session-audit/native-tests.json",
+    "nativeWindowsExecuted": false,
+    "targetHardwareMeasured": false,
+    "releasePublished": false,
+    "engineExportSource": "fa7f2f8405c1c41a5bbf0286b6c60258cd0548aa",
+    "engineCommit": "20bea03f6846c52d7fa3a3b4c1440c9344e16123",
+    "orderedPatchCount": 124,
+    "repairPatchCount": 4,
+    "m1ExportPreserved": "engine/candidates/r6-m1-14cbff4",
+    "m1SharedMemoryActivated": false,
+    "aliasSnapshotsDefaultEnabled": false,
+    "report": "engineering/r6-session-audit/REPORT.md"
   }
 }

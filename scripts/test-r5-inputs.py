@@ -4,6 +4,8 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +32,30 @@ class InputTests(unittest.TestCase):
         lock["inputs"][0]["receiptSha256"] = "0" * 64
         with self.assertRaisesRegex(CHECK.ValidationError, "Receipt hash mismatch"):
             CHECK.verify(ROOT, lock)
+
+    def test_windows_checkout_preserves_immutable_receipt_bytes(self):
+        # Reproduce the failed native run without needing a Windows host:
+        # text=auto plus native CRLF checkout alters the locked REPORT.md bytes.
+        path = 'engineering/parallel-r5/delivery/01-producer-heap/REPORT.md'
+        payload = CHECK.git(ROOT, 'show', f"{self.lock['inputs'][0]['commit']}:{path}")
+        attributes = (ROOT / '.gitattributes').read_bytes().replace(b'\r\n', b'\n')
+        def checkout(rules):
+            with tempfile.TemporaryDirectory() as temporary:
+                repo = Path(temporary)
+                (repo / path).parent.mkdir(parents=True)
+                (repo / path).write_bytes(payload)
+                (repo / '.gitattributes').write_bytes(rules)
+                command = ['git', '-C', str(repo), '-c', 'core.eol=crlf', '-c', 'core.autocrlf=false']
+                subprocess.run(command + ['init', '--quiet'], check=True, capture_output=True)
+                subprocess.run(command + ['add', '.gitattributes', path], check=True, capture_output=True)
+                destination = repo / 'checkout'
+                destination.mkdir()
+                subprocess.run(command + ['checkout-index', '--prefix=' + destination.as_posix() + '/', path],
+                               check=True, capture_output=True)
+                return (destination / path).read_bytes()
+        old = attributes.replace(b'engineering/parallel-r5/delivery/** -text\n', b'')
+        self.assertNotEqual(checkout(old), payload)
+        self.assertEqual(checkout(attributes), payload)
 
     def test_incomplete_inventory_is_rejected(self):
         lock = copy.deepcopy(self.lock)

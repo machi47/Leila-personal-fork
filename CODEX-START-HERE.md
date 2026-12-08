@@ -2,6 +2,20 @@
 
 > Current campaign (R6): read `engineering/R6-HARDWARE-RECONSTRUCTION.md` (spec) and `engineering/R6-STATE.json` (machine state) first; update the state at every checkpoint.
 
+The session repair continues on `dev/r6-session-repair`, descended from
+`db390069dee12070c1e0d9c99d62c08913c65ee9`. It preserves the complete 106-patch
+baseline and the actual 14-patch export of engine head `9259a4c`, then appends
+repairs. The later 18-patch M1 export and profiling tools are preserved too;
+M1 remains isolated after concrete ownership and CPU-coherence failures. Read
+`engineering/r6-session-audit/m1-candidate-memory-review.md` before activating it.
+The authoritative continuation is the ordered, hashed recipe in
+`performance-provenance.json`; do not substitute the older 84-patch experiment
+or the unexported `5c38309` reference in historical notes. Read
+`engineering/r6-session-audit/REPORT.md` for corrected causal claims, implemented
+paths, validation and remaining hardware work. Both R5 and R6 native manifests
+are required by the Windows candidate gate. This supersedes historical branch
+and patch-count directions below for the active campaign.
+
 ## R5 integration handoff
 
 For this campaign, start lane 10 from the exact committed

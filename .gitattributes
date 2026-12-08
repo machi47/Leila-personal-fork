@@ -7,3 +7,4 @@
 *.patch -text
 evidence/** -text
 performance-kit/** -text
+engineering/parallel-r5/delivery/** -text

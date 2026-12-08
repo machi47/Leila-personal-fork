@@ -3,7 +3,7 @@ name: Windows candidate
 on:
   workflow_dispatch:
   push:
-    branches: [performance/7900xt-4k, parallel/r5/10-release]
+    branches: [performance/7900xt-4k, parallel/r5/10-release, dev/r6-session-repair]
     paths:
       - .github/workflows/windows-candidate.yml
       - scripts/**
@@ -11,6 +11,7 @@ on:
       - launcher/**
       - performance-kit/**
       - performance-provenance.json
+      - engineering/r6-session-audit/native-tests.json
 
 permissions:
   contents: read
@@ -92,7 +93,10 @@ jobs:
           Write-Host "Required DXIL validator: $dxil"
           Write-Host "DXIL validator SHA256: $((Get-FileHash -LiteralPath $dxil -Algorithm SHA256).Hash)"
       - name: Performance analysis and launch-profile gates
-        run: ./performance-kit/Test-Analysis.ps1
+        run: |
+          ./performance-kit/Test-Analysis.ps1
+          python -m unittest discover -s performance-kit -p test_compare_runs.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Guarded performance comparison regressions failed' }
       - name: Native core tests and type checks
         timeout-minutes: 40
         run: |
@@ -231,6 +235,30 @@ jobs:
         with:
           name: Leila-r5-native-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leila-r5-native/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Require R6 runtime repair native gates
+        id: r6_native
+        timeout-minutes: 25
+        env:
+          LEILA_ALIAS_SNAPSHOTS: '1'
+          LEILA_D3D12_WARP: '1'
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'leila-r6-native'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'engineering/r6-session-audit/native-tests.json'
+          Copy-Item -LiteralPath $manifest -Destination $evidence
+          Start-Transcript -Path (Join-Path $evidence 'native-tests.txt')
+          try {
+            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
+            ./scripts/test-r5-native.ps1 -EngineDirectory (Join-Path $env:RUNNER_TEMP 'leila-verified-source') -ManifestPath $manifest -ExpectedCampaign 'leila-r6-session-repair-2026-12-07' -ResultPath (Join-Path $evidence 'native-results.json')
+          } finally { Stop-Transcript }
+      - name: Preserve R6 native evidence including failures
+        if: always() && steps.r6_native.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Leila-r6-native-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leila-r6-native/
           if-no-files-found: error
           retention-days: 14
       - name: Portable evidence fixture gates
@@ -392,6 +420,13 @@ jobs:
             throw 'Required R5 native gates are incomplete; refusing candidate packaging'
           }
           Copy-Item $r5Path (Join-Path $destination 'r5-native-results.json')
+          $r6Path = Join-Path $env:RUNNER_TEMP 'leila-r6-native/native-results.json'
+          $r6 = Get-Content -LiteralPath $r6Path -Raw | ConvertFrom-Json
+          if ($r6.status -ne 'passed' -or $r6.sourceCommit -cne $env:GITHUB_SHA -or
+              $r6.executedTests -ne $r6.expectedTests -or $r6.executedTests -le 0) {
+            throw 'Required R6 native gates are incomplete; refusing candidate packaging'
+          }
+          Copy-Item $r6Path (Join-Path $destination 'r6-native-results.json')
           $nativeReplay = Get-Content -LiteralPath (Join-Path $nativeEvidence 'native-replay.json') -Raw | ConvertFrom-Json
           if ($nativeReplay.status -notin @('passed', 'unavailable')) { throw 'Native replay is incomplete or failed; refusing candidate packaging' }
           $sha = (Get-FileHash (Join-Path $destination 'leila.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -399,11 +434,13 @@ jobs:
             sourceCommit = $env:GITHUB_SHA; launcherSha256 = $sha
             launcherSizeBytes = (Get-Item -LiteralPath (Join-Path $destination 'leila.exe')).Length
             r5NativeSha256 = (Get-FileHash -LiteralPath $r5Path -Algorithm SHA256).Hash.ToLowerInvariant()
+            r6NativeSha256 = (Get-FileHash -LiteralPath $r6Path -Algorithm SHA256).Hash.ToLowerInvariant()
             performanceBuildSha256 = (Get-FileHash -LiteralPath (Join-Path $destination 'performance-build.json') -Algorithm SHA256).Hash.ToLowerInvariant()
             nativeWindowsCpuValidated = $true; nativeDxilCompilerValidated = $true
             nativeReplayStatus = $nativeReplay.status; nativeWarpAvailable = [bool]$nativeReplay.available
             softwareWarpValidated = [bool]$nativeReplay.softwareWarpValidated
             r5NativeStatus = $r5.status; r5NativeTests = $r5.executedTests
+            r6NativeStatus = $r6.status; r6NativeTests = $r6.executedTests
             nativeHalfLoweringEnabled = $false; producerHeapEnabled = $false; storageIocpDefaultEnabled = $false
             gameValidated = $false; hardwareGpuValidated = $false; radeonGpuValidated = $false
           } |

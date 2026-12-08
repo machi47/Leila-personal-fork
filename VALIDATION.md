@@ -5,7 +5,54 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-## R5 integration source — native qualification pending
+## R6 session repair — source checks passed, native qualification pending
+
+The active continuation is `dev/r6-session-repair`, on the latest exported fork
+head `db390069dee12070c1e0d9c99d62c08913c65ee9`. The canonical runtime preserves
+all 106 inherited patches and the complete 14-patch `9259a4c` engine export,
+then appends the reviewed repair commits. The newer 18-patch M1 experiment and
+profiling tools are retained. M1 shared memory remains outside the canonical
+recipe after its sibling copy reproduced a stale-byte overwrite and its physical
+ownership/generation/admission paths failed review. See the
+[session report](engineering/r6-session-audit/REPORT.md) and
+[M1 review](engineering/r6-session-audit/m1-candidate-memory-review.md).
+
+Implemented repairs cover transactional UI registration/fallback, provider and
+snapshot ownership, recorded-list resubmission, real submission-order write
+invalidation, render-target state restoration, letterbox reset, exact alias
+publication, and guarded opt-in completed-landing snapshot reuse. The snapshot
+cache requires `LEILA_ALIAS_SNAPSHOTS=1`; it remains off by default pending target
+cost measurement. Separate title UI requires `LEILA_FPS_LINE=0` and no visible
+host overlay; otherwise the original composite is preserved. These limitations
+are part of the implemented behavior, not visual qualification.
+
+The R6 native manifest requires **37 tests across eight selectors**, including
+four explicitly selected opt-in production snapshot tests and one actual D3D12
+capture/state/pixel test. The latter uses WARP for hosted execution and does not
+require the SM 6.6 shader-replay capability. Exact test counts, required process
+environment and fork source commit are recorded. All 59 R5 selectors covering
+68 tests, the prior native CPU/DXIL gates and release checks remain required.
+
+The prior Windows run `47898794825` stopped at an immutable receipt hash after
+Git changed line endings on checkout. The repair preserves that directory's
+original bytes with `-text`; a real forced-CRLF checkout regression confirms the
+fix. Locked hashes and their validator remain strict.
+
+Executed portable checks include 29 tests from the actual Rust UI/publication/
+snapshot modules, 24 performance-comparison tests, 26 release-qualification
+tests, nine immutable-input tests, one RGP interval regression and 28 native-gate
+mock checks. The separate M1 counterexample passes by confirming the rejected
+candidate's corruption, not by certifying it. The 866 PowerShell analysis checks
+use synthetic runs. Linux MSVC-target checks type-check Windows code and tests;
+none of these executions is a native Windows, Radeon or gameplay pass.
+
+The Windows workflow builds this branch and retains exact-source R5/R6 receipts
+with the candidate. It does not automatically publish a release from this
+branch. Until a matching run completes, there is no new qualified GUI download.
+No 60-rendered-FPS result, generated-image cure or cutscene-skip crash fix is
+established. The older published GUI below remains a historical checkpoint.
+
+## Historical R5 integration source checkpoint
 
 The integration branch contains **106 ordered patches**, reconstructed from a
 fresh directory by the production PowerShell preparation script to exactly

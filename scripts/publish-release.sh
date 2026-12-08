@@ -92,11 +92,15 @@ if [ "$state" = absent ]; then
 fi
 
 # A failed upload leaves an unpublished draft. Never replace published assets.
+extra_evidence=()
+if [ -f candidate/r6-native-results.json ]; then
+    extra_evidence+=(candidate/r6-native-results.json)
+fi
 gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber \
     candidate/leila.exe candidate/READ-ME-FIRST.txt candidate/SHA256SUMS.txt \
     candidate/candidate.json candidate/performance-build.json \
     candidate/native-replay.json candidate/native-replay.log candidate/r5-native-results.json \
-    candidate/VALIDATION.md candidate/LICENSE.txt
+    candidate/VALIDATION.md candidate/LICENSE.txt "${extra_evidence[@]}"
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false \
     --notes-file candidate/RELEASE-NOTES.md
 gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq '.url' | tee -a "$GITHUB_STEP_SUMMARY"

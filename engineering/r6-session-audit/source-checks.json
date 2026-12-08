@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "campaign": "leila-r6-session-repair-2026-12-07",
+  "scope": "Observed source-time execution on Linux; no Windows, Radeon or gameplay execution is represented by these results.",
+  "forkParent": "db390069dee12070c1e0d9c99d62c08913c65ee9",
+  "preparedEngineTree": "b440602b28ebf6837a60903c3ac626c75202e93a",
+  "orderedPatchCount": 124,
+  "recipeSha256": "77ef581981ca39720065104c75ec15e8d61c52548f3dd3afa4c131ade6577221",
+  "checks": [
+    {
+      "name": "fresh-production-source-reconstruction",
+      "status": "passed",
+      "command": "pwsh -NoProfile -File scripts/prepare-candidate.ps1 -OutputDirectory <fresh-directory>",
+      "patches": 124,
+      "tree": "b440602b28ebf6837a60903c3ac626c75202e93a"
+    },
+    {
+      "name": "integrated-windows-target-production-and-tests",
+      "status": "passed",
+      "command": "cargo +1.98.1 check --locked -p leila -p leila-gpu -p leila-hle --tests --target x86_64-pc-windows-msvc --features diagnostics,bench-remote,blake3/pure --config 'target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]'",
+      "elapsedSeconds": 73,
+      "qualification": "Cross-target type check, not native execution or release link; Linux C/ASM portability overrides only."
+    },
+    {
+      "name": "production-ui-module",
+      "status": "passed",
+      "passed": 16,
+      "failed": 0,
+      "ignored": 0,
+      "command": "rustc --edition=2024 --test tests/fixtures/fsr-ui.rs -o <temporary-binary>; run binary"
+    },
+    {
+      "name": "production-landing-publication-module",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0,
+      "command": "rustc --edition=2024 --test <wrapper importing watch/landing_publication.rs unchanged>; run binary"
+    },
+    {
+      "name": "production-landing-cache-module",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "ignored": 0,
+      "command": "rustc --edition=2024 --test crates/leila-gpu/src/landing_cache.rs -o <temporary-binary>; run binary"
+    },
+    {
+      "name": "guarded-performance-comparison",
+      "status": "passed",
+      "passed": 24,
+      "command": "python -m unittest discover -s performance-kit -p test_compare_runs.py -q"
+    },
+    {
+      "name": "release-qualification",
+      "status": "passed",
+      "passed": 26,
+      "command": "python -m unittest discover -s scripts/tests -p test_prepare_release.py -q"
+    },
+    {
+      "name": "immutable-input-regressions",
+      "status": "passed",
+      "passed": 9,
+      "command": "python scripts/test-r5-inputs.py"
+    },
+    {
+      "name": "immutable-input-validation",
+      "status": "passed",
+      "inputs": 8,
+      "files": 114,
+      "command": "python scripts/validate-r5-inputs.py --repo . --output <receipt>"
+    },
+    {
+      "name": "rgp-queue-interval-regression",
+      "status": "passed",
+      "passed": 1,
+      "command": "python -m unittest discover -s scripts/tests -p test_rgp_queue_intervals.py -q",
+      "qualification": "Synthetic RDF fixture; target capture unavailable."
+    },
+    {
+      "name": "native-gate-refusal-mocks",
+      "status": "passed",
+      "passed": 28,
+      "nativeExecutions": 0,
+      "command": "pwsh -NoProfile -File scripts/test-r5-native-gate-mocks.ps1 -RepoRoot . -TestOutputDirectory <scratch>"
+    },
+    {
+      "name": "performance-kit-analysis",
+      "status": "passed",
+      "checks": 866,
+      "command": "pwsh -NoProfile -File performance-kit/Test-Analysis.ps1",
+      "qualification": "Synthetic analysis/quoting/syntax checks; no measured game performance."
+    },
+    {
+      "name": "quarantined-m1-corruption-counterexample",
+      "status": "reproduced",
+      "passed": 1,
+      "command": "rustc --edition=2024 --test engineering/r6-session-audit/m1-mirror-siblings-reproducer.rs -o <temporary-binary>; run binary",
+      "qualification": "Pass asserts observed corruption in original M1 method; not a correctness acceptance test."
+    }
+  ],
+  "nativeWindowsExecuted": false,
+  "targetHardwareMeasured": false,
+  "releasePublished": false
+}

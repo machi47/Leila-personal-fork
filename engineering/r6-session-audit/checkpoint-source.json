@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "sourceRepository": "isaac-btw/AmericasLauncher",
+  "sourceCommit": "8deba90a463d9b07321fd629a3d9e9fbbf51bc1e",
+  "sourcePath": "saves/Chapter 1 - Jason House.zip",
+  "download": "https://raw.githubusercontent.com/isaac-btw/AmericasLauncher/8deba90a463d9b07321fd629a3d9e9fbbf51bc1e/saves/Chapter%201%20-%20Jason%20House.zip",
+  "archiveBytes": 283092,
+  "archiveSha256": "1b36fc7855f8a4429cc8fbe0da952e5031c3bed8e61a2ad4ad4bfd30aaaf17d7",
+  "zipCrcCheck": "passed",
+  "layout": "saves/0009000000000001/00000000-0000-0000-0000-00007952987a/{container}/vN/{blob or manifest}",
+  "containers": [
+    "Player~333dc56ddffd8ea0",
+    "SARC0015~f3ad35e1a05a7da0",
+    "SettingsProfileSettings~0b4e25fca06268d0"
+  ],
+  "importer": "resolved engine crates/leila-gpu/src/save_share.rs",
+  "settingsHandling": "The existing importer ignores SettingsProfileSettings from the incoming ZIP and keeps the current settings on apply.",
+  "installPerformed": false,
+  "gameplayLoaded": false,
+  "exactMissionStateVerified": false,
+  "interpretation": "Repository label suggests an early Chapter 1 house checkpoint. File structure and CRC are verified; exact earliest free-roam state and title-version compatibility require loading it."
+}

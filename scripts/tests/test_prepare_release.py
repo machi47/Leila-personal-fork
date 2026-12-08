@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 import textwrap
+import copy
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("prepare_release", Path(__file__).parents[1] / "prepare-release.py")
@@ -62,13 +63,26 @@ class ReleaseTests(unittest.TestCase):
                                      expectedCount=x["expectedCount"], selectedCount=x["expectedCount"],
                                      passed=x["expectedCount"], failed=0, ignored=0, status="passed")
                                 for x in manifest["required"]])
+        r6_manifest = json.loads((root / release.R6_MANIFEST).read_text(encoding="utf-8-sig"))
+        self.r6 = copy.deepcopy(self.r5)
+        self.r6.update(campaign=r6_manifest["campaign"], requiredSelectors=r6_manifest["requiredSelectors"],
+                       requiredEnvironment=r6_manifest.get("requiredEnvironment", {}),
+                       expectedTests=r6_manifest["requiredTests"], selectedTests=r6_manifest["requiredTests"],
+                       executedTests=r6_manifest["requiredTests"],
+                       results=[dict(crate=x["crate"], features=x["features"], selector=x["selector"],
+                                     runIgnored=x.get("runIgnored", False),
+                                     expectedCount=x["expectedCount"], selectedCount=x["expectedCount"],
+                                     passed=x["expectedCount"], failed=0, ignored=0, status="passed")
+                                for x in r6_manifest["required"]])
+        self.candidate.update(r6NativeStatus="passed", r6NativeTests=r6_manifest["requiredTests"])
         self.write()
 
     def write(self):
         for name, value in [("performance-build.json", self.build), ("native-replay.json", self.native),
-                            ("r5-native-results.json", self.r5)]:
+                            ("r5-native-results.json", self.r5), ("r6-native-results.json", self.r6)]:
             (self.folder / name).write_text(json.dumps(value), encoding="utf-8-sig")
         self.candidate["r5NativeSha256"] = hashlib.sha256((self.folder / "r5-native-results.json").read_bytes()).hexdigest()
+        self.candidate["r6NativeSha256"] = hashlib.sha256((self.folder / "r6-native-results.json").read_bytes()).hexdigest()
         self.candidate["performanceBuildSha256"] = hashlib.sha256((self.folder / "performance-build.json").read_bytes()).hexdigest()
         self.candidate["launcherSizeBytes"] = (self.folder / "leila.exe").stat().st_size
         (self.folder / "candidate.json").write_text(json.dumps(self.candidate), encoding="utf-8-sig")
@@ -164,6 +178,9 @@ class ReleaseTests(unittest.TestCase):
         relative = Path("engineering/parallel-r5/delivery/09-integration/native-tests.json")
         (work / relative).parent.mkdir(parents=True)
         shutil.copyfile(root / relative, work / relative)
+        r6_relative = Path(release.R6_MANIFEST)
+        (work / r6_relative).parent.mkdir(parents=True)
+        shutil.copyfile(root / r6_relative, work / r6_relative)
         for name in ("native-replay.log", "VALIDATION.md", "LICENSE.txt"):
             (self.folder / name).write_text("fixture evidence\n")
         fake = work / "bin" / "gh"
@@ -310,6 +327,30 @@ class ReleaseTests(unittest.TestCase):
                     self.prepare()
                 self.build[field] = original
 
+    def test_cumulative_patch_series_accepts_append_without_rewriting_r5(self):
+        patches = copy.deepcopy(self.build["sourcePatches"][:release.R5_PATCH_COUNT])
+        patches.append({"path": "engine/patches/0107-cumulative-fix.patch", "sha256": "1" * 64})
+        release.validate_patch_series(patches)
+
+    def test_cumulative_patch_series_rejects_rewritten_baseline_even_with_same_count(self):
+        patches = copy.deepcopy(self.build["sourcePatches"][:release.R5_PATCH_COUNT])
+        patches[52]["sha256"] = "1" * 64
+        with self.assertRaisesRegex(ValueError, "inherited baseline"):
+            release.validate_patch_series(patches)
+
+    def test_cumulative_patch_series_rejects_gap_duplicate_and_malformed_digest(self):
+        for entry in (
+            {"path": "engine/patches/0108-gap.patch", "sha256": "1" * 64},
+            {"path": "engine/patches/0106-duplicate.patch", "sha256": "1" * 64},
+            {"path": "engine/patches/0107-bad.patch", "sha256": "not-a-hash"},
+            {"path": "engine/patches/../0107-escape.patch", "sha256": "1" * 64},
+        ):
+            with self.subTest(entry=entry):
+                patches = copy.deepcopy(self.build["sourcePatches"][:release.R5_PATCH_COUNT])
+                patches.append(entry)
+                with self.assertRaisesRegex(ValueError, "ordered patch inventory"):
+                    release.validate_patch_series(patches)
+
     def test_r5_unqualified_activation_refused(self):
         for obj, field in ((self.r5, "nativeHalfProductionEnabled"),
                            (self.candidate, "producerHeapEnabled"),
@@ -325,6 +366,48 @@ class ReleaseTests(unittest.TestCase):
         result, calls = self.run_publisher(artifact=f"Leila-candidate-{'c' * 40}-attempt-2")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
+
+    def test_r6_changes_cannot_qualify_using_only_the_r5_receipt(self):
+        (self.folder / "r6-native-results.json").unlink()
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            self.prepare()
+        self.assertFalse((self.folder / "RELEASE-NOTES.md").exists())
+
+    def test_r6_wrong_source_count_or_status_is_refused(self):
+        for key, value in (("sourceCommit", "d" * 40), ("campaign", "another-campaign"),
+                           ("requiredEnvironment", {"LEILA_ALIAS_SNAPSHOTS": "wrong"}),
+                           ("status", "failed"), ("executedTests", 0), ("selectedTests", 0),
+                           ("expectedTests", 0), ("requiredSelectors", 0)):
+            with self.subTest(field=key):
+                original = self.r6[key]
+                self.r6[key] = value
+                self.write()
+                with self.assertRaisesRegex(ValueError, "R6 required native receipt"):
+                    self.prepare()
+                self.r6[key] = original
+
+    def test_r6_forged_counts_duplicate_or_skipped_selectors_are_refused(self):
+        original = copy.deepcopy(self.r6["results"])
+        for key, value in (("selector", original[1]["selector"]), ("ignored", 1),
+                           ("failed", 1), ("passed", 0), ("selectedCount", 0), ("status", "not-run")):
+            with self.subTest(field=key):
+                self.r6["results"] = copy.deepcopy(original)
+                self.r6["results"][0][key] = value
+                self.write()
+                with self.assertRaisesRegex(ValueError, "R6 native selector"):
+                    self.prepare()
+
+    def test_r6_changed_receipt_bytes_are_refused(self):
+        path = self.folder / "r6-native-results.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "R6 artifact metadata hash"):
+            self.prepare()
+
+    def test_r6_native_cpu_tests_cannot_claim_game_or_radeon_validation(self):
+        self.r6["targetGpuValidated"] = True
+        self.write()
+        with self.assertRaisesRegex(ValueError, "R6 unqualified activation"):
+            self.prepare()
 
 
 if __name__ == "__main__":

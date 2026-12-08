@@ -22,11 +22,14 @@ function Invoke-MockScenario {
         [bool]$MustRefuse = $false,
         [bool]$MustWriteReceipt = $true,
         [int]$ExpectedCount = 1,
-        [bool]$Exact = $true
+        [bool]$Exact = $true,
+        [bool]$RunIgnored = $false,
+        [string]$ExpectedCampaign = 'leila-r5-parallel-2026-12-07'
     )
     $case = [ordered]@{
         crate = 'mock-crate'; features = ''; selector = 'mock::required'
         exact = $Exact; expectedCount = $ExpectedCount
+        runIgnored = $RunIgnored
     }
     $manifest = [ordered]@{
         schema = 1; campaign = 'leila-r5-parallel-2026-12-07'
@@ -41,6 +44,7 @@ function Invoke-MockScenario {
         param($selectedCase, $harnessArguments)
         $isList = @($harnessArguments) -contains '--list'
         $hasExact = @($harnessArguments) -contains '--exact'
+        if ((@($harnessArguments) -contains '--ignored') -ne $RunIgnored) { throw 'Gate did not explicitly select the required ignored-test group' }
         $calls.Add([pscustomobject]@{ listing = $isList; arguments = @($harnessArguments) })
         if ($hasExact -ne [bool]$selectedCase.exact) { throw 'Gate did not preserve exact selection mode' }
         if ($isList) {
@@ -78,7 +82,7 @@ function Invoke-MockScenario {
         return [pscustomobject]@{ ExitCode = $exitCode; Output = $runLines }
     }.GetNewClosure()
     $caught = $null
-    try { Invoke-R5NativeGate -ManifestPath $manifestFile -ResultPath $receiptFile -InvokeTest $invoke }
+    try { Invoke-R5NativeGate -ManifestPath $manifestFile -ResultPath $receiptFile -InvokeTest $invoke -ExpectedCampaign $ExpectedCampaign }
     catch { $caught = [string]$_ }
     $receipt = if (Test-Path -LiteralPath $receiptFile -PathType Leaf) { Get-Content -LiteralPath $receiptFile -Raw | ConvertFrom-Json } else { $null }
     $problems = [Collections.Generic.List[string]]::new()
@@ -114,6 +118,28 @@ function Invoke-MockScenario {
 
 Invoke-MockScenario -Name 'exact-count-success'
 Invoke-MockScenario -Name 'group-count-success' -ExpectedCount 2 -Exact $false
+Invoke-MockScenario -Name 'explicit-ignored-group' -ExpectedCount 4 -Exact $false -RunIgnored $true
+Invoke-MockScenario -Name 'missing-required-environment' -MustRefuse $true -MustWriteReceipt $false -MutateManifest {
+    param($manifest)
+    $name = 'LEILA_R6_GATE_TEST_' + [guid]::NewGuid().ToString('N').ToUpperInvariant()
+    $manifest.requiredEnvironment = @{ $name = '1' }
+}
+Invoke-MockScenario -Name 'explicit-next-campaign' -ExpectedCampaign 'leila-r6-session-repair-2026-12-07' -MutateManifest {
+    param($manifest)
+    $manifest.campaign = 'leila-r6-session-repair-2026-12-07'
+}
+Invoke-MockScenario -Name 'wrong-campaign' -MustRefuse $true -MustWriteReceipt $false -MutateManifest {
+    param($manifest)
+    $manifest.campaign = 'leila-r6-session-repair-2026-12-07'
+}
+Invoke-MockScenario -Name 'wrong-declared-selectors' -MustRefuse $true -MustWriteReceipt $false -MutateManifest {
+    param($manifest)
+    $manifest.requiredSelectors = 2
+}
+Invoke-MockScenario -Name 'wrong-declared-test-count' -MustRefuse $true -MustWriteReceipt $false -MutateManifest {
+    param($manifest)
+    $manifest.requiredTests = 2
+}
 foreach ($mode in @('zero-selection', 'over-selection', 'listing-failure', 'list-throws', 'ignored', 'nonzero-exit', 'failed-result', 'missing-summary', 'wrong-run-count', 'run-throws', 'validator-unavailable', 'adapter-skipped', 'device-unavailable', 'heap-skipped', 'ambiguous-summary', 'failed-state-zero-count', 'embedded-summary')) {
     Invoke-MockScenario -Name $mode -Mode $mode -MustRefuse $true
 }

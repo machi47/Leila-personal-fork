@@ -99,6 +99,53 @@ A separate persistent cache is keyed by engine SHA-256 and GPU driver identity. 
 
 Use the same **source data snapshot** for before/after runs. If saves/settings in the installed source change between launches, their digest will change and the comparison is no longer identical. Input replay is not automated: repeating a route manually is useful but is not deterministic simulation. Do not change F1 settings during a marked capture; final menu contents are recorded for review.
 
+### Compare retained runs
+
+After the existing helper has completed and both runtimes have exited normally,
+compare the two run directories with Python 3.11 or newer:
+
+```powershell
+python .\compare-runs.py "D:\Leila-Results\runs\baseline" "D:\Leila-Results\runs\candidate" --output "D:\Leila-Results\comparison.json"
+```
+
+This reads the existing `manifest.json`, `analysis.json` and
+`engine-frames.snapshot.csv`; it neither starts another capture nor changes the
+originals. `Analyze-LeilaRun.ps1` now binds its output to the exact CSV SHA-256
+and refuses to replace reports if the source changes during analysis. Rerun
+that analyzer once for older retained snapshots whose reports lack
+`inputIdentity`. The comparison reports missing evidence as unknown; it does not
+infer absent counters were zero or recover absent historical evidence.
+
+The comparison requires matching source save/settings hashes, explicit scene
+notes, rendering profile, actual command-line controls, game/SDK/driver/machine
+identities, FG off, a completed valid interval, no dropped/erased work and no
+observed pipeline compilation. Engine hashes can differ, as expected when
+comparing two code candidates. Run-local evidence paths can differ. For an
+intentional feature-only experiment, add `--changed-control LEILA_READBACK_JOIN`
+(or the exact implementation control tested). Both runs must explicitly record
+different values, such as `0` and `1`; an omitted default stays unknown. The
+report lists each declared treatment and rejects other undeclared differences.
+Rendering, RT, upscaling, FG and analysis-capture controls cannot use that
+exception. A pre-existing cache alone cannot admit a run as warm.
+
+Exit code **0** means the recorded protocol matches. Exit code **2** means the
+comparison is inadmissible or its evidence could not be read. Rejected
+comparisons still include both runs' measured rates, tails and percentage
+differences together with the reasons for rejection. The JSON never certifies
+equivalent rendering or the rendered-performance target: notes and hashes
+cannot establish the same camera path, correct images or unique rendered
+frames. Review corresponding gameplay and repeat the same route A-B-B-A before
+drawing a performance conclusion.
+
+GPU list time remains a GPU workload measurement, not a measurement of
+translation overhead alone. GPU/CPU phase counters overlap and are retained
+separately. Screen capture ordering and image damage cannot identify which
+frames were generated; that requires presentation identity evidence.
+
+Portable comparison regression tests: `python -m unittest discover -s performance-kit -p test_compare_runs.py -v`
+from the repository root. These synthetic fixtures test evidence admission and
+CLI behavior; they measure no title or Radeon performance.
+
 ## What the analyzer establishes
 
 `frame_ms` is the interval between host/application presents. The analyzer includes every complete interval wholly inside the gameplay markers, including stalls and failed-present rows. It never trims slow outliers or silently drops low-draw frames. It reports interval count divided by the sum of interval times, not the mean of individual instantaneous FPS values. p50/p95/p99/p99.9 use the nearest-rank definition. A short capture's extreme percentiles have few observations and should not be treated as stable population estimates.
