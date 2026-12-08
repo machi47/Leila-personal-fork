@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "frozen_base": "9ef5f984402a2646852dd59c77ee61fd45156b66",
+  "core_v8_tests": 19,
+  "core_v8_scope": "Previously executed original core definitions before serialization; subsequent large-sink reduction change not independently executed as full Node CLI.",
+  "ownership_v8_tests": 18,
+  "ownership_tests": [
+    "unrelated global residency request is not a dependency",
+    "qualified closure max",
+    "unknown closure preserves global wait",
+    "reused allocation rejected",
+    "missing lease rejected",
+    "epoch mixing rejected",
+    "ordered wait deduplication",
+    "another queue/fence epoch cannot inherit watermark",
+    "actual completion",
+    "device loss dominates",
+    "failure never publishes wait",
+    "successful wait watermark",
+    "split GPU lifetime from guest publication",
+    "no split without owned landing work",
+    "no premature native retirement",
+    "publication after landing",
+    "not before native completion",
+    "device loss never becomes completion"
+  ],
+  "native_report": {
+    "git_blob": "c665a4296861ec8ca5e58d734bafe8ca5ec45fae",
+    "exact_blob_hash_verified_in_container": true,
+    "synthetic_assertions": 10,
+    "scope": "actual Python report source, in-memory complete fixture and rejection mutations"
+  },
+  "native_probe": {
+    "compiled": false,
+    "windows_run": false,
+    "reason": "No Windows/MSVC/D3D12/Radeon in this execution environment."
+  },
+  "production_integration": false,
+  "gameplay_gain_claimed": false
+}
