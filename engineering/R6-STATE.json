@@ -8,7 +8,7 @@
   "base_commit": "070c33b",
   "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
   "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
-  "head": "r6-dev with FG commits ported (12): 12b4af3..3cb9923"
+  "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker"
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -36,7 +36,26 @@
    "draws": 4150,
    "dispatches": 1780
   },
-  "106_dev_fg_off_gameplay": "running: r60 warm-up, r61 measured (cache-r6, NOFG)"
+  "106_dev_fg_off_gameplay": {
+   "run": "r61-r6base-nofg",
+   "exe": "D:/Dev/leila-out/r6-dev-base/leila.exe (tree 68f04360)",
+   "cache": "cache-r6 (warmed by r60)",
+   "title_fps": 20.02,
+   "frame_ms_mean": 49.9,
+   "p50": 53.1,
+   "p95": 83.5,
+   "p99": 90.6,
+   "card_lists_ms": 36.2,
+   "card_idle_ms": 8.5,
+   "waited_card_ms": 23.1,
+   "copyback_ms": 32.7,
+   "copyback_mb": 1.04,
+   "prep_ms": 13.0,
+   "submit_before_prep_ms": 10.5,
+   "title_in_present_ms": 8.5,
+   "draws": 4161,
+   "dispatches": 1793
+  }
  },
  "confirmed_facts": [
   "Title manages GPU memory as physical pages (XMemAllocatePhysicalPages, XMemMapPhysicalPages(Scatter), D3D12ConfigureVirtualMemoryX); aliases by design",
@@ -62,7 +81,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M1: physical-section GPU identity - aliased buffer views of one physical section share one GPU allocation; no CPU fan-out between them; landing only for CPU readers",
- "next_action": "r6-dev-base built -> preload cache-r6 -> NOFG baseline run; implement M1 in D:/Dev/leila-r6 (shadow.rs copy_stale, host.rs landing)",
+ "next_action": "build r6-fgui; FG validation run with debug checker; implement M1 in worktree D:/Dev/leila-r6m (branch r6-m1)",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -85,5 +104,17 @@
    "card_struct_fields": "Card { staging, before, dirty, sent, touched, me, seen, paged, ... }",
    "plan": "add Card.forward: Mutex<Vec<Forward{src: Arc<Shadow>, src_off, dst_off, len, stamp}>>; copy_stale pushes forwards for alias pages whose newest write is a recorded GPU landing from another card shadow; host card take records CopyBufferRegion(src.buffer -> dst.buffer) on the same list before the staging copies, with src promoted to COPY_SOURCE by the existing barrier helper"
   }
+ },
+ "fg_work": {
+  "why": "user requires working FG; not counted toward acceptance",
+  "done": [
+   "camera pose to PrepareV2 (3cb9923)",
+   "HUD-less pool 12",
+   "letterbox fill",
+   "UI layer: title interface composite (blend ONE/INV_SRC_ALPHA) replayed into per-slot RT, back buffer = HUD-less, interface registered via FFX_API_CONFIGURE_DESC_TYPE_FGSWAPCHAIN_REGISTERUIRESOURCE_DX12 0x30002 premul|double-buffered (5c38309)",
+   "LEILA_FG_DEBUG_CHECK=1: FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING + GlobalDebug callback"
+  ],
+  "next": "run r6-fgui with FG on + LEILA_FG_DEBUG_CHECK=1 + dxcam bursts; read checker warnings; fix every reported input violation (motion vectors scale/coverage, depth, distortion)",
+  "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md"
  }
 }
