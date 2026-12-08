@@ -1,0 +1,55 @@
+{
+  "runtime": "ECMAScript isolate; exact serialized function bodies tested; Node CLI and Windows native GPU not run",
+  "passed": 25,
+  "failed": 0,
+  "fixtureCut": {
+    "schema": "r7.queue-contract.v1",
+    "groups": [
+      [
+        "list-A:g1",
+        "list-B:g1"
+      ],
+      [
+        "list-C:g1"
+      ]
+    ],
+    "cuts": [
+      {
+        "after": "list-B:g1",
+        "before": "list-C:g1",
+        "reason": "native-layout-change"
+      }
+    ],
+    "original_calls": 3,
+    "proposed_calls": 2,
+    "removed_cuts": 1,
+    "qualification": "Offline certificate planner, not a production approval. complete/scopeIndependent must be proved by the producer for every native access, including indirect, descriptors, predication, copies, metadata, alias activations, residency and state decay. Preserve every actual observable cut. Different allocation identities must denote proven nonoverlapping physical backing. No timing or visual correctness inferred."
+  },
+  "fixtureDag": {
+    "baseline": {
+      "makespan_us": 32000,
+      "path": [
+        "prepare",
+        "graphics-A",
+        "copy-complete",
+        "cpu-visible",
+        "graphics-B",
+        "frame"
+      ]
+    },
+    "sensitivity": [
+      {
+        "edge": "global-landing",
+        "reason": "suspect unrelated landing gate",
+        "optimistic_saving_us": 6000,
+        "alternative_path": [
+          "prepare",
+          "graphics-A",
+          "graphics-B",
+          "frame"
+        ]
+      }
+    ],
+    "qualification": "Explicit max-plus dependency model only; include all real resource/queue constraints as edges. Candidate edges are counterfactual hypotheses, NOT legal removals. Savings are not additive and no FPS is inferred. Use native tests to prove equivalence."
+  }
+}

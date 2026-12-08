@@ -1,0 +1,65 @@
+{
+  "schema": "r7.queue-contract.v1",
+  "packets": [
+    {
+      "id": "list-A:g1",
+      "queue": "direct",
+      "complete": true,
+      "scopeIndependent": true,
+      "hardBefore": false,
+      "hardAfter": false,
+      "opaque": false,
+      "accesses": [
+        {
+          "allocation": "physical-A",
+          "generation": 1,
+          "begin": 0,
+          "end": 65536,
+          "mode": "W",
+          "native": "native-A:g1",
+          "layout": "UAV"
+        }
+      ]
+    },
+    {
+      "id": "list-B:g1",
+      "queue": "direct",
+      "complete": true,
+      "scopeIndependent": true,
+      "hardBefore": false,
+      "hardAfter": false,
+      "opaque": false,
+      "accesses": [
+        {
+          "allocation": "physical-B",
+          "generation": 1,
+          "begin": 0,
+          "end": 65536,
+          "mode": "W",
+          "native": "native-B:g1",
+          "layout": "UAV"
+        }
+      ]
+    },
+    {
+      "id": "list-C:g1",
+      "queue": "direct",
+      "complete": true,
+      "scopeIndependent": true,
+      "hardBefore": false,
+      "hardAfter": false,
+      "opaque": false,
+      "accesses": [
+        {
+          "allocation": "physical-A",
+          "generation": 1,
+          "begin": 0,
+          "end": 65536,
+          "mode": "R",
+          "native": "native-A:g1",
+          "layout": "SRV"
+        }
+      ]
+    }
+  ]
+}

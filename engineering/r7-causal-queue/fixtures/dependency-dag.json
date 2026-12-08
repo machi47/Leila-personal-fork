@@ -1,0 +1,88 @@
+{
+  "schema": "r7.dependency-dag.v1",
+  "sink": "frame",
+  "nodes": [
+    {
+      "id": "prepare",
+      "us": 7000
+    },
+    {
+      "id": "graphics-A",
+      "us": 10000
+    },
+    {
+      "id": "copy-complete",
+      "us": 4000
+    },
+    {
+      "id": "graphics-B",
+      "us": 9000
+    },
+    {
+      "id": "cpu-visible",
+      "us": 2000
+    },
+    {
+      "id": "frame",
+      "us": 0
+    }
+  ],
+  "edges": [
+    {
+      "id": "prep-A",
+      "from": "prepare",
+      "to": "graphics-A",
+      "kind": "required",
+      "reason": "actual commands must be prepared",
+      "evidence": "synthetic fixture only"
+    },
+    {
+      "id": "a-copy",
+      "from": "graphics-A",
+      "to": "copy-complete",
+      "kind": "required",
+      "reason": "producer completes before readback",
+      "evidence": "synthetic fixture only"
+    },
+    {
+      "id": "copy-cpu",
+      "from": "copy-complete",
+      "to": "cpu-visible",
+      "kind": "required",
+      "reason": "CPU needs returned bytes",
+      "evidence": "synthetic fixture only"
+    },
+    {
+      "id": "global-landing",
+      "from": "cpu-visible",
+      "to": "graphics-B",
+      "kind": "candidate",
+      "reason": "suspect unrelated landing gate",
+      "evidence": "synthetic fixture only"
+    },
+    {
+      "id": "a-b",
+      "from": "graphics-A",
+      "to": "graphics-B",
+      "kind": "required",
+      "reason": "serial GPU lane in fixture",
+      "evidence": "synthetic fixture only"
+    },
+    {
+      "id": "b-frame",
+      "from": "graphics-B",
+      "to": "frame",
+      "kind": "required",
+      "reason": "render completion",
+      "evidence": "synthetic fixture only"
+    },
+    {
+      "id": "visible-frame",
+      "from": "cpu-visible",
+      "to": "frame",
+      "kind": "required",
+      "reason": "fixture requires CPU visibility by frame end",
+      "evidence": "synthetic fixture only"
+    }
+  ]
+}
