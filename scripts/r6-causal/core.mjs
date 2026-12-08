@@ -151,7 +151,7 @@ function simulate(g, factors={}, mode="relative") {
     starts.set(id,start);done.set(id,start+duration);causes.set(id,{from,lag,gap:Math.max(0,start-ready),duration});
   }
   const times=g.sinks.map(s=>done.get(s));
-  const last=Math.max(...times);
+  const last=times.reduce((a,b)=>Math.max(a,b),0);
   const monotonic=times.every((t,i)=>!i||t>=times[i-1]);
   const sink=g.sinks[times.indexOf(last)];
   let cursor=sink;const path=[];

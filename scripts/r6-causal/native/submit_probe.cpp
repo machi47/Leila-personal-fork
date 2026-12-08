@@ -4,6 +4,9 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include <cstdio>
+#include <utility>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -104,10 +107,10 @@ class Probe {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
     ComPtr<ID3D12QueryHeap> query;
-    ComPtr<ID3D12Resource> stamps,readback;
+    ComPtr<ID3D12Resource> stamps,readback,poison;
     std::vector<ComPtr<ID3D12Resource>> outputs;
     std::vector<uint32_t> reference;
-    Recorded begin,end,check;
+    Recorded begin,end,check,prefill;
     std::vector<Recorded> layouts;
     ComPtr<ID3D12InfoQueue> info;
     uint64_t bytes_per_output=0;
@@ -167,21 +170,26 @@ class Probe {
         }
         info->ClearStoredMessages();
     }
-    void verify() {
+    void verify(bool expect_poison=false) {
         submit(check,1); wait_done();
         const SIZE_T bytes=reference.size()*sizeof(uint32_t);
         D3D12_RANGE range{0,bytes}, empty{0,0}; void* data=nullptr;
         hr(readback->Map(0,&range,&data),"Map verification");
         const auto* words=static_cast<const uint32_t*>(data);
         size_t bad=reference.size();
-        if(std::memcmp(words,reference.data(),bytes)!=0){
-            for(size_t i=0;i<reference.size();i++)if(words[i]!=reference[i]){bad=i;break;}
+        // Complemented prefill makes an omitted/replayed dispatch observable,
+        // even though the useful workload and output remain constant between modes.
+        if(expect_poison || std::memcmp(words,reference.data(),bytes)!=0){
+            for(size_t i=0;i<reference.size();i++){
+                uint32_t want=expect_poison?~reference[i]:reference[i];
+                if(words[i]!=want){bad=i;break;}
+            }
         }
         uint32_t actual=bad<reference.size()?words[bad]:0;
         readback->Unmap(0,&empty);
         if(bad<reference.size())
             throw std::runtime_error("Output mismatch at word "+std::to_string(bad)+
-                ", expected "+std::to_string(reference[bad])+", got "+std::to_string(actual));
+                ", expected "+std::to_string(expect_poison?~reference[bad]:reference[bad])+", got "+std::to_string(actual));
         debug_errors();
     }
 public:
@@ -246,28 +254,41 @@ cbuffer Params : register(b0) { uint tag; uint count; uint loops; uint pad; }
         bytes_per_output=uint64_t(o.words)*4;
         reference.resize(size_t(o.dispatches)*o.words);
         for(unsigned i=0;i<o.dispatches;i++){
-            outputs.push_back(buffer(bytes_per_output,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+            outputs.push_back(buffer(bytes_per_output,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
             for(unsigned j=0;j<o.words;j++)reference[size_t(i)*o.words+j]=expected_word(i+1,j,o.loops);
         }
         readback=buffer(bytes_per_output*o.dispatches,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        poison=buffer(bytes_per_output*o.dispatches,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        {
+            D3D12_RANGE no_read{0,0}; void* data=nullptr;
+            hr(poison->Map(0,&no_read,&data),"Map poison upload");
+            auto* dst=static_cast<uint32_t*>(data);
+            for(size_t i=0;i<reference.size();i++)dst[i]=~reference[i];
+            D3D12_RANGE written{0,reference.size()*sizeof(uint32_t)};
+            poison->Unmap(0,&written);
+        }
         stamps=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_QUERY_HEAP_DESC qh{};qh.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qh.Count=2;
         hr(dev->CreateQueryHeap(&qh,IID_PPV_ARGS(&query)),"CreateQueryHeap");
         begin=make();append(begin,[&](auto* l){l->EndQuery(query.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);});
         end=make();append(end,[&](auto* l){l->EndQuery(query.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);
             l->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,stamps.Get(),0);});
+        // Buffers decay to COMMON at a completed ExecuteCommandLists scope.
+        // Prefill, verification and workload have distinct completed scopes;
+        // within a workload each output is accessed exactly once and independently.
+        prefill=make();append(prefill,[&](auto* l){
+            for(unsigned i=0;i<o.dispatches;i++)
+                l->CopyBufferRegion(outputs[i].Get(),0,poison.Get(),bytes_per_output*i,bytes_per_output);
+        });
         check=make();append(check,[&](auto* l){
-            std::vector<D3D12_RESOURCE_BARRIER> barriers;
-            for(auto& r:outputs)barriers.push_back(transition(r.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE));
-            l->ResourceBarrier(static_cast<UINT>(barriers.size()),barriers.data());
-            for(unsigned i=0;i<o.dispatches;i++)l->CopyBufferRegion(readback.Get(),bytes_per_output*i,outputs[i].Get(),0,bytes_per_output);
-            for(auto& b:barriers)std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
-            l->ResourceBarrier(static_cast<UINT>(barriers.size()),barriers.data());
+            for(unsigned i=0;i<o.dispatches;i++)
+                l->CopyBufferRegion(readback.Get(),bytes_per_output*i,outputs[i].Get(),0,bytes_per_output);
         });
         for(unsigned granularity:{1u,4u,16u,64u,512u}){
             Recorded r=make(granularity);
             for(unsigned first=0;first<o.dispatches;first+=granularity)append(r,[&](auto* l){
-                // All native output resources are distinct; no dependence on implicit decay.
+                // COMMON promotion to UAV is legal for buffers. Each output
+                // is distinct; no dependence on decay between dispatches.
                 l->SetPipelineState(pso.Get());l->SetComputeRootSignature(root.Get());
                 for(unsigned i=first;i<std::min(o.dispatches,first+granularity);i++){
                     uint32_t params[4]={i+1,o.words,o.loops,0};
@@ -285,6 +306,9 @@ cbuffer Params : register(b0) { uint tag; uint count; uint loops; uint pad; }
     void sample(const Mode& mode,bool gated,int rep) {
         const auto& workload=layouts.at(mode.layout);
         const unsigned calls=static_cast<unsigned>((workload.lists.size()+mode.batch-1)/mode.batch);
+        // Prove the outputs really contain poison before the measured work.
+        // Both preparation and verification are outside the measured bracket.
+        submit(prefill,1);wait_done();verify(true);
         Event cancel; std::atomic<bool> forced=false;
         std::atomic<HRESULT> watchdog_hr{S_OK};
         std::thread watchdog;

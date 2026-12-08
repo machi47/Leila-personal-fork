@@ -1,6 +1,6 @@
 # Native submission-boundary experiment
 
-The probe is intentionally independent of the title. It records identical deterministic compute dispatches into disjoint UAV buffers with explicit native states. Every measured run reads back and compares **every word** against a CPU oracle; verification is outside the measured workload interval. The same list objects are reused only after the native fence and verification complete. A separate gate fence allows prequeueing work; a bounded watchdog opens it if the driver stalls the CPU and invalidates that row. No input injection, game launch, registry changes, access protection changes or installation writes.
+The probe is intentionally independent of the title. It records identical deterministic compute dispatches into disjoint UAV buffers using documented COMMON promotion/decay only at completed outer scopes, never depending on decay between dispatches. Before every measurement all outputs are poisoned and independently verified, so an omitted dispatch cannot pass by leaving old output. Every measured run reads back and compares **every word** against a CPU oracle; verification is outside the measured workload interval. The same list objects are reused only after the native fence and verification complete. A separate gate fence allows prequeueing work; a bounded watchdog opens it if the driver stalls the CPU and invalidates that row. No input injection, game launch, registry changes, access protection changes or installation writes.
 
 Build in an existing x64 MSVC environment (the script can locate installed Visual Studio Build Tools):
 ```powershell
@@ -12,9 +12,9 @@ Run the correctness pass with the debug layer if installed, while no game or com
 ```
 Then measure without the debug layer:
 ```powershell
-& D:\Dev\leila-out\r6-causal-probe\submit_probe.exe --dispatches 256 --words 4096 --loops 16 --reps 7 2> D:\Dev\leila-out\r6-causal-probe\probe-meta.txt |
-  Set-Content -Encoding utf8 D:\Dev\leila-out\r6-causal-probe\probe.csv
-if ($LASTEXITCODE -ne 0) { throw "Native probe failed" }
+$dir = 'D:\Dev\leila-out\r6-causal-probe'
+$run = Start-Process -FilePath "$dir\submit_probe.exe" -ArgumentList @('--dispatches','256','--words','4096','--loops','16','--reps','7') -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$dir\probe.csv" -RedirectStandardError "$dir\probe-meta.txt"
+if ($run.ExitCode -ne 0) { throw "Native probe failed: $($run.ExitCode)" }
 python scripts\r6-causal\native\report.py D:\Dev\leila-out\r6-causal-probe\probe.csv
 ```
 The program selects an actual AMD adapter matching "7900 XT" rather than silently using WARP or the CPU iGPU; use --adapter for a more specific substring if necessary. Repeat on the same driver at 64, 256 and 512 dispatches (adjust work to stay in the documented bound), and optionally run --loops 1 and 32 to vary work per dispatch. Save adapter metadata, release binary hash, exact command and CSV. Do not run the performance experiment simultaneously with native builds, RGP capture, or gameplay. The test cannot establish actual game workload equivalence; it establishes this machine's sensitivity to separate native submit calls and fine command buffers.

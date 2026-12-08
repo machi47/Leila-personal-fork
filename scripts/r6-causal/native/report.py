@@ -43,6 +43,20 @@ def analyze(rows):
         if rep in groups[feed, mode]:
             raise ValueError("Duplicate replicate")
         groups[feed, mode][rep] = d
+    expected_modes = {"separate": (1,1), "batch4": (1,4), "batch16": (1,16),
+                      "batch64": (1,64), "batchall": (1,512), "fused4": (4,512),
+                      "fused16": (16,512), "fused64": (64,512), "fusedall": (512,512)}
+    if identity is None or min(identity) <= 0:
+        raise ValueError("No valid workload")
+    expected_groups = {(feed, mode) for feed in ("live", "queued") for mode in expected_modes}
+    if set(groups) != expected_groups:
+        raise ValueError("Incomplete or unknown probe groups")
+    for (feed, mode), samples in groups.items():
+        per_list, batch = expected_modes[mode]
+        count = (identity[0] + per_list - 1) // per_list
+        calls = (count + batch - 1) // batch
+        if any((s["lists"], s["execute_calls"]) != (count, calls) for s in samples.values()):
+            raise ValueError("Command-list layout mismatch: " + mode)
     result = {"workload": identity, "rejected": rejected, "groups": [], "comparisons": []}
     for (feed, mode), samples in sorted(groups.items()):
         if len(samples) < 3:
