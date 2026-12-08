@@ -118,7 +118,8 @@
    "LEILA_FG_DEBUG_CHECK=1: FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING + GlobalDebug callback"
   ],
   "next": "run r6-fgui with FG on + LEILA_FG_DEBUG_CHECK=1 + dxcam bursts; read checker warnings; fix every reported input violation (motion vectors scale/coverage, depth, distortion)",
-  "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md"
+  "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md",
+  "r63_result": "UI layer active every present (spoiled=0); AMD debug checker reported no input violations; user confirms hat ghosting fixed. Remaining: 'Chapter' title card drawn into scene (not the interface composite) - low priority per user"
  },
  "m1_design_v2": {
   "name": "section GPU memory: reserved buffers whose 64 KB tiles map onto one device-local heap set per physical section (inplace::section_pages gives section + page list), so every virtual alias shares GPU bytes as on the console",
@@ -161,5 +162,28 @@
    "conclusion": "GPU does ~23 ms of work per 45 ms frame; the rest is the GPU waiting on fences/CPU (ping-pong between submissions and landing/memory waits). Leila's card_lists_ms (36) overstates GPU work. First lever: CPU/sync critical path (settles for 256 lists in the air, ~25 title memory waits/frame met by GPU writes, ~23 fence signals behind flights, relay landing waits). Second: ~3500 translated barriers/frame."
   },
   "note": "rgp_queues.py lag estimate (11 ms backlog) used a wrong clock mapping; superseded by RGP's frame summary"
+ },
+ "benchmarks": {
+  "r64-m1": {
+   "exe": "r6-m1 (14cbff4)",
+   "nofg": true,
+   "title_fps": 19.32,
+   "frame_ms": [
+    51.8,
+    56.7,
+    86.1,
+    92.2
+   ],
+   "card_lists_ms": 37.69,
+   "waited_card_ms": 25.09,
+   "copyback_ms": 34.83,
+   "note": "section card memory active (~504 MB homed); no gain - landing round trip still gates"
+  }
+ },
+ "critical_path_finding": {
+  "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
+  "code": "host.rs relay_card_back (~7975 `ahead = line().target`), sender cap host.rs:8519/8531 late_most()",
+  "test": "r67 LEILA_RELAY_COPY=1, r68 + LEILA_LATE_WAIT_LISTS=1024 (diagnostics, not the milestone)",
+  "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers"
  }
 }
