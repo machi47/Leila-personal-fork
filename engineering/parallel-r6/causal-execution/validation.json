@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "base_fork": "9ef5f984402a2646852dd59c77ee61fd45156b66",
+  "engine_base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "canonical_candidate_tree": "6d51a29e6130eea2eba23d992533f16fc91144a1",
+  "self_test": {
+    "execution": "V8 in current GitHub tool environment; same function source emitted",
+    "passed": 18
+  },
+  "windows_native_run": false,
+  "gameplay_run": false
+}

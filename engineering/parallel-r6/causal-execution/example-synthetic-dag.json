@@ -1,0 +1,114 @@
+{
+  "schema": "leila.causal-closure.v1",
+  "trace_identity": "SYNTHETIC ONLY: illustrated split completion",
+  "coverage": "complete",
+  "start": "start",
+  "end": "end",
+  "observed_us": 37400,
+  "target_us": 16667,
+  "tolerance_us": 0,
+  "nodes": [
+    {
+      "id": "start",
+      "duration_us": 0,
+      "category": "boundary",
+      "observed_begin_us": 0,
+      "observed_end_us": 0
+    },
+    {
+      "id": "gpu_producer",
+      "duration_us": 10000,
+      "category": "title",
+      "observed_begin_us": 0,
+      "observed_end_us": 10000
+    },
+    {
+      "id": "cpu_landing",
+      "duration_us": 8000,
+      "category": "compat",
+      "observed_begin_us": 10000,
+      "observed_end_us": 18000
+    },
+    {
+      "id": "prepare_consumer",
+      "duration_us": 5400,
+      "category": "compat",
+      "observed_begin_us": 18000,
+      "observed_end_us": 23400
+    },
+    {
+      "id": "gpu_consumer",
+      "duration_us": 14000,
+      "category": "title",
+      "observed_begin_us": 23400,
+      "observed_end_us": 37400
+    },
+    {
+      "id": "end",
+      "duration_us": 0,
+      "category": "boundary",
+      "observed_begin_us": 37400,
+      "observed_end_us": 37400
+    }
+  ],
+  "edges": [
+    {
+      "id": "producer",
+      "from": "start",
+      "to": "gpu_producer",
+      "kind": "required",
+      "basis": "synthetic"
+    },
+    {
+      "id": "landing",
+      "from": "gpu_producer",
+      "to": "cpu_landing",
+      "kind": "required",
+      "basis": "synthetic"
+    },
+    {
+      "id": "overconstraint",
+      "from": "cpu_landing",
+      "to": "prepare_consumer",
+      "kind": "hypothesis",
+      "basis": "synthetic, GPU-only consumer with separately verified CPU preparation independence"
+    },
+    {
+      "id": "producer-visibility",
+      "from": "gpu_producer",
+      "to": "prepare_consumer",
+      "kind": "required",
+      "basis": "synthetic"
+    },
+    {
+      "id": "prepared",
+      "from": "prepare_consumer",
+      "to": "gpu_consumer",
+      "kind": "required",
+      "basis": "synthetic"
+    },
+    {
+      "id": "consumer",
+      "from": "gpu_consumer",
+      "to": "end",
+      "kind": "required",
+      "basis": "synthetic"
+    },
+    {
+      "id": "publication",
+      "from": "cpu_landing",
+      "to": "end",
+      "kind": "required",
+      "basis": "synthetic"
+    }
+  ],
+  "counterfactuals": [
+    {
+      "id": "split-completion",
+      "basis": "synthetic; retain CPU publication for CPU readers",
+      "remove_edges": [
+        "overconstraint"
+      ]
+    }
+  ]
+}
