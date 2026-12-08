@@ -5,7 +5,13 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-## R6 session repair — required native tests and WARP replay passed
+## R6 session repair — qualified 126-patch Windows GUI candidate
+
+**[Download the complete candidate launcher](https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372/artifacts/16132579731).**
+The workflow artifact contains `leila.exe` and its validation metadata. Extract
+the ZIP, close the existing launcher/game, then open this EXE with the same
+Windows account and keep the existing game/install folders. The runtime and
+diagnostics helper are embedded; no separate compiler or helper is needed.
 
 Source **`9956ae7b049e45201b2bcc1770ac62b237eda7cc`**, engine tree
 `56433a1a322db0cbda58a2be68429495e4bf24b9` (126 patches), passed **all 68 required
@@ -14,8 +20,22 @@ shader/texture replay tests** in
 [Windows run 47979993372](https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372).
 Downloaded native receipts, transcripts and archive digests were independently
 checked and retained in [the verification record](engineering/r6-session-audit/windows-native-126/verification.json).
-The record separately tracks candidate packaging; Radeon/gameplay acceptance
-remains unmeasured.
+The full optimized engine, diagnostics helper and GUI subsequently built, and
+the separate qualification job passed all 26 promotion regressions and verified
+the actual candidate. Local verification also checked the downloaded archive,
+GUI PE/size/hash, full source recipe and packaged native receipts. A read-only
+check of the GUI's embedded resource descriptors confirmed the actual main
+engine, helper and metadata bytes match the build manifest.
+
+The GUI is **154,442,240 bytes**, SHA-256
+`b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e`.
+The artifact ZIP is 81,358,932 bytes, SHA-256
+`9661fcf562fbcc5a2fc5525c977d49a5a223bc5c3be3755cc4f3b7afe9140903`.
+This is a qualified workflow candidate, not a newly published release.
+Radeon/gameplay acceptance remains unmeasured. The archive's original validation
+document is a source-time snapshot; this section and the retained receipts record
+the subsequent completed results. Report-only follow-up commits do not change
+the candidate's exact implementation source above.
 
 The active continuation is `dev/r6-session-repair`, on the latest exported fork
 head `db390069dee12070c1e0d9c99d62c08913c65ee9`. The canonical runtime preserves
@@ -85,9 +105,9 @@ candidate's corruption, not by certifying it. The 866 PowerShell analysis checks
 use synthetic runs. Linux MSVC-target checks type-check Windows code and tests;
 none of these executions is a native Windows, Radeon or gameplay pass.
 
-The Windows workflow builds this branch and retains exact-source R5/R6 receipts
-with the candidate. It does not automatically publish a release from this
-branch. Until a matching run completes, there is no new qualified GUI download.
+The completed Windows workflow retains exact-source R5/R6 receipts with the
+candidate. Its independent qualifier passed; publication was skipped by the
+repair branch's condition.
 No 60-rendered-FPS result, generated-image cure or cutscene-skip crash fix is
 established. The older published GUI below remains a historical checkpoint.
 

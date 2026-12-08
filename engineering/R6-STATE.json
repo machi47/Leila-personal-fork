@@ -22,17 +22,39 @@
     "ordered_patch_count": 126
   },
   "regression_control": {
-    "branch": "r6-base84",
-    "base_commit": "a2eb1fd (patch 84, installed engine sourceCommit 8db2921)",
-    "control_exe": "D:/Dev/leila-out/installed-8db2921/leila.exe",
-    "cache": "D:/Dev/leila-bench/cache-8db2921"
+    "description": "Immediate pre-repair exported R6 implementation, reconstructed by the tracked builder with the same compiler options as the candidate.",
+    "ordered_patch_count": 120,
+    "engine_tree": "dd7f5f6a3307f21f84356aa2a3a331c06c1040e4",
+    "candidate_patch_count": 126,
+    "candidate_engine_tree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+    "build": "powershell.exe -NoProfile -File scripts/build-performance.ps1 -Variant Both -BaselinePatchCount 120",
+    "qualification": "The exact source control is reconstructed and pinned; a matched target-PC performance comparison has not been run. Without BaselinePatchCount 120, the builder retains its historical 20-patch baseline selection."
   },
   "tooling": {
-    "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
-    "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
-    "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
-    "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)",
-    "rgp": "Radeon Developer Tool Suite 2026-10-02 at D:/Dev/tools/rdts (portable). scripts/rgp_capture.py RUN OUT.rgp [extra_s] (start before the bench); scripts/rgp_queues.py FILE.rgp (RDF v3 QueueEvent chunks: per-submission GPU start/end at 100 MHz). No CLI export of event timing; ETW not configured (needs admin group) - not changed"
+    "build_comparison": "powershell.exe -NoProfile -File scripts/build-performance.ps1 -Variant Both -BaselinePatchCount 120",
+    "build_launcher": "powershell.exe -NoProfile -File scripts/build-auto-capture.ps1",
+    "bench": "performance-kit/Run-Leila-Performance.cmd; select the actual engine/leila.exe CLI, populated source data root, Uncapped diagnostic - FG off (DiagnosticUncapped), and Software RT. Keep save, route, settings and independently warmed caches matched.",
+    "save_seed": "The source data root contains the 7952987A title directory. Each run receives a new copy; progress imported only into a run does not update the seed. See engineering/r6-session-audit/REPORT.md.",
+    "analyze": "powershell.exe -NoProfile -File performance-kit/Analyze-LeilaRun.ps1 -RunDirectory <run-directory>",
+    "compare": "python performance-kit/compare-runs.py <baseline-run-directory> <candidate-run-directory> --output <comparison.json>",
+    "frame_capture": "The tracked launcher automatically retains workload/shader diagnostics. FG visual acceptance still requires a verified game-window capture with provider/present frame identity; the historical external capture.py is unavailable and was not repaired.",
+    "rgp": "Tracked scripts: scripts/rgp_capture.py RUN OUT.rgp [extra_s] and scripts/rgp_queues.py FILE.rgp. Capture requires the locally installed Radeon Developer Tool Suite. Queue summaries do not establish CPU-to-GPU latency without validated clock correlation."
+  },
+  "historical_external_tooling": {
+    "status": "Reported external tooling and historical 84-patch control from the other session. These local paths are not available in this checkout and these external helpers were not repaired or independently qualified here.",
+    "regression_control": {
+      "branch": "r6-base84",
+      "base_commit": "a2eb1fd (patch 84, installed engine sourceCommit 8db2921)",
+      "control_exe": "D:/Dev/leila-out/installed-8db2921/leila.exe",
+      "cache": "D:/Dev/leila-bench/cache-8db2921"
+    },
+    "tooling": {
+      "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
+      "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
+      "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
+      "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)",
+      "rgp": "Radeon Developer Tool Suite 2026-10-02 at D:/Dev/tools/rdts (portable). scripts/rgp_capture.py RUN OUT.rgp [extra_s] (start before the bench); scripts/rgp_queues.py FILE.rgp (RDF v3 QueueEvent chunks: per-submission GPU start/end at 100 MHz). No CLI export of event timing; ETW not configured (needs admin group) - not changed"
+    }
   },
   "baseline_measurements": {
     "84_installed_fg_on_gameplay": {
@@ -95,8 +117,8 @@
     "Target rendered performance: no new same-save, same-scene, warmed FG-off measurements; 60 rendered FPS has not been demonstrated.",
     "General alias coherence across remaps between deferred landing merge and publication predates this repair; do not infer full generation-safe GPU forwarding from exact invalidation masks."
   ],
-  "current_milestone": "Integrate bounded production repairs on the complete 106+14 source, require exact-source Windows native qualification, then validate FG imagery and matched FG-off performance on the target PC.",
-  "next_action": "Required R5/R6 native tests and all shader/texture replay gates passed on the 126-patch source. Finish candidate packaging/independent payload qualification, then use the exact candidate on the target PC with a fixed progressed save. Validate default/fallback and separate-UI imagery and matched FG-off costs.",
+  "current_milestone": "Complete: preserve the 106+14 export, integrate six bounded repair patches, pass exact-source Windows native/WARP gates, build the full GUI and independently qualify its actual embedded bytes. Target-PC image and performance acceptance remains next.",
+  "next_action": "Use qualified candidate artifact 16132579731 on the target PC with a fixed progressed save and a populated source data root. Validate default/fallback and separate-UI imagery, then run matched FG-off costs against the tracked 120-patch control. Record actual provider identity, settings, cache warmth and scene.",
   "pending_presentation_work_deferred": [],
   "m1_design": {
     "name": "GPU-to-GPU alias forwarding by physical page",
@@ -129,7 +151,7 @@
     ],
     "next": "Run the candidate with actual FSR provider logging and debug checker on the target PC, identify presented frame types independently, review same-scene generated imagery. Use a separate FG-off run for performance acceptance.",
     "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md",
-    "status": "Complete prior 14-patch series retained. Transactional UI capture/registration, independent provider ownership, submission-order write journal, closed-list replay drain, resource-state restoration and geometry/reset guards implemented and under final integration qualification. No Radeon visual success claimed.",
+    "status": "Complete prior 14-patch series retained. Transactional UI capture/registration, independent provider ownership, submission-order write journal, closed-list replay drain, resource-state restoration and geometry/reset guards implemented. Exact-source native Windows and WARP gates passed; Radeon visual success remains unqualified.",
     "host_overlay_policy": "FPS/menu/panel visibility retains the original composite with existing SDK difference handling. FPS line is on by default; LEILA_FPS_LINE=0 and closed overlays are required to exercise separate title UI. M1 overlay-hole patch e96e2c1 is preserved but superseded.",
     "r63_result": "UI layer active every present (spoiled=0); AMD debug checker reported no input violations; user confirms hat ghosting fixed. Remaining: 'Chapter' title card drawn into scene (not the interface composite) - low priority per user",
     "r63_evidence_status": "Prior session report, including its report of user visual confirmation; not independently reproduced or a qualification of this repair candidate."
@@ -200,7 +222,14 @@
     "requiredR6Passed": 40,
     "softwareWarpValidated": true,
     "requiredNativeReplayPassed": 4,
-    "verification": "engineering/r6-session-audit/windows-native-126/verification.json"
+    "verification": "engineering/r6-session-audit/windows-native-126/verification.json",
+    "candidateBuilt": true,
+    "candidateQualified": true,
+    "independentQualifierJob": 147203767332,
+    "candidateArtifact": 16132579731,
+    "candidateDownload": "https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372/artifacts/16132579731",
+    "launcherSha256": "b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e",
+    "embeddedPayloadIdentityVerified": true
   },
   "rgp_r62": {
     "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",

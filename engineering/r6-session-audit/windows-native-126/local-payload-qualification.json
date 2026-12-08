@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "sourceCommit": "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+  "engineTree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+  "validator": "scripts/prepare-release.py",
+  "validatorSha256": "37855c201f463d27939df7946740171f92ee5b49a07721c1ccf96cce8c7bf73c",
+  "argv": [
+    "<downloaded-candidate-directory>",
+    "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+    "machi47/Leila-personal-fork",
+    "47979993372"
+  ],
+  "status": "passed",
+  "exitCode": 0,
+  "stdout": "Verified GUI release payload: b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e",
+  "archiveBytes": 81358932,
+  "archiveSha256": "9661fcf562fbcc5a2fc5525c977d49a5a223bc5c3be3755cc4f3b7afe9140903",
+  "launcherBytes": 154442240,
+  "launcherSha256": "b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e",
+  "packagedNativeFilesMatchPriorArtifacts": [
+    "native-replay.json",
+    "native-replay.log",
+    "native-runtime.json",
+    "r5-native-results.json",
+    "r6-native-results.json"
+  ],
+  "publicationAttempted": false,
+  "hardwareGpuValidated": false,
+  "radeonGpuValidated": false,
+  "gameValidated": false
+}

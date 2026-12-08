@@ -1,0 +1,210 @@
+﻿2026-12-08T04:15:46.5133026Z Current runner version: '2.338.2'
+2026-12-08T04:15:46.5157277Z ##[group]Runner Image Provisioner
+2026-12-08T04:15:46.5158344Z Hosted Compute Agent
+2026-12-08T04:15:46.5158951Z Version: 20261111.635
+2026-12-08T04:15:46.5159680Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-08T04:15:46.5160440Z Build Date: 2026-11-11T01:49:01Z
+2026-12-08T04:15:46.5161142Z Worker ID: {c261e026-bcec-4099-8a5b-9c3e1fb4aa48}
+2026-12-08T04:15:46.5161933Z Region: westcentralus
+2026-12-08T04:15:46.5162525Z Cloud: Azure
+2026-12-08T04:15:46.5163160Z ##[endgroup]
+2026-12-08T04:15:46.5165099Z ##[group]Operating System
+2026-12-08T04:15:46.5165769Z Ubuntu
+2026-12-08T04:15:46.5166387Z 26.04.1
+2026-12-08T04:15:46.5166904Z LTS
+2026-12-08T04:15:46.5167435Z ##[endgroup]
+2026-12-08T04:15:46.5168068Z ##[group]Runner Image
+2026-12-08T04:15:46.5168676Z Image: ubuntu-26.04
+2026-12-08T04:15:46.5169283Z Version: 20261129.15.1
+2026-12-08T04:15:46.5170613Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-08T04:15:46.5172206Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-08T04:15:46.5173198Z ##[endgroup]
+2026-12-08T04:15:46.5174976Z ##[group]GITHUB_TOKEN Permissions
+2026-12-08T04:15:46.5177149Z Actions: read
+2026-12-08T04:15:46.5177880Z Contents: read
+2026-12-08T04:15:46.5178458Z Metadata: read
+2026-12-08T04:15:46.5179004Z ##[endgroup]
+2026-12-08T04:15:46.5181455Z Secret source: Actions
+2026-12-08T04:15:46.5182427Z Cache mode: write
+2026-12-08T04:15:46.5183243Z Prepare workflow directory
+2026-12-08T04:15:46.5528090Z Prepare all required actions
+2026-12-08T04:15:46.5575815Z Getting action download info
+2026-12-08T04:15:46.8351528Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-08T04:15:47.0231332Z Complete job name: Independently verify release payload
+2026-12-08T04:15:47.1207914Z ##[group]Run actions/checkout@v7
+2026-12-08T04:15:47.1208816Z with:
+2026-12-08T04:15:47.1209313Z   persist-credentials: false
+2026-12-08T04:15:47.1209901Z   repository: machi47/Leila-personal-fork
+2026-12-08T04:15:47.1213698Z   token: ***
+2026-12-08T04:15:47.1214315Z   ssh-strict: true
+2026-12-08T04:15:47.1214781Z   ssh-user: git
+2026-12-08T04:15:47.1215225Z   clean: true
+2026-12-08T04:15:47.1215701Z   sparse-checkout-cone-mode: true
+2026-12-08T04:15:47.1216259Z   fetch-depth: 1
+2026-12-08T04:15:47.1216711Z   fetch-tags: false
+2026-12-08T04:15:47.1217181Z   show-progress: true
+2026-12-08T04:15:47.1217666Z   lfs: false
+2026-12-08T04:15:47.1218112Z   submodules: false
+2026-12-08T04:15:47.1218591Z   set-safe-directory: true
+2026-12-08T04:15:47.1219123Z   allow-unsafe-pr-checkout: false
+2026-12-08T04:15:47.1219941Z ##[endgroup]
+2026-12-08T04:15:47.4528675Z Syncing repository: machi47/Leila-personal-fork
+2026-12-08T04:15:47.4532273Z ##[group]Getting Git version info
+2026-12-08T04:15:47.4534538Z Working directory is '/home/runner/work/Leila-personal-fork/Leila-personal-fork'
+2026-12-08T04:15:47.4537373Z [command]/usr/bin/git version
+2026-12-08T04:15:47.4538605Z git version 2.56.1
+2026-12-08T04:15:47.4553108Z ##[endgroup]
+2026-12-08T04:15:47.4571325Z Temporarily overriding HOME='/home/runner/work/_temp/8de61bf2-1e7a-4ad0-801d-ea29f5dfb1fe' before making global git config changes
+2026-12-08T04:15:47.4573993Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-08T04:15:47.4577959Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Leila-personal-fork/Leila-personal-fork
+2026-12-08T04:15:47.4653392Z Deleting the contents of '/home/runner/work/Leila-personal-fork/Leila-personal-fork'
+2026-12-08T04:15:47.4655758Z ##[group]Determining repository object format
+2026-12-08T04:15:47.4657300Z ##[endgroup]
+2026-12-08T04:15:47.4658545Z ##[group]Initializing the repository
+2026-12-08T04:15:47.4660095Z [command]/usr/bin/git init /home/runner/work/Leila-personal-fork/Leila-personal-fork
+2026-12-08T04:15:47.4806160Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-08T04:15:47.4817459Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-08T04:15:47.4845529Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-08T04:15:47.4855981Z hint: call:
+2026-12-08T04:15:47.4857046Z hint:
+2026-12-08T04:15:47.4858133Z hint: 	git config --global init.defaultBranch <name>
+2026-12-08T04:15:47.4859008Z hint:
+2026-12-08T04:15:47.4859685Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-08T04:15:47.4860734Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-08T04:15:47.4861579Z hint:
+2026-12-08T04:15:47.4862058Z hint: 	git branch -m <name>
+2026-12-08T04:15:47.4862607Z hint:
+2026-12-08T04:15:47.4863313Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-08T04:15:47.4865045Z Initialized empty Git repository in /home/runner/work/Leila-personal-fork/Leila-personal-fork/.git/
+2026-12-08T04:15:47.4867482Z [command]/usr/bin/git remote add origin https://github.com/machi47/Leila-personal-fork
+2026-12-08T04:15:47.4944355Z ##[endgroup]
+2026-12-08T04:15:47.4945834Z ##[group]Disabling automatic garbage collection
+2026-12-08T04:15:47.4947916Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-08T04:15:47.4987131Z ##[endgroup]
+2026-12-08T04:15:47.4988410Z ##[group]Setting up auth
+2026-12-08T04:15:47.4989323Z Removing SSH command configuration
+2026-12-08T04:15:47.4990910Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-08T04:15:47.5030779Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-08T04:15:47.5623629Z Removing HTTP extra header
+2026-12-08T04:15:47.5633660Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-08T04:15:47.5679330Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-08T04:15:47.5971106Z Removing includeIf entries pointing to credentials config files
+2026-12-08T04:15:47.5973633Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-08T04:15:47.6001619Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-08T04:15:47.6294011Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-08T04:15:47.6331904Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git.path /home/runner/work/_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:47.6363481Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:47.6398021Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:47.6429384Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:47.6459044Z ##[endgroup]
+2026-12-08T04:15:47.6464887Z ##[group]Fetching the repository
+2026-12-08T04:15:47.6466708Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +9956ae7b049e45201b2bcc1770ac62b237eda7cc:refs/remotes/origin/dev/r6-session-repair
+2026-12-08T04:15:48.7781398Z From https://github.com/machi47/Leila-personal-fork
+2026-12-08T04:15:48.7785672Z  * [new ref]         9956ae7b049e45201b2bcc1770ac62b237eda7cc -> origin/dev/r6-session-repair
+2026-12-08T04:15:48.7792272Z [command]/usr/bin/git branch --list --remote origin/dev/r6-session-repair
+2026-12-08T04:15:48.7819318Z   origin/dev/r6-session-repair
+2026-12-08T04:15:48.7827543Z [command]/usr/bin/git rev-parse refs/remotes/origin/dev/r6-session-repair
+2026-12-08T04:15:48.7851599Z 9956ae7b049e45201b2bcc1770ac62b237eda7cc
+2026-12-08T04:15:48.7857388Z ##[endgroup]
+2026-12-08T04:15:48.7859312Z ##[group]Determining the checkout info
+2026-12-08T04:15:48.7861379Z ##[endgroup]
+2026-12-08T04:15:48.7862293Z [command]/usr/bin/git sparse-checkout disable
+2026-12-08T04:15:48.7921699Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-08T04:15:48.7954694Z ##[group]Checking out the ref
+2026-12-08T04:15:48.7958096Z [command]/usr/bin/git checkout --progress --force -B dev/r6-session-repair refs/remotes/origin/dev/r6-session-repair
+2026-12-08T04:15:48.9365723Z Switched to a new branch 'dev/r6-session-repair'
+2026-12-08T04:15:48.9372645Z branch 'dev/r6-session-repair' set up to track 'origin/dev/r6-session-repair'.
+2026-12-08T04:15:48.9384543Z ##[endgroup]
+2026-12-08T04:15:48.9436277Z [command]/usr/bin/git log -1 --format=%H
+2026-12-08T04:15:48.9463491Z 9956ae7b049e45201b2bcc1770ac62b237eda7cc
+2026-12-08T04:15:48.9474863Z ##[group]Removing auth
+2026-12-08T04:15:48.9477083Z Removing SSH command configuration
+2026-12-08T04:15:48.9480203Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-08T04:15:48.9513673Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-08T04:15:48.9797071Z Removing HTTP extra header
+2026-12-08T04:15:48.9801057Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-08T04:15:48.9838211Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-08T04:15:49.0128302Z Removing includeIf entries pointing to credentials config files
+2026-12-08T04:15:49.0130957Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-08T04:15:49.0160906Z includeif.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git.path
+2026-12-08T04:15:49.0162564Z includeif.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git/worktrees/*.path
+2026-12-08T04:15:49.0163949Z includeif.gitdir:/github/workspace/.git.path
+2026-12-08T04:15:49.0165192Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-08T04:15:49.0171765Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git.path
+2026-12-08T04:15:49.0196518Z /home/runner/work/_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:49.0207113Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-22d40102\-5e01\-4438\-882e\-65d7123e5e6d\.config
+2026-12-08T04:15:49.0243982Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git/worktrees/*.path
+2026-12-08T04:15:49.0269872Z /home/runner/work/_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:49.0279067Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Leila-personal-fork/Leila-personal-fork/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-22d40102\-5e01\-4438\-882e\-65d7123e5e6d\.config
+2026-12-08T04:15:49.0316322Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-08T04:15:49.0342129Z /github/runner_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:49.0351490Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-22d40102\-5e01\-4438\-882e\-65d7123e5e6d\.config
+2026-12-08T04:15:49.0387434Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-08T04:15:49.0412142Z /github/runner_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config
+2026-12-08T04:15:49.0421459Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-22d40102\-5e01\-4438\-882e\-65d7123e5e6d\.config
+2026-12-08T04:15:49.0455065Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-08T04:15:49.0722261Z Removing credentials config '/home/runner/work/_temp/git-credentials-22d40102-5e01-4438-882e-65d7123e5e6d.config'
+2026-12-08T04:15:49.0731583Z ##[endgroup]
+2026-12-08T04:15:49.0943917Z ##[group]Run python3 -m unittest discover -s scripts/tests -p test_prepare_release.py -v
+2026-12-08T04:15:49.0945096Z [36;1mpython3 -m unittest discover -s scripts/tests -p test_prepare_release.py -v[0m
+2026-12-08T04:15:49.0982519Z shell: /usr/bin/bash -e {0}
+2026-12-08T04:15:49.0982915Z ##[endgroup]
+2026-12-08T04:15:49.1783440Z test_artifact_for_another_source_is_refused_before_download (test_prepare_release.ReleaseTests.test_artifact_for_another_source_is_refused_before_download) ... ok
+2026-12-08T04:15:49.1958356Z test_console_dll_and_wrong_architecture_cannot_pass_even_with_matching_hash (test_prepare_release.ReleaseTests.test_console_dll_and_wrong_architecture_cannot_pass_even_with_matching_hash) ... ok
+2026-12-08T04:15:49.1977685Z test_cumulative_patch_series_accepts_append_without_rewriting_r5 (test_prepare_release.ReleaseTests.test_cumulative_patch_series_accepts_append_without_rewriting_r5) ... ok
+2026-12-08T04:15:49.2008903Z test_cumulative_patch_series_rejects_gap_duplicate_and_malformed_digest (test_prepare_release.ReleaseTests.test_cumulative_patch_series_rejects_gap_duplicate_and_malformed_digest) ... ok
+2026-12-08T04:15:49.2029047Z test_cumulative_patch_series_rejects_rewritten_baseline_even_with_same_count (test_prepare_release.ReleaseTests.test_cumulative_patch_series_rejects_rewritten_baseline_even_with_same_count) ... ok
+2026-12-08T04:15:49.2065396Z test_exact_candidate_publishes_clear_one_exe_instructions_and_hash (test_prepare_release.ReleaseTests.test_exact_candidate_publishes_clear_one_exe_instructions_and_hash) ... ok
+2026-12-08T04:15:49.4442738Z test_failed_upload_never_publishes_a_partial_release (test_prepare_release.ReleaseTests.test_failed_upload_never_publishes_a_partial_release) ... ok
+2026-12-08T04:15:49.4487915Z test_missing_helper_or_failed_native_gate_cannot_be_promoted (test_prepare_release.ReleaseTests.test_missing_helper_or_failed_native_gate_cannot_be_promoted) ... ok
+2026-12-08T04:15:49.4504251Z test_pe_validation_reads_only_fixed_headers (test_prepare_release.ReleaseTests.test_pe_validation_reads_only_fixed_headers) ... ok
+2026-12-08T04:15:49.7719430Z test_publish_retry_downloads_the_successful_build_attempt (test_prepare_release.ReleaseTests.test_publish_retry_downloads_the_successful_build_attempt) ... ok
+2026-12-08T04:15:50.3955187Z test_published_missing_tag_api_failure_and_cycles_fail_closed (test_prepare_release.ReleaseTests.test_published_missing_tag_api_failure_and_cycles_fail_closed) ... ok
+2026-12-08T04:15:50.6244959Z test_published_release_is_verified_and_preserved (test_prepare_release.ReleaseTests.test_published_release_is_verified_and_preserved) ... ok
+2026-12-08T04:15:50.6309421Z test_r5_mismatched_source_tree_or_inventory_refused (test_prepare_release.ReleaseTests.test_r5_mismatched_source_tree_or_inventory_refused) ... ok
+2026-12-08T04:15:50.6355738Z test_r5_receipt_missing_or_changed_bytes_refused (test_prepare_release.ReleaseTests.test_r5_receipt_missing_or_changed_bytes_refused) ... ok
+2026-12-08T04:15:50.6496050Z test_r5_selector_duplication_skip_and_zero_refused (test_prepare_release.ReleaseTests.test_r5_selector_duplication_skip_and_zero_refused) ... ok
+2026-12-08T04:15:50.6581579Z test_r5_unqualified_activation_refused (test_prepare_release.ReleaseTests.test_r5_unqualified_activation_refused) ... ok
+2026-12-08T04:15:50.6729232Z test_r5_wrong_source_or_partial_count_refused (test_prepare_release.ReleaseTests.test_r5_wrong_source_or_partial_count_refused) ... ok
+2026-12-08T04:15:50.6768130Z test_r6_changed_receipt_bytes_are_refused (test_prepare_release.ReleaseTests.test_r6_changed_receipt_bytes_are_refused) ... ok
+2026-12-08T04:15:50.6800203Z test_r6_changes_cannot_qualify_using_only_the_r5_receipt (test_prepare_release.ReleaseTests.test_r6_changes_cannot_qualify_using_only_the_r5_receipt) ... ok
+2026-12-08T04:15:50.7113921Z test_r6_forged_counts_duplicate_or_skipped_selectors_are_refused (test_prepare_release.ReleaseTests.test_r6_forged_counts_duplicate_or_skipped_selectors_are_refused) ... ok
+2026-12-08T04:15:50.7157505Z test_r6_native_cpu_tests_cannot_claim_game_or_radeon_validation (test_prepare_release.ReleaseTests.test_r6_native_cpu_tests_cannot_claim_game_or_radeon_validation) ... ok
+2026-12-08T04:15:50.7403615Z test_r6_wrong_source_count_or_status_is_refused (test_prepare_release.ReleaseTests.test_r6_wrong_source_count_or_status_is_refused) ... ok
+2026-12-08T04:15:50.7422552Z test_truncated_or_out_of_file_pe_headers_are_rejected (test_prepare_release.ReleaseTests.test_truncated_or_out_of_file_pe_headers_are_rejected) ... ok
+2026-12-08T04:15:50.9481311Z test_wrong_actual_tag_cannot_modify_an_existing_release (test_prepare_release.ReleaseTests.test_wrong_actual_tag_cannot_modify_an_existing_release) ... ok
+2026-12-08T04:15:50.9521436Z test_wrong_or_changed_executable_cannot_be_promoted (test_prepare_release.ReleaseTests.test_wrong_or_changed_executable_cannot_be_promoted) ... ok
+2026-12-08T04:15:50.9563336Z test_wrong_source_and_dirty_runtime_cannot_be_promoted (test_prepare_release.ReleaseTests.test_wrong_source_and_dirty_runtime_cannot_be_promoted) ... ok
+2026-12-08T04:15:50.9564534Z 
+2026-12-08T04:15:50.9564817Z ----------------------------------------------------------------------
+2026-12-08T04:15:50.9565427Z Ran 26 tests in 1.784s
+2026-12-08T04:15:50.9565670Z 
+2026-12-08T04:15:50.9565789Z OK
+2026-12-08T04:15:50.9722293Z ##[group]Run set -euo pipefail
+2026-12-08T04:15:50.9722633Z [36;1mset -euo pipefail[0m
+2026-12-08T04:15:50.9723073Z [36;1m[[ "$LEILA_CANDIDATE_ARTIFACT" =~ ^Leila-candidate-${GITHUB_SHA}-attempt-[1-9][0-9]*$ ]][0m
+2026-12-08T04:15:50.9723799Z [36;1mgh run download "$GITHUB_RUN_ID" --name "$LEILA_CANDIDATE_ARTIFACT" --repo "$GITHUB_REPOSITORY" --dir candidate[0m
+2026-12-08T04:15:50.9724743Z [36;1mpython3 scripts/prepare-release.py candidate "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"[0m
+2026-12-08T04:15:50.9758472Z shell: /usr/bin/bash -e {0}
+2026-12-08T04:15:50.9758724Z env:
+2026-12-08T04:15:50.9761109Z   GH_TOKEN: ***
+2026-12-08T04:15:50.9761552Z   LEILA_CANDIDATE_ARTIFACT: Leila-candidate-9956ae7b049e45201b2bcc1770ac62b237eda7cc-attempt-1
+2026-12-08T04:15:50.9762019Z ##[endgroup]
+2026-12-08T04:15:55.7766047Z Verified GUI release payload: b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e
+2026-12-08T04:15:55.8050807Z Post job cleanup.
+2026-12-08T04:15:55.8925338Z [command]/usr/bin/git version
+2026-12-08T04:15:55.8981713Z git version 2.56.1
+2026-12-08T04:15:55.9019912Z Temporarily overriding HOME='/home/runner/work/_temp/b26c165b-257f-49cf-b4c7-919a2bb18275' before making global git config changes
+2026-12-08T04:15:55.9021328Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-08T04:15:55.9024645Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Leila-personal-fork/Leila-personal-fork
+2026-12-08T04:15:55.9062464Z Removing SSH command configuration
+2026-12-08T04:15:55.9069374Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-08T04:15:55.9110686Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-08T04:15:55.9443260Z Removing HTTP extra header
+2026-12-08T04:15:55.9443916Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-08T04:15:55.9499995Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-08T04:15:55.9840706Z Removing includeIf entries pointing to credentials config files
+2026-12-08T04:15:55.9851022Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-08T04:15:55.9902701Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-08T04:15:56.0378939Z Cleaning up orphan processes
+

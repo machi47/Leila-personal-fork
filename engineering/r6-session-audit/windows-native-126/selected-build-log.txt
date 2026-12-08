@@ -1,0 +1,103 @@
+Selected unchanged lines from completed GitHub build job 147186680167.
+Run: https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372
+Source: 9956ae7b049e45201b2bcc1770ac62b237eda7cc
+Full decoded UTF-8/LF job log: 495606 bytes
+Full log SHA256: 04aa1ee5f737b5a2e607fda8095d4067dfed84c83261fe6e86ead79dfe58a579
+This excerpt is not the complete build transcript; raw native receipts are retained separately.
+
+[Original lines 265-266]
+2026-12-08T03:35:59.9845963Z Prepared verified source: 126 patches; tree 56433a1a322db0cbda58a2be68429495e4bf24b9; build engine-56433a1a322d
+2026-12-08T03:35:59.9873450Z [build timing] Source preparation/verification: 13.69 s
+
+[Original lines 4372-4380]
+2026-12-08T03:46:17.8501153Z running 1 test
+2026-12-08T03:46:17.8509409Z LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+2026-12-08T03:46:17.8517832Z native replay ready: Microsoft Basic Render Driver, software adapter 1414:008c, SM >= 6.6, DXIL validator Some("C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\dxil.dll")
+2026-12-08T03:46:17.8525398Z test emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available ... ok
+2026-12-08T03:46:17.8533511Z 
+2026-12-08T03:46:17.8541787Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.04s
+2026-12-08T03:46:17.8550624Z 
+2026-12-08T03:46:17.9497408Z ##[group]Run $PSNativeCommandUseErrorActionPreference = $false
+2026-12-08T03:46:17.9497893Z [36;1m$PSNativeCommandUseErrorActionPreference = $false[0m
+
+[Original lines 4444-4488]
+2026-12-08T03:46:19.2708332Z test emit::intersect_tests::phase_four_shared_bounds_keep_mixed_node_intersections_exact ... ok
+2026-12-08T03:46:19.2715707Z 
+2026-12-08T03:46:19.2892369Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.92s
+2026-12-08T03:46:19.2900445Z 
+2026-12-08T03:46:21.5478432Z     Finished `test` profile [unoptimized] target(s) in 0.05s
+2026-12-08T03:46:21.5506199Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+2026-12-08T03:46:21.5514340Z 
+2026-12-08T03:46:21.5522343Z running 1 test
+2026-12-08T03:46:21.5531158Z LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+2026-12-08T03:46:21.5538903Z test emit::valu_tests::phase_four_normalized_11_bit_loads_keep_every_exact_code ... ok
+2026-12-08T03:46:21.5545888Z 
+2026-12-08T03:46:21.5554324Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 2.15s
+2026-12-08T03:46:21.5561576Z 
+2026-12-08T03:46:22.8194750Z     Finished `test` profile [unoptimized] target(s) in 0.05s
+2026-12-08T03:46:22.8206238Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+2026-12-08T03:46:22.8212880Z 
+2026-12-08T03:46:22.8219499Z running 1 test
+2026-12-08T03:46:22.8226224Z LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+2026-12-08T03:46:22.8232783Z test emit::valu_tests::v_mad_u64_u32_matches_its_definition ... ok
+2026-12-08T03:46:22.8238414Z 
+2026-12-08T03:46:22.8244729Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 1.16s
+2026-12-08T03:46:22.8251055Z 
+2026-12-08T03:46:22.9940321Z warning: variants `FpTrunc` and `FpExt` are never constructed
+2026-12-08T03:46:22.9948795Z   --> crates\leila-shader\src\emit\bitcode.rs:95:5
+2026-12-08T03:46:22.9956661Z    |
+2026-12-08T03:46:22.9963823Z 87 | pub(crate) enum Cast {
+2026-12-08T03:46:22.9972356Z    |                 ---- variants in this enum
+2026-12-08T03:46:22.9979871Z ...
+2026-12-08T03:46:22.9987211Z 95 |     FpTrunc = 7,
+2026-12-08T03:46:22.9994684Z    |     ^^^^^^^
+2026-12-08T03:46:23.0002306Z 96 |     FpExt = 8,
+2026-12-08T03:46:23.0010207Z    |     ^^^^^
+2026-12-08T03:46:23.0017661Z    |
+2026-12-08T03:46:23.0025608Z    = note: `Cast` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+2026-12-08T03:46:23.0032722Z    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+2026-12-08T03:46:23.0039739Z 
+2026-12-08T03:46:23.0047306Z warning: `leila-shader` (lib) generated 1 warning
+2026-12-08T03:46:23.0054141Z     Finished `test` profile [unoptimized] target(s) in 0.09s
+2026-12-08T03:46:23.0060963Z      Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe)
+2026-12-08T03:46:23.0067014Z 
+2026-12-08T03:46:23.0074257Z running 1 test
+2026-12-08T03:46:23.0080911Z LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+2026-12-08T03:46:23.0087593Z test texture::alias_copy_tests::immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7 ... ok
+2026-12-08T03:46:23.0093313Z 
+2026-12-08T03:46:23.0100443Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.03s
+
+[Original lines 4864-4865]
+2026-12-08T03:55:23.7551959Z     Finished `release` profile [optimized + debuginfo] target(s) in 8m 51s
+2026-12-08T03:55:23.7858176Z [build timing] Normal release engine (fat LTO): 531.31 s (completed)
+
+[Original lines 4926-4928]
+2026-12-08T04:06:52.3413261Z     Finished `release` profile [optimized + debuginfo] target(s) in 11m 28s
+2026-12-08T04:06:52.3737895Z [build timing] Diagnostics release helper (fat LTO): 688.55 s (completed)
+2026-12-08T04:06:54.8612144Z [build timing] Engine resources and manifest: 2.33 s
+
+[Original lines 5484-5495]
+2026-12-08T04:11:14.6846275Z 
+2026-12-08T04:12:29.4593077Z warning: `leila` (lib) generated 5 warnings
+2026-12-08T04:14:01.3138366Z     Finished `release` profile [optimized] target(s) in 6m 49s
+2026-12-08T04:14:01.4410657Z        Built application at: D:\a\Leila-personal-fork\Leila-personal-fork\target\launcher\release\leila.exe
+2026-12-08T04:14:01.4638182Z [build timing] Launcher release (thin LTO, 16 codegen units): 416.83 s (completed)
+2026-12-08T04:14:01.6182362Z Built D:\a\Leila-personal-fork\Leila-personal-fork\target\launcher\release\leila.exe
+2026-12-08T04:14:01.6186944Z SHA-256 b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e
+2026-12-08T04:14:01.6191747Z [build timing] Full engine/launcher build: 1,649.95 s
+2026-12-08T04:14:01.6201555Z Automatic diagnostics are included in this launcher and its embedded engine.
+2026-12-08T04:14:01.6205700Z Run: D:\a\Leila-personal-fork\Leila-personal-fork\target\launcher\release\leila.exe
+2026-12-08T04:14:01.6209661Z Use Launch normally. After exit, choose Show diagnostics and attach the ZIP to chat.
+2026-12-08T04:14:01.6214565Z [build timing] Automatic-capture build attempt: 1,657.34 s
+
+[Original lines 5554-5563]
+2026-12-08T04:14:05.2171706Z Uploaded bytes 58720256
+2026-12-08T04:14:05.7670535Z Uploaded bytes 67108864
+2026-12-08T04:14:06.5800743Z Uploaded bytes 75497472
+2026-12-08T04:14:06.7189660Z Uploaded bytes 81358932
+2026-12-08T04:14:07.3005401Z Finished uploading artifact content to blob storage!
+2026-12-08T04:14:07.3008336Z SHA256 digest of uploaded artifact is 9661fcf562fbcc5a2fc5525c977d49a5a223bc5c3be3755cc4f3b7afe9140903
+2026-12-08T04:14:07.3010314Z Finalizing artifact upload
+2026-12-08T04:14:07.6764027Z Artifact Leila-candidate-9956ae7b049e45201b2bcc1770ac62b237eda7cc-attempt-1 successfully finalized. Artifact ID 16132579731
+2026-12-08T04:14:07.6765081Z Artifact Leila-candidate-9956ae7b049e45201b2bcc1770ac62b237eda7cc-attempt-1 has been successfully uploaded! Final size is 81358932 bytes. Artifact ID is 16132579731
+2026-12-08T04:14:07.6772419Z Artifact download URL: https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372/artifacts/16132579731

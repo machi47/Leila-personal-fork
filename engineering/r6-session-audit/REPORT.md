@@ -2,6 +2,12 @@
 
 Campaign: `leila-r6-session-repair-2026-12-07`. Branch: `dev/r6-session-repair`.
 
+**Completed:** the 126-patch Windows GUI candidate built and passed independent
+payload qualification after all required native gates. The
+[candidate download](https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372/artifacts/16132579731)
+contains the full launcher with its runtime and diagnostics helper embedded.
+Exact build source: `9956ae7b049e45201b2bcc1770ac62b237eda7cc`.
+
 This continuation preserves the latest exported implementation and addresses
 specific source defects. It does not establish a 60-rendered-FPS result, a cure
 for the cutscene-skip GPU hang, or visually correct frame generation. Those
@@ -338,6 +344,37 @@ Radeon image quality, title progression, the cutscene-skip hang and measured
 frame-time improvement remain unqualified. Candidate build/qualification status
 and artifact hashes are recorded in [the verification receipt](windows-native-126/verification.json),
 alongside the original R5/R6 and replay receipts and transcripts.
+
+The full optimized main engine, diagnostics helper and launcher completed.
+The independent qualification job `147203767332` passed all 26 promotion
+regressions and verified the actual payload. The downloaded artifact ZIP
+(`16132579731`) is 81,358,932 bytes, SHA-256
+`9661fcf562fbcc5a2fc5525c977d49a5a223bc5c3be3755cc4f3b7afe9140903`.
+Its GUI is 154,442,240 bytes, SHA-256
+`b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e`.
+All five packaged native evidence files match the earlier native artifacts
+byte-for-byte. Local execution of the same payload qualifier also passed.
+
+To address the earlier stale-binary concern at the packaged-byte level, a
+read-only examination decoded the GUI's named embedded resource descriptors.
+The actual main engine slice hashes to
+`ace701453042e3273d3fce58e408a066d44a8fd784c9ea2c09829ec69d41f98f`;
+the diagnostics helper hashes to
+`0a7a9a9fd23c850ccfccc3b4c4945e4f048b839002ca97e5ff8d757829bd94ae`.
+Their descriptor lengths also equal their valid PE file extents. Embedded
+`performance-build.json` is identical to the downloaded build metadata, and
+`engine.txt` agrees with both executable hashes and the translator key.
+See [the embedded-payload check](windows-native-126/embedded-payload-verification.json).
+
+The [completed job results](windows-native-126/workflow-results.json),
+[qualification log](windows-native-126/payload-qualification-log.txt) and
+[identified build-log excerpts](windows-native-126/selected-build-log.txt) are
+retained. Publication was skipped by the repair branch's workflow condition.
+The archive's original validation document remains its source-time snapshot;
+these later report-only commits record completed evidence for the unchanged
+implementation source `9956ae7`. Active control/build/analysis directions in
+`engineering/R6-STATE.json` now point to tracked scripts; the other session's
+external commands and old 84-patch control remain explicitly historical.
 
 ## Original save-file request
 

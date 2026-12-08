@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "verification": "embedded-runtime-byte-identity",
+  "status": "passed",
+  "checkedUtc": "2026-12-08T04:18:02.828666+00:00",
+  "sourceCommit": "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+  "preparedEngineTree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+  "launcher": {
+    "path": "/workspace/scratch/7aa340f4b01d/leila-r6-126-candidate/leila.exe",
+    "sizeBytes": 154442240,
+    "sha256": "b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e",
+    "matchesCandidateManifest": true
+  },
+  "method": "Read-only PE scan plus decoded embedded FILES tuple descriptors (name pointer/length and payload pointer/length); hash exactly each referenced byte slice. Independently compare slice length with section/security-directory PE file extent.",
+  "embeddedExecutables": [
+    {
+      "name": "leila.exe",
+      "descriptorFileOffset": 152608416,
+      "fileOffset": 128224288,
+      "lengthBytes": 22678528,
+      "sha256": "ace701453042e3273d3fce58e408a066d44a8fd784c9ea2c09829ec69d41f98f",
+      "expectedSha256": "ace701453042e3273d3fce58e408a066d44a8fd784c9ea2c09829ec69d41f98f",
+      "manifestField": "executableSha256",
+      "validX64Pe": true,
+      "sliceLengthEqualsPeFileExtent": true,
+      "matches": true
+    },
+    {
+      "name": "leila-analysis.exe",
+      "descriptorFileOffset": 152608384,
+      "fileOffset": 95710240,
+      "lengthBytes": 32514048,
+      "sha256": "0a7a9a9fd23c850ccfccc3b4c4945e4f048b839002ca97e5ff8d757829bd94ae",
+      "expectedSha256": "0a7a9a9fd23c850ccfccc3b4c4945e4f048b839002ca97e5ff8d757829bd94ae",
+      "manifestField": "analysisExecutableSha256",
+      "validX64Pe": true,
+      "sliceLengthEqualsPeFileExtent": true,
+      "matches": true
+    }
+  ],
+  "embeddedMetadata": {
+    "name": "performance-build.json",
+    "descriptorFileOffset": 152608448,
+    "fileOffset": 150902838,
+    "lengthBytes": 25652,
+    "sha256": "891213a71bc485a89a1c8bf1f4b34c2bb11bb94494f1f4b741ee21af8f53643d",
+    "matchesDownloadedFileByteForByte": true,
+    "matchesCandidateManifestHash": true
+  },
+  "embeddedEngineIdentity": {
+    "name": "engine.txt",
+    "descriptorFileOffset": 152608352,
+    "fileOffset": 95710040,
+    "lengthBytes": 200,
+    "sha256": "c8c3c4f9cc1eb74995bcf9faa250063a9cc2f856b84ae7ae414334daeeb3047e",
+    "version": "2.0.0",
+    "executableSha256": "ace701453042e3273d3fce58e408a066d44a8fd784c9ea2c09829ec69d41f98f",
+    "translatorKey": "a2aeaf8e6ec702aa752c04abb5a11a93f9392b15fc1da899a546d58b757800ae",
+    "analysisExecutableSha256": "0a7a9a9fd23c850ccfccc3b4c4945e4f048b839002ca97e5ff8d757829bd94ae",
+    "allIdentitiesMatchEmbeddedExecutablesAndMetadata": true
+  },
+  "reviewedPackagingSources": [
+    {
+      "path": "launcher/src-tauri/build.rs",
+      "sha256": "7c766b83504a38c929ec20b3b48da620e50dd0d060425b9bb07af65ffecf9000",
+      "equalsCandidateSourceCommit": true
+    },
+    {
+      "path": "launcher/src-tauri/src/engine.rs",
+      "sha256": "09125c0f5487a7858680f6f66f3b562619b7e95f7f202c5bc5b4868b3fd36aac",
+      "equalsCandidateSourceCommit": true
+    },
+    {
+      "path": "scripts/build.ps1",
+      "sha256": "d428c551512767d183935b6b798bf0f37edc0acce715a46e460e03dc3c096154",
+      "equalsCandidateSourceCommit": true
+    }
+  ],
+  "launcherExecuted": false,
+  "sourceModified": false,
+  "limitations": [
+    "This verifies the packaged bytes and identities; it does not execute unpacking, either embedded executable, or gameplay.",
+    "No hardware-GPU or game performance claim is made by this packaging verification."
+  ]
+}

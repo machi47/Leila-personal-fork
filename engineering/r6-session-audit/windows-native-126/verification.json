@@ -5,7 +5,7 @@
   "orderedPatchCount": 126,
   "workflowRun": 47979993372,
   "buildJob": 147186680167,
-  "status": "native-gates-passed-build-pending",
+  "status": "native-gates-and-candidate-qualified",
   "r5": {
     "status": "passed",
     "selectors": 59,
@@ -39,14 +39,21 @@
     "allThreeDllSignatures": "Valid; CN=Microsoft Corporation"
   },
   "evidenceFilesSha256": {
+    "candidate.json": "8e412215e373ad71da84252d1b6a9771063e06da4965b0ba99b9233c0c58ce0c",
+    "embedded-payload-verification.json": "8b347121724b5d0c97a495fc4dbc57e0f0b5c95df606dcd66d3e9e73d673044b",
     "input-validation.json": "2e9ba26fb59c20e3df635e214fd30bd991c8c635537260049fe73a747d927410",
+    "local-payload-qualification.json": "f5b3a2a36580d926f53c26acbff05119de2f5aaff49c271cd5118fa32370bf62",
     "native-replay.json": "2297864e16394646bca27b7fba04bf412daab60299cba91254601e4e3bf611d0",
     "native-replay.log": "f5e481251b66c2bff1ee81e56039f7dd518f86891455f6d28e3995265afaea5c",
     "native-runtime.json": "57e221d2beed1d0946537bf3a813e8a2455675ba056589d3eae69645feb7c99d",
+    "payload-qualification-log.txt": "18fdb62758acf1d010adbc21b7ec4d8a87cbbcc8dfb28d430b306b0f8cf0f7c6",
+    "performance-build.json": "891213a71bc485a89a1c8bf1f4b34c2bb11bb94494f1f4b741ee21af8f53643d",
     "r5-native-results.json": "dc839d9768e5c2d8c2462249c8de76488cc6b054df5a05cda999135dbc71dd3e",
     "r5-native-tests.txt": "b3ee72fd41f3a635a9e53942896e618a3c9ef2e7ab026447c2dc324fedbd897a",
     "r6-native-results.json": "16ea2c110057e0451044eb0b4a3361a912a3efc9815b954f64cfda3f01a8ab82",
-    "r6-native-tests.txt": "75afab77e71e2e280d0cbe9620d8d1201c46f63772038e7d451cc8e4b21df081"
+    "r6-native-tests.txt": "75afab77e71e2e280d0cbe9620d8d1201c46f63772038e7d451cc8e4b21df081",
+    "selected-build-log.txt": "44609deba4921f6e6afea6f5c03157361340ae8b182b37f327d62d0961b2c1f3",
+    "workflow-results.json": "3590619988e36865762b5dccf676d68df19eb729f676e05d4fd515b141e026e3"
   },
   "artifacts": [
     {
@@ -63,12 +70,47 @@
       "id": 16132543010,
       "kind": "native-replay",
       "sha256": "52656c3440a0eb462dc891af553ae38213e32481d80777c015c3d47c06508b87"
+    },
+    {
+      "id": 16132579731,
+      "kind": "qualified-gui-candidate",
+      "sha256": "9661fcf562fbcc5a2fc5525c977d49a5a223bc5c3be3755cc4f3b7afe9140903"
     }
   ],
-  "candidateBuilt": false,
-  "candidateQualified": false,
+  "candidateBuilt": true,
+  "candidateQualified": true,
   "releasePublished": false,
   "hardwareGpuValidated": false,
   "radeonGpuValidated": false,
-  "gameValidated": false
+  "gameValidated": false,
+  "independentQualifier": {
+    "job": 147203767332,
+    "status": "success",
+    "regressionTestsPassed": 26,
+    "actualPayloadPassed": true,
+    "log": "payload-qualification-log.txt"
+  },
+  "localPayloadQualification": "local-payload-qualification.json",
+  "embeddedPayloadQualification": "embedded-payload-verification.json",
+  "completedWorkflow": "workflow-results.json",
+  "candidate": {
+    "artifactId": 16132579731,
+    "url": "https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372/artifacts/16132579731",
+    "archiveBytes": 81358932,
+    "archiveSha256": "9661fcf562fbcc5a2fc5525c977d49a5a223bc5c3be3755cc4f3b7afe9140903",
+    "launcherBytes": 154442240,
+    "launcherSha256": "b013b100cb59ca77389a0e496d872fa4fbedb8ee61875e23ec17649ff7e0a67e",
+    "embeddedEngineSha256": "ace701453042e3273d3fce58e408a066d44a8fd784c9ea2c09829ec69d41f98f",
+    "embeddedAnalysisSha256": "0a7a9a9fd23c850ccfccc3b4c4945e4f048b839002ca97e5ff8d757829bd94ae",
+    "metadata": "candidate.json",
+    "embeddedBuildMetadata": "performance-build.json"
+  },
+  "fullBuildLog": {
+    "job": 147186680167,
+    "format": "GitHub tool decoded UTF-8 text with LF line endings",
+    "bytes": 495606,
+    "sha256": "04aa1ee5f737b5a2e607fda8095d4067dfed84c83261fe6e86ead79dfe58a579",
+    "retainedExcerpts": "selected-build-log.txt"
+  },
+  "qualificationScope": "Exact-source Windows CPU/DXIL and WARP execution, optimized GUI/embedded engine build, and independently checked candidate bytes. Later report-only commits do not change the candidate source. Radeon gameplay, cutscene repair and performance remain unqualified."
 }
