@@ -9,7 +9,7 @@
   "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
   "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
   "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker",
-  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): 823f2f1 section card memory (reserved buffers tiled onto per-section heaps), 8a1ff56 landing mirrors into sharing aliases' host copies; not yet built"
+  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): ... b16db91 copy-queue landing fetch default; then commit 'Offline translation matches runtime view settings; isa_dump example' (built as r6-m1b, tree f8bb4d6b). Uncommitted: crates/leila-shader/examples/emit_one.rs (runtime-exact offline translator) - commit it next"
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -84,7 +84,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "r71 RGP capture with RELAY_COPY=1 -> true GPU busy/idle + per-event cost; translate top shaders (CS_ShadowTileBalanceRTCost 7b2c3c1db2298f44 ~3 ms/1 dispatch, PS_CompositeIndirectDrawBlend 456f02b52910aabc ~2.8 ms) via `leila translate` with LEILA_TRANSLATE_ONLY+LEILA_EMIT_OUT, compile with RGA for RDNA3 ISA, find translation overhead; barriers use ACCESS_COMMON (list.rs replay_narrow_barrier_groups) - precise access is a later lever; make relay copy-queue fetch the AMD default in the candidate",
+ "next_action": "1) find which smem path produces the hoisted loads in CS_Gather_Classified_2 (instrument smem branches via emit_one), then make SRV-classified constant reads scalar (CBV twin views / cbufferLoadLegacy) so they land in SGPRs; score with emit_bench; 2) movrel -> alloca array; 3) build, NOFG A/B vs r67 (21.47 FPS, now default copy-queue fetch). GPU list time ~35 ms is the ceiling.",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -241,5 +241,13 @@
   "test": "r67 LEILA_RELAY_COPY=1, r68 + LEILA_LATE_WAIT_LISTS=1024 (diagnostics, not the milestone)",
   "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers",
   "result": "Confirmed: copy-queue fetch removes the landing stall (copyback 34->4.7 ms, waited_card 23->4.3, p95 84->63 ms, +8% FPS). M1 alone neutral (19.3-19.5 vs 19.85). After it every variant plateaus at 20.5-21.8 FPS: title waits 25-28 ms at Present; GPU list time ~35-36 ms/frame (84% busy) is now the ceiling (~28 FPS max). Need GPU work < 16 ms."
+ },
+ "shader_translation_findings": {
+  "tooling": "scripts/emit_bench.sh NAME [VAR=VAL..] = emit_one (runtime-exact translation, verified byte-identical for 30/30 top shaders with scripts/emit_env.sh) + RGA gfx1100 + scripts/shader_census.py weighted score. Corpus: D:/Dev/leila-bench/shaders-r6 (LEILA_SHADER_SAVE dump, local only). Original ISA: target/release/examples/isa_dump.exe. DXC 1.10 at D:/Dev/tools/dxc.",
+  "baseline": "top 29 compute pipelines (13.1 ms/frame): weighted instruction bloat 2.11x vs console ISA; 9 shaders at 256 VGPRs; ~20 KB summed per-thread scratch spill (CS_Gather_Classified_* 2.4-3 KB, 800+ scratch ops)",
+  "legacy_mul": "v_mul_legacy_f32 pervasive (hundreds/shader); emulation costs ~13% of instructions (diag plain mul: 2.11->1.83); no DXIL form makes AMD emit v_mul_dx9_zero; only lever is stronger finiteness proof (bounded())",
+  "spills_cause": "loop-invariant vector loads hoisted by AMD compiler (LICM) out of the loops; values the console keeps in SGPRs via s_buffer_load live in VGPRs across the loop. WaveReadLaneFirst on smem results (tried, reverted): 521 readfirstlanes but loads still hoisted, spills 19.8->19.0 KB only. LEILA_DIAG_CBV_ONLY on slot_stride path: no effect -> these loads take the kind==Srv path (lower.rs smem ~6886: rawBufferLoad via handle (11,0)/root_memory) or descriptor_data",
+  "nan_scrub": "negligible (2.11->2.09)",
+  "movrel": "select chains over register arrays (lower.rs:8446); only top shader CS_ShadowTileBalanceRTCost (2.6-3.2 ms, 2075->5467 insts) - convert to alloca array"
  }
 }

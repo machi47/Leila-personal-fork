@@ -1,0 +1,3 @@
+# Runtime translation environment of the R6 bench (play defaults + bench profile), for emit_one.
+export LEILA_BVH_MISS=1 LEILA_NAN_SCRUB=1 LEILA_EARLY_DEPTH=1 LEILA_SAMPLED_MARKS=0 LEILA_EXACT64=71883e40620a567a+7168dd781ca7efb9
+export LEILA_HW_RT=0 LEILA_BVH_BUILDER=0 LEILA_VIEW_START_REMAINDER=0 LEILA_SIZE_FROM_TABLE=1
