@@ -1,0 +1,66 @@
+8733 samples; summed GPU time 34.59 ms (serialised per sample by GPA)
+
+by kind:
+   16.289 ms  2296   1513.5 MB     93 GB/s  12%pk  L0  50 L1   0 L2  64  mem busy  43 stall   8  occ   0 vgpr-lim   0                dispatches
+    6.532 ms   777    260.0 MB     40 GB/s   5%pk  L0  43 L1   0 L2  71  mem busy  71 stall  49  occ   0 vgpr-lim   0  mem-stalled   indirect dispatches
+    2.978 ms   498   2484.3 MB    834 GB/s 104%pk  L0   1 L1   0 L2  65  mem busy  71 stall   7  occ   0 vgpr-lim   0  dram-bound    copies of textures, card to card
+    2.154 ms  1950      7.4 MB      3 GB/s   0%pk  L0  35 L1   0 L2  50  mem busy  15 stall   3  occ   0 vgpr-lim   0                indirect mesh draws
+    1.662 ms   479    191.1 MB    115 GB/s  14%pk  L0  48 L1   0 L2  49  mem busy  33 stall   1  occ   0 vgpr-lim   0                draws
+    1.090 ms   544      0.0 MB      0 GB/s   0%pk  L0   0 L1   0 L2   0  mem busy   0 stall   0  occ   0 vgpr-lim   0                copies
+    0.683 ms    82    162.3 MB    238 GB/s  30%pk  L0  25 L1   0 L2  49  mem busy  59 stall  42  occ   0 vgpr-lim   0  mem-stalled   clears
+    0.653 ms   245     17.1 MB     26 GB/s   3%pk  L0   9 L1   0 L2  23  mem busy  44 stall   0  occ   0 vgpr-lim   0                copies of buffers, PC to card
+    0.651 ms    32    368.3 MB    566 GB/s  71%pk  L0  13 L1   0 L2  35  mem busy  72 stall   0  occ   0 vgpr-lim   0  dram-bound    copies of whole resources
+    0.622 ms   295      0.1 MB      0 GB/s   0%pk  L0   4 L1   0 L2  95  mem busy   2 stall   0  occ   0 vgpr-lim   0                argument clamps (ours)
+    0.534 ms   554      0.7 MB      1 GB/s   0%pk  L0  15 L1   0 L2  38  mem busy   3 stall   0  occ   0 vgpr-lim   0                indirect draws
+    0.455 ms   771     84.7 MB    186 GB/s  23%pk  L0   3 L1   0 L2  15  mem busy  25 stall   0  occ   0 vgpr-lim   0                hash and compare passes (ours)
+    0.225 ms   156      0.0 MB      0 GB/s   0%pk  L0   0 L1   0 L2   0  mem busy   0 stall   0  occ   0 vgpr-lim   0                copies of buffers, card to card
+    0.049 ms    46      0.6 MB     12 GB/s   1%pk  L0   4 L1   0 L2  40  mem busy  45 stall   0  occ   0 vgpr-lim   0                copies of textures, PC to card
+    0.010 ms     8      0.5 MB     51 GB/s   6%pk  L0   5 L1   0 L2  59  mem busy  17 stall   0  occ   0 vgpr-lim   0                copies of textures, to the PC
+
+by pipeline / resource (top 40):
+    4.491 ms     2    130.3 MB     29 GB/s   4%pk  L0  43 L1   0 L2  72  mem busy  90 stall  70  occ   0 vgpr-lim   0  mem-stalled   [compute 9c15f00bc28065f6] (DXIL 35e1061b970382ea)
+    2.003 ms     4      0.0 MB      0 GB/s   0%pk  L0   0 L1   0 L2  81  mem busy   0 stall   0  occ   0 vgpr-lim   0                [compute 8bb272e763f76148] (DXIL c2e1780999aec4c7)
+    1.348 ms     2     23.1 MB     17 GB/s   2%pk  L0  42 L1   0 L2  49  mem busy  91 stall  77  occ   0 vgpr-lim   0  mem-stalled   [compute f0c91b4d2578f5bf] (DXIL e3e2160115df8713)
+    1.090 ms   544      0.0 MB      0 GB/s   0%pk  L0   0 L1   0 L2   0  mem busy   0 stall   0  occ   0 vgpr-lim   0                copies
+    0.747 ms  1094      3.1 MB      4 GB/s   1%pk  L0  20 L1   0 L2  44  mem busy  16 stall   0  occ   0 vgpr-lim   0                [mesh 0e77ca0ac2c40d53, pixel 25c29d269d478607] (DXIL 56103d72f11ed40b
+    0.683 ms    82    162.3 MB    238 GB/s  30%pk  L0  25 L1   0 L2  49  mem busy  59 stall  42  occ   0 vgpr-lim   0  mem-stalled   clears
+    0.622 ms   295      0.1 MB      0 GB/s   0%pk  L0   4 L1   0 L2  95  mem busy   2 stall   0  occ   0 vgpr-lim   0                leila: argument clamp (DXIL 0a0739a433db6234)
+    0.579 ms     2     66.5 MB    115 GB/s  14%pk  L0  74 L1   0 L2  51  mem busy  56 stall   2  occ   0 vgpr-lim   0                unnamed (DXIL 0db615bb3d5fd75d)
+    0.574 ms     2     66.5 MB    116 GB/s  14%pk  L0  74 L1   0 L2  51  mem busy  48 stall   1  occ   0 vgpr-lim   0                unnamed (DXIL 023143a3a56b1acb)
+    0.562 ms     2     66.5 MB    118 GB/s  15%pk  L0  74 L1   0 L2  51  mem busy  50 stall   2  occ   0 vgpr-lim   0                unnamed (DXIL 124d1a64c491dde9)
+    0.526 ms     2      2.5 MB      5 GB/s   1%pk  L0  97 L1   0 L2  33  mem busy  75 stall   1  occ   0 vgpr-lim   0  mem-busy      unnamed (DXIL 92140f15e0f5d26b)
+    0.455 ms   771     84.7 MB    186 GB/s  23%pk  L0   3 L1   0 L2  15  mem busy  25 stall   0  occ   0 vgpr-lim   0                leila: card compare (DXIL 0079feb55a05204b)
+    0.343 ms     4      0.3 MB      1 GB/s   0%pk  L0  81 L1   0 L2  55  mem busy  38 stall  18  occ   0 vgpr-lim   0                [mesh adc5c689b0552cc2, pixel 64ea0f3428db6a24-mask] (DXIL da151eb5023
+    0.323 ms     2      7.3 MB     23 GB/s   3%pk  L0  90 L1   0 L2  59  mem busy  59 stall   0  occ   0 vgpr-lim   0                [compute 84cab312955c0693] (DXIL f2b22b3fa92a7f6d)
+    0.316 ms     2     70.1 MB    222 GB/s  28%pk  L0  95 L1   0 L2  65  mem busy  87 stall   0  occ   0 vgpr-lim   0  mem-busy      [compute 577248728544d74b] (DXIL c62085abcff74c9f)
+    0.309 ms     6     17.3 MB     56 GB/s   7%pk  L0  89 L1   0 L2  90  mem busy  67 stall   0  occ   0 vgpr-lim   0  mem-busy      [compute 93cbd0fbe56c13e3] (DXIL 18d6167836c7d338)
+    0.301 ms    34      0.2 MB      1 GB/s   0%pk  L0  61 L1   0 L2  51  mem busy  55 stall   3  occ   0 vgpr-lim   0                [vertex 1df91ec81a678fd0, pixel 2d0cace65bc05bb2] (DXIL 394ae9d017642b
+    0.291 ms     2     34.6 MB    119 GB/s  15%pk  L0  77 L1   0 L2  59  mem busy  28 stall   2  occ   0 vgpr-lim   0                unnamed (DXIL 1c149ae9a891f4cc)
+    0.285 ms     2     61.3 MB    215 GB/s  27%pk  L0  76 L1   0 L2  29  mem busy  88 stall   4  occ   0 vgpr-lim   0  mem-busy      unnamed (DXIL 56842c867b8b05aa)
+    0.281 ms     2     50.6 MB    180 GB/s  23%pk  L0  26 L1   0 L2  72  mem busy  24 stall  13  occ   0 vgpr-lim   0                unnamed (DXIL f65f38818dff5378)
+    0.280 ms     2     11.7 MB     42 GB/s   5%pk  L0  75 L1   0 L2  79  mem busy  47 stall   2  occ   0 vgpr-lim   0                [compute 39f0e9aeb156a61c] (DXIL 06faac0af6276349)
+    0.277 ms     5    167.8 MB    605 GB/s  76%pk  L0   0 L1   0 L2  60  mem busy  86 stall   3  occ   0 vgpr-lim   0  dram-bound    copies from #5400 texture 2048x2048 f42 flags 0x4
+    0.275 ms     2     33.5 MB    122 GB/s  15%pk  L0  61 L1   0 L2  61  mem busy  30 stall   3  occ   0 vgpr-lim   0                unnamed (DXIL ba3db7ab2da959a7)
+    0.274 ms     2     33.4 MB    122 GB/s  15%pk  L0  61 L1   0 L2  61  mem busy  22 stall   1  occ   0 vgpr-lim   0                unnamed (DXIL 5f17d485afa1fba9)
+    0.271 ms     2     33.5 MB    123 GB/s  15%pk  L0  61 L1   0 L2  61  mem busy  21 stall   1  occ   0 vgpr-lim   0                unnamed (DXIL b66b93c4ef62e7fe)
+    0.268 ms     2     26.8 MB    100 GB/s  12%pk  L0  35 L1   0 L2  29  mem busy  48 stall   3  occ   0 vgpr-lim   0                [compute 6bb493a39685ddcc] (DXIL 2c959d370b3b3297)
+    0.261 ms     2     18.0 MB     69 GB/s   9%pk  L0  86 L1   0 L2  81  mem busy  30 stall   2  occ   0 vgpr-lim   0                unnamed (DXIL 1d201d70645be881)
+    0.245 ms     2     34.8 MB    142 GB/s  18%pk  L0  50 L1   0 L2  54  mem busy  87 stall   1  occ   0 vgpr-lim   0  mem-busy      [compute 488b12f581b37bfc] (DXIL 54079e4ca1e786fb)
+    0.238 ms   132      0.5 MB      2 GB/s   0%pk  L0  55 L1   0 L2  56  mem busy   4 stall   0  occ   0 vgpr-lim   0                [mesh 06622a6e033dace8] (DXIL 8365ae04fbffabfa)
+    0.237 ms     2     37.0 MB    156 GB/s  20%pk  L0  56 L1   0 L2  85  mem busy  50 stall   2  occ   0 vgpr-lim   0                unnamed (DXIL d6737c141a3b50ec)
+    0.235 ms     2     36.8 MB    157 GB/s  20%pk  L0  56 L1   0 L2  85  mem busy  53 stall   2  occ   0 vgpr-lim   0                unnamed (DXIL 65b7b766b84893e7)
+    0.200 ms     2     29.8 MB    149 GB/s  19%pk  L0  79 L1   0 L2  45  mem busy  60 stall   0  occ   0 vgpr-lim   0                [compute d9978c76c746d809] (DXIL e12cfa69bcbbc0e9)
+    0.198 ms    88      1.1 MB      5 GB/s   1%pk  L0   4 L1   0 L2  56  mem busy   6 stall   1  occ   0 vgpr-lim   0                [mesh ef5409053e14aa82, pixel 94d281151ca58b4f] (DXIL 3ad9e125b9fb7321
+    0.195 ms    54      0.4 MB      2 GB/s   0%pk  L0  61 L1   0 L2  91  mem busy  36 stall   0  occ   0 vgpr-lim   0                [compute 87bf9e3f2bf2f052] (DXIL c97c31762b3eaca8)
+    0.176 ms     2    137.3 MB    781 GB/s  98%pk  L0   0 L1   0 L2  33  mem busy  84 stall   1  occ   0 vgpr-lim   0  dram-bound    copies to #46817 texture 3840x2160 f39 flags 0x2
+    0.173 ms    54      3.1 MB     18 GB/s   2%pk  L0   0 L1   0 L2  77  mem busy   0 stall   0  occ   0 vgpr-lim   0                [compute 764ca63daec9c616] (DXIL b56dadac2f55191c)
+    0.165 ms     2     15.7 MB     95 GB/s  12%pk  L0  90 L1   0 L2   2  mem busy  78 stall   0  occ   0 vgpr-lim   0  mem-busy      [compute 348e1e8c414c7eca] (DXIL a40b36d6901b1145)
+    0.164 ms     2     46.6 MB    285 GB/s  36%pk  L0  61 L1   0 L2  84  mem busy  79 stall   5  occ   0 vgpr-lim   0  mem-busy      [compute 2f03a2df10503cef] (DXIL df31233e765eac6e)
+    0.161 ms     2      4.2 MB     26 GB/s   3%pk  L0  89 L1   0 L2  93  mem busy  53 stall   0  occ   0 vgpr-lim   0                [compute a3d1a26ad0c8c2cd] (DXIL 5bedb8c2761bf338)
+    0.158 ms     2     40.1 MB    253 GB/s  32%pk  L0  42 L1   0 L2  85  mem busy  64 stall  20  occ   0 vgpr-lim   0  mem-busy      [compute ede59e0c382bd4d9] (DXIL 5eb1867eb4f98500)
+
+GPU time by screen class:
+  other           20.18 ms  58.3%
+  mem-stalled      6.55 ms  18.9%
+  mem-busy         4.53 ms  13.1%
+  dram-bound       3.34 ms   9.6%

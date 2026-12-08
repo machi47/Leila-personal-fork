@@ -62,6 +62,39 @@ Copy census by origin (every copy attributed to a resource; replay change in `le
 - Screening (single pair, 100 s): every copy alias gone (59 sites → 0), no device removal; 29.3 → 30.75 FPS by present
   count; title-list GPU time −1.3 ms. 200 s A/B/A/B qualification: see below.
 
+## 0c. Hardware counters per command (AMD GPA, replay of f111, 2026-12-08)
+
+Tool: AMD GPU Performance API 4.4.1.3 inside our replay (`LEILA_REPLAY_COUNTERS`, r6m 19fe1f9 + slice runner
+`scripts/r6-closure/counters_only.ps1`, merge `counters_merge.py`, table `replay_counters.py`). Works on the RX 7900 XT
+with the retail driver, no developer mode (probe: a 64 MiB copy reads FetchSize = WriteSize = 67,108,864 B,
+724 GB/s). Limit: GPA keeps every pass's lists alive → full-frame multi-pass sessions remove the device; collected per
+list slice (0–200, 200–300, 300+) × one counter per process. Per-command times are serialised by sampling.
+Data: `data/gpu_counters_f111.txt`.
+
+Findings (shader work excluding the replay-only runaway 9c15):
+- **Not DRAM-bound.** Whole-frame shader traffic 1.84 GB (≈2.3 ms of the card's 800 GB/s). By time: compute/latency
+  (<25 % of peak, low stall) 55 %, commands under 20 µs 31 %, DRAM 25–60 % 6 %, memory-latency stalled 6 %, DRAM ≥60 % 1.7 %.
+  Memory-traffic amplification is not the limiter on this frame.
+- **Under-filled dispatches: 41 % of compute time** runs with fewer waves than one GPU fill (23 % below one wave per
+  CU). Extreme: 8bb272e7 (1024-thread LDS/barrier kernel, 628 instr, 19 VGPRs) = **1 workgroup per dispatch**, 4/frame,
+  ~1.3 ms on one WGP of 42. Well-filled passes run CS-busy ~90 % with **texture-unit busy 77–91 %** (GenerateMaterialMasks,
+  ApplyCombinedDeferred, Disocclusion, BloomDownsample) → texture/vector-memory-instruction bound, not DRAM.
+- **Barrier serialisation bound:** replay without any barrier 23.3 ms vs 25.0 ms (runaway skipped) → ≤1.7 ms, picture identical.
+- **Runtime-added GPU work 4.26 ms** (timestamps, not serialised): FSR 4 ML upscaler (fp8 model, 12 passes, no fp8
+  hardware on RDNA3) 2.64 ms — it services the title's own upscale call, which on the console is an analytic FSR;
+  ambient estimate (`LEILA_AMBIENT=0.80`, hardware RT off in the bench config) 0.71; argument clamps 0.46; card compare
+  0.29. With the format-alias copies (2.54, now removed) our runtime originated ~6.8 of 25 ms.
+
+Opportunity budget (replay f111, 25.0 ms, non-overlapping):
+| Item | ms | Status |
+|---|---:|---|
+| format-alias copies | 2.54 | removed (O4), in-game +1.35 FPS |
+| FSR 4 ML vs console-equivalent analytic FSR | ~2 | owner decision: upscaler choice defines "equivalent work" |
+| under-filled dispatches overlapped with independent work | ≤1.7 (barrier-free bound) | needs dependency-precise scheduling / second queue |
+| texture-unit-bound passes: fewer/wider vector-memory instructions (typed→raw, uniform→scalar, merged loads) | unknown | next: VMEM instruction census translated vs console |
+| our clamps + compares | 0.75 | architectural (GPU-resident ownership) |
+| buffer uploads PC→card | 0.65 | GPU-upload heap / direct placement |
+
 ## 1. Opportunities
 
 ### O1 — Shader register inflation in the DXIL→gfx1100 backend (primary)
