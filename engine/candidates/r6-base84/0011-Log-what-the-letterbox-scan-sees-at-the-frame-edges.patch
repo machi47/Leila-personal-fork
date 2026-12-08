@@ -1,7 +1,7 @@
 From 9507c40c7c6de3f5986525f8863eee3ca7453394 Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 15:08:17 -0700
-Subject: [PATCH 11/14] Log what the letterbox scan sees at the frame edges
+Subject: [PATCH 11/16] Log what the letterbox scan sees at the frame edges
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

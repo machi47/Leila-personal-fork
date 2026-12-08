@@ -1,7 +1,7 @@
 From 11cb5a4e80ea87f43d3cfd3c5a1b94273358cdfd Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 15:18:20 -0700
-Subject: [PATCH 12/14] Letterbox rows are dark and flat, not one exact value:
+Subject: [PATCH 12/16] Letterbox rows are dark and flat, not one exact value:
  allow the film grain
 
 Edge samples showed the bars hold grain (levels 0-7 of 255, varying by row and

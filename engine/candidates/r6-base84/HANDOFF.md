@@ -39,6 +39,10 @@ Before shipping, carry these commits forward onto the 106 head (`git am` onto a 
    - LEILA_XMEM_SEC_COMMIT opened 0 whole sections.
    - LEILA_GPU_OWNED and LEILA_LAZY_BACK (r12/r13, early in the session) hit device removal. Not root-caused; an early cutscene skip also hangs the installed build (a compute Dispatch never finishes).
 
+## Where to work
+
+Use the worktree `D:\Dev\leila-engine-mem`, branch `r6-memory`, started from r6-base84 at 2f093b7. Builds of the main tree can't then pick up half-edited memory code. Build it with the same script after pointing `CARGO_TARGET_DIR` at a separate directory, or `cd` there before running cargo.
+
 ## First slice to build
 
 Buffers whose virtual range is a view of a physical section and which have at least one other view:
@@ -53,4 +57,5 @@ Buffers whose virtual range is a view of a physical section and which have at le
 
 - 0005: snapshot pool 12. 100% generated frames, no toggling.
 - Letterbox (0010, 0012, plus the later commits on r6-base84): bars are found in the HUD-less colour (dark rows at <=16/255 at the edges, held at their full extent for 30 frames). The generation rectangle excludes them, and Leila's HUD-less snapshot gets mirrored picture rows in the bar area, so FSR treats the bars as interface.
+- Frame generation camera (2f093b7): captured frames proved every generated frame was broken where things move while real frames were clean. Cause: PrepareV2 requires a valid camera pose. Leila read GTA VI's camera from its velocity pass (shaders 4adcfeaa24ae6450 + 9ab96b7a002d6ac8) only for FSR 4 ML and sent a static pose otherwise. The narrowed generation rectangle is unsupported by the API and was removed. Verify with D:\Dev\leila-out\capture.py (dxcam bursts; the game window must be in front).
 - Still open: a more semantic source would be to intercept the title's composite dispatch that paints the bars (pipeline/CB not yet identified), and Jason's hat ghosting (probably motion vectors).

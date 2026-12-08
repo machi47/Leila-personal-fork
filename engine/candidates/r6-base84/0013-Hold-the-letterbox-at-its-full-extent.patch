@@ -1,7 +1,7 @@
 From 72d8a6a0f9a161a6f498f69b83455b0c81919d11 Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 17:28:56 -0700
-Subject: [PATCH 13/14] Hold the letterbox at its full extent
+Subject: [PATCH 13/16] Hold the letterbox at its full extent
 
 r51 detected bar edges wandering between rows 82 and 104 and the band
 dropped 19 times: grain in the bars spreads wider than 4 levels, so the scan

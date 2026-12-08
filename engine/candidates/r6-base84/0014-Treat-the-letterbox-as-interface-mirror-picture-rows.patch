@@ -1,7 +1,7 @@
 From 2c0797abda25a2b18f8196f61370c6730b80d391 Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 17:37:08 -0700
-Subject: [PATCH 14/14] Treat the letterbox as interface: mirror picture rows
+Subject: [PATCH 14/16] Treat the letterbox as interface: mirror picture rows
  into the bars of our HUD-less snapshot
 
 The bars were black in both the HUD-less colour and the presented image, so
