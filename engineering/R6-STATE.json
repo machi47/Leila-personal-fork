@@ -7,7 +7,8 @@
   "branch": "r6-dev",
   "base_commit": "070c33b",
   "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
-  "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)"
+  "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
+  "head": "r6-dev with FG commits ported (12): 12b4af3..3cb9923"
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -35,7 +36,7 @@
    "draws": 4150,
    "dispatches": 1780
   },
-  "106_dev_fg_off_gameplay": "pending (build r6-dev-base running)"
+  "106_dev_fg_off_gameplay": "running: r60 warm-up, r61 measured (cache-r6, NOFG)"
  },
  "confirmed_facts": [
   "Title manages GPU memory as physical pages (XMemAllocatePhysicalPages, XMemMapPhysicalPages(Scatter), D3D12ConfigureVirtualMemoryX); aliases by design",
@@ -76,6 +77,13 @@
    "4. then: make the landing itself lazy for pages only aliases consumed (title reads ~1%)"
   ],
   "activation_evidence": "counter of bytes forwarded GPU->GPU vs re-uploaded per frame in the host per-frame line",
-  "acceptance": "NOFG gameplay title FPS and frame-time p50/p95 vs r6-dev-base, same cache warmth; no device removal; dxcam frames identical in kind"
+  "acceptance": "NOFG gameplay title FPS and frame-time p50/p95 vs r6-dev-base, same cache warmth; no device removal; dxcam frames identical in kind",
+  "code_anchors_r6_dev": {
+   "alias_refresh": "shadow.rs update_free ~7486 -> copy_stale ~7598 -> take_all/take ~7842 / take_landed ~7768 (own landings: noted bits; aliases: self.copy(from,to) full CPU copy + card_changed_runs)",
+   "landing_merge": "shadow.rs ~8670-8690: land::piece(... self.data ...) then note_landing(lo,hi); copy_back_done ~6928",
+   "card_upload_gather": "shadow.rs:1347 card_dirty() drains Card.dirty via TOUCHED -> host.rs:7043 CardTake {declared, looked, dirty, whole, own (send::take), befores, sealed}",
+   "card_struct_fields": "Card { staging, before, dirty, sent, touched, me, seen, paged, ... }",
+   "plan": "add Card.forward: Mutex<Vec<Forward{src: Arc<Shadow>, src_off, dst_off, len, stamp}>>; copy_stale pushes forwards for alias pages whose newest write is a recorded GPU landing from another card shadow; host card take records CopyBufferRegion(src.buffer -> dst.buffer) on the same list before the staging copies, with src promoted to COPY_SOURCE by the existing barrier helper"
+  }
  }
 }
