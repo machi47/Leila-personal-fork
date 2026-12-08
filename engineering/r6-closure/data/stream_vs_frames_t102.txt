@@ -1,0 +1,2 @@
+lowest-streaming quarter   decoded MB/s      4  mean frame ms  37.8  worst frame per second   47.6
+highest-streaming quarter  decoded MB/s    365  mean frame ms  47.8  worst frame per second   73.5

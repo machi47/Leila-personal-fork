@@ -1,0 +1,12 @@
+unique decoded working set 13.57 GB; re-requested 15.39 GB in 208288 requests (53% of all decoded bytes)
+  levels.rpf               unique   4.24 GB  re-read   4.81 GB
+  terrain                  unique   2.34 GB  re-read   3.16 GB
+  octa_imposters.ttpf      unique   0.97 GB  re-read   1.67 GB
+  maps                     unique   1.10 GB  re-read   1.53 GB
+  props                    unique   0.58 GB  re-read   1.05 GB
+  core_bvh4.rpf            unique   0.58 GB  re-read   0.73 GB
+  interiors                unique   0.22 GB  re-read   0.47 GB
+  packs.rpf                unique   0.62 GB  re-read   0.46 GB
+  peds                     unique   0.36 GB  re-read   0.33 GB
+  vehicles.ttpf            unique   0.12 GB  re-read   0.26 GB
+time between first load and re-request (s): p10 1 p50 10 p90 102

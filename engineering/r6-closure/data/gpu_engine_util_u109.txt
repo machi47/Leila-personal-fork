@@ -1,0 +1,4 @@
+busiest pid 16188
+3D           samples 186  mean  83.9%  p50  85.5  p90  90.9  max  95.8
+Copy         samples 186  mean   4.0%  p50   3.4  p90   6.2  max  14.2
+3D per-second series (last 200): 0 80 83 82 80 84 85 82 89 83 83 87 85 86 87 83 91 89 86 74 70 72 56 76 93 95 90 94 87 91 88 88 88 88 89 88 88 94 0 0

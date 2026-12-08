@@ -1,0 +1,59 @@
+INFO leila_gpu::cardmeter: card pipelines over 600 frames (LEILA_CARD_METER_PIPELINES): 33.8 ms a frame in 2284 bindings of 1244 pipelines, 4945 draws and dispatches a frame; pairs left untimed (ring 
+pipelines listed 60, 18.2 ms
+by first stage: {'compute': 9.0, 'vertex': 5.7, 'mesh': 3.4}
+top families (ms, pipelines):
+    3.14 ms    2  Composite
+    2.56 ms    4  Screen
+    1.57 ms    5  Gather
+    1.40 ms    6  Textured
+    1.27 ms    8  Deferred
+    1.19 ms    2  Shadow
+    1.05 ms    1  draw
+    1.05 ms    5  TL
+    0.63 ms    2  Generate
+    0.55 ms    2  Final
+    0.38 ms    1  Batch
+    0.37 ms    2  Reconstruct
+    0.32 ms    2  Prop
+    0.31 ms    2  Temporal
+    0.25 ms    2  Bloom
+    0.21 ms    1  Compute
+    0.21 ms    1  Write
+    0.21 ms    1  Virtual
+    0.17 ms    1  Apply
+    0.16 ms    1  MSR
+    0.15 ms    1  VS
+    0.15 ms    1  Update
+    0.15 ms    1  Material
+    0.13 ms    1  Hair
+    0.12 ms    1  Main
+    0.12 ms    1  Ped
+    0.12 ms    1  Rasterize
+    0.11 ms    1  Disocclusion
+    0.11 ms    1  Scene
+top pipelines:
+   2.73 ms    1.0 calls  vertex   PS_CompositeIndirectDrawBlend + VS_TileGridDefaultPass
+   1.32 ms    1.0 calls  compute  CS_ScreenProbes_TemporalResolve_ReflectiveCaustics
+   1.05 ms  375.6 calls  vertex   PS_draw_screen_space + VS_draw_screen_space
+   0.92 ms    1.0 calls  compute  CS_ShadowTileBalanceRTCost
+   0.86 ms    1.0 calls  compute  CS_ScreenProbes_ActivateRays
+   0.56 ms    1.0 calls  compute  CS_Gather_Classified_2
+   0.53 ms   22.0 calls  mesh     PS_TexturedDeferredNoDeformation + MSR_VS_TransformSkinD_NoDeform
+   0.46 ms    1.0 calls  compute  CS_Gather_Classified_18
+   0.42 ms    1.0 calls  compute  CS_GenerateShadowMasks_Checkerboard_NoHair
+   0.41 ms    1.0 calls  vertex   PS_CompositeNMB + VS_PassthroughComposite
+   0.38 ms   53.9 calls  compute  CS_BatchCullInitArgs
+   0.29 ms    1.0 calls  compute  CS_FinalGather_1_1_1_0
+   0.27 ms    1.0 calls  vertex   TL_PS_PBR_MATERIAL_SHEEN + VS_TiledLighting
+   0.27 ms    1.0 calls  compute  CS_ShadowRenderTiledCascadesAlphaCB
+   0.26 ms    1.0 calls  compute  CS_FinalGather_0_1_1_0
+   0.25 ms    1.0 calls  vertex   TL_PS_PBR_MATERIAL_SHEEN_ANISOTROPY + VS_TiledLighting
+   0.25 ms    1.0 calls  compute  CS_ReconstructRaymarchClassifiedFull
+   0.24 ms    1.0 calls  compute  CS_Gather_Classified_19
+   0.23 ms   17.6 calls  mesh     PS_DeferredTexturedStdNC + MS_VS_TransformTerrainNormalTint
+   0.23 ms    7.5 calls  mesh     PS_TexturedDeferred + MS_VS_TransformLit
+   0.23 ms    1.0 calls  vertex   TL_PS_PBR_MATERIAL_STANDARD + VS_TiledLighting
+   0.21 ms    3.0 calls  compute  CS_WriteOutDeepOceanTexture
+   0.21 ms    1.0 calls  compute  CS_ScreenProbes_RadianceSpatialFilter
+   0.21 ms    1.0 calls  compute  CS_GenerateMaterialMasks
+   0.21 ms    1.0 calls  compute  CS_ComputeLuminanceBilateralGrid

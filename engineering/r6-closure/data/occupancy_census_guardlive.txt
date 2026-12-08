@@ -1,0 +1,15 @@
+shader-study/census-guardlive.csv: 29 shaders, 13.1 ms metered
+time-weighted lanes in flight/SIMD: console 360, translated 329; mean ratio 0.93
+ms in shaders with fewer lanes than console: 5.9 (45%); ms in shaders with scratch spills: 2.5
+  loss 0.53  CS_ScreenProbes_ActivateRays                  console v49   translated v256  lanes 512 -> 192 scratch 2496  ms 0.85
+  loss 0.35  CS_GenerateShadowMasks_Checkerboard_NoHair    console v87   translated v239  lanes 352 -> 192 scratch 0     ms 0.76
+  loss 0.21  CS_Gather_Classified_2                        console v141  translated v233  lanes 224 -> 192 scratch 0     ms 1.49
+  loss 0.15  CS_GatherRaymarchedLocalLightsClassified16    console v112  translated v256  lanes 288 -> 192 scratch 1920  ms 0.46
+  loss 0.13  CS_Gather_Classified_3                        console v144  translated v256  lanes 224 -> 192 scratch 640   ms 0.88
+  loss 0.09  CS_Gather_Classified_1                        console v128  translated v256  lanes 256 -> 192 scratch 0     ms 0.34
+  loss 0.08  CS_ScreenProbes_RadianceSpatialFilter         console v48   translated v144  lanes 512 -> 320 scratch 0     ms 0.22
+  loss 0.06  CS_Gather_Classified_18                       console v141  translated v233  lanes 224 -> 192 scratch 0     ms 0.45
+  loss 0.05  CS_GenerateShadowMasks_HairOnly               console v74   translated v192  lanes 384 -> 256 scratch 0     ms 0.16
+  loss 0.04  CS_Gather_Classified_19                       console v144  translated v256  lanes 224 -> 192 scratch 640   ms 0.28
+  loss 0.00  CS_WriteOutDeepOceanTexture                   console v10   translated v11   lanes 512 -> 512 scratch 0     ms 0.14
+  loss 0.00  CS_TemporalResolve2_Opaque_FrameStatistics    console v47   translated v47   lanes 512 -> 512 scratch 0     ms 0.16

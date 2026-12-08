@@ -1,0 +1,248 @@
+[
+ {
+  "file": "vgpr/39f0e9aeb156a61c.ll",
+  "blocks": 2071,
+  "values": 10344,
+  "divergent": 953,
+  "peak_vgpr_values": 57,
+  "peak_block": "1775",
+  "peak_uniform_values": 174,
+  "peak_lane_varying": 4,
+  "composition": [
+   [
+    "bitcast [uniform]",
+    18,
+    18
+   ],
+   [
+    "extractvalue [uniform]",
+    10,
+    10
+   ],
+   [
+    "fmul [uniform]",
+    7,
+    7
+   ],
+   [
+    "dx.op.textureLoad [uniform]",
+    4,
+    1
+   ],
+   [
+    "dx.op.unary [uniform]",
+    3,
+    3
+   ],
+   [
+    "uitofp [uniform]",
+    3,
+    3
+   ],
+   [
+    "dx.op.tertiary [uniform]",
+    3,
+    3
+   ],
+   [
+    "fadd [uniform]",
+    2,
+    2
+   ],
+   [
+    "add",
+    1,
+    1
+   ],
+   [
+    "fdiv [uniform]",
+    1,
+    1
+   ],
+   [
+    "phi [uniform]",
+    1,
+    1
+   ],
+   [
+    "dx.op.unary",
+    1,
+    1
+   ],
+   [
+    "fmul",
+    1,
+    1
+   ],
+   [
+    "fsub [uniform]",
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "file": "vgpr/5cf00dc39042edaf.ll",
+  "blocks": 377,
+  "values": 11684,
+  "divergent": 9711,
+  "peak_vgpr_values": 113,
+  "peak_block": "3366",
+  "peak_uniform_values": 119,
+  "peak_lane_varying": 106,
+  "composition": [
+   [
+    "dx.op.tertiary",
+    21,
+    21
+   ],
+   [
+    "shl",
+    17,
+    17
+   ],
+   [
+    "dx.op.unary",
+    17,
+    17
+   ],
+   [
+    "bitcast",
+    16,
+    16
+   ],
+   [
+    "and",
+    16,
+    16
+   ],
+   [
+    "fadd",
+    6,
+    6
+   ],
+   [
+    "fsub",
+    6,
+    6
+   ],
+   [
+    "phi",
+    3,
+    3
+   ],
+   [
+    "dx.op.tertiary [uniform]",
+    3,
+    3
+   ],
+   [
+    "bitcast [uniform]",
+    2,
+    2
+   ],
+   [
+    "uitofp",
+    2,
+    2
+   ],
+   [
+    "fmul",
+    1,
+    1
+   ],
+   [
+    "uitofp [uniform]",
+    1,
+    1
+   ],
+   [
+    "dx.op.unaryBits",
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "file": "vgpr/8bbcbda6008eaa37.ll",
+  "blocks": 223,
+  "values": 6661,
+  "divergent": 4623,
+  "peak_vgpr_values": 183,
+  "peak_block": "3268",
+  "peak_uniform_values": 106,
+  "peak_lane_varying": 119,
+  "composition": [
+   [
+    "bitcast [uniform]",
+    47,
+    47
+   ],
+   [
+    "phi",
+    43,
+    43
+   ],
+   [
+    "bitcast",
+    24,
+    24
+   ],
+   [
+    "dx.op.tertiary",
+    17,
+    17
+   ],
+   [
+    "dx.op.unary",
+    12,
+    12
+   ],
+   [
+    "dx.op.unary [uniform]",
+    6,
+    6
+   ],
+   [
+    "fadd",
+    6,
+    6
+   ],
+   [
+    "fsub [uniform]",
+    5,
+    5
+   ],
+   [
+    "fadd [uniform]",
+    4,
+    4
+   ],
+   [
+    "dx.op.binary",
+    4,
+    4
+   ],
+   [
+    "fmul",
+    4,
+    4
+   ],
+   [
+    "add",
+    2,
+    2
+   ],
+   [
+    "lshr",
+    2,
+    2
+   ],
+   [
+    "fsub",
+    2,
+    2
+   ]
+  ]
+ }
+]
