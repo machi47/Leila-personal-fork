@@ -1,7 +1,7 @@
 From 110b66dee9bccce8325206487cb01ec92ccea222 Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 14:32:06 -0700
-Subject: [PATCH 06/12] Skip repeated presents while frame generation runs
+Subject: [PATCH 06/14] Skip repeated presents while frame generation runs
 
 Cutscenes present the same image again (no upscale input, nothing drawn
 into the presented texture) to hold their frame rate. Each such present

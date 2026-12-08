@@ -1,7 +1,7 @@
 From 1689d97c7f023d835132d0d3d41715494d34b06d Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 13:58:37 -0700
-Subject: [PATCH 04/12] Generate frames without HUD-less colour instead of
+Subject: [PATCH 04/14] Generate frames without HUD-less colour instead of
  refusing generation
 
 On the installed build 30% of gameplay frames had no HUD-less capture

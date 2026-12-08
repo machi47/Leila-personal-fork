@@ -1,7 +1,7 @@
 From 13cc1a2162d669114a68ceb6396b6d3eb0a57e02 Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 14:57:04 -0700
-Subject: [PATCH 10/12] Find the cutscene letterbox in the colour and keep it
+Subject: [PATCH 10/14] Find the cutscene letterbox in the colour and keep it
  out of frame generation
 
 The title renders full-frame and paints the letterbox afterwards, so depth

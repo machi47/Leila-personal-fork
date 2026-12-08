@@ -1,7 +1,7 @@
 From 11ac4758d73aea9804460e825eee3f2408aeb8be Mon Sep 17 00:00:00 2001
 From: Leila Candidate <leila@localhost>
 Date: Mon, 7 Dec 2026 14:15:43 -0700
-Subject: [PATCH 05/12] Size the HUD-less snapshot pool for the submission
+Subject: [PATCH 05/14] Size the HUD-less snapshot pool for the submission
  depth; never generate without it
 
 Four snapshots were routinely all owned (copy -> submit -> present -> two
