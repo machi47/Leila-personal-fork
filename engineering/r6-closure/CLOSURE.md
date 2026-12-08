@@ -95,6 +95,37 @@ Opportunity budget (replay f111, 25.0 ms, non-overlapping):
 | our clamps + compares | 0.75 | architectural (GPU-resident ownership) |
 | buffer uploads PC→card | 0.65 | GPU-upload heap / direct placement |
 
+## 0d. In-game critical path (2026-12-08, r6m 19fe1f9 = m5, 4K out / 1440p FSR 4, NOFG)
+
+Runs p120 (LEILA_PROFILE=90,150,5 sampled profile of the 28 busiest threads) and p121 (LEILA_QUEUE_GAPS=1), same route.
+Tools: `scripts/r6-closure/profile_split.py`, `profile_incl.py`, `profile_callees.py`, `profile_callers.py` (llvm-symbolizer + leila.pdb),
+`chain_stats.py` (per-frame `frame chain` lines), `disasm_at.py` / `sysaddr.py` (title image and system return addresses).
+
+- **Title main thread** (CPU 75 % of a core): 98.5 % title code; 76 % of its samples are one spin/sleep loop
+  (title +0x4fb0bd0: MONITORX/MWAITX on a 64-bit counter `[rdi]` vs target `rsi`, then SleepEx). The counter is our
+  `fence::Fence.value` (`gpu_address()` hands the title its CPU address). The title waits for the card, not for its own work.
+- **Pacing:** the title starts frame N+1 a median 1.3 ms after the card completes frame N's first flight. Our landing adds
+  ≤1–3 ms (fences told 0.9 ms median after completion), so landing is not the delay.
+- **Our submit thread is the slowest CPU stage:** prep 13.5–21 ms per frame (write-watch asking 3.8, list steps 6–7 with ~9,000 refresh checks of
+  which ~8,300 copy nothing, card-copy lists 2–4, sending 1.2–2.5, submission lock 1.0–1.4, heap records ≤2.6) + 6–12 ms
+  blocked at a head (Recording/Value across queues). Card-empty time by cause (gaps): our submit thread working ~60 %,
+  heads not ready ("mixed") ~30 %, title not submitting 0 %.
+- **Card busy is the wall:** title lists 25–31 ms per frame in-game (card meter), our separate lists ~0.5 ms; card idle
+  5.4 ms/frame (14 %). Zero idle would give ~+16 %; 60 FPS needs the title lists ≤16.7 ms.
+- `LEILA_CARD_METER` (on by default) holds one global mutex across every ExecuteCommandLists/Reset/Signal on all threads
+  (~3.4 % of submit-thread samples contended) and timestamps ~220 lists a frame.
+- **Not causes:** hardware-RT emulation (13 BVH shaders, 0.17 ms total with RT off), DRAM bandwidth (§0c), landing latency.
+- **FSR 4 is the title's own work:** the title ships FSR 4 (fp8 model) and creates it itself; the HLE maps it to the PC
+  provider. Its shipping build accepts only 1280×720 or 1920×1080 in → 1920×1080 out (fidelityfx.rs). The bench (`--res 4k`)
+  makes the title ask for 2560×1440 → 3840×2160. Equivalent work at the console's shipping sizes is an owner decision; the
+  bench keeps 4K.
+- Translation inflation per wave, real instructions (excluding RDNA3 `s_delay_alu`/`s_code_end`): ~1.5× (8bb272e7: 313 → 489),
+  memory instructions identical. The classes are the ones already recorded in R6-STATE shader_translation_findings.
+
+GPU work in the f111 frame that is not the title's own shading (replay ms): our ambient estimate 0.71, argument clamps 0.47
+(295 dispatches), card compare 0.29 (771 dispatches) plus their barriers, PC→card uploads 0.65, committed/twin copies 0.66,
+unattributed copies 0.6 → ~3.4 ms. Title work ≈ 19 ms at 1440p → ~52 FPS ceiling on this card without faster translation.
+
 ## 1. Opportunities
 
 ### O1 — Shader register inflation in the DXIL→gfx1100 backend (primary)
