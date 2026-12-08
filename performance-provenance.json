@@ -107,7 +107,8 @@
     "a3bc2a7d10834a643760b711c8d5fb65713b9e1b",
     "fcc5142c08e5130c05cbeb09c65edd60bb03cd9c",
     "c70deefe549c134bfbc4a67b02c8372a6cb10b1e",
-    "20bea03f6846c52d7fa3a3b4c1440c9344e16123"
+    "20bea03f6846c52d7fa3a3b4c1440c9344e16123",
+    "4636e779163856784d50fd1227b1949112d078a1"
   ],
   "baselinePatches": [
     {
@@ -607,9 +608,13 @@
     {
       "path": "engine/patches/0124-Make-frame-generation-capture-UI-fallback-and-snapsh.patch",
       "sha256": "8d737606b9cde9e445ace49da0e9a34dc20d240165dbb8afa0f17d2062eb9518"
+    },
+    {
+      "path": "engine/patches/0125-Bootstrap-native-WARP-tests-with-explicit-runtime-an.patch",
+      "sha256": "259cafe2f411f0976e0d48ed646e746bb30a883b4bb62ab32a097837374dc85b"
     }
   ],
-  "status": "R6 session repair: 124 hash-pinned patches, reviewed production repairs and opt-in bounded alias snapshots. Native Windows qualification and target gameplay validation are recorded separately.",
+  "status": "R6 session repair: 125 hash-pinned patches, reviewed production repairs, opt-in bounded alias snapshots, and explicit pinned native-test runtime selection. Native Windows qualification and target gameplay validation are recorded separately.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "dev/r6-session-repair",
   "reconstruction": {
@@ -617,7 +622,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "b440602b28ebf6837a60903c3ac626c75202e93a",
+  "preparedEngineTree": "da741d00c739914476953280a82af21f56d468d6",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -710,12 +715,13 @@
     "targetHardwareMeasured": false,
     "releasePublished": false,
     "engineExportSource": "fa7f2f8405c1c41a5bbf0286b6c60258cd0548aa",
-    "engineCommit": "20bea03f6846c52d7fa3a3b4c1440c9344e16123",
-    "orderedPatchCount": 124,
-    "repairPatchCount": 4,
+    "engineCommit": "4636e779163856784d50fd1227b1949112d078a1",
+    "orderedPatchCount": 125,
+    "repairPatchCount": 5,
     "m1ExportPreserved": "engine/candidates/r6-m1-14cbff4",
     "m1SharedMemoryActivated": false,
     "aliasSnapshotsDefaultEnabled": false,
-    "report": "engineering/r6-session-audit/REPORT.md"
+    "report": "engineering/r6-session-audit/REPORT.md",
+    "nativeBootstrapChecks": "engineering/r6-session-audit/native-bootstrap-checks.json"
   }
 }

@@ -388,7 +388,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_r6_forged_counts_duplicate_or_skipped_selectors_are_refused(self):
         original = copy.deepcopy(self.r6["results"])
-        for key, value in (("selector", original[1]["selector"]), ("ignored", 1),
+        for key, value in (("selector", original[0]["selector"] + "::wrong"), ("ignored", 1),
                            ("failed", 1), ("passed", 0), ("selectedCount", 0), ("status", "not-run")):
             with self.subTest(field=key):
                 self.r6["results"] = copy.deepcopy(original)
@@ -396,6 +396,13 @@ class ReleaseTests(unittest.TestCase):
                 self.write()
                 with self.assertRaisesRegex(ValueError, "R6 native selector"):
                     self.prepare()
+        # Different crates may legitimately use the same selector name. A
+        # duplicate must replace the entire crate/features/selector identity.
+        self.r6["results"] = copy.deepcopy(original)
+        self.r6["results"][1] = copy.deepcopy(original[0])
+        self.write()
+        with self.assertRaisesRegex(ValueError, "R6 native selector"):
+            self.prepare()
 
     def test_r6_changed_receipt_bytes_are_refused(self):
         path = self.folder / "r6-native-results.json"

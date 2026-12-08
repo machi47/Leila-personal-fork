@@ -26,7 +26,8 @@ patch `e96e2c1` is superseded by the guarded overlay fallback described below.
 | --- | --- |
 | Complete 106-patch baseline | `68f04360a4098fe02b9b28afc3e352e18d2d1402` |
 | Baseline plus all 14 actual exported R6 patches | `dd7f5f6a3307f21f84356aa2a3a331c06c1040e4` |
-| Final 124-patch repair candidate | `b440602b28ebf6837a60903c3ac626c75202e93a` |
+| First 124-patch repair candidate | `b440602b28ebf6837a60903c3ac626c75202e93a` |
+| 125-patch candidate with native runtime bootstrap | `da741d00c739914476953280a82af21f56d468d6` |
 
 The release qualifier now permits appended patches while hashing the complete
 ordered 106-entry prefix. R6 qualification also pins the full 120-entry inherited
@@ -38,6 +39,8 @@ Windows build. The repair branch builds a candidate; it does not publish a relea
 [Source-time results](source-checks.json) record the fresh reconstruction,
 Windows-target production/test type check and portable executions. The complete
 [FG contract review](fsr-ui-contract-audit.md) gives the adapter-level details.
+[Native-bootstrap follow-up checks](native-bootstrap-checks.json) record the
+appended runtime setup and its separate source-time validation.
 
 ## Findings from the supplied session
 
@@ -230,9 +233,11 @@ That checkpoint also proposes relay/main-queue serialization as a contributor.
 Source inspection confirms that the non-copy-queue path places its readback
 behind already enqueued work. However, `ahead = line().target` is fetch-history
 metadata, not the fence wait target; changing that variable is not a scheduling
-repair. The AMD launcher override predates this session. Dedicated-copy-queue
-safety and any causal contribution to the observed idle time require a separate
-ownership review and matched trace before changing that default.
+repair. The exact-relay cap waits for the count to fall below its limit, rather
+than necessarily draining all work. That count includes CPU landing completion.
+The AMD launcher override predates this session. The [relay review](relay-critical-path-review.md)
+explains the mutable-source race and the producer-owned capture needed before
+changing that default; matched traces must still establish its critical-path cost.
 
 For a developer A/B build against the actual pre-repair export, use
 `scripts/build-performance.ps1 -Variant Both -BaselinePatchCount 120`.
@@ -249,6 +254,8 @@ manifest in this directory. The runner lists each selector, requires the exact
 expected count, executes it and rejects ignored tests, missing setup and
 unavailable required fixtures. A receipt must match the exact fork source commit.
 The launcher package includes both R5 and R6 receipts and their SHA-256 values.
+R6 now requires 40 tests across eleven selectors, including two assertions of
+the running unit-test EXE's Agility exports and the explicit WARP path guard.
 The four opt-in snapshot tests use explicit `--ignored` selection and a recorded
 `LEILA_ALIAS_SNAPSHOTS=1` requirement; they must execute with four passes and zero
 ignored results. A missing environment or silently skipped fixture fails the gate.
@@ -257,6 +264,26 @@ The R5 receipt directory is marked `-text` in `.gitattributes`. This preserves
 its original bytes on Windows rather than weakening any locked hash. The
 regression creates a real Git checkout with `core.eol=crlf`: the old attributes
 change the receipt bytes, while the corrected attributes retain them exactly.
+
+The [first Windows attempt](https://github.com/machi47/Leila-personal-fork/actions/runs/47974323350)
+at `98be81f6350aee2db4b591b04fe079edb9fe833d` confirmed all immutable inputs and
+completed 49 of 68 required R5 tests. The next descriptor selector reached the
+shared Host's SM 6.6 capability check and exited because inbox WARP reported
+SM 6.2. Its ownership assertions did not execute. R6 execution and candidate
+packaging were never reached; the [retained receipt](windows-first-attempt/attempt.json)
+states those boundaries. The shared Host also makes SM 6.6 a prerequisite for
+the new capture/state/pixel test, even though that test does not dispatch a
+translated shader; the earlier narrower prerequisite claim was incorrect.
+
+Patch 0125 supplies a process-lifetime, thread-safe full-path WARP loader and
+opt-in unit-test Agility exports. CI separately acquires Microsoft WARP 1.0.23
+and the existing Agility 1.614.1 pin, verifies archive and DLL hashes plus
+Microsoft signatures, and deploys the matching Core/SDKLayers beside each
+Cargo-reported test executable. The WARP DLL stays in a separate directory.
+Explicit selection errors and conflicting already loaded DLLs fail; no fallback
+or reduced capability requirement substitutes for the requested runtime.
+The installation receipt reports zero loaded runtimes and zero executed tests:
+only the later native run can establish successful device creation and assertions.
 
 Linux checks use the Windows MSVC Rust target with `blake3/pure` and a mimalloc
 link/build override because this host lacks MSVC C/ASM tools. They validate Rust
@@ -271,8 +298,11 @@ from the AmericasLauncher repository pinned to the commit above. The archive is
 283,092 bytes, SHA-256
 `1b36fc7855f8a4429cc8fbe0da952e5031c3bed8e61a2ad4ad4bfd30aaaf17d7`.
 The ZIP CRC check passed, and its save container hierarchy matches Leila's
-existing importer. The exact mission/free-roam state and game-version
-compatibility have not been verified by loading it. See `checkpoint-source.json`.
+existing importer. Both readable autosave headers say `(自動儲存) 出門獵魚`,
+approximately “(Autosave) Going out fishing.” This identifies the mission vicinity
+beyond the filename, but not a completed-mission/free-roam flag or spawn location.
+The exact state and game-version compatibility have not been verified by loading
+it. See `checkpoint-source.json`.
 
 Place the ZIP, still compressed, in the game folder's `Saves` directory, then
 open the in-game F1 menu and choose `IMPORT SAVE (PICK FROM SAVES)`. Leila stages
@@ -299,6 +329,8 @@ save with the user's Leila/game version remains a load-time check.
 - [Bundled SDK v2.4.0 analytical provider, pinned source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp): the PrepareV2 case constructs `FfxFrameInterpolationPrepareDescription` without pose fields. The near/far/FOV/scale fields are distinct and still matter.
 - [AMD June 24, 2026 SDK 2.3 support announcement](https://gpuopen.com/learn/amd-fsr-sdk-2-3-blog/): RX 7000 ML upscaling support is separate from RX 9000 ML frame generation.
 - [Microsoft D3D12 memory aliasing and data inheritance](https://learn.microsoft.com/en-us/windows/win32/direct3d12/memory-aliasing-and-data-inheritance).
+- [Microsoft redistributable WARP loading and deployment requirements](https://devblogs.microsoft.com/directx/warp-is-now-redistributable-with-your-windows-applications/).
+- [Microsoft Agility SDK exports and app-relative runtime setup](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/).
 - [Leila upstream issue 37](https://github.com/tshadofr/Leila/issues/37): a user's save workaround for a coffee-shop crash, not proof of a runtime fix.
 
 The source paths in this document refer to the resolved engine produced by the

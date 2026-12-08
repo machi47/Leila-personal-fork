@@ -1,9 +1,33 @@
 {
   "schema": 1,
   "campaign": "leila-r6-session-repair-2026-12-07",
-  "requiredSelectors": 8,
-  "requiredTests": 37,
+  "requiredSelectors": 11,
+  "requiredTests": 40,
   "required": [
+    {
+      "crate": "leila-shader",
+      "features": "",
+      "selector": "native_test_agility_tests::test_harness_exports_pinned_agility_sdk",
+      "exact": true,
+      "expectedCount": 1,
+      "origin": "native-test-agility-export-contract"
+    },
+    {
+      "crate": "leila-gpu",
+      "features": "diagnostics",
+      "selector": "native_test_agility_tests::test_harness_exports_pinned_agility_sdk",
+      "exact": true,
+      "expectedCount": 1,
+      "origin": "native-test-agility-export-contract"
+    },
+    {
+      "crate": "leila-shader",
+      "features": "",
+      "selector": "warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name",
+      "exact": true,
+      "expectedCount": 1,
+      "origin": "explicit-warp-runtime-location-contract"
+    },
     {
       "crate": "leila-gpu",
       "features": "diagnostics",
@@ -73,6 +97,10 @@
   ],
   "requiredEnvironment": {
     "LEILA_ALIAS_SNAPSHOTS": "1",
-    "LEILA_D3D12_WARP": "1"
+    "LEILA_D3D12_WARP": "1",
+    "LEILA_NATIVE_TEST_AGILITY": "1",
+    "LEILA_WARP_DLL_SHA256": "8b8b327d7c8afad4b0af38a0720b218194947e861d3bf2853bfb79c45d40377d",
+    "LEILA_AGILITY_CORE_SHA256": "8a23d826b25b4329522ff451cb52b7f2b34d7f2913cfeb878371ce8bd765fe2d",
+    "LEILA_AGILITY_LAYERS_SHA256": "10a1bb05c914ff8dcea45b50166759edb970677e9458c34a1a99f7e0aee7be87"
   }
 }

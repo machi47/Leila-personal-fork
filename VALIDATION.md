@@ -26,10 +26,12 @@ cost measurement. Separate title UI requires `LEILA_FPS_LINE=0` and no visible
 host overlay; otherwise the original composite is preserved. These limitations
 are part of the implemented behavior, not visual qualification.
 
-The R6 native manifest requires **37 tests across eight selectors**, including
+The R6 native manifest requires **40 tests across eleven selectors**, including
 four explicitly selected opt-in production snapshot tests and one actual D3D12
-capture/state/pixel test. The latter uses WARP for hosted execution and does not
-require the SM 6.6 shader-replay capability. Exact test counts, required process
+capture/state/pixel test. The latter uses the shared production Host, which
+requires SM 6.6 directly indexed heaps even though its pixel assertions do not
+dispatch a translated shader. Three additional tests check the test-EXE Agility
+exports and explicit WARP location contract. Exact test counts, required process
 environment and fork source commit are recorded. All 59 R5 selectors covering
 68 tests, the prior native CPU/DXIL gates and release checks remain required.
 
@@ -37,6 +39,22 @@ The prior Windows run `47898794825` stopped at an immutable receipt hash after
 Git changed line endings on checkout. The repair preserves that directory's
 original bytes with `-text`; a real forced-CRLF checkout regression confirms the
 fix. Locked hashes and their validator remain strict.
+
+The [first R6 run](https://github.com/machi47/Leila-personal-fork/actions/runs/47974323350),
+at source `98be81f6350aee2db4b591b04fe079edb9fe833d`, verified the immutable-input
+fix on Windows and completed 49 of the required 68 R5 tests. It then stopped
+before descriptor-ownership assertions because the runner's inbox WARP exposed
+SM 6.2. No R6 selector or candidate build ran. Its
+[retained receipt](engineering/r6-session-audit/windows-first-attempt/attempt.json)
+records that partial result.
+
+The follow-up installs hash-pinned, Microsoft-signed WARP 1.0.23 and Agility
+1.614.1. Opted-in unit-test executables export SDK 614 and use a verified D3D12
+sidecar; an explicit full-path loader selects WARP before device creation.
+It refuses conflicting DLLs and retains the image for process lifetime. The
+SM 6.6 capability check, required native selectors and exact counts remain.
+Package integrity/extraction and cross-linked PE exports are local checks;
+successful Windows loading and execution still require the new CI run.
 
 Executed portable checks include 29 tests from the actual Rust UI/publication/
 snapshot modules, 24 performance-comparison tests, 26 release-qualification

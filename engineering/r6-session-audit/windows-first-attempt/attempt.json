@@ -1,0 +1,16 @@
+{
+  "sourceCommit": "98be81f6350aee2db4b591b04fe079edb9fe833d",
+  "run": 47974323350,
+  "job": 147167863781,
+  "artifact": 16130627443,
+  "artifactSha256": "f3804f7d3c744eb810cf7286bb6278d7b846782072d32bfa144b4e85478133bc",
+  "status": "failed",
+  "r5PassedBeforeFailure": 49,
+  "r5Required": 68,
+  "r6Executed": 0,
+  "candidateBuilt": false,
+  "failure": "Shared native Host requires Shader Model 6.6; runner inbox WARP exposes 6.2. Failing descriptor ownership assertions were not reached.",
+  "failedSelector": "descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners",
+  "inputIntegrity": "passed; scoped checkout preservation fix verified on Windows",
+  "correction": "Install pinned Microsoft WARP and select pinned Agility runtime in opt-in native test executables; retain all required selectors and capability checks."
+}

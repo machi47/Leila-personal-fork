@@ -1,0 +1,392 @@
+From 4636e779163856784d50fd1227b1949112d078a1 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 7 Dec 2026 20:22:11 -0700
+Subject: [PATCH] Bootstrap native WARP tests with explicit runtime and Agility
+ exports
+
+---
+ crates/leila-gpu/build.rs                     |   7 +
+ crates/leila-gpu/src/host.rs                  |   9 +-
+ crates/leila-gpu/src/lib.rs                   |   4 +
+ crates/leila-shader/build.rs                  |   7 +
+ crates/leila-shader/src/emit/host.rs          |   9 +
+ crates/leila-shader/src/lib.rs                |   4 +
+ .../src/native_test_agility_tests.rs          |  49 +++++
+ crates/leila-shader/src/warp_runtime.rs       | 178 ++++++++++++++++++
+ 8 files changed, 266 insertions(+), 1 deletion(-)
+ create mode 100644 crates/leila-shader/src/native_test_agility_tests.rs
+ create mode 100644 crates/leila-shader/src/warp_runtime.rs
+
+diff --git a/crates/leila-gpu/build.rs b/crates/leila-gpu/build.rs
+index 7298a32..6c99549 100644
+--- a/crates/leila-gpu/build.rs
++++ b/crates/leila-gpu/build.rs
+@@ -223,6 +223,13 @@ fn locked(lock: &str, root: &str) -> String {
+ }
+ 
+ fn main() {
++    println!("cargo:rustc-check-cfg=cfg(leila_native_test_agility)");
++    println!("cargo:rerun-if-env-changed=LEILA_NATIVE_TEST_AGILITY");
++    if std::env::var_os("LEILA_NATIVE_TEST_AGILITY").is_some_and(|v| v == "1") {
++        assert_eq!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows"));
++        assert_eq!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"));
++        println!("cargo:rustc-cfg=leila_native_test_agility");
++    }
+     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+     let crates = here.join("..");
+     let root = crates.join("..");
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 4928384..2a4a3c2 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -1560,6 +1560,10 @@ fn say_separation_switches() {
+ }
+ 
+ fn create() -> anyhow::Result<Host> {
++    let warp = cfg!(feature = "diagnostics") && crate::switch::on("LEILA_D3D12_WARP");
++    if warp {
++        leila_shader::emit::host::load_warp_runtime().map_err(anyhow::Error::msg)?;
++    }
+     unsafe {
+         let debug = cfg!(feature = "diagnostics") && crate::switch::on("LEILA_D3D12_DEBUG");
+         if debug {
+@@ -1605,7 +1609,7 @@ fn create() -> anyhow::Result<Host> {
+             }
+         }
+         let mut device: Option<ID3D12Device> = None;
+-        if cfg!(feature = "diagnostics") && crate::switch::on("LEILA_D3D12_WARP") {
++        if warp {
+             let adapter = warp_adapter().context("selecting the WARP adapter")?;
+             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)
+                 .context("D3D12CreateDevice(WARP, FL 12_0, ID3D12Device)")?;
+@@ -1769,6 +1773,8 @@ impl Host {
+ }
+ 
+ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
++    leila_shader::emit::host::load_warp_runtime()
++        .map_err(|message| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, message))?;
+     unsafe {
+         let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+         let adapter: IDXGIAdapter = factory.EnumWarpAdapter()?;
+@@ -2115,6 +2121,7 @@ mod tests {
+ 
+     #[test]
+     fn warp_adapter_accepts_only_software() {
++        leila_shader::emit::host::load_warp_runtime().expect("explicit WARP runtime setup");
+         let raw = unsafe {
+             let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+             else {
+diff --git a/crates/leila-gpu/src/lib.rs b/crates/leila-gpu/src/lib.rs
+index 8443c73..b4c17ec 100644
+--- a/crates/leila-gpu/src/lib.rs
++++ b/crates/leila-gpu/src/lib.rs
+@@ -1,3 +1,7 @@
++#[cfg(all(test, windows, target_env = "msvc", leila_native_test_agility))]
++#[path = "../../leila-shader/src/native_test_agility_tests.rs"]
++mod native_test_agility_tests;
++
+ #[cfg(windows)]
+ mod ahead;
+ #[cfg(windows)]
+diff --git a/crates/leila-shader/build.rs b/crates/leila-shader/build.rs
+index ad31db9..a940c53 100644
+--- a/crates/leila-shader/build.rs
++++ b/crates/leila-shader/build.rs
+@@ -24,6 +24,13 @@ fn fnv(state: &mut [u64; 2], bytes: &[u8]) {
+ }
+ 
+ fn main() {
++    println!("cargo:rustc-check-cfg=cfg(leila_native_test_agility)");
++    println!("cargo:rerun-if-env-changed=LEILA_NATIVE_TEST_AGILITY");
++    if std::env::var_os("LEILA_NATIVE_TEST_AGILITY").is_some_and(|v| v == "1") {
++        assert_eq!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows"));
++        assert_eq!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"));
++        println!("cargo:rustc-cfg=leila_native_test_agility");
++    }
+     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+     println!("cargo:rerun-if-changed=src");
+     println!("cargo:rerun-if-changed=Cargo.toml");
+diff --git a/crates/leila-shader/src/emit/host.rs b/crates/leila-shader/src/emit/host.rs
+index 2c993ce..9573e7d 100644
+--- a/crates/leila-shader/src/emit/host.rs
++++ b/crates/leila-shader/src/emit/host.rs
+@@ -10,6 +10,12 @@ use super::HostShader;
+ use super::container::SigElement;
+ use crate::dxbc::{Container, FourCC};
+ 
++/// Load an explicitly requested redistributable WARP before any D3D resources.
++/// Failure is fatal to the requested setup; never silently use inbox WARP.
++pub fn load_warp_runtime() -> Result<(), String> {
++    crate::warp_runtime::load().map(|_| ())
++}
++
+ const STRIDE_PARAMS: windows::core::GUID =
+     windows::core::GUID::from_u128(0x56f071ad_4993_4875_bbf7_6daaa5372d43);
+ 
+@@ -187,6 +193,9 @@ mod adapter_tests {
+ impl Host {
+     pub fn new(warp: bool) -> Result<Self, String> {
+         let warp = warp || std::env::var("LEILA_WARP").is_ok_and(|v| v == "1");
++        if warp {
++            load_warp_runtime()?;
++        }
+         unsafe {
+             if std::env::var_os("LEILA_D3D12_DEBUG").is_some_and(|v| v != "0") {
+                 let mut debug: Option<ID3D12Debug> = None;
+diff --git a/crates/leila-shader/src/lib.rs b/crates/leila-shader/src/lib.rs
+index 49a55b7..6e78711 100644
+--- a/crates/leila-shader/src/lib.rs
++++ b/crates/leila-shader/src/lib.rs
+@@ -13,6 +13,10 @@ pub mod spill;
+ pub mod structure;
+ #[cfg(test)]
+ mod oracle64;
++#[cfg(any(windows, test))]
++mod warp_runtime;
++#[cfg(all(test, windows, target_env = "msvc", leila_native_test_agility))]
++mod native_test_agility_tests;
+ 
+ pub use dxbc::{Container, FourCC, Part};
+ pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
+diff --git a/crates/leila-shader/src/native_test_agility_tests.rs b/crates/leila-shader/src/native_test_agility_tests.rs
+new file mode 100644
+index 0000000..626b7e1
+--- /dev/null
++++ b/crates/leila-shader/src/native_test_agility_tests.rs
+@@ -0,0 +1,49 @@
++//! The Agility loader reads exports from the EXE, so the application's exports
++//! do not cover Cargo's lib unit-test EXEs. Opt in at build time with
++//! LEILA_NATIVE_TEST_AGILITY=1 and deploy SDK 1.614.1's D3D12Core.dll (and matching
++//! SDKLayers when used) in a D3D12 subdirectory of EACH test EXE's directory.
++//! This module is compiled only into opted-in Windows MSVC test harnesses.
++
++#[used]
++#[unsafe(no_mangle)]
++#[allow(non_upper_case_globals)]
++pub static D3D12SDKVersion: u32 = 614;
++
++#[repr(transparent)]
++pub struct SdkPath(*const core::ffi::c_char);
++// This immutable pointer refers to a process-lifetime C string.
++unsafe impl Sync for SdkPath {}
++
++#[used]
++#[unsafe(no_mangle)]
++#[allow(non_upper_case_globals)]
++pub static D3D12SDKPath: SdkPath = SdkPath(c".\\D3D12\\".as_ptr());
++
++// COFF linker directives apply to lib unit-test EXEs too, without exporting
++// these names from ordinary library builds. Emit the directive directly:
++// a #[used] Rust static in .drectve also emits /INCLUDE for a symbol the linker
++// discards with this special section, causing an unresolved-symbol error.
++core::arch::global_asm!(
++    r#"
++    .section .drectve,"yn"
++    .ascii " /EXPORT:D3D12SDKVersion,DATA /EXPORT:D3D12SDKPath,DATA"
++    "#
++);
++
++#[test]
++fn test_harness_exports_pinned_agility_sdk() {
++    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
++    unsafe {
++        let executable = GetModuleHandleW(core::ptr::null());
++        assert!(!executable.is_null(), "current test executable");
++        let version = GetProcAddress(executable, c"D3D12SDKVersion".as_ptr().cast())
++            .expect("test EXE must export D3D12SDKVersion");
++        let path = GetProcAddress(executable, c"D3D12SDKPath".as_ptr().cast())
++            .expect("test EXE must export D3D12SDKPath");
++        assert_eq!(version as usize, (&raw const D3D12SDKVersion) as usize);
++        assert_eq!(path as usize, (&raw const D3D12SDKPath) as usize);
++        assert_eq!(*(version as *const u32), 614);
++        let path = *(path as *const *const core::ffi::c_char);
++        assert_eq!(core::ffi::CStr::from_ptr(path), c".\\D3D12\\");
++    }
++}
+diff --git a/crates/leila-shader/src/warp_runtime.rs b/crates/leila-shader/src/warp_runtime.rs
+new file mode 100644
+index 0000000..65852fe
+--- /dev/null
++++ b/crates/leila-shader/src/warp_runtime.rs
+@@ -0,0 +1,178 @@
++//! Explicit, process-lifetime selection of the redistributable WARP runtime.
++//! An unset LEILA_WARP_DLL leaves the normal Windows runtime selection intact.
++
++use std::path::Path;
++
++// Also checked after canonicalization so a symlink cannot bypass the location
++// restriction. Keeping the policy separate lets portable tests cover it.
++fn validate_location(dll: &Path, executable: &Path) -> Result<(), String> {
++    if !dll.is_absolute() {
++        return Err("LEILA_WARP_DLL must be an absolute path".into());
++    }
++    if !dll
++        .file_name()
++        .and_then(|v| v.to_str())
++        .is_some_and(|v| v.eq_ignore_ascii_case("d3d10warp.dll"))
++    {
++        return Err("LEILA_WARP_DLL must name d3d10warp.dll".into());
++    }
++    if dll.parent() == executable.parent() {
++        return Err(
++            "LEILA_WARP_DLL must be outside the executable directory (use a WARP subdirectory)"
++                .into(),
++        );
++    }
++    Ok(())
++}
++
++#[cfg(windows)]
++pub(crate) use platform::load;
++
++#[cfg(windows)]
++mod platform {
++    use std::ffi::OsString;
++    use std::os::windows::ffi::{OsStrExt, OsStringExt};
++    use std::path::{Path, PathBuf};
++    use std::sync::OnceLock;
++    use windows_sys::Win32::Foundation::HMODULE;
++    use windows_sys::Win32::System::LibraryLoader::{
++        GetModuleFileNameW, GetModuleHandleW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
++        LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
++    };
++
++    struct Loaded {
++        path: PathBuf,
++        // Intentionally retain the LoadLibrary reference for the entire process;
++        // devices and DXGI can continue using the image after this function.
++        _module: usize,
++    }
++
++    static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
++
++    fn canonical(path: &Path) -> Result<PathBuf, String> {
++        path.canonicalize()
++            .map_err(|e| format!("WARP runtime path {}: {e}", path.display()))
++    }
++
++    fn image_path(module: HMODULE) -> Result<PathBuf, String> {
++        let mut name = vec![0u16; 32_768];
++        let count =
++            unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) } as usize;
++        if count == 0 {
++            return Err(format!(
++                "GetModuleFileNameW(WARP): {}",
++                std::io::Error::last_os_error()
++            ));
++        }
++        if count >= name.len() {
++            return Err("GetModuleFileNameW(WARP) truncated the module path".into());
++        }
++        canonical(Path::new(&OsString::from_wide(&name[..count])))
++    }
++
++    fn check_image(module: HMODULE, requested: &Path) -> Result<(), String> {
++        let actual = image_path(module)?;
++        if actual != requested {
++            return Err(format!(
++                "WARP runtime conflict: loaded {}, requested {}; set LEILA_WARP_DLL before any Direct3D initialization",
++                actual.display(),
++                requested.display()
++            ));
++        }
++        Ok(())
++    }
++
++    fn load_selected(path: &Path) -> Result<Loaded, String> {
++        let name: Vec<u16> = "d3d10warp.dll\0".encode_utf16().collect();
++        let existing = unsafe { GetModuleHandleW(name.as_ptr()) };
++        if !existing.is_null() {
++            check_image(existing, path)?;
++        }
++        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
++        let module = unsafe {
++            LoadLibraryExW(
++                wide.as_ptr(),
++                core::ptr::null_mut(),
++                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
++            )
++        };
++        if module.is_null() {
++            return Err(format!(
++                "LoadLibraryExW({}): {}",
++                path.display(),
++                std::io::Error::last_os_error()
++            ));
++        }
++        check_image(module, path)?;
++        // A successful full-path load must not conceal another image that DXGI
++        // could still resolve by basename (for example the inbox WARP).
++        let selected = unsafe { GetModuleHandleW(name.as_ptr()) };
++        if selected.is_null() {
++            return Err("WARP runtime loaded but cannot be resolved by module name".into());
++        }
++        check_image(selected, path)?;
++        eprintln!("LEILA_WARP_DLL loaded and retained: {}", path.display());
++        Ok(Loaded {
++            path: path.to_owned(),
++            _module: module as usize,
++        })
++    }
++
++    pub(crate) fn load() -> Result<Option<&'static Path>, String> {
++        let Some(raw) = std::env::var_os("LEILA_WARP_DLL") else {
++            return LOADED
++                .get()
++                .map(|result| {
++                    result
++                        .as_ref()
++                        .map(|loaded| loaded.path.as_path())
++                        .map_err(Clone::clone)
++                })
++                .transpose();
++        };
++        let executable =
++            canonical(&std::env::current_exe().map_err(|e| format!("current executable: {e}"))?)?;
++        let requested = Path::new(&raw);
++        super::validate_location(requested, &executable)?;
++        let requested = canonical(requested)?;
++        super::validate_location(&requested, &executable)?;
++        let loaded = LOADED
++            .get_or_init(|| load_selected(&requested))
++            .as_ref()
++            .map_err(Clone::clone)?;
++        if loaded.path != requested {
++            return Err(format!(
++                "LEILA_WARP_DLL cannot change after loading {}",
++                loaded.path.display()
++            ));
++        }
++        Ok(Some(&loaded.path))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn redistributable_location_rejects_relative_exe_directory_and_wrong_name() {
++        let exe = std::env::current_exe().unwrap();
++        let directory = exe.parent().unwrap();
++        assert!(
++            validate_location(Path::new("WARP/d3d10warp.dll"), &exe)
++                .unwrap_err()
++                .contains("absolute")
++        );
++        assert!(
++            validate_location(&directory.join("d3d10warp.dll"), &exe)
++                .unwrap_err()
++                .contains("executable directory")
++        );
++        assert!(
++            validate_location(&directory.join("WARP/other.dll"), &exe)
++                .unwrap_err()
++                .contains("d3d10warp.dll")
++        );
++        assert!(validate_location(&directory.join("WARP/d3d10warp.dll"), &exe).is_ok());
++    }
++}
+-- 
+2.56.1
+

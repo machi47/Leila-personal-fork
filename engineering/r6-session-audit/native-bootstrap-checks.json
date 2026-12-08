@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "campaign": "leila-r6-session-repair-2026-12-07",
+  "scope": "Source-time bootstrap checks on Linux. The PE proof links Windows code but does not execute it. Native Windows, Radeon and gameplay execution remain separately qualified.",
+  "forkParent": "98be81f6350aee2db4b591b04fe079edb9fe833d",
+  "preparedEngineTree": "da741d00c739914476953280a82af21f56d468d6",
+  "engineCommit": "4636e779163856784d50fd1227b1949112d078a1",
+  "orderedPatchCount": 125,
+  "recipeSha256": "110f3943907671d7245b5719598c3d1435ab8331ce7daf418844d2eb2c3cef4e",
+  "checks": [
+    {
+      "name": "fresh-production-source-reconstruction",
+      "status": "passed",
+      "patches": 125,
+      "tree": "da741d00c739914476953280a82af21f56d468d6",
+      "elapsedSeconds": 6.14
+    },
+    {
+      "name": "prior-124-recipe-preservation",
+      "status": "passed",
+      "recipeSha256": "77ef581981ca39720065104c75ec15e8d61c52548f3dd3afa4c131ade6577221"
+    },
+    {
+      "name": "windows-target-gpu-and-shader-opt-in-test-check",
+      "status": "passed",
+      "packages": [
+        "leila-gpu",
+        "leila-shader"
+      ],
+      "environment": {
+        "LEILA_NATIVE_TEST_AGILITY": "1"
+      },
+      "features": [
+        "diagnostics",
+        "blake3/pure"
+      ],
+      "qualification": "MSVC cross-target type check with Linux C/ASM portability overrides; no native execution."
+    },
+    {
+      "name": "linked-x64-agility-export-fixture",
+      "status": "passed",
+      "fixtureSha256": "9e3f1b9c4cccee1bc01d831d1cb62c17d67753cc41410a06bdc0fe858dfb16f6",
+      "exports": {
+        "D3D12SDKVersion": 614,
+        "D3D12SDKPath": ".\\D3D12\\"
+      },
+      "nativeExecution": false
+    },
+    {
+      "name": "production-warp-location-guard",
+      "status": "passed",
+      "passed": 1,
+      "nativeExecutions": 0
+    },
+    {
+      "name": "pinned-runtime-installer-integrity",
+      "status": "passed",
+      "passed": 15,
+      "qualification": "Actual pinned NuGet archive extraction and hash/path refusal checks; Windows signatures and DLL loading not executed on Linux."
+    },
+    {
+      "name": "native-test-sidecar-deployment",
+      "status": "passed",
+      "passed": 25,
+      "windowsSpecificChecksNotExecuted": 4,
+      "qualification": "Actual portable file copy, corruption repair, source/hash rejection and environment restoration; no DLL loaded."
+    },
+    {
+      "name": "release-qualification",
+      "status": "passed",
+      "passed": 26
+    },
+    {
+      "name": "native-gate-refusal-mocks",
+      "status": "passed",
+      "passed": 28,
+      "nativeExecutions": 0
+    },
+    {
+      "name": "changed-powershell-syntax",
+      "status": "passed",
+      "scripts": 5
+    },
+    {
+      "name": "workflow-yaml-parse",
+      "status": "passed",
+      "buildSteps": 28
+    }
+  ],
+  "firstWindowsAttempt": "windows-first-attempt/attempt.json",
+  "nativeWindowsQualified": false,
+  "targetHardwareMeasured": false,
+  "releasePublished": false
+}

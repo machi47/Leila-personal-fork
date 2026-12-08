@@ -80,6 +80,20 @@ jobs:
           restore-keys: |
             windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v2-${{ steps.engine.outputs.lock_hash }}-
             windows-2022-${{ runner.arch }}-rust-1.98.1-candidate-v2-
+      - name: Install pinned Microsoft native test runtimes
+        run: |
+          $runtime = ./scripts/install-native-warp.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'leila-native-runtime')
+          @(
+            'LEILA_NATIVE_TEST_AGILITY=1'
+            "LEILA_WARP_DLL=$($runtime.warp.dllPath)"
+            "LEILA_WARP_DLL_SHA256=$($runtime.warp.dllSha256)"
+            "LEILA_NATIVE_AGILITY_DIRECTORY=$($runtime.agility.directory)"
+            "LEILA_AGILITY_CORE_SHA256=$($runtime.agility.coreSha256)"
+            "LEILA_AGILITY_LAYERS_SHA256=$($runtime.agility.layersSha256)"
+            "LEILA_NATIVE_RUNTIME_RECEIPT=$($runtime.receiptPath)"
+          ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Verify native test sidecar deployment
+        run: ./scripts/test-native-test-runtime.ps1
       - name: Require the installed x64 DXIL validator
         run: |
           $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -215,10 +229,13 @@ jobs:
       - name: Require R5 immutable inputs and native ownership gates
         id: r5_native
         timeout-minutes: 25
+        env:
+          LEILA_D3D12_WARP: '1'
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP 'leila-r5-native'
           New-Item -ItemType Directory -Path $evidence -Force | Out-Null
           Copy-Item engineering/parallel-r5/delivery/09-integration/native-tests.json $evidence
+          Copy-Item -LiteralPath $env:LEILA_NATIVE_RUNTIME_RECEIPT -Destination (Join-Path $evidence 'native-runtime.json')
           Start-Transcript -Path (Join-Path $evidence 'native-tests.txt')
           try {
             python scripts/validate-r5-inputs.py --output (Join-Path $evidence 'input-validation.json')
@@ -248,6 +265,7 @@ jobs:
           New-Item -ItemType Directory -Path $evidence -Force | Out-Null
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'engineering/r6-session-audit/native-tests.json'
           Copy-Item -LiteralPath $manifest -Destination $evidence
+          Copy-Item -LiteralPath $env:LEILA_NATIVE_RUNTIME_RECEIPT -Destination (Join-Path $evidence 'native-runtime.json')
           Start-Transcript -Path (Join-Path $evidence 'native-tests.txt')
           try {
             $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
@@ -307,6 +325,7 @@ jobs:
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'leila-tests'
           $evidence = Join-Path $env:RUNNER_TEMP 'leila-native-replay'
           New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          Copy-Item -LiteralPath $env:LEILA_NATIVE_RUNTIME_RECEIPT -Destination (Join-Path $evidence 'native-runtime.json')
           $log = Join-Path $evidence 'native-replay.log'
           $selector = 'emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available'
           $report = [ordered]@{
@@ -414,6 +433,7 @@ jobs:
           $nativeEvidence = Join-Path $env:RUNNER_TEMP 'leila-native-replay'
           Copy-Item (Join-Path $nativeEvidence 'native-replay.json') $destination
           Copy-Item (Join-Path $nativeEvidence 'native-replay.log') $destination
+          Copy-Item -LiteralPath $env:LEILA_NATIVE_RUNTIME_RECEIPT -Destination (Join-Path $destination 'native-runtime.json')
           $r5Path = Join-Path $env:RUNNER_TEMP 'leila-r5-native/native-results.json'
           $r5 = Get-Content -LiteralPath $r5Path -Raw | ConvertFrom-Json
           if ($r5.status -ne 'passed' -or $r5.executedTests -ne $r5.expectedTests -or $r5.executedTests -le 0) {

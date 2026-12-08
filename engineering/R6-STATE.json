@@ -18,8 +18,8 @@
     },
     "preserved_m1_export": "engine/candidates/r6-m1-14cbff4",
     "m1_disposition": "Retain all 18 original patches as an isolated candidate; shared section memory and raw sibling mirroring are not in the canonical recipe. See engineering/r6-session-audit/m1-candidate-memory-review.md.",
-    "candidate_engine_tree": "b440602b28ebf6837a60903c3ac626c75202e93a",
-    "ordered_patch_count": 124
+    "candidate_engine_tree": "da741d00c739914476953280a82af21f56d468d6",
+    "ordered_patch_count": 125
   },
   "regression_control": {
     "branch": "r6-base84",
@@ -96,7 +96,7 @@
     "General alias coherence across remaps between deferred landing merge and publication predates this repair; do not infer full generation-safe GPU forwarding from exact invalidation masks."
   ],
   "current_milestone": "Integrate bounded production repairs on the complete 106+14 source, require exact-source Windows native qualification, then validate FG imagery and matched FG-off performance on the target PC.",
-  "next_action": "Exact 124-patch source reconstructed and MSVC production/test targets checked; execute Windows candidate native gates. Then validate default/fallback and separate-UI imagery plus matched FG-off costs on target hardware.",
+  "next_action": "Execute the 125-patch Windows candidate with pinned Microsoft WARP and test-EXE Agility exports. First run passed 49/68 R5 tests before inbox WARP SM6.2 blocked device creation; no R6 tests or candidate were built. All native requirements remain. Then validate default/fallback and separate-UI imagery plus matched FG-off costs on target hardware.",
   "pending_presentation_work_deferred": [],
   "m1_design": {
     "name": "GPU-to-GPU alias forwarding by physical page",
@@ -190,7 +190,9 @@
     "targetHardwareMeasured": false,
     "releasePublished": false,
     "requiredNativeTests": "engineering/r6-session-audit/native-tests.json",
-    "sourceChecks": "engineering/r6-session-audit/source-checks.json"
+    "sourceChecks": "engineering/r6-session-audit/source-checks.json",
+    "firstWindowsAttempt": "engineering/r6-session-audit/windows-first-attempt/attempt.json",
+    "nativeBootstrapChecks": "engineering/r6-session-audit/native-bootstrap-checks.json"
   },
   "rgp_r62": {
     "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",
@@ -261,6 +263,7 @@
     "test": "r67 LEILA_RELAY_COPY=1, r68 + LEILA_LATE_WAIT_LISTS=1024 (diagnostics, not the milestone)",
     "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers",
     "status": "New source diagnosis reported by the other session. Dedicated-queue safety and the claimed causal connection to idle time require review and paired evidence; not a demonstrated architectural repair.",
-    "source_review": "The non-copy-queue readback is enqueued on the direct queue behind existing work. ahead=line().target only records fetch dedup history; it is not a fence wait target. The AMD launcher override predates this session. No change to the default is justified solely by that assignment."
+    "source_review": "The non-copy-queue readback is enqueued on the direct queue behind existing work. ahead=line().target only records fetch dedup history, not a fence wait. Exact relay cap waits for count below256, not necessarily full drain; count is released after CPU landing/publication. The AMD override predates this session. Separate-copy reads require stable producer-owned contents or later-writer exclusion, not only the already-completed producer fence.",
+    "review": "engineering/r6-session-audit/relay-critical-path-review.md"
   }
 }

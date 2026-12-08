@@ -52,6 +52,21 @@ function Invoke-R5NativeGate {
         results = $rows
         requiredEnvironment = $requiredEnvironment
     }
+    if ($env:LEILA_NATIVE_RUNTIME_RECEIPT) {
+        $runtimePath = [IO.Path]::GetFullPath($env:LEILA_NATIVE_RUNTIME_RECEIPT)
+        if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf)) {
+            throw 'The installed native runtime receipt is missing'
+        }
+        $report.nativeRuntime = [ordered]@{
+            installationReceiptSha256 = (Get-FileHash -LiteralPath $runtimePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            nativeTestAgility = $env:LEILA_NATIVE_TEST_AGILITY
+            warpRequested = $env:LEILA_D3D12_WARP
+            warpDll = $env:LEILA_WARP_DLL
+            warpDllSha256 = $env:LEILA_WARP_DLL_SHA256
+            agilityCoreSha256 = $env:LEILA_AGILITY_CORE_SHA256
+            agilityLayersSha256 = $env:LEILA_AGILITY_LAYERS_SHA256
+        }
+    }
     try {
         foreach ($case in $manifest.required) {
             $runIgnored = ($case.PSObject.Properties.Name -contains 'runIgnored') -and $case.runIgnored -eq $true

@@ -3,6 +3,38 @@
 # The small receipt directory is outside the restored Cargo target cache and is
 # shared only by sequential steps of this job.
 
+function Initialize-NativeTestRuntime {
+    param([Parameter(Mandatory=$true)][string]$Executable)
+    if ($env:LEILA_NATIVE_TEST_AGILITY -ne '1') { return }
+    if (-not [IO.Path]::IsPathFullyQualified($Executable) -or
+        -not $env:LEILA_NATIVE_AGILITY_DIRECTORY -or
+        -not [IO.Path]::IsPathFullyQualified($env:LEILA_NATIVE_AGILITY_DIRECTORY)) {
+        throw 'Native test Agility setup requires absolute executable and installed runtime paths'
+    }
+    $files = @(
+        @{ Name = 'D3D12Core.dll'; Hash = $env:LEILA_AGILITY_CORE_SHA256 },
+        @{ Name = 'D3D12SDKLayers.dll'; Hash = $env:LEILA_AGILITY_LAYERS_SHA256 }
+    )
+    $destination = Join-Path ([IO.Path]::GetDirectoryName($Executable)) 'D3D12'
+    [void][IO.Directory]::CreateDirectory($destination)
+    foreach ($file in $files) {
+        if ($file.Hash -cnotmatch '^[0-9a-f]{64}$') { throw "Missing pinned native runtime hash: $($file.Name)" }
+        $source = Join-Path $env:LEILA_NATIVE_AGILITY_DIRECTORY $file.Name
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ine $file.Hash) {
+            throw "Installed native runtime is missing or changed: $source"
+        }
+        $target = Join-Path $destination $file.Name
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $file.Hash) {
+            Copy-Item -LiteralPath $source -Destination $target -Force
+        }
+        if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $file.Hash) {
+            throw "Native test runtime deployment failed verification: $target"
+        }
+    }
+}
+
 function Get-NativeTestExecutable {
     param(
         [Parameter(Mandatory = $true)][string]$CrateName,
@@ -35,6 +67,12 @@ function Get-NativeTestExecutable {
         devDebug = $env:CARGO_PROFILE_DEV_DEBUG
         testDebug = $env:CARGO_PROFILE_TEST_DEBUG
         incremental = $env:CARGO_INCREMENTAL
+        nativeTestAgility = $env:LEILA_NATIVE_TEST_AGILITY
+        nativeAgilityDirectory = $env:LEILA_NATIVE_AGILITY_DIRECTORY
+        agilityCoreSha256 = $env:LEILA_AGILITY_CORE_SHA256
+        agilityLayersSha256 = $env:LEILA_AGILITY_LAYERS_SHA256
+        warpDll = $env:LEILA_WARP_DLL
+        warpDllSha256 = $env:LEILA_WARP_DLL_SHA256
     }
     $identity = $request | ConvertTo-Json -Depth 4 -Compress
     $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))).ToLowerInvariant()
@@ -50,6 +88,7 @@ function Get-NativeTestExecutable {
             [IO.Path]::IsPathRooted([string]$receipt.manifestPath) -and
             (Test-Path -LiteralPath $receipt.manifestPath -PathType Leaf)) {
             Write-Host "Using built test executable: $($receipt.executable)"
+            Initialize-NativeTestRuntime -Executable ([string]$receipt.executable)
             return $receipt
         }
         Write-Host "Test executable receipt is no longer usable; rebuilding $CrateName ($TargetKind; features='$featureKey')"
@@ -144,6 +183,7 @@ function Get-NativeTestExecutable {
         dynamicLibraryPaths = @($libraryPaths | Select-Object -Unique)
     }
     $temporaryPath = "$receiptPath.tmp"
+    Initialize-NativeTestRuntime -Executable $executable
     $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporaryPath -Encoding utf8
     Move-Item -LiteralPath $temporaryPath -Destination $receiptPath -Force
     return [pscustomobject]$receipt

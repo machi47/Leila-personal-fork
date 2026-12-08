@@ -155,7 +155,8 @@ def validate_r6(folder: Path, source: str, candidate: dict, build: dict, read) -
         raise ValueError("R6 trusted native manifest is invalid")
     for row in required:
         if (not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k]
-                for k in ("crate", "features", "selector"))
+                for k in ("crate", "selector"))
+                or not isinstance(row.get("features"), str)
                 or type(row.get("expectedCount")) is not int or row["expectedCount"] <= 0
                 or type(row.get("runIgnored", False)) is not bool):
             raise ValueError("R6 trusted native manifest contains an invalid selector")

@@ -18,5 +18,21 @@
   "installPerformed": false,
   "gameplayLoaded": false,
   "exactMissionStateVerified": false,
-  "interpretation": "Repository label suggests an early Chapter 1 house checkpoint. File structure and CRC are verified; exact earliest free-roam state and title-version compatibility require loading it."
+  "interpretation": "Repository labels this an early Chapter 1 house checkpoint. The actual autosave header refers to going out fishing. CRC and layout are verified, but exact completion/spawn/free-roam state and title-version compatibility require loading it.",
+  "readableAutosaveHeader": {
+    "encoding": "UTF-16LE",
+    "text": "(自動儲存) 出門獵魚",
+    "approximateEnglish": "(Autosave) Going out fishing",
+    "observedAt": [
+      {
+        "path": "saves/0009000000000001/00000000-0000-0000-0000-00007952987a/SARC0015~f3ad35e1a05a7da0/v8/0",
+        "offsetBytes": 40
+      },
+      {
+        "path": "saves/0009000000000001/00000000-0000-0000-0000-00007952987a/SARC0015~f3ad35e1a05a7da0/v8/1",
+        "offsetBytes": 36
+      }
+    ],
+    "qualification": "Readable label does not establish mission-completed flag, coordinates or free-roam availability."
+  }
 }

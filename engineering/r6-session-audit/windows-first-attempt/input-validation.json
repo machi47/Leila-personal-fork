@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "immutable input, ancestry, complete inventory, hashes and Git-parsed patch ownership only",
+  "inputCount": 8,
+  "fileCount": 114,
+  "inputs": [
+    {
+      "lane": "01-producer-heap",
+      "commit": "98fa48a1c778b7704b5bf4ef12d8daf78fddf8e9",
+      "receiptState": "partial",
+      "verifiedFiles": 8,
+      "patchInventory": []
+    },
+    {
+      "lane": "02-descriptor-lifetimes",
+      "commit": "63681a449f3eafc209570fae7d10992e3fe6981f",
+      "receiptState": "partial",
+      "verifiedFiles": 8,
+      "patchInventory": [
+        {
+          "path": "patches/01-deferred-state.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-gpu/src/descriptor/host/deferred.rs"
+          ]
+        },
+        {
+          "path": "patches/02-wire-descriptor-retirement.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-gpu/src/descriptor.rs",
+            "crates/leila-gpu/src/descriptor/host.rs"
+          ]
+        },
+        {
+          "path": "patches/03-preserve-lease-order.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-gpu/src/descriptor/host/deferred.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "lane": "03-native-half",
+      "commit": "4a0ef63f7502c50f4f0fa0e333efbd2481121918",
+      "receiptState": "partial",
+      "verifiedFiles": 20,
+      "patchInventory": [
+        {
+          "path": "patches/0001-half-representation.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-shader/src/emit/bitcode.rs",
+            "crates/leila-shader/src/emit/bitcode/opt.rs",
+            "crates/leila-shader/src/emit/shader.rs"
+          ]
+        },
+        {
+          "path": "patches/0002-gated-packed-half.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-shader/src/emit/lower.rs",
+            "crates/leila-shader/src/emit/lower/round16.rs",
+            "crates/leila-shader/src/emit/mod.rs",
+            "crates/leila-shader/src/emit/native_half.rs"
+          ]
+        },
+        {
+          "path": "patches/0003-native-half-tests.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-shader/src/emit/bitcode.rs",
+            "crates/leila-shader/src/emit/bitcode/native_half_tests.rs",
+            "crates/leila-shader/src/emit/bitcode/opt.rs",
+            "crates/leila-shader/src/emit/lower.rs",
+            "crates/leila-shader/src/emit/lower/round16.rs",
+            "crates/leila-shader/src/emit/native_half.rs"
+          ]
+        },
+        {
+          "path": "patches/0004-native-readback.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-shader/src/emit/valu_tests.rs"
+          ]
+        },
+        {
+          "path": "patches/0005-chain-boundary-tests.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-shader/src/emit/lower.rs",
+            "crates/leila-shader/src/emit/valu_tests.rs"
+          ]
+        },
+        {
+          "path": "integration/0001-capability-cache.patch",
+          "kind": "shared-attachment",
+          "paths": [
+            "crates/leila-gpu/src/host.rs",
+            "crates/leila-gpu/src/shader_cache.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "lane": "04-storage-io",
+      "commit": "1e45a78f6af30850109a9d6ba140d33b4e0108f3",
+      "receiptState": "partial",
+      "verifiedFiles": 11,
+      "patchInventory": [
+        {
+          "path": "patches/01-completion-backend.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/dstorage/completion_io.rs"
+          ]
+        },
+        {
+          "path": "patches/02-scheduler-codec-wiring.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/dstorage.rs"
+          ]
+        },
+        {
+          "path": "patches/03-shared-completion-progress.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/dstorage/completion_io.rs"
+          ]
+        },
+        {
+          "path": "patches/04-ownership-native-tests.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/dstorage.rs",
+            "crates/leila-hle/src/modules/dstorage/completion_io_tests.rs"
+          ]
+        },
+        {
+          "path": "patches/05-partial-remap-admission-tests.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/dstorage/completion_io_tests.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "lane": "05-audio-async",
+      "commit": "21b0c1b8a09bdc27bb39f74003fb0fefd5a6da7b",
+      "receiptState": "partial",
+      "verifiedFiles": 7,
+      "patchInventory": [
+        {
+          "path": "xma-carry.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/audio.rs"
+          ]
+        },
+        {
+          "path": "async-ownership.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/xasync.rs"
+          ]
+        },
+        {
+          "path": "audio-bounded-pump.patch",
+          "kind": "core",
+          "paths": [
+            "crates/leila-hle/src/modules/audio.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "lane": "06-rage-streaming",
+      "commit": "cd0bdae10142877f7c4556416f2e7739d7b82444",
+      "receiptState": "partial",
+      "verifiedFiles": 30,
+      "patchInventory": []
+    },
+    {
+      "lane": "07-rdna-contracts",
+      "commit": "c2acff2375260ca9b11565cab2ce012239e1fa90",
+      "receiptState": "partial",
+      "verifiedFiles": 17,
+      "patchInventory": []
+    },
+    {
+      "lane": "08-cnf-delta",
+      "commit": "06b0f96fdc0eff69de78bff03ec371edb6b5e7d4",
+      "receiptState": "partial",
+      "verifiedFiles": 13,
+      "patchInventory": []
+    }
+  ]
+}
