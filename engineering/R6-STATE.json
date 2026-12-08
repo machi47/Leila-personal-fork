@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-07",
+ "updated": "2026-12-08T10:20-07:00",
  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
  "development_source": {
   "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -67,7 +67,9 @@
   "GPU: 36-38 ms a frame over ~1,400 pipelines, no hot spot",
   "Existing switches cover little: LEILA_INPLACE=3 14 MB, +INPLACE_VIEW=2 20 MB (section views refused); LAZY_BACK no reproducible gain (r55 34 FPS was a scene artefact, r57 18.8)",
   "Frame generation artefacts are generated frames only (dxcam captures); camera pose and generation rectangle fixed on r6-base84 (2f093b7), fading titles still warp (needs FSR UI resource) - deferred by spec",
-  "r61 (106, NOFG): GPU executes title lists 36.2 ms/frame + 8.5 ms idle; ~223 lists/frame; title thread settles ~1x/frame for '256 lists in the air' (20-27 ms waiting for the card); relay thread waits 32.6 ms for card fetches; per frame 5 MB sent up, ~800 pieces compared on the card, ~200 fetched (6 MB). => GPU busy time is the ceiling (removing all CPU waits caps at ~27 FPS); 60 FPS needs GPU work per frame < ~15 ms"
+  "r61 (106, NOFG): GPU executes title lists 36.2 ms/frame + 8.5 ms idle; ~223 lists/frame; title thread settles ~1x/frame for '256 lists in the air' (20-27 ms waiting for the card); relay thread waits 32.6 ms for card fetches; per frame 5 MB sent up, ~800 pieces compared on the card, ~200 fetched (6 MB). => GPU busy time is the ceiling (removing all CPU waits caps at ~27 FPS); 60 FPS needs GPU work per frame < ~15 ms",
+  "2026-12-08: game map (engineering/game-map/GAME-MAP.md): RDS5 .ttpf layout verified exactly; 89% of texture blocks zlib, rest BCn/BCPack; Leila decodes all on CPU workers",
+  "2026-12-08: legacy-mul and barrier ceilings both flat (see benchmarks.ceilings_2026_12_08)"
  ],
  "failed_or_neutral": [
   {
@@ -83,8 +85,8 @@
   "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
- "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "1) r94 RGP capture of r6-m1d -> GUI frame summary: real GPU busy vs frame (r62: 23 ms work in 45 ms frame, CPU-bound verdict, 580 submissions, 3527 barriers, 11518 cache invalidations/frame); 2) if sync/CPU-bound: attack submission count/barrier precision (list.rs replay_narrow_barrier_groups ACCESS_COMMON) and the relay/fence critical path; 3) shader: movrel alloca window, TemporalResolve_ReflectiveCaustics",
+ "current_milestone": "r6-m2: resident decoded stream (exploits 64 GB host RAM: removes re-read + re-decode of immutable archive ranges) + precise barrier access scopes; series40 running (verify oracle, A/B each mechanism, m1d control)",
+ "next_action": "1) series40 results: accept/reject resident stream and precise access on FPS + p95/p99; 2) redundancy census (diagnostic): per-pass output hashes frame-to-frame -> GPU ms of memoizable/dead work (equivalent output, less work); 3) offline GPU-native conversion of streamed data (BCPack->BCn, zlib->GDeflate or pre-decoded) and prewarming resident stream from a recorded access log; 4) owner-steering lanes (research/r6-boundary-causality, research/r7-*): hardware engine utilization (re-expanding sampler) decides Cuts A/B/C/E",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -253,6 +255,31 @@
    "M1 off A/B": "r90/r92 m1d 26.80/26.70 (p95 45.1) vs r91/r93 m1c 27.28/27.51 (p95 48.4/47.4): M1 worth ~2.5% but unsafe -> off",
    "visual": "v87/v88 in-world cutscene frames (LEILA_CAPTURE_WORLD=1, diag build) correct with new defaults",
    "internal_resolution": "title renders 2560x1440 internally, outputs 3840x2160 (equivalent work to console upscale)"
+  },
+  "ceilings_2026_12_08": {
+   "build": "r6-ceiling (branch r6-ceiling, leila-r6c, diagnostic only, tree f8961c47, exe 5C5D1FCD)",
+   "c101_control_r6m1d": {
+    "fps": 27.31,
+    "p95_ms": 44.5,
+    "p99_ms": 54.7
+   },
+   "c98_legacy_mul_plain": {
+    "fps": 27.38,
+    "p95_ms": 45.4,
+    "note": "legacy-multiply emulation removed entirely: no gain -> not ALU-bound on that class"
+   },
+   "c100_barriers_dropped": {
+    "fps": 25.99,
+    "p95_ms": 44.9,
+    "note": "all translated title barriers dropped: no gain -> barrier/cache flushes are not the frame limiter (Cut D low value)"
+   }
+  },
+  "t102_functional_map": {
+   "note": "r6-m1d, LEILA_DSTORAGE_LOG + CARD_METER_PIPELINES (serialized, 21.9 FPS)",
+   "streaming": "371,624 requests/233 s; 13.5 GB disk -> 30.6 GB decoded; gameplay mean ~130 MB/s decoded, peaks 427; enqueue->done p50 6 ms p90 109 p99 440",
+   "rereads": "53% of decoded bytes are re-requests of identical (file,offset) ranges; median 10 s after first load, p90 102 s; unique working set 13.6 GB",
+   "frame_correlation": "highest-streaming quarter of seconds: mean frame 47.8 ms, worst/s 73.5; lowest quarter: 37.8 / 47.6",
+   "gpu_distribution": "~225 title lists/frame, top list 2.96 ms, top-10 ~15.8 ms of ~40 (serialized): broad per-pipeline cost, no single hotspot"
   }
  },
  "critical_path_finding": {
