@@ -35,7 +35,7 @@ function schedule(nodes,edges,start,end){
  }
  check(top.length===nodes.length,"dependency cycle");
  const latest=new Map([[end,finish.get(end)]]);
- for(const id of top.slice().reverse()){if(id===end)continue;const next=out.get(id).filter(e=>latest.has(e.to));if(next.length)latest.set(id,Math.min(...next.map(e=>latest.get(e.to)))-map.get(id).duration_us)}
+ for(const id of top.slice().reverse()){if(id===end)continue;const next=out.get(id).filter(e=>latest.has(e.to));if(next.length)latest.set(id,next.reduce((v,e)=>Math.min(v,latest.get(e.to)),Infinity)-map.get(id).duration_us)}
  const path=[];for(let id=end;id!==null;id=parent.get(id))path.unshift(id);
  check(path[0]===start,"target not rooted at start");
  const rows=top.map(id=>({id,begin_us:begin.get(id),end_us:finish.get(id),slack_us:latest.has(id)?latest.get(id)-begin.get(id):null,feeds_target:latest.has(id)}));
@@ -53,11 +53,12 @@ function analyzeDag(doc){
  let closureOk=Math.abs(residual)<=tolerance;
  // A fitted end time alone is not a proof. Compare every supplied exclusive span.
  const observedErrors=[];
+ const rowById=new Map(baseline.rows.map(r=>[r.id,r]));
  for(const n of doc.nodes){
    if(n.observed_begin_us===undefined&&n.observed_end_us===undefined){closureOk=false;observedErrors.push({id:n.id,error:"unobserved"});continue}
    const a=num(n.observed_begin_us,"observed begin"),b=num(n.observed_end_us,"observed end");
    check(b>=a,"negative observed span");
-   const row=baseline.rows.find(r=>r.id===n.id);
+   const row=rowById.get(n.id);
    const err=Math.max(Math.abs(a-row.begin_us),Math.abs(b-row.end_us));
    if(err>tolerance){closureOk=false;observedErrors.push({id:n.id,error_us:err})}
  }
@@ -105,8 +106,10 @@ function frameMetrics(rows,start,end){
  check(present>0,"no title presents");
  const singles=complete.filter(r=>r.title_presents===1&&r.title_interval_ms>0).map(r=>r.title_interval_ms);
  const titleIntervalCoverage=singles.length/present;
+ const titleRank=Math.ceil(.95*present),missing=present-singles.length,sortedSingles=singles.slice().sort((a,b)=>a-b);
+ const bounds={lower_ms:titleRank<=missing?0:sortedSingles[titleRank-missing-1],upper_ms:titleRank>singles.length?null:sortedSingles[titleRank-1]};
  const failed=complete.filter(r=>r.present_status!==0&&r.present_status!==1).length;
- return {window_requested_ms:[start,end],covered_ms:elapsed,coverage:elapsed/(end-start),title_presents:present,host_rows:complete.length,title_fps:1000*present/elapsed,host_fps:1000*complete.length/elapsed,mean_title_cadence_ms:elapsed/present,host_interval_p95_ms:pct(complete.map(r=>r.frame_ms),.95),title_interval_p95_ms:titleIntervalCoverage>=.95?pct(singles,.95):null,title_interval_singleton_coverage:titleIntervalCoverage,draws_per_title:sum("draws")/present,dispatches_per_title:sum("dispatches")/present,dropped:sum("dropped"),pipe_made:sum("pipe_made"),pipe_loaded:sum("pipe_loaded"),shader_misses:sum("shader_misses"),nonpresent_success_or_failure_rows:failed,warning:"Title throughput uses title_presents deltas; host intervals include internal presents. Title percentile only when >=95% of title events have individually represented intervals."};
+ return {window_requested_ms:[start,end],covered_ms:elapsed,coverage:elapsed/(end-start),title_presents:present,host_rows:complete.length,title_fps:1000*present/elapsed,host_fps:1000*complete.length/elapsed,mean_title_cadence_ms:elapsed/present,host_interval_p95_ms:pct(complete.map(r=>r.frame_ms),.95),title_interval_p95_ms:missing===0?pct(singles,.95):null,title_interval_p95_bounds:bounds,title_interval_singleton_coverage:titleIntervalCoverage,draws_per_title:sum("draws")/present,dispatches_per_title:sum("dispatches")/present,dropped:sum("dropped"),pipe_made:sum("pipe_made"),pipe_loaded:sum("pipe_loaded"),shader_misses:sum("shader_misses"),nonpresent_success_or_failure_rows:failed,warning:"Title throughput uses title_presents deltas; host intervals include internal presents. Title percentile only with complete singleton coverage; null upper bound means unbounded from recorded individual intervals. Window-edge intervals may span outside the selected window."};
 }
 
 function assessPair(a,b,limits){

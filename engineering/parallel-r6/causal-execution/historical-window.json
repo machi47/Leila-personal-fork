@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "archive_sha256": "47c0077e38047f134f3b6b576183a896f6fc194f7db283da22a972be2155fd23",
+  "source": "Historical 84-patch user diagnostics, not latest candidate or matched NOFG test",
+  "window_ms": [
+    179315.409,
+    239315.409
+  ],
+  "covered_ms": 59963.538,
+  "host_rows": 984,
+  "title_presents": 983,
+  "title_fps": 16.393295539032405,
+  "host_fps": 16.409972340191135,
+  "singleton_title_coverage": 0.47914547304170907,
+  "host_interval_p95_ms": 92.01,
+  "title_interval_p95_ms": null,
+  "rows_lost": 0,
+  "failed_or_other_present": 0,
+  "per_title": {
+    "draws": 4398.956256358088,
+    "dispatches": 1816.0793489318412,
+    "copyback_ms": 35.549465920651066,
+    "copyback_mb": 1.176500508646999,
+    "prep_ms": 14.710157680569685,
+    "submit_before_prep_ms": 14.039937945066123,
+    "card_lists_ms": 38.09745473041709,
+    "waited_card_ms": 22.775516785350966,
+    "card_idle_ms": 15.672746693794506
+  },
+  "pipe_made": 13,
+  "pipe_loaded": 9,
+  "shader_misses": 0,
+  "dropped": 0,
+  "method": "Independent Python standard-library extraction of the complete intervals in the retained final 60 seconds. All per-title counters may overlap. This is not acceptance evidence."
+}
