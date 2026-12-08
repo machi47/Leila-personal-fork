@@ -1,0 +1,99 @@
+From 12b4af38e0535fdb2dbb3ada20d9aaded277c650 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 13:19:01 -0700
+Subject: [PATCH 01/18] Attribute our first touches of landed pages to call
+ sites
+
+LEILA_LAND_READS=1 already counted whether landed pages were first touched
+by the title or by our own code; on the installed build ~97% of first
+touches are ours (466 of ~476 pages per frame). Record the faulting frame
+and its callers inside leila.exe per distinct stack and report the top
+stacks, so the consumer that forces each GPU->CPU landing can be named.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/land/reads.rs | 54 ++++++++++++++++++++++++++++++
+ 1 file changed, 54 insertions(+)
+
+diff --git a/crates/leila-gpu/src/land/reads.rs b/crates/leila-gpu/src/land/reads.rs
+index 2c5482a..731e4f2 100644
+--- a/crates/leila-gpu/src/land/reads.rs
++++ b/crates/leila-gpu/src/land/reads.rs
+@@ -34,6 +34,38 @@ static COUNTS: [AtomicU64; n::COUNT] = [const { AtomicU64::new(0) }; n::COUNT];
+ 
+ static REGIONS: Mutex<BTreeMap<usize, [u64; 5]>> = Mutex::new(BTreeMap::new());
+ 
++/// Call sites of our own first touches: up to `DEPTH` return addresses (offsets into leila.exe) starting
++/// at the faulting instruction, counted per distinct stack. Symbolize offline against the build's PDB
++/// (image base 0x140000000), e.g. `llvm-symbolizer --obj=leila.exe 0x140000000+offset`.
++const DEPTH: usize = 6;
++static SITES: Mutex<BTreeMap<[u32; DEPTH], (u64, u64)>> = Mutex::new(BTreeMap::new());
++
++fn site(fault: usize, write: bool) {
++    let (from, to) = ours();
++    let mut raw = [std::ptr::null_mut::<core::ffi::c_void>(); 32];
++    let got = unsafe {
++        windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(0, raw.len() as u32, raw.as_mut_ptr(), std::ptr::null_mut())
++    } as usize;
++    // Frames up to the exception dispatcher belong to this handler; the faulting frame follows it.
++    let start = raw[..got].iter().position(|&a| a as usize == fault).unwrap_or(got);
++    let mut key = [0u32; DEPTH];
++    key[0] = fault.saturating_sub(from) as u32;
++    let mut k = 1;
++    for &a in raw[..got].iter().skip(start + 1) {
++        if k == DEPTH {
++            break;
++        }
++        let a = a as usize;
++        if (from..to).contains(&a) {
++            key[k] = (a - from) as u32;
++            k += 1;
++        }
++    }
++    let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
++    let e = sites.entry(key).or_default();
++    if write { e.1 += 1 } else { e.0 += 1 }
++}
++
+ const REGION: usize = 1 << 20;
+ 
+ fn region(page: usize, which: usize, by: u64) {
+@@ -173,6 +205,9 @@ unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
+         },
+         1,
+     );
++    if by_us {
++        site(r.ExceptionAddress as usize, write);
++    }
+     count(n::FRAMES, crate::frame::current().saturating_sub(frame));
+     region(at / PAGE, if by_us { 4 } else if write { 3 } else { 2 }, 1);
+     EXCEPTION_CONTINUE_EXECUTION
+@@ -200,6 +235,25 @@ pub(super) fn log(frames: f64) {
+         kept().len(),
+         if touched == 0 { 0.0 } else { c[n::FRAMES] as f64 / touched as f64 },
+     );
++    {
++        let sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
++        let mut top: Vec<(&[u32; DEPTH], &(u64, u64))> = sites.iter().collect();
++        top.sort_by_key(|(_, c)| std::cmp::Reverse(c.0 + c.1));
++        let total: u64 = sites.values().map(|c| c.0 + c.1).sum();
++        let list: Vec<String> = top
++            .iter()
++            .take(12)
++            .map(|(k, c)| {
++                let chain: Vec<String> = k.iter().filter(|&&o| o != 0).map(|o| format!("{o:#x}")).collect();
++                format!("{}r/{}w [{}]", c.0, c.1, chain.join("<"))
++            })
++            .collect();
++        tracing::info!(
++            "landed pages first touched by our code, by call site since the start (LEILA_LAND_READS=1; leila.exe offsets,              faulting frame first): {total} touches over {} stacks; top: {}",
++            sites.len(),
++            list.join("; ")
++        );
++    }
+     let r: Vec<(usize, [u64; 5])> = REGIONS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&k, &v)| (k, v)).collect();
+     let mut never: Vec<(usize, usize, u64, u64)> = Vec::new();
+     for &(k, v) in &r {
+-- 
+2.49.0.windows.1
+
