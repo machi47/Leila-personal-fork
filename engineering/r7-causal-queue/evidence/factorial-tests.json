@@ -1,0 +1,7 @@
+{
+  "runtime": "ECMAScript isolate; exact serialized analysis and test functions executed",
+  "passed": 8,
+  "failed": 0,
+  "nativeLab": "Not compiled or executed",
+  "rustAttachment": "Not compiled; standalone rustc --test required"
+}
