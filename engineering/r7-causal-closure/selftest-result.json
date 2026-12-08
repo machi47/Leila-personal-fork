@@ -1,5 +1,5 @@
 {
-  "tests": 43,
+  "tests": 44,
   "status": "pass",
   "scope": "pure executable model and trace parser; not native D3D12 or gameplay"
 }

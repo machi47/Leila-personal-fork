@@ -2,7 +2,11 @@
 // Requires Windows SDK with enhanced barriers and MSVC x64. No driver or system modifications.
 // Build from x64 Native Tools Command Prompt:
 // cl /nologo /std:c++17 /EHsc /O2 /W4 native_probe.cpp d3d12.lib dxgi.lib d3dcompiler.lib
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
+#include <d3d12sdklayers.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -17,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <utility>
 using Microsoft::WRL::ComPtr;
 static void hr(HRESULT h, const char* what) {
     if (FAILED(h)) throw std::runtime_error(std::string(what) + " HRESULT " + std::to_string(static_cast<unsigned long>(h)));

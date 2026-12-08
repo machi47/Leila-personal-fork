@@ -17,7 +17,7 @@ Primary contracts:
 
 ## Deliverable A: independent executable closure machinery
 
-`closure.mjs` runs on Node >=18 with no package installs. Its pure functions were executed in an independent JS environment: 43 passing tests at first commit. Run:
+`closure.mjs` runs on Node >=18 with no package installs. Its pure functions were executed in an independent JS environment: 44 passing tests at the hardened checkpoint (exact committed core re-executed). Run:
 ```powershell
 node engineering/r7-causal-closure/closure.mjs selftest
 node engineering/r7-causal-closure/closure.mjs solve engineering/r7-causal-closure/example-graph.json

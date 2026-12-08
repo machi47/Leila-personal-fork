@@ -106,7 +106,16 @@ function batchPlan(input){
  const maxLists=input.maxLists??16;check(Number.isInteger(maxLists)&&maxLists>=2&&maxLists<=64,"maxLists out of bounds");
  const ids=new Set(),groups=[];let current=null;
  const keys=["closed","allocatorRetained","resourcesRetained","completePhysicalAccesses","noHiddenAccess","noImplicitDecayDependence","noAliasingOrMappingBoundary","noQueryOrPresentationBoundary","intermediateCompletionUnobservable","noExternalFenceOrWait"];
- const eligible=(x)=>typeof x.queue==="string"&&keys.every(k=>x.proof?.[k]===true)&&Array.isArray(x.accesses)&&x.accesses.length>0&&x.accesses.every(a=>typeof a.physical==="string"&&a.physical.length&&Number.isSafeInteger(a.generation)&&a.generation>0&&["read","write"].includes(a.mode));
+ const eligible=(x)=>{
+  if(typeof x.queue!=="string"||!x.queue.trim()||!keys.every(k=>x.proof?.[k]===true)||!Array.isArray(x.accesses)||!x.accesses.length)return false;
+  const generations=new Map();
+  for(const a of x.accesses){
+   if(!a||typeof a.physical!=="string"||!a.physical.length||!Number.isSafeInteger(a.generation)||a.generation<=0||!["read","write"].includes(a.mode))return false;
+   if(generations.has(a.physical)&&generations.get(a.physical)!==a.generation)return false;
+   generations.set(a.physical,a.generation);
+  }
+  return true;
+ };
  for(const x of input.lists){
   check(typeof x.id==="string"&&x.id&&!ids.has(x.id),"duplicate list identity");ids.add(x.id);
   if(!eligible(x)){current=null;groups.push({queue:x.queue??"unknown",ids:[x.id],reason:"unproven boundary/access/lifetime"});continue}
@@ -133,6 +142,7 @@ function selftest(){
  const item=(id,physical,mode="read",generation=1,over={})=>({id,queue:"direct",proof:{...proof},accesses:[{physical,generation,mode}],...over});
  const b=batchPlan({schema:1,lists:[item("A","P","write"),item("B","Q","read"),item("C","P","read"),item("D","P","read"),item("E","P","read",2),item("F","R","read",1,{proof:{...proof,intermediateCompletionUnobservable:false}}),item("G","S"),item("H","T","read",1,{queue:"compute"})]});
  eq(b.groups.map(x=>x.ids),[["A","B"],["C","D"],["E"],["F"],["G"],["H"]],"batch conflict, generation, observable boundary, queue");for(const k of Object.keys(proof)){const a=batchPlan({schema:1,lists:[item("A","P"),item("B","Q","read",1,{proof:{...proof,[k]:false}})]});eq(a.proposedExecuteCalls,2,`batch refuse ${k}`)}throws(()=>batchPlan({schema:1,lists:[item("A","P"),item("A","Q")]}),"duplicate list");
+ eq(batchPlan({schema:1,lists:[item("A","P"),item("B","Q","read",1,{accesses:[{physical:"Q",generation:1,mode:"read"},{physical:"Q",generation:2,mode:"read"}]})]}).proposedExecuteCalls,2,"intra-list generation conflict");
  return {tests:n,status:"pass",scope:"pure executable model and trace parser; not native D3D12 or gameplay"};
 }
 
