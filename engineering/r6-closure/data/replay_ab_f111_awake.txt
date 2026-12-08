@@ -1,0 +1,49 @@
+A busy loops2-5 29.73 ms picture f632418c
+A busy loops2-5 29.63 ms picture f632418c
+A busy loops2-5 29.54 ms picture f632418c
+B busy loops2-5 25.06 ms picture f632418c
+B busy loops2-5 25.11 ms picture f632418c
+B busy loops2-5 25.24 ms picture f632418c
+pipeline                                                        A ms    B ms   delta spread
+[compute 9c15f00bc28065f6]                                     4.607   0.014  -4.594  0.072
+[compute 8bb272e763f76148]                                     1.295   1.387  +0.093  0.009
+[compute f0c91b4d2578f5bf]                                     1.249   1.243  -0.006  0.007
+[mesh 0e77ca0ac2c40d53, pixel 25c29d269d478607]                0.525   0.528  +0.004  0.011
+leila: argument clamp                                          0.448   0.456  +0.008  0.019
+leila: card compare                                            0.296   0.296  +0.000  0.001
+[vertex 1df91ec81a678fd0, pixel 2d0cace65bc05bb2]              0.221   0.212  -0.009  0.016
+[compute 39f0e9aeb156a61c]                                     0.214   0.176  -0.038  0.105
+[compute 84cab312955c0693]                                     0.209   0.211  +0.001  0.001
+[compute 93cbd0fbe56c13e3]                                     0.209   0.208  -0.000  0.001
+[compute 6bb493a39685ddcc]                                     0.205   0.201  -0.005  0.001
+[compute 348e1e8c414c7eca]                                     0.196   0.197  +0.000  0.000
+[compute 577248728544d74b]                                     0.180   0.143  -0.037  0.004
+copies to #46817 texture 3840x2160 f39 flags 0x2               0.173   0.173  -0.000  0.002
+[compute 488b12f581b37bfc]                                     0.162   0.158  -0.004  0.000
+[mesh adc5c689b0552cc2, pixel 64ea0f3428db6a24-mask]           0.154   0.154  +0.000  0.001
+[compute 87bf9e3f2bf2f052]                                     0.151   0.144  -0.007  0.027
+[compute d9978c76c746d809]                                     0.129   0.067  -0.062  0.000
+[compute 764ca63daec9c616]                                     0.126   0.119  -0.007  0.017
+[compute ede59e0c382bd4d9]                                     0.116   0.100  -0.016  0.000
+[compute 2f03a2df10503cef]                                     0.112   0.115  +0.003  0.007
+[compute a3d1a26ad0c8c2cd]                                     0.110   0.107  -0.003  0.000
+[compute 4edee813f2d43b22]                                     0.109   0.109  +0.000  0.001
+[compute c89f7bd38af4f529]                                     0.101   0.099  -0.002  0.002
+[vertex c5310733d58458c8, pixel 5460ce5f3b925eee]              0.099   0.099  -0.000  0.001
+[mesh 06622a6e033dace8]                                        0.096   0.097  +0.001  0.001
+copies to #46601 texture 2560x1440 f19 flags 0x2               0.093   0.092  -0.001  0.002
+[compute f22a76fcb967ee59]                                     0.091   0.090  -0.001  0.002
+[vertex e38865315b050ed9, pixel 62306a1922b106e8]              0.090   0.091  +0.001  0.004
+[compute a25ed0e3d4d521ba]                                     0.089   0.089  -0.000  0.001
+[compute bc6ca78d5425c179]                                     0.088   0.079  -0.009  0.002
+copies to #47054 texture 2560x1440 f44 flags 0x2               0.087   0.090  +0.002  0.001
+copies to #5399 texture 2048x2048 f67 flags 0x0 (in a block)   0.087   0.087  -0.000  0.000
+copies to #3853 texture 2560x1440 f67 flags 0x0 (in a block)   0.086   0.086  +0.000  0.001
+copies to #3856 texture 2560x1440 f67 flags 0x0 (in a block)   0.085   0.085  +0.001  0.000
+[compute 51e19585b4753814]                                     0.083   0.084  +0.001  0.001
+[compute 8dd8d739047fe557]                                     0.080   0.080  +0.001  0.003
+[compute 0c028454b58543f0]                                     0.076   0.076  -0.000  0.000
+[compute 34fb51b8a0312e82]                                     0.074   0.074  -0.000  0.000
+[compute 5c6224a6bc3a4066]                                     0.071   0.071  +0.001  0.001
+shader pipelines common 303: A 15.57 B 11.10 delta -4.47 ms; copies (control) A 1.49 B 1.49
+busy mean A 29.64 B 25.14

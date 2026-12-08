@@ -95,7 +95,10 @@ def successors(blocks):
 
 def analyze(path):
     text = open(path, encoding='utf-8', errors='replace').read()
-    blocks = parse(text)
+    return analyze_blocks(parse(text), path)
+
+
+def analyze_blocks(blocks, path='?'):
     succ = successors(blocks)
     defs = {}
     for b, insts in blocks.items():
