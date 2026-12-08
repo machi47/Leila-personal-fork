@@ -174,4 +174,8 @@ FG, letterbox, instrumentation, unchanged builds and switch experiments do not c
 - A milestone means production code, tests, artifact, activation evidence and comparative gameplay measurement.
 - Failed approach: preserve the evidence and take the best alternative.
 - Continue until the objective is met or a genuine external blocker. No completion by persuasion.
-- Time box from the goal: 12 elapsed hours, then an explicitly incomplete status if the target is unmet.
+- **Owner correction (2026-12-08):** no owner-imposed elapsed-time, turn-count or token limit. Use the included subscription allowance productively, checkpoint and resume at provider limits when available; do not purchase extra usage or incur API charges. A provider usage pause is not completion.
+
+## 19. Standing owner steering (read throughout execution)
+
+Read and apply [`R6-PASSIVE-STEERING.md`](R6-PASSIVE-STEERING.md) at implementation checkpoints, after context compaction, and before selecting the next substantial engineering action. This is a supplement to the existing goal, not a separate task or a request to restart investigation. Check the upstream fork branch for new owner steering without disturbing dirty local worktrees. See root `CLAUDE.md` for discovery instructions.
