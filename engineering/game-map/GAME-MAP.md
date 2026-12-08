@@ -117,6 +117,42 @@ all ending an unordered access), 647 graphics submissions. Internal render 2560�
 GPU busy ~91 % of wall time (queue-gap tracker); the game is GPU-bound under Leila. Per-category ceilings and
 measurements: `engineering/R6-STATE.json`.
 
+## 6b. Functional map: runtime data flow (measured 2026-12-08, run t102, r6-m1d, 233 s incl. 34 s load)
+
+Source: `LEILA_DSTORAGE_LOG` (every title DirectStorage request: file, offset, disk size, decoded size, codec
+option, enqueue/submit/start/done times), analysed by `scripts/gamemap/gamemap_stream.py`. Run had the per-pipeline
+GPU meter on (serialized GPU, 21.9 FPS), so streaming volume is a lower bound for normal play.
+
+**Disk → CPU → memory:** 371,624 requests; 13.5 GB read from disk → 30.6 GB decoded. All decoding is on Leila's CPU
+workers (zlib-rs inflate; BCPack decode); console does this in a hardware decompression block.
+
+| Source | Requests | Disk MB | Decoded MB | Codec option (count) |
+|---|---:|---:|---:|---|
+| levels.rpf | 104,731 | 4,144 | 9,265 | 1=zlib (97,984), 0=stored |
+| ttdb/terrain | 51,509 | 3,549 | 5,641 | 0x200001 (36,057), 0x200002 (14,847), 0x20000e |
+| ttdb/props | 53,784 | 1,731 | 4,375 | 0x200001 dominant |
+| ttdb/maps | 49,599 | 1,104 | 2,698 | 0x200001 dominant |
+| core_bvh4.rpf (prebuilt RT BVH) | 21,517 | 109 | 1,348 | zlib, **12.4× expansion** |
+| packs.rpf | 20,762 | 506 | 1,108 | zlib |
+| ttdb/peds, vehicles, interiors | 40,211 | 1,000 | 2,417 | 0x200001 dominant |
+| anim, navmeshes, audio, shaders, data, textures | ~19,000 | ~994 | ~1,946 | mixed |
+
+(0x200000 = texture-pack destination flag [inferred]; low bits 1 = zlib, 2 = BCPack [inferred from §3 kinds].)
+
+**Rate in gameplay:** decoded MB/s per 10 s bin after load: 225, 88, 121, 46, 73, 56, 17, 74, 192, 207, 427, 427,
+131, 33, 56, 25, 38, 33, 49 → mean ≈ 130 MB/s, peaks 427 MB/s (driving/camera moves).
+**Latency enqueue→done:** p50 6 ms, p90 109 ms, **p99 440 ms**, max 732 ms — a queueing backlog; console hardware
+decompression completes such requests in well under a millisecond of decode time.
+
+**GPU side (same run, card meter, serialized so inflated):** ~40 ms/frame of title list time in ~225 lists/frame of
+~210 distinct binding kinds. Top list 2.96 ms; top 10 lists ≈ 15.8 ms; the remainder is a long tail across hundreds
+of compute/mesh/pixel pipelines. **No single hotspot**: cost is a broad per-pipeline inflation, which favours
+systematic compiler/memory-layout work over hand-tuning individual passes.
+
+**Ceilings measured (same day, r6-ceiling diagnostic build, NOFG, 200 s windows):** control 27.31 FPS; legacy
+multiply emulation removed entirely 27.38 (no gain → shaders are not ALU-bound on that instruction class);
+all translated title barriers removed 25.99 (no gain → barrier/cache flushes are not the frame limiter today).
+
 ## 7. How to regenerate (owner machine)
 
 ```
@@ -127,6 +163,8 @@ python scripts/gamemap/gamemap_ttpf_all.py <install>/data/ttdb      # RDS5 table
 python scripts/gamemap/gamemap_names.py  <install>/shaders.rpf out.json
 python scripts/gamemap/gamemap_pe.py     <install>/game_scarlett_master.exe imports.json
 python scripts/gamemap/gamemap_rtti.py   <install>/game_scarlett_master.exe out.json
+python scripts/gamemap/gamemap_sig.py    <install>/data/ttdb/<pack>.ttpf ...     # codec signatures per block kind
+LEILA_DSTORAGE_LOG=stream.tsv leila.exe ...; python scripts/gamemap/gamemap_stream.py stream.tsv
 ```
 
 ## 8. Open questions worth outside analysis
