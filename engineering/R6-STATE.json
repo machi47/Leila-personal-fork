@@ -8,7 +8,8 @@
   "base_commit": "070c33b",
   "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
   "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
-  "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker"
+  "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker",
+  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): 823f2f1 section card memory (reserved buffers tiled onto per-section heaps), 8a1ff56 landing mirrors into sharing aliases' host copies; not yet built"
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -20,7 +21,8 @@
   "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
   "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
   "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
-  "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)"
+  "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)",
+  "rgp": "Radeon Developer Tool Suite 2026-10-02 at D:/Dev/tools/rdts (portable). scripts/rgp_capture.py RUN OUT.rgp [extra_s] (start before the bench); scripts/rgp_queues.py FILE.rgp (RDF v3 QueueEvent chunks: per-submission GPU start/end at 100 MHz). No CLI export of event timing; ETW not configured (needs admin group) - not changed"
  },
  "baseline_measurements": {
   "84_installed_fg_on_gameplay": {
@@ -82,7 +84,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M0: GPU-time attribution with Radeon GPU Profiler (D:/Dev/tools/rdts, rgp_capture.py) on r6 NOFG gameplay -> split 36 ms into title shader work vs Leila-inserted copies/compares/barriers/flushes/idle; then M1 (section GPU memory, reserved buffers tiled onto per-section heaps, design in m1_design_v2) or shader/barrier work depending on attribution",
- "next_action": "build r6-fgui; FG validation run with debug checker; implement M1 in worktree D:/Dev/leila-r6m (branch r6-m1)",
+ "next_action": "after r63 (FG validation run) ends: read RGP event breakdown (GUI via pywinauto); build r6-m1; NOFG A/B r6-m1 vs r6-fgui",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -124,5 +126,12 @@
   "mapping": "crate::host::with_copy_queue_sync + UpdateTileMappings (pattern alias_rt.rs/pagebuf.rs); heaps in 32 MB chunks per section created on demand, dropped at title_memory_section_gone; heaps kept alive by the shadow",
   "fan_out": "sibling landing marks shared pages; take_landed copies title->mirror without card upload for them",
   "worktree": "D:/Dev/leila-r6m branch r6-m1"
+ },
+ "rgp_r62": {
+  "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",
+  "exe": "r6-fgui (tree dd7f5f6a), NOFG gameplay",
+  "main_queue": "4634 submissions in a 444 ms window (~8 frames incl. 2 stretched by capture): busy 243 ms, idle 201 ms in 333 gaps (largest 45 ms); submission p50 3 us, p90 58 us, p99 1.0 ms, max 6 ms",
+  "other_queues": "2 queues with 18 and 12 submissions, 2-3 ms busy",
+  "reading": "~30-35 ms GPU busy/frame confirmed; ~580 submissions/frame mostly tiny -> per-submission overhead (cache flush/drain at command buffer boundaries) is itself a GPU-time suspect; need event-level breakdown (SQTT) via RGP GUI"
  }
 }
