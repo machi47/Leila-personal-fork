@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-08T10:20-07:00",
+ "updated": "2026-12-08T15:10-07:00",
  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
  "development_source": {
   "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -87,8 +87,8 @@
   "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
- "current_milestone": "GPU execution is the limiter: legacy-mul, barriers, streaming decode all measured neutral. Next: hardware engine utilization (u109), redundancy census, shader memory/occupancy work.",
- "next_action": "1) series40 results: accept/reject resident stream and precise access on FPS + p95/p99; 2) redundancy census (diagnostic): per-pass output hashes frame-to-frame -> GPU ms of memoizable/dead work (equivalent output, less work); 3) offline GPU-native conversion of streamed data (BCPack->BCn, zlib->GDeflate or pre-decoded) and prewarming resident stream from a recorded access log; 4) owner-steering lanes (research/r6-boundary-causality, research/r7-*): hardware engine utilization (re-expanding sampler) decides Cuts A/B/C/E",
+ "current_milestone": "In-game (m5, 4K/1440p FSR4, NOFG): card busy in title lists 25-31 ms/frame is the wall; card idle 5.4 ms/frame (60% because our submit thread is still preparing: coherence prep 13.5-21 ms/frame). Title main thread spends 76% in an MWAITX/SleepEx wait on our Fence.value (waits on the card). Replay ledger f111: title work ~19 ms at 1440p, our GPU additions ~3.4 ms. Not causes: DRAM bandwidth, HW-RT emulation, landing latency. FSR4 is the title's own upscaler.",
+ "next_action": "1) GPU, ours: remove the per-frame tiny passes and their barriers: card compare (771 dispatches/frame, landing of coherent memory) and argument clamps (295/frame); attribute barriers to our passes first (replay: map pso ids to names in the evidence export). 2) CPU: take coherence prep off the single submit thread (snapshot/refresh at the title's ExecuteCommandLists on its own thread, or parallel workers; Larp heapfeed-style producer announcements for the coherent pools); target card idle 5.4 -> <1 ms/frame. 3) Translation: under-filled kernels first (8bb272e7 single 1024-thread workgroup x4/frame, ~1.5x real inflation), where extra instructions are not hidden. 4) Owner decisions: equivalent-work resolution (title ships FSR4 at 720p/1080p->1080p; bench runs 1440p->4K); RGP admin step for instruction timing.",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -312,7 +312,9 @@
     "p95": 47.1,
     "p99": 54.1
    }
-  }
+  },
+  "q116-q119 alias share ABAB": "+1.35 FPS (+4.5%) vs matching control every 50 s window; now default where capable",
+  "p121-gaps (m5, diag)": "26.1 FPS title, p50 37.5 ms, card_lists 29.2 ms/frame, card idle 5.35, prep 13.5"
  },
  "critical_path_finding": {
   "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
@@ -333,5 +335,13 @@
   "guard_liveness": "LEILA_GUARD_LIVENESS=1 (keep_old free_writes) offline: bloat unchanged 1.897, spill 5.8->5.6 KB: guarded-write old values are not the VGPR source",
   "m1_review": "dev/r6-session-repair engineering/r6-session-audit/m1-candidate-memory-review.md: blocking defects in M1 accepted; required for re-enable: alias activation/owner tracking per physical tile, exact-delta mirroring under sibling locks with CPU version checks, generation-qualified section keys, chunk admission + physical byte accounting"
  },
- "best_rendered_fps": "~26.8 canonical (r6-m1d, M1 off); 27.4 with unsafe M1"
+ "best_rendered_fps": "~26.8 canonical (r6-m1d, M1 off); 27.4 with unsafe M1",
+ "development_source_latest": "leila-r6m 19fe1f9 (local; alias share default-on where capable, replay GPA counters, copy attribution); exported at qualification",
+ "critical_path_finding_20261208": {
+  "title_wait": "title +0x4fb0bd0 MONITORX/MWAITX on fence counter [rdi] vs rsi then SleepEx; 76% of the main thread; profile p120",
+  "pacing": "title begins frame N+1 ~1.3 ms after the card completes frame N first flight (chain_stats.py p120)",
+  "submit_thread": "prep 13.5-21 ms/frame; head blocked 6-12 ms; gaps: submit_work 60% of card-empty time (p121)",
+  "card": "title lists 25-31 ms/frame in-game; ours 0.5 ms; card idle 5.4 ms/frame",
+  "card_meter": "LEILA_CARD_METER default on: global mutex across ECL/Reset/Signal; ~3.4% submit-thread samples contended"
+ }
 }
