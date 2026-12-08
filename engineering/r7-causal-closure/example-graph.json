@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "evidence": "synthetic",
+  "provenance": "Illustrative model, not a Leila trace. Units are microseconds.",
+  "nodes": [
+    {
+      "id": "title",
+      "us": 5000,
+      "cost": "required"
+    },
+    {
+      "id": "graphics",
+      "us": 18000,
+      "cost": "candidate"
+    },
+    {
+      "id": "copy",
+      "us": 12000,
+      "cost": "candidate"
+    },
+    {
+      "id": "present",
+      "us": 3000,
+      "cost": "required"
+    }
+  ],
+  "edges": [
+    {
+      "id": "submit_graphics",
+      "from": "title",
+      "to": "graphics",
+      "kind": "required"
+    },
+    {
+      "id": "submit_copy",
+      "from": "title",
+      "to": "copy",
+      "kind": "required"
+    },
+    {
+      "id": "artificial_serial",
+      "from": "graphics",
+      "to": "copy",
+      "kind": "candidate"
+    },
+    {
+      "id": "graphics_done",
+      "from": "graphics",
+      "to": "present",
+      "kind": "required"
+    },
+    {
+      "id": "copy_done",
+      "from": "copy",
+      "to": "present",
+      "kind": "required"
+    }
+  ],
+  "sink": "present",
+  "interventions": [
+    {
+      "id": "independent_copy",
+      "cut": [
+        "artificial_serial"
+      ]
+    },
+    {
+      "id": "graphics_half_cost",
+      "reduce": [
+        {
+          "node": "graphics",
+          "fraction": 0.5
+        }
+      ]
+    }
+  ]
+}
