@@ -9,7 +9,7 @@
   "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
   "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
   "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker",
-  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): ... b16db91 copy-queue landing fetch default; then commit 'Offline translation matches runtime view settings; isa_dump example' (built as r6-m1b, tree f8bb4d6b). Uncommitted: crates/leila-shader/examples/emit_one.rs (runtime-exact offline translator) - commit it next"
+  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): ... ae32613 offline translation env+isa_dump; a7f0e26 emit_one example; ce01714 raw-view constants default + movrel waterfall lanes; then KEYED length fix (tree 525c1fc6). Builds: D:/Dev/leila-out/r6-m1c (tree 525c1fc6), r6-m1c-diag (same tree, --features diagnostics for LEILA_CAPTURE PNGs)."
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -84,7 +84,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "1) find which smem path produces the hoisted loads in CS_Gather_Classified_2 (instrument smem branches via emit_one), then make SRV-classified constant reads scalar (CBV twin views / cbufferLoadLegacy) so they land in SGPRs; score with emit_bench; 2) movrel -> alloca array; 3) build, NOFG A/B vs r67 (21.47 FPS, now default copy-queue fetch). GPU list time ~35 ms is the ceiling.",
+ "next_action": "1) read series30 (v79/v80 PNG visual pair, r82/r84 m1c vs r83/r85 m1b); if visuals match, export candidate dir engine/candidates/r6-m1-<head> and push; 2) movrel alloca window lowering; 3) next spill sources in the 5 remaining 256-VGPR shaders (CS_ScreenProbes_ActivateRays 2.5 KB, CS_GatherRaymarchedLocalLights 2.2 KB); 4) legacy-mul finiteness proof (13% of instructions).",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -233,6 +233,15 @@
    "sets": "LEILA_LAND_CAPTURE=1;LEILA_RELAY_COPY=1",
    "title_fps": 20.49,
    "p95": 64.6
+  },
+  "r73-r76": {
+   "exe": "r6-m1b (tree f8bb4d6b)",
+   "mode": "NOFG 4K, 240 s world",
+   "r74-m1b": "21.09 FPS p95 64.1 card_lists 36.26 ms",
+   "r75-m1b LEILA_PORT_CBV=1": "24.78 FPS p95 49.9 card_lists 31.53 ms",
+   "r76-m1b": "20.78 FPS p95 64.2",
+   "v77/v78 repeat (180 s)": "PORT_CBV 26.05 vs base 21.74",
+   "note": "r73 was a cold-cache warm-up (8.2 FPS, pipe_wait 274 ms) - excluded"
   }
  },
  "critical_path_finding": {
@@ -246,8 +255,9 @@
   "tooling": "scripts/emit_bench.sh NAME [VAR=VAL..] = emit_one (runtime-exact translation, verified byte-identical for 30/30 top shaders with scripts/emit_env.sh) + RGA gfx1100 + scripts/shader_census.py weighted score. Corpus: D:/Dev/leila-bench/shaders-r6 (LEILA_SHADER_SAVE dump, local only). Original ISA: target/release/examples/isa_dump.exe. DXC 1.10 at D:/Dev/tools/dxc.",
   "baseline": "top 29 compute pipelines (13.1 ms/frame): weighted instruction bloat 2.11x vs console ISA; 9 shaders at 256 VGPRs; ~20 KB summed per-thread scratch spill (CS_Gather_Classified_* 2.4-3 KB, 800+ scratch ops)",
   "legacy_mul": "v_mul_legacy_f32 pervasive (hundreds/shader); emulation costs ~13% of instructions (diag plain mul: 2.11->1.83); no DXIL form makes AMD emit v_mul_dx9_zero; only lever is stronger finiteness proof (bounded())",
-  "spills_cause": "loop-invariant vector loads hoisted by AMD compiler (LICM) out of the loops; values the console keeps in SGPRs via s_buffer_load live in VGPRs across the loop. WaveReadLaneFirst on smem results (tried, reverted): 521 readfirstlanes but loads still hoisted, spills 19.8->19.0 KB only. LEILA_DIAG_CBV_ONLY on slot_stride path: no effect -> these loads take the kind==Srv path (lower.rs smem ~6886: rawBufferLoad via handle (11,0)/root_memory) or descriptor_data",
+  "spills_cause": "Scalar constant loads lowered through heap-indexed CBVs (cbufferLoadLegacy) compile on AMD to vector tbuffer_load_format with idxen; the compiler hoists them out of loops and keeps them in VGPRs -> 256 VGPRs + scratch. Raw-view twins (LEILA_PORT_CBV=1 path: rawBufferLoad) compile to s_buffer_load (verified by HLSL probes: heap ConstantBuffer<> -> tbuffer; root/table CBV or ByteAddressBuffer -> s_buffer_load). Offline: bloat 2.108->2.011, spill 19.8->5.8 KB, 256-VGPR shaders 9->5. Now default in r6-m1 ce01714.",
   "nan_scrub": "negligible (2.11->2.09)",
-  "movrel": "select chains over register arrays (lower.rs:8446); only top shader CS_ShadowTileBalanceRTCost (2.6-3.2 ms, 2075->5467 insts) - convert to alloca array"
+  "movrel": "Console CS_ShadowTileBalanceRTCost uses v_movreld/v_movrels in waterfall loops (index 0..11 from an unrolled counter loop, array v11..v22). Translation built a loop with ~87 register phis per site. Waterfall recognition (resource.rs movrel_at, LEILA_MOVREL_LANES) removes the loops: 5472->4268 insts, top-29 bloat 2.011->1.897. Remaining cost: 87-register select chains (index not provably <12). Tried: uniform fast path branch on index<16 -> AMD flattens it ([branch] hint also ignored in HLSL probe): no gain, reverted. Tried merging guard+index select: DXIL already single select, no change, reverted. Next: dynamically indexed alloca window (HLSL probe: [87 x i32] alloca with dynamic index -> one v_movreld, no scratch) or induction-variable range proof (start 0, step const, exit on == const).",
+  "tests": "leila-shader --release: 586 pass, 9 fail, all 9 fail identically with LEILA_PORT_CBV=0 LEILA_MOVREL_LANES=0 (pre-existing hardware/WARP/cost tests)"
  }
 }
