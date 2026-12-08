@@ -1,0 +1,177 @@
+From 8a1ff563d09a4a2efcf10f1e2503757deddf5a77 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 19:08:38 -0700
+Subject: [PATCH 15/24] Section card memory: a landing puts its bytes into the
+ host copies of aliases sharing the memory
+
+GPU bytes landed through one alias are already in every alias's card buffer (same section memory).
+They are copied into those aliases' host copies as well, so the write watch's refresh finds them
+unchanged and nothing is sent up again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/inplace.rs      | 29 ++++++++++++++++++
+ crates/leila-gpu/src/section_card.rs |  6 ++--
+ crates/leila-gpu/src/shadow.rs       | 44 ++++++++++++++++++++++++++++
+ 3 files changed, 77 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index 85ada8e..56c5e71 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -626,6 +626,35 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
+ /// Notify writes through every alias under one view-table read lock, with no
+ /// temporary vector for each physical page. The callback must only publish the
+ /// write: it must not map memory or re-enter this table. Unlike guard planning,
++/// Like visit_other_views, with each 64 KB page of ours and the other view's page showing the same physical page.
++pub(crate) fn visit_view_pairs(start: usize, end: usize, mut visit: impl FnMut(usize, usize)) {
++    if start >= end
++        || PAGES_TWICE.load(Ordering::Acquire) == 0
++        || end <= VIEWS_MIN.load(Ordering::Acquire)
++        || start >= VIEWS_MAX.load(Ordering::Acquire)
++    {
++        return;
++    }
++    let v = views();
++    if v.pages.aliased() == 0 {
++        return;
++    }
++    let first = v.views.range(..=start).next_back().filter(|(base, view)| *base + view.0 > start).map(|(base, _)| *base);
++    for (&base, &(bytes, section, offset)) in v.views.range(first.unwrap_or(start)..end) {
++        let physical = v.physical_at(base, section);
++        let from = base + (start.max(base) - base) / K64 * K64;
++        let to = end.min(base.saturating_add(bytes));
++        for (physical_offset, shown) in v.pages.range(physical, offset + (from - base) as u64, offset + (to - base) as u64) {
++            let page = base + (physical_offset - offset) as usize;
++            for &other in shown {
++                if other != page {
++                    visit(page, other);
++                }
++            }
++        }
++    }
++}
++
+ /// write propagation has no MANY_VIEWS cutoff.
+ pub(crate) fn visit_other_views(start: usize, end: usize, mut visit: impl FnMut(usize)) {
+     if start >= end
+diff --git a/crates/leila-gpu/src/section_card.rs b/crates/leila-gpu/src/section_card.rs
+index 9674f17..d1ea3a7 100644
+--- a/crates/leila-gpu/src/section_card.rs
++++ b/crates/leila-gpu/src/section_card.rs
+@@ -32,7 +32,8 @@ pub(crate) fn on() -> bool {
+ static SECTIONS: Mutex<Option<HashMap<usize, HashMap<u32, ID3D12Heap>>>> = Mutex::new(None);
+ 
+ /// [buffers made, bytes, refused: unaligned, refused: not aliased or not one section, failed]
+-pub(crate) static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
++pub(crate) static STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++pub(crate) const ST_MIRRORED: usize = 6;
+ pub(crate) const ST_MADE: usize = 0;
+ pub(crate) const ST_BYTES: usize = 1;
+ pub(crate) const ST_UNALIGNED: usize = 2;
+@@ -180,11 +181,12 @@ pub(crate) fn line() -> String {
+     let s = |i: usize| STATS[i].load(Ordering::Relaxed);
+     format!(
+         "section card memory (LEILA_SECTION_CARD): {} title buffers over shared physical pages map onto their sections' memory ({} MB, {} chunks of {} MB); \
+-         left as before: {} MB not starting on a 64 KB page, {} MB not shared or over several sections, {} MB failed",
++         {:.1} MB landed by one alias put straight into the others' host copies (nothing sent up again); left as before: {} MB not starting on a 64 KB page, {} MB not shared or over several sections, {} MB failed",
+         s(ST_MADE),
+         s(ST_BYTES) >> 20,
+         s(ST_CHUNKS),
+         CHUNK >> 20,
++        s(ST_MIRRORED) as f64 / 1e6,
+         s(ST_UNALIGNED) >> 20,
+         s(ST_NOT_SHARED) >> 20,
+         s(ST_FAILED) >> 20
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index 5c26212..f2745ea 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -82,6 +82,8 @@ pub(crate) struct Shadow {
+     place_keep: Option<std::sync::Arc<crate::inplace::SectionView>>,
+     /// The device-local memory of the physical section this card buffer's tiles map onto (section_card).
+     homes: Vec<windows::Win32::Graphics::Direct3D12::ID3D12Heap>,
++    /// The physical section whose device-local memory holds this card buffer (0: none).
++    home_section: usize,
+     fallback: (u64, crate::residency::Fallback),
+     before_me: Mutex<Vec<std::sync::Weak<Shadow>>>,
+     taken_over: std::sync::atomic::AtomicBool,
+@@ -6368,6 +6370,7 @@ impl Shadow {
+             place: None,
+             place_keep: None,
+             homes: Vec::new(),
++            home_section: 0,
+             fallback: (0, crate::residency::Fallback::ViewCopy),
+             before_me: Mutex::default(),
+             taken_over: Default::default(),
+@@ -8678,6 +8681,7 @@ impl Shadow {
+         };
+         let skip = if skip.is_empty() { skip } else { joined(skip) };
+         let mut parts: Vec<(usize, usize)> = Vec::new();
++        let mut shared: Vec<(usize, usize)> = Vec::new();
+         let mut put = 0;
+         for &(lo, hi, now) in pieces {
+             if lo >= hi || hi > self.len as usize {
+@@ -8695,12 +8699,51 @@ impl Shadow {
+             if merged > 0 {
+                 self.check_gpu_ro_merge(self.start as usize + lo, hi - lo, "land_card");
+                 self.note_landing(lo, hi);
++                if self.home_section != 0 {
++                    shared.push((lo, hi));
++                }
+             }
+             put += merged;
+         }
++        drop(_merging);
++        if !shared.is_empty() {
++            self.mirror_siblings(&shared);
++        }
+         put
+     }
+ 
++    /// GPU bytes this buffer landed are already in every alias sharing its section memory: put them in
++    /// those aliases' host copies too, so their refresh finds nothing new and sends nothing up again.
++    fn mirror_siblings(&self, ranges: &[(usize, usize)]) {
++        let start = self.start as usize;
++        let mut pairs: Vec<(usize, usize, usize)> = Vec::new();
++        for &(lo, hi) in ranges {
++            let (a, b) = (start + lo, start + hi);
++            crate::inplace::visit_view_pairs(a, b, |page, other| {
++                let (from, to) = (a.max(page), b.min(page + (64 << 10)));
++                if from < to {
++                    pairs.push((from, other + (from - page), to - from));
++                }
++            });
++        }
++        if pairs.is_empty() {
++            return;
++        }
++        let state = buffers_read();
++        for (ours, theirs, len) in pairs {
++            let Some(sibling) = state.find(theirs as u64, (theirs + len) as u64).and_then(|k| state.map.get(&k)).and_then(|e| e.shadow.as_ref())
++            else {
++                continue;
++            };
++            let (s_start, s_end) = (sibling.start as usize, (sibling.start + sibling.len) as usize);
++            if sibling.home_section != self.home_section || sibling.card.is_none() || theirs < s_start || theirs + len > s_end {
++                continue;
++            }
++            unsafe { std::ptr::copy(self.data.add(ours - start), sibling.data.add(theirs - s_start), len) };
++            crate::section_card::STATS[crate::section_card::ST_MIRRORED].fetch_add(len as u64, Ordering::Relaxed);
++        }
++    }
++
+     pub(crate) fn land_back(&self, at: usize, n: usize, notes: &mut crate::land::Notes) -> u64 {
+         if self.card.is_some() || n == 0 || at + n > self.len as usize {
+             return 0;
+@@ -9589,6 +9632,7 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
+             let ours = shadow.card.is_some() && windows::core::Interface::as_raw(&shadow.buffer) == windows::core::Interface::as_raw(&home.buffer);
+             if ours {
+                 shadow.homes = home.heaps;
++                shadow.home_section = home.section;
+             }
+             ours
+         });
+-- 
+2.49.0.windows.1
+

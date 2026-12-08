@@ -1,0 +1,44 @@
+From cfd76f2777cf9363908a1fd3cd3f4f13b1f172d8 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 18:32:10 -0700
+Subject: [PATCH 06/24] LEILA_FSR_FRAMEGEN_DEBUG=view: FSR's debug view of its
+ inputs in generated frames
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fsr.rs | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index fce1168..a5737e5 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -42,6 +42,8 @@ const FG_DEPTH_INFINITE: u32 = 1 << 4;
+ const FG_HIGH_DYNAMIC_RANGE: u32 = 1 << 5;
+ const FG_DRAW_DEBUG_TEAR_LINES: u32 = 1 << 0;
+ const FG_DRAW_DEBUG_PACING_LINES: u32 = 1 << 4;
++const FG_DRAW_DEBUG_RESET_INDICATORS: u32 = 1 << 1;
++const FG_DRAW_DEBUG_VIEW: u32 = 1 << 2;
+ 
+ const STATE_COMMON: u32 = 1 << 0;
+ const STATE_UNORDERED_ACCESS: u32 = 1 << 1;
+@@ -1140,10 +1142,12 @@ fn create_flags(camera: &plan::Camera, format: DXGI_FORMAT) -> u32 {
+ fn debug_flags() -> u32 {
+     static FLAGS: OnceLock<u32> = OnceLock::new();
+     *FLAGS.get_or_init(|| {
+-        if std::env::var("LEILA_FSR_FRAMEGEN_DEBUG").is_ok_and(|v| v.trim() == "1") {
+-            FG_DRAW_DEBUG_TEAR_LINES | FG_DRAW_DEBUG_PACING_LINES
+-        } else {
+-            0
++        // 1: tear and pacing lines. view: FSR's own view of its inputs (motion, depth,
++        // disocclusion) drawn into the generated frames, with reset indicators.
++        match std::env::var("LEILA_FSR_FRAMEGEN_DEBUG").as_deref().map(str::trim) {
++            Ok("1") => FG_DRAW_DEBUG_TEAR_LINES | FG_DRAW_DEBUG_PACING_LINES,
++            Ok("view") => FG_DRAW_DEBUG_VIEW | FG_DRAW_DEBUG_RESET_INDICATORS,
++            _ => 0,
+         }
+     })
+ }
+-- 
+2.49.0.windows.1
+

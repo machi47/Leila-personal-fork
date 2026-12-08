@@ -1,0 +1,59 @@
+From f94e3034f989c3c2c2bf072189a1b1b5287fd432 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 13:36:41 -0700
+Subject: [PATCH 02/24] Name the identities held when FG finds no matching
+ HUD-less capture
+
+Frame generation alternated on/off every frame on the installed build:
+825 'matching_hudless_color_unavailable' against 825 'eligible' over a
+gameplay run. Log (every 60th miss) the input identity wanted and the
+identities the held captures carry, so the association error is visible.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline.rs     | 9 +++++++++
+ crates/leila-gpu/src/streamline/fsr.rs | 8 +++++++-
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index d134eb5..c561fb3 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2290,6 +2290,15 @@ fn fsr_hudless_for(shown: &ID3D12Resource, input_id: u64) -> Option<Copied> {
+     fsr::take_hudless(&mut submitted, Some(shown), input_id)
+ }
+ 
++/// Why a HUD-less capture did not match: the identities held, for the admission log.
++pub(crate) fn hudless_held(shown: &ID3D12Resource) -> String {
++    let shown = shown.as_raw() as usize;
++    let submitted = lock(&HUD_SUBMITTED);
++    let held: Vec<String> =
++        submitted.iter().map(|c| format!("{}{}", c.input_id, if c.target == shown { "" } else { "(other target)" })).collect();
++    format!("held [{}], pending {}", held.join(" "), lock(&HUD_PENDING).len())
++}
++
+ fn expire_consumed_hudless() {
+     let mut submitted = lock(&HUD_SUBMITTED);
+     drop(fsr::take_hudless(&mut submitted, None, PRESENTED_ID.load(Relaxed)));
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index a6d0793..f40ccce 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -840,7 +840,13 @@ pub(crate) fn before_present(
+     // eventually runs. Retaining a live title texture alone does not freeze it.
+     if fresh.as_ref().is_some_and(|inputs| inputs.snapshot.is_none()) { reason = Some("immutable_inputs_unavailable"); fresh = None; }
+     if fresh.is_some() && (live.frames.len() >= 2 || live.frames.quarantined()) { reason = Some("frame_slots_unavailable"); fresh = None; }
+-    if fresh.is_some() && super::hudless_wanted() && hudless.is_none() { reason = Some("matching_hudless_color_unavailable"); fresh = None; }
++    if fresh.is_some() && super::hudless_wanted() && hudless.is_none() {
++        static SAID: AtomicU64 = AtomicU64::new(0);
++        if SAID.fetch_add(1, Relaxed) % 60 == 0 {
++            tracing::info!(input_id = ?input_id, host_frame, "FidelityFX HUD-less capture missing for this input: {}", super::hudless_held(base.0));
++        }
++        reason = Some("matching_hudless_color_unavailable"); fresh = None;
++    }
+     let mut copied_color = None;
+     if fresh.is_some() && async_requested() && hudless.is_some() && captured.as_ref().is_none_or(|copy| copy.owner.is_none()) {
+         let (texture, state) = hudless.as_ref().unwrap();
+-- 
+2.49.0.windows.1
+

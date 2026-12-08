@@ -84,7 +84,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "1) inspect v87/v88 in-world PNGs; 2) r86 per-pipeline meter on m1c: split graphics vs compute GPU time and pick next translation target; 3) movrel alloca window; 4) legacy mul: operands mostly constant loads/fmad/select - no exact cheap proof",
+ "next_action": "1) r94 RGP capture of r6-m1d -> GUI frame summary: real GPU busy vs frame (r62: 23 ms work in 45 ms frame, CPU-bound verdict, 580 submissions, 3527 barriers, 11518 cache invalidations/frame); 2) if sync/CPU-bound: attack submission count/barrier precision (list.rs replay_narrow_barrier_groups ACCESS_COMMON) and the relay/fence critical path; 3) shader: movrel alloca window, TemporalResolve_ReflectiveCaustics",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -247,6 +247,12 @@
    "exe": "r6-m1c (tree 525c1fc6) vs r6-m1b",
    "NOFG 240 s": "r82 m1c 27.68 (p95 46.3), r84 m1c 26.44 (p95 50.1); r83 m1b 21.24 (p95 63.6), r85 m1b 21.47 (p95 62.6). card_lists 29.5-31.3 vs 35.5-35.8 ms; title_in_present 19-20 vs 25-28 ms",
    "diag pair v79 (defaults) 25.13 vs v80 (PORT_CBV=0 MOVREL_LANES=0) 20.55": "intro/loading frames identical apart from timing; in-world visual pair queued (v87/v88, LEILA_CAPTURE_WORLD=1)"
+  },
+  "r86-r93": {
+   "r86 m1c per-pipeline meter": "top-60 pipelines 20.3 ms (graphics 11.44, compute 8.86) under meter serialization (card 47.7 ms/frame in meter run); top: PS_CompositeIndirectDrawBlend+VS_TileGridDefaultPass 2.78 ms in 1 indirect draw (pixel shader only ~1.7x console insts, 20 VGPRs - not translation bound), CS_ScreenProbes_TemporalResolve_ReflectiveCaustics 1.29, PS_draw_screen_space 1.08 (363 draws), ActivateRays 0.95, ShadowTileBalanceRTCost 0.92 (was 2.58 before movrel lanes/raw constants). NOTE r86 overlapped an engine build (CPU).",
+   "M1 off A/B": "r90/r92 m1d 26.80/26.70 (p95 45.1) vs r91/r93 m1c 27.28/27.51 (p95 48.4/47.4): M1 worth ~2.5% but unsafe -> off",
+   "visual": "v87/v88 in-world cutscene frames (LEILA_CAPTURE_WORLD=1, diag build) correct with new defaults",
+   "internal_resolution": "title renders 2560x1440 internally, outputs 3840x2160 (equivalent work to console upscale)"
   }
  },
  "critical_path_finding": {
@@ -263,7 +269,10 @@
   "spills_cause": "Scalar constant loads lowered through heap-indexed CBVs (cbufferLoadLegacy) compile on AMD to vector tbuffer_load_format with idxen; the compiler hoists them out of loops and keeps them in VGPRs -> 256 VGPRs + scratch. Raw-view twins (LEILA_PORT_CBV=1 path: rawBufferLoad) compile to s_buffer_load (verified by HLSL probes: heap ConstantBuffer<> -> tbuffer; root/table CBV or ByteAddressBuffer -> s_buffer_load). Offline: bloat 2.108->2.011, spill 19.8->5.8 KB, 256-VGPR shaders 9->5. Now default in r6-m1 ce01714.",
   "nan_scrub": "negligible (2.11->2.09)",
   "movrel": "Console CS_ShadowTileBalanceRTCost uses v_movreld/v_movrels in waterfall loops (index 0..11 from an unrolled counter loop, array v11..v22). Translation built a loop with ~87 register phis per site. Waterfall recognition (resource.rs movrel_at, LEILA_MOVREL_LANES) removes the loops: 5472->4268 insts, top-29 bloat 2.011->1.897. Remaining cost: 87-register select chains (index not provably <12). Tried: uniform fast path branch on index<16 -> AMD flattens it ([branch] hint also ignored in HLSL probe): no gain, reverted. Tried merging guard+index select: DXIL already single select, no change, reverted. Next: dynamically indexed alloca window (HLSL probe: [87 x i32] alloca with dynamic index -> one v_movreld, no scratch) or induction-variable range proof (start 0, step const, exit on == const).",
-  "tests": "leila-shader --release: 586 pass, 9 fail, all 9 fail identically with LEILA_PORT_CBV=0 LEILA_MOVREL_LANES=0 (pre-existing hardware/WARP/cost tests)"
+  "tests": "leila-shader --release: 586 pass, 9 fail, all 9 fail identically with LEILA_PORT_CBV=0 LEILA_MOVREL_LANES=0 (pre-existing hardware/WARP/cost tests)",
+  "overhead_breakdown": "mix_delta.py (time-weighted by r46 meter, translations emit-pcm): bloat 1.846. Extra per console inst: v_cndmask .217, v_mov .093, v_cmp_neq_f32 .092, v_min_f32 .083 (legacy mul emulation ~.27 total), v_cmp_eq_i32 .064 (movrel chains), scalar descriptor index math ~.15 (SALU). Legacy operand kinds in console ISA (top 30): 7745 vector x vector, 2109 one SGPR, 61 two SGPR, 2002 literal -> uniform-zero-test trick worth ~1.5%, not pursued. Unproven operands come from constant loads, fmad, select, phi, fdiv.",
+  "guard_liveness": "LEILA_GUARD_LIVENESS=1 (keep_old free_writes) offline: bloat unchanged 1.897, spill 5.8->5.6 KB: guarded-write old values are not the VGPR source",
+  "m1_review": "dev/r6-session-repair engineering/r6-session-audit/m1-candidate-memory-review.md: blocking defects in M1 accepted; required for re-enable: alias activation/owner tracking per physical tile, exact-delta mirroring under sibling locks with CPU version checks, generation-qualified section keys, chunk admission + physical byte accounting"
  },
- "best_rendered_fps": "~27 (r6-m1c, NOFG)"
+ "best_rendered_fps": "~26.8 canonical (r6-m1d, M1 off); 27.4 with unsafe M1"
 }
