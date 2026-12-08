@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "max_jobs_per_batch": 16,
+  "jobs": [
+    {
+      "id": "a",
+      "queue": "native-direct:1",
+      "boundary_before": "implementation-only",
+      "certificate": {
+        "completeAccesses": true,
+        "explicitStates": true,
+        "noImplicitDecay": true,
+        "noAliasActivation": true,
+        "noQueries": true,
+        "noDeferredPublication": true,
+        "noResourceMutation": true,
+        "ownedUntilFence": true,
+        "noQueueWait": true,
+        "noCompletionObservation": true,
+        "evidence": "synthetic fixture only"
+      },
+      "accesses": [
+        {
+          "resource": "a",
+          "allocation": "A",
+          "generation": "1",
+          "lo": 0,
+          "hi": 4096,
+          "mode": "w",
+          "state": "UAV",
+          "layout": "linear"
+        }
+      ]
+    },
+    {
+      "id": "b",
+      "queue": "native-direct:1",
+      "boundary_before": "implementation-only",
+      "certificate": {
+        "completeAccesses": true,
+        "explicitStates": true,
+        "noImplicitDecay": true,
+        "noAliasActivation": true,
+        "noQueries": true,
+        "noDeferredPublication": true,
+        "noResourceMutation": true,
+        "ownedUntilFence": true,
+        "noQueueWait": true,
+        "noCompletionObservation": true,
+        "evidence": "synthetic fixture only"
+      },
+      "accesses": [
+        {
+          "resource": "b",
+          "allocation": "B",
+          "generation": "1",
+          "lo": 0,
+          "hi": 4096,
+          "mode": "w",
+          "state": "UAV",
+          "layout": "linear"
+        }
+      ]
+    },
+    {
+      "id": "alias-of-a",
+      "queue": "native-direct:1",
+      "boundary_before": "implementation-only",
+      "certificate": {
+        "completeAccesses": true,
+        "explicitStates": true,
+        "noImplicitDecay": true,
+        "noAliasActivation": true,
+        "noQueries": true,
+        "noDeferredPublication": true,
+        "noResourceMutation": true,
+        "ownedUntilFence": true,
+        "noQueueWait": true,
+        "noCompletionObservation": true,
+        "evidence": "synthetic fixture only"
+      },
+      "accesses": [
+        {
+          "resource": "alias-of-a",
+          "allocation": "A",
+          "generation": "1",
+          "lo": 0,
+          "hi": 4096,
+          "mode": "w",
+          "state": "UAV",
+          "layout": "linear"
+        }
+      ]
+    }
+  ]
+}

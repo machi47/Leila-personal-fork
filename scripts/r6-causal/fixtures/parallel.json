@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "provenance": {
+    "kind": "synthetic",
+    "note": "Two independent paths converge; values are invented, not gameplay."
+  },
+  "serial_lanes": [
+    "cpu:1"
+  ],
+  "nodes": [
+    {
+      "id": "prepare",
+      "lane": "cpu:1",
+      "kind": "translation",
+      "start_us": 0,
+      "end_us": 5000,
+      "deps": []
+    },
+    {
+      "id": "graphics",
+      "lane": "gpu:direct",
+      "kind": "gpu_work",
+      "start_us": 5000,
+      "end_us": 15000,
+      "deps": [
+        {
+          "id": "prepare",
+          "reason": "submit",
+          "evidence": "fixture"
+        }
+      ]
+    },
+    {
+      "id": "copy",
+      "lane": "gpu:copy",
+      "kind": "readback",
+      "start_us": 0,
+      "end_us": 12000,
+      "deps": []
+    },
+    {
+      "id": "present",
+      "lane": "cpu:1",
+      "kind": "present",
+      "start_us": 15000,
+      "end_us": 16000,
+      "deps": [
+        {
+          "id": "graphics",
+          "reason": "required graphics",
+          "evidence": "fixture"
+        },
+        {
+          "id": "copy",
+          "reason": "required visibility",
+          "evidence": "fixture"
+        }
+      ]
+    }
+  ],
+  "sinks": [
+    "present"
+  ]
+}

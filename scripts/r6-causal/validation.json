@@ -1,0 +1,26 @@
+{
+  "scope": "Pure JavaScript core functions executed in isolated V8. CLI file I/O and Windows native integration not yet executed. Synthetic fixtures; no game or GPU measurements.",
+  "base": "9ef5f984402a2646852dd59c77ee61fd45156b66",
+  "passed": 19,
+  "tests": [
+    "union merges overlaps and clips",
+    "baseline exact; overlapping work not added",
+    "joint cuts expose masked parallel dependency",
+    "unknown gap is not credited to service",
+    "explicit serial lanes reject overlap",
+    "dependency time violation rejected",
+    "cycle rejected even with zero durations",
+    "duplicate node and missing predecessor rejected",
+    "explicit lane order inserted",
+    "timeline overlaps and missing stamps explicit",
+    "timeline duplicate fence rejected as ambiguous",
+    "timeline negative clock alignment is not lag",
+    "timeline duplicate marker rejected",
+    "disjoint certified jobs merge",
+    "shared write and overlapping aliases preserve boundary",
+    "generation reuse and unknown certificate preserve boundary",
+    "hazard against any member, not merely neighbor",
+    "compatible shared reads can merge",
+    "batch cap and native queue respected"
+  ]
+}
