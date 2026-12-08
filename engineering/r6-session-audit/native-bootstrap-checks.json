@@ -85,6 +85,27 @@
       "name": "workflow-yaml-parse",
       "status": "passed",
       "buildSteps": 28
+    },
+    {
+      "name": "integrated-windows-target-production-and-test-check",
+      "status": "passed",
+      "packages": [
+        "leila",
+        "leila-gpu",
+        "leila-hle",
+        "leila-shader"
+      ],
+      "environment": {
+        "LEILA_NATIVE_TEST_AGILITY": "1",
+        "CARGO_BUILD_JOBS": "1",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_INCREMENTAL": "0"
+      },
+      "command": "cargo +1.98.1 check --locked -p leila -p leila-gpu -p leila-hle -p leila-shader --tests --target x86_64-pc-windows-msvc --features diagnostics,bench-remote,blake3/pure --config 'target.x86_64-pc-windows-msvc.mimalloc.rustc-link-lib=[]'",
+      "elapsedSeconds": 241,
+      "logSha256": "c0bc6242b42b1142732efa1e910a2a541ab307afcc1197ca2d6367e6f96bb222",
+      "qualification": "Cross-target Rust type check; no native execution, release link, Radeon or gameplay qualification."
     }
   ],
   "firstWindowsAttempt": "windows-first-attempt/attempt.json",

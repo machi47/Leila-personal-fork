@@ -108,7 +108,8 @@
     "fcc5142c08e5130c05cbeb09c65edd60bb03cd9c",
     "c70deefe549c134bfbc4a67b02c8372a6cb10b1e",
     "20bea03f6846c52d7fa3a3b4c1440c9344e16123",
-    "4636e779163856784d50fd1227b1949112d078a1"
+    "4636e779163856784d50fd1227b1949112d078a1",
+    "9dcaba7f95d01abd1c12faa5426e66f070b62ed0"
   ],
   "baselinePatches": [
     {
@@ -612,9 +613,13 @@
     {
       "path": "engine/patches/0125-Bootstrap-native-WARP-tests-with-explicit-runtime-an.patch",
       "sha256": "259cafe2f411f0976e0d48ed646e746bb30a883b4bb62ab32a097837374dc85b"
+    },
+    {
+      "path": "engine/patches/0126-Classify-the-explicit-WARP-runtime-path-in-shader-sw.patch",
+      "sha256": "63437fd421b937e283a8a10076a1f207eb5bf150871df93a94fd49052f380398"
     }
   ],
-  "status": "R6 session repair: 125 hash-pinned patches, reviewed production repairs, opt-in bounded alias snapshots, and explicit pinned native-test runtime selection. Native Windows qualification and target gameplay validation are recorded separately.",
+  "status": "R6 session repair: 126 hash-pinned patches, reviewed production repairs, opt-in bounded alias snapshots, and explicit pinned native-test runtime selection. Native Windows qualification and target gameplay validation are recorded separately.",
   "forkRepository": "https://github.com/machi47/Leila-personal-fork",
   "forkBranch": "dev/r6-session-repair",
   "reconstruction": {
@@ -622,7 +627,7 @@
     "localRestoredEngineCommit": "89e5b4b037f255ac3e7ea5215cec8ef66eef7627",
     "note": "Restored engine base plus original 22 patches; earlier original commit IDs retained as historical provenance. New local commits follow the reconstructed identical source."
   },
-  "preparedEngineTree": "da741d00c739914476953280a82af21f56d468d6",
+  "preparedEngineTree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
   "automaticDiagnostics": {
     "schema": 1,
     "archiveMaxBytes": 469762048,
@@ -715,9 +720,9 @@
     "targetHardwareMeasured": false,
     "releasePublished": false,
     "engineExportSource": "fa7f2f8405c1c41a5bbf0286b6c60258cd0548aa",
-    "engineCommit": "4636e779163856784d50fd1227b1949112d078a1",
-    "orderedPatchCount": 125,
-    "repairPatchCount": 5,
+    "engineCommit": "9dcaba7f95d01abd1c12faa5426e66f070b62ed0",
+    "orderedPatchCount": 126,
+    "repairPatchCount": 6,
     "m1ExportPreserved": "engine/candidates/r6-m1-14cbff4",
     "m1SharedMemoryActivated": false,
     "aliasSnapshotsDefaultEnabled": false,

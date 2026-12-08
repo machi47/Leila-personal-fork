@@ -1,0 +1,325 @@
+{
+  "schema": 1,
+  "kind": "windows-candidate-attempt-observation",
+  "sourceCommit": "b4716c0d37156c9cd568aaba10f570353bc875f5",
+  "sourceTree": "e40bd773373bfdc4f2e2d1e78140783b511bab3c",
+  "engineTree": "da741d00c739914476953280a82af21f56d468d6",
+  "patchCount": 125,
+  "repository": "machi47/Leila-personal-fork",
+  "runId": 47978722626,
+  "jobId": 147182527444,
+  "status": "failed",
+  "failedStep": "Native pipeline scheduling and cache gates",
+  "fullLog": {
+    "path": "/workspace/scratch/7aa340f4b01d/ci-47978722626-job-147182527444.log",
+    "normalization": "decoded UTF-8 with CR removed",
+    "sha256": "eb3ed7f337e71b7e604a426c094b6e259849585f14e74c74f2331f8ffe357b62"
+  },
+  "installation": {
+    "status": "passed",
+    "warpPackageVersion": "1.0.23",
+    "agilityPackageVersion": "1.614.1",
+    "warpDllSha256": "8b8b327d7c8afad4b0af38a0720b218194947e861d3bf2853bfb79c45d40377d",
+    "coreSha256": "8a23d826b25b4329522ff451cb52b7f2b34d7f2913cfeb878371ce8bd765fe2d",
+    "layersSha256": "10a1bb05c914ff8dcea45b50166759edb970677e9458c34a1a99f7e0aee7be87",
+    "logEvidence": [
+      {
+        "line": 322,
+        "text": "2026-12-08T03:26:48.3797483Z Downloading pinned Microsoft.Direct3D.WARP 1.0.23 from nuget.org"
+      },
+      {
+        "line": 323,
+        "text": "2026-12-08T03:26:49.2090789Z Downloading pinned Microsoft.Direct3D.D3D12 1.614.1 from nuget.org"
+      },
+      {
+        "line": 324,
+        "text": "2026-12-08T03:26:50.4097598Z Pinned runtimes installed; runtime loading and SM6.6 qualification remain required. WARP: D:\\a\\_temp\\leila-native-runtime\\WARP\\d3d10warp.dll"
+      }
+    ],
+    "signatureEvidence": {
+      "kind": "inferred_from_mandatory_success_gate",
+      "sourcePath": "scripts/install-native-warp.ps1",
+      "sourceLines": [
+        130,
+        148
+      ],
+      "rule": "Every pinned DLL must have Get-AuthenticodeSignature status Valid and signer CN=Microsoft Corporation before either package is published.",
+      "rawSignatureReceiptRetrieved": false
+    }
+  },
+  "sidecarDeployment": {
+    "status": "passed",
+    "checkCount": 29,
+    "windowsSpecificPathCheckCount": 4,
+    "nativeDllsLoadedByChecks": 0,
+    "nativeTestsExecutedByChecks": 0,
+    "logEvidence": [
+      {
+        "line": 373,
+        "text": "2026-12-08T03:26:51.1228014Z Runtime deployment checks passed: 29. Windows-specific path checks: 4. Native DLLs loaded: 0. Native tests executed: 0."
+      }
+    ]
+  },
+  "earlierPipelineTests": {
+    "phaseTwoPassed": 3,
+    "benchPhasesPassed": 4
+  },
+  "failure": {
+    "selector": "shader_cache::tests::every_switch_of_the_translator_is_in_the_key",
+    "passed": 0,
+    "failed": 1,
+    "ignored": 0,
+    "nativeTestExitCode": 101,
+    "sourceLocation": "crates/leila-gpu/src/shader_cache.rs:1216:9",
+    "message": "switches the translator reads that the shader cache's key leaves out: [\"LEILA_WARP_DLL\"]",
+    "logEvidence": [
+      {
+        "line": 1073,
+        "text": "2026-12-08T03:30:37.0040972Z thread 'shader_cache::tests::every_switch_of_the_translator_is_in_the_key' (6596) panicked at crates\\leila-gpu\\src\\shader_cache.rs:1216:9:"
+      },
+      {
+        "line": 1074,
+        "text": "2026-12-08T03:30:37.0046206Z switches the translator reads that the shader cache's key leaves out: [\"LEILA_WARP_DLL\"]"
+      },
+      {
+        "line": 1075,
+        "text": "2026-12-08T03:30:37.0051437Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+      },
+      {
+        "line": 1076,
+        "text": "2026-12-08T03:30:37.0056826Z "
+      },
+      {
+        "line": 1077,
+        "text": "2026-12-08T03:30:37.0061851Z "
+      },
+      {
+        "line": 1078,
+        "text": "2026-12-08T03:30:37.0067038Z failures:"
+      },
+      {
+        "line": 1079,
+        "text": "2026-12-08T03:30:37.0072341Z     shader_cache::tests::every_switch_of_the_translator_is_in_the_key"
+      },
+      {
+        "line": 1080,
+        "text": "2026-12-08T03:30:37.0078443Z "
+      },
+      {
+        "line": 1081,
+        "text": "2026-12-08T03:30:37.0085900Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1982 filtered out; finished in 0.00s"
+      },
+      {
+        "line": 1082,
+        "text": "2026-12-08T03:30:37.0092028Z "
+      },
+      {
+        "line": 1083,
+        "text": "2026-12-08T03:30:37.0106760Z [2026-12-08T03:30:37.0102102Z] Native test finished: leila-gpu / every_switch_of_the_translator_is_in_the_key; exit=101"
+      }
+    ]
+  },
+  "qualification": {
+    "runtimeLoadObserved": false,
+    "sm66DeviceObserved": false,
+    "r5": "skipped",
+    "r6": "skipped",
+    "nativeReplay": "skipped",
+    "candidateArtifact": "not produced",
+    "note": "Successful runtime installation and deployment checks do not establish actual WARP device creation or SM6.6 support."
+  },
+  "steps": [
+    {
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 1
+    },
+    {
+      "name": "Preserve source bytes",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 2
+    },
+    {
+      "name": "Run actions/checkout@v7",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 3
+    },
+    {
+      "name": "Run actions/setup-node@v7",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 4
+    },
+    {
+      "name": "Install pinned Rust",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 5
+    },
+    {
+      "name": "Reconstruct and verify exact engine",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 6
+    },
+    {
+      "name": "Reuse Rust dependencies and compiled targets",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 7
+    },
+    {
+      "name": "Install pinned Microsoft native test runtimes",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 8
+    },
+    {
+      "name": "Verify native test sidecar deployment",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 9
+    },
+    {
+      "name": "Require the installed x64 DXIL validator",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 10
+    },
+    {
+      "name": "Performance analysis and launch-profile gates",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 11
+    },
+    {
+      "name": "Native core tests and type checks",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 12
+    },
+    {
+      "name": "Native pipeline scheduling and cache gates",
+      "status": "completed",
+      "conclusion": "failure",
+      "number": 13
+    },
+    {
+      "name": "Native shader and DXIL gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 14
+    },
+    {
+      "name": "Native host and capture gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 15
+    },
+    {
+      "name": "Native memory alias and guard gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 16
+    },
+    {
+      "name": "Native DirectStorage gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 17
+    },
+    {
+      "name": "Require R5 immutable inputs and native ownership gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 18
+    },
+    {
+      "name": "Preserve R5 native evidence including failures",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 19
+    },
+    {
+      "name": "Require R6 runtime repair native gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 20
+    },
+    {
+      "name": "Preserve R6 native evidence including failures",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 21
+    },
+    {
+      "name": "Portable evidence fixture gates",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 22
+    },
+    {
+      "name": "Probe native WARP replay availability",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 23
+    },
+    {
+      "name": "Require native shader and texture replay on available WARP",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 24
+    },
+    {
+      "name": "Preserve native replay evidence, including failures",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 25
+    },
+    {
+      "name": "Build full launcher and embedded release engine",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 26
+    },
+    {
+      "name": "Name this successful build attempt",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 27
+    },
+    {
+      "name": "Upload candidate",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 28
+    },
+    {
+      "name": "Preserve compiled targets after completed build attempts",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 29
+    },
+    {
+      "name": "Post Run actions/setup-node@v7",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 57
+    },
+    {
+      "name": "Post Run actions/checkout@v7",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 58
+    },
+    {
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 59
+    }
+  ]
+}

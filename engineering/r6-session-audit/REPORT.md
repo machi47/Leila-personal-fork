@@ -27,7 +27,8 @@ patch `e96e2c1` is superseded by the guarded overlay fallback described below.
 | Complete 106-patch baseline | `68f04360a4098fe02b9b28afc3e352e18d2d1402` |
 | Baseline plus all 14 actual exported R6 patches | `dd7f5f6a3307f21f84356aa2a3a331c06c1040e4` |
 | First 124-patch repair candidate | `b440602b28ebf6837a60903c3ac626c75202e93a` |
-| 125-patch candidate with native runtime bootstrap | `da741d00c739914476953280a82af21f56d468d6` |
+| 125-patch native runtime bootstrap | `da741d00c739914476953280a82af21f56d468d6` |
+| 126-patch candidate with runtime-switch inventory | `56433a1a322db0cbda58a2be68429495e4bf24b9` |
 
 The release qualifier now permits appended patches while hashing the complete
 ordered 106-entry prefix. R6 qualification also pins the full 120-entry inherited
@@ -284,6 +285,18 @@ Explicit selection errors and conflicting already loaded DLLs fail; no fallback
 or reduced capability requirement substitutes for the requested runtime.
 The installation receipt reports zero loaded runtimes and zero executed tests:
 only the later native run can establish successful device creation and assertions.
+
+Run `47978722626` verified runtime installation and all 29 Windows deployment
+checks, then completed native core tests and linked/executed the GPU harness.
+Its existing shader-cache coverage assertion caught the new `LEILA_WARP_DLL`
+missing from the environment inventory. Patch 0126 adds exactly that name to
+the existing `NOT_TRANSLATION` list alongside `LEILA_WARP`: it selects a runtime
+path; actual host settings and native-half identity remain in the translation
+key. Both scanner and assertions are unchanged. The exact test, using the real
+build-script scanner's 97 discovered names, failed before the addition and passed
+after it. See [the follow-up check](cache-inventory-followup.json) and
+[second attempt](windows-second-attempt/attempt.json). R5/R6 and actual WARP device
+qualification were not reached in that run.
 
 Linux checks use the Windows MSVC Rust target with `blake3/pure` and a mimalloc
 link/build override because this host lacks MSVC C/ASM tools. They validate Rust

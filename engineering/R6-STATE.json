@@ -18,8 +18,8 @@
     },
     "preserved_m1_export": "engine/candidates/r6-m1-14cbff4",
     "m1_disposition": "Retain all 18 original patches as an isolated candidate; shared section memory and raw sibling mirroring are not in the canonical recipe. See engineering/r6-session-audit/m1-candidate-memory-review.md.",
-    "candidate_engine_tree": "da741d00c739914476953280a82af21f56d468d6",
-    "ordered_patch_count": 125
+    "candidate_engine_tree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+    "ordered_patch_count": 126
   },
   "regression_control": {
     "branch": "r6-base84",
@@ -96,7 +96,7 @@
     "General alias coherence across remaps between deferred landing merge and publication predates this repair; do not infer full generation-safe GPU forwarding from exact invalidation masks."
   ],
   "current_milestone": "Integrate bounded production repairs on the complete 106+14 source, require exact-source Windows native qualification, then validate FG imagery and matched FG-off performance on the target PC.",
-  "next_action": "Execute the 125-patch Windows candidate with pinned Microsoft WARP and test-EXE Agility exports. First run passed 49/68 R5 tests before inbox WARP SM6.2 blocked device creation; no R6 tests or candidate were built. All native requirements remain. Then validate default/fallback and separate-UI imagery plus matched FG-off costs on target hardware.",
+  "next_action": "Execute the 126-patch Windows candidate after classifying the new WARP runtime location in the existing shader-switch inventory. The 125-patch run verified signed runtime installation, 29 Windows deployment checks and native core checks, then failed on the missing inventory entry; R5/R6 were not reached. Keep all assertions and capability requirements.",
   "pending_presentation_work_deferred": [],
   "m1_design": {
     "name": "GPU-to-GPU alias forwarding by physical page",
@@ -192,7 +192,8 @@
     "requiredNativeTests": "engineering/r6-session-audit/native-tests.json",
     "sourceChecks": "engineering/r6-session-audit/source-checks.json",
     "firstWindowsAttempt": "engineering/r6-session-audit/windows-first-attempt/attempt.json",
-    "nativeBootstrapChecks": "engineering/r6-session-audit/native-bootstrap-checks.json"
+    "nativeBootstrapChecks": "engineering/r6-session-audit/native-bootstrap-checks.json",
+    "secondWindowsAttempt": "engineering/r6-session-audit/windows-second-attempt/attempt.json"
   },
   "rgp_r62": {
     "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",

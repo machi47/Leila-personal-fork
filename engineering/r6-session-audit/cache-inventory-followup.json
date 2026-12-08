@@ -1,0 +1,30 @@
+{
+  "sourceCommit": "6a5cef86bcdda562437b364962945dd56d111b5e",
+  "switchCount": 97,
+  "switchesGeneratedBy": "unmodified crates/leila-shader/build.rs",
+  "scannerSha256": "756071c42c6ab000e0982e72da00e642f87a94be0a9050decb954284ee3e1a11",
+  "test": "unmodified exact existing test plus single NOT_TRANSLATION entry",
+  "results": {
+    "before": {
+      "exitCode": 101,
+      "stdout": "\nrunning 1 test\ntest every_switch_of_the_translator_is_in_the_key ... FAILED\n\nfailures:\n\nfailures:\n    every_switch_of_the_translator_is_in_the_key\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+      "stderr": "\nthread 'every_switch_of_the_translator_is_in_the_key' (64) panicked at /workspace/scratch/7aa340f4b01d/native-runtime-switch-coverage/before.rs:113:9:\nswitches the translator reads that the shader cache's key leaves out: [\"LEILA_WARP_DLL\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    "after": {
+      "exitCode": 0,
+      "stdout": "\nrunning 1 test\ntest every_switch_of_the_translator_is_in_the_key ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+      "stderr": ""
+    }
+  },
+  "engineTree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+  "orderedPatchCount": 126,
+  "recipeSha256": "55cd023f3cfcf107ce87821dd83ab79519fdb871d6ed260a4c9d601bd9a24c0f",
+  "scope": "Portable exact coverage regression and source reconstruction; native Windows qualification remains separate.",
+  "reconstruction": {
+    "status": "passed",
+    "method": "production scripts/prepare-candidate.ps1 into fresh directory",
+    "patches": 126,
+    "engineTree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+    "elapsedSeconds": 6.79
+  }
+}

@@ -56,6 +56,16 @@ SM 6.6 capability check, required native selectors and exact counts remain.
 Package integrity/extraction and cross-linked PE exports are local checks;
 successful Windows loading and execution still require the new CI run.
 
+The [125-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47978722626)
+passed installation, all 29 Windows sidecar-deployment checks, and native core
+tests/type checks. Its shader-cache coverage test then found the new
+`LEILA_WARP_DLL` missing from the switch inventory. Patch 0126 explicitly
+classifies that runtime location beside `LEILA_WARP` in the existing
+non-translation list; device-sensitive translation settings remain keyed.
+The real scanner and exact coverage assertions reproduced the failure before
+the addition and passed after it. The [attempt receipt](engineering/r6-session-audit/windows-second-attempt/attempt.json)
+records that R5, R6 and WARP device validation were not reached.
+
 Executed portable checks include 29 tests from the actual Rust UI/publication/
 snapshot modules, 24 performance-comparison tests, 26 release-qualification
 tests, nine immutable-input tests, one RGP interval regression and 28 native-gate
