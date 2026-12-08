@@ -2,6 +2,14 @@
 
 Start building. Every fact below is measured. Do not re-investigate any of them.
 
+## Base: why 84 patches, and what is owed
+
+The user's installed engine is built from patches 0001-0084, so every A/B here is "installed engine plus one change".
+
+The fork's dev/release head has 106 patches. 0085-0106 (R5: XMA, DStorage IOCP, descriptor lifetimes, native half) were never installed or measured. They also change the shader translator, so a build recompiles every shader and wipes the cache dir it is given.
+
+Before shipping, carry these commits forward onto the 106 head (`git am` onto a tree with 0001-0106 applied), then measure that head with and without them.
+
 ## Baseline and harness
 
 - Source: `D:\Dev\leila-engine`, branch `r6-base84`. This is the 84-patch tree the user plays (installed sourceCommit 8db2921) plus the commits in this folder.
