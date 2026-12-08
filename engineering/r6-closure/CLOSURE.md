@@ -22,6 +22,46 @@ Datasets: [`data/`](data/). Tools: [`scripts/r6-closure/`](../../scripts/r6-clos
 Interpretation: GPU-bound. Even a perfect feed (0 idle) bounds at ~30.7 ms (32.6 FPS). **≥14 ms must come out of
 GPU execution itself**, through cheaper equivalent shader code, less memory traffic, or less (redundant) work.
 
+## 0b. GPU ledger of one recorded gameplay frame (f111, replay, 2026-12-08)
+
+Non-overlapping per-command GPU time (`data/gpu_ledger_f111.txt`, `data/copy_census_f111.txt`; replay `--awake
+--no-restore --timing detailed`, baseline shaders byte-identical to the game's cache for 993/996):
+
+| Work | ms/frame | Notes |
+|---|---:|---|
+| compute dispatches (direct + indirect) | 17.1 | includes 4.6 ms replay-only runaway (9c15…, game ~0.3) → ~12.6 real |
+| draws (direct, indirect, mesh) | 2.8 | |
+| copies | 4.8 | 1,527 commands; census below |
+| barriers | 2.4 | mostly drain of preceding work; dropping every barrier in game: no gain (c100) |
+| our own passes (argument clamps 0.46, card compare 0.29) | 0.75 | |
+| clears | 0.6 | |
+| gaps between commands | 1.2 | |
+| **busy** | **29.4–29.6** (**~25.3** without the runaway) | game: title lists `card_lists_ms` ~25 ms; 3D engine busy 30.7 ms |
+
+Open reconciliation: game engine-busy 30.7 ms vs title-list GPU time ~25 ms (= replay). Candidate: GPU work of our
+runtime outside the title's lists (uploads, refreshes, presentation). Decides whether shader work must become ~1.5×
+or ~3.5× faster for 60 FPS; measure next.
+
+Copy census by origin (every copy attributed to a resource; replay change in `leila-r6m` play.rs):
+- **format alias R32_UINT → rows buffer → R9G9B9E5: 2.54 ms, 462 commands, 52 textures (53 % of copy time)** — the
+  title writes memory as R32_UINT and reads the same bytes as R9G9B9E5_SHAREDEXP; we kept a texture per format and
+  copied through a rows buffer (texture.rs `Through`). Fixed by one castable host texture (O4).
+- title's own buffer copies 0.64; buffer uploads PC→card 0.65 (console: unified memory, no copy → GPU-upload heap
+  candidate); committed-texture copies 0.54 (incl. one 3840×2160 0.17); twins 0.12; ours (indirect budgets) 0.08;
+  unattributed 0.63.
+
+### O4 — one physical texture per guest memory, views of other formats over it (format-alias copies)
+- Mechanism existed behind `LEILA_ALIAS_SHARE` (off; held back on Windows < 26100 for #226 device removal). Gate kept:
+  relaxed format casting (OPTIONS12) + build ≥ 26100; fallback = copy path. Now default on where capable (`=0` off).
+- Correctness: `cast_probe` on RX 7900 XT: R32_UINT↔R9G9B9E5 castable in all 6 variants (typeless/typed, legacy and
+  enhanced barriers): Load bit-exact 256/256, filtered within 1 % 240/240. Console semantics are the shared bytes;
+  sharing reads live memory where copies read a snapshot taken at first use/state change.
+- Driver reports R9G9B9E5 RENDER_TARGET + TYPED_UAV load/store (support1 0x2e8d3f0, support2 0x102c0): the blanket
+  `castable_to(.., R9G9B9E5, unordered)` refusal is obsolete on this card; no gameplay case reaches it (0 copy aliases
+  left with sharing on).
+- Screening (single pair, 100 s): every copy alias gone (59 sites → 0), no device removal; 29.3 → 30.75 FPS by present
+  count; title-list GPU time −1.3 ms. 200 s A/B/A/B qualification: see below.
+
 ## 1. Opportunities
 
 ### O1 — Shader register inflation in the DXIL→gfx1100 backend (primary)

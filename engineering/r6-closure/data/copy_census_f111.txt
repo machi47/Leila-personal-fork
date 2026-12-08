@@ -1,0 +1,48 @@
+Copy census, recorded gameplay frame f111, replay --awake --no-restore --timing detailed (r6-m4-diag, every copy attributed to a resource)
+GPU busy 29.37 ms/frame; copy categories 4.79 ms in 1527 commands
+  copies of textures, card to card          2.75 ms   498
+  copies of buffers, PC to card             0.65 ms   245
+  copies of whole resources                 0.62 ms    32
+  copies                                    0.58 ms   542
+  copies of buffers, card to card           0.15 ms   156
+  copies of textures, PC to card            0.04 ms    46
+  copies of textures, to the PC             0.01 ms     8
+attributed to a resource: 4.16 ms in 985 commands over 264 resources
+
+by origin:
+    1.81 ms   231 cmds   52 res  format alias: R32_UINT texture -> rows buffer (texture.rs Through)
+    0.73 ms   231 cmds   52 res  format alias: rows buffer -> R9G9B9E5 texture (texture.rs Through)
+    0.64 ms   287 cmds  104 res  title's own buffer copies
+    0.54 ms    34 cmds   16 res  committed textures (title's copies / presentation)
+    0.16 ms    26 cmds   15 res  other
+    0.12 ms    16 cmds    7 res  depth/colour twins (host.rs record_twin_copy)
+    0.08 ms    90 cmds    7 res  indirect argument budgets (ours)
+    0.07 ms    70 cmds   11 res  other placed textures in a block (alias/upload paths)
+    0.63 ms  unattributed (copy commands of other kinds: category "copies")
+
+top 25 resources:
+   0.353 ms    5  copies from #5400 texture 2048x2048 f42 flags 0x4
+   0.172 ms    2  copies to #46817 texture 3840x2160 f39 flags 0x2
+   0.134 ms    2  copies to #45140 title buffer <addr> on the card
+   0.113 ms    2  copies from #5397 texture 2560x1440 f42 flags 0x4
+   0.111 ms    5  copies from #3854 texture 2560x1440 f42 flags 0x5
+   0.108 ms    5  copies from #3857 texture 2560x1440 f42 flags 0x5
+   0.107 ms    3  copies from #3841 texture 2560x1440 f42 flags 0x5
+   0.106 ms    2  copies from #3866 texture 2560x1440 f42 flags 0x4
+   0.104 ms    3  copies from #3835 texture 2560x1440 f42 flags 0x5
+   0.104 ms    2  copies from #3860 texture 2560x1440 f42 flags 0x4
+   0.088 ms    4  copies to #47054 texture 2560x1440 f44 flags 0x2
+   0.087 ms    5  copies to #5399 texture 2048x2048 f67 flags 0x0 (in a block)
+   0.087 ms    2  copies to #46601 texture 2560x1440 f19 flags 0x2
+   0.085 ms    5  copies to #3853 texture 2560x1440 f67 flags 0x0 (in a block)
+   0.084 ms    5  copies to #3856 texture 2560x1440 f67 flags 0x0 (in a block)
+   0.080 ms    2  copies from #3850 texture 2560x1440 f42 flags 0x4
+   0.076 ms   12  copies to #45706 title buffer <addr> on the card
+   0.075 ms    2  copies from #3875 texture 2560x1440 f42 flags 0x4
+   0.069 ms    1  copies to #1722 
+   0.068 ms    1  copies to #1741 
+   0.062 ms   16  copies from #3830 texture 2048x456 f42 flags 0x4
+   0.061 ms   16  copies from #3871 texture 2048x456 f42 flags 0x4
+   0.049 ms    4  copies from #47066 depth twin 2560x1440 f60
+   0.047 ms    2  copies from #3814 texture 2304x576 f42 flags 0x4
+   0.046 ms    3  copies to #3834 texture 2560x1440 f67 flags 0x0 (in a block)

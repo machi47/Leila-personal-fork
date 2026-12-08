@@ -1,0 +1,21 @@
+GPU execution ledger, recorded gameplay frame f111, baseline shaders (A), replay --awake --no-restore, 3 runs x loops 2-5
+busy (timestamp span of submitted work) 29.64 ms/frame
+  dispatches                                     11.23 ms  37.9%
+  indirect dispatches                             5.92 ms  20.0%
+  copies of textures, card to card                2.81 ms   9.5%
+  barriers                                        2.37 ms   8.0%
+  indirect mesh draws                             1.22 ms   4.1%
+  draws                                           1.15 ms   3.9%
+  copies of whole resources                       0.63 ms   2.1%
+  copies of buffers, PC to card                   0.61 ms   2.1%
+  clears                                          0.60 ms   2.0%
+  copies                                          0.58 ms   2.0%
+  argument clamps (ours)                          0.45 ms   1.5%
+  indirect draws                                  0.38 ms   1.3%
+  hash and compare passes (ours)                  0.30 ms   1.0%
+  copies of buffers, card to card                 0.14 ms   0.5%
+  copies of textures, PC to card                  0.05 ms   0.2%
+  copies of textures, to the PC                   0.01 ms   0.0%
+  sum of categories                              28.42 ms
+  busy minus categories (gaps between commands, queries)   1.21 ms
+replay artifact inside dispatches: CS_GatherRaymarchedLocalLightsClassified0 4.61 ms (game ~0.3 ms) -> corrected busy ~25.3 ms
