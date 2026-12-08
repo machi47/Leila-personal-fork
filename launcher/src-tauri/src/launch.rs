@@ -249,7 +249,7 @@ fn dlss_card(specs: &system::Specs) -> bool {
 
 fn amd_switches(specs: &system::Specs) -> &'static [(&'static str, &'static str)] {
     if specs.gpu.as_ref().is_some_and(|g| g.vendor == "AMD") {
-        &[("LEILA_VIEW_START_REMAINDER", "0"), ("LEILA_SIZE_FROM_TABLE", "1"), ("LEILA_RELAY_COPY", "0")]
+        &[("LEILA_VIEW_START_REMAINDER", "0"), ("LEILA_SIZE_FROM_TABLE", "1")]
     } else {
         &[]
     }
