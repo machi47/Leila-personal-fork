@@ -84,7 +84,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "after r63 (FG validation run) ends: read RGP event breakdown (GUI via pywinauto); build r6-m1; NOFG A/B r6-m1 vs r6-fgui",
+ "next_action": "r71 RGP capture with RELAY_COPY=1 -> true GPU busy/idle + per-event cost; translate top shaders (CS_ShadowTileBalanceRTCost 7b2c3c1db2298f44 ~3 ms/1 dispatch, PS_CompositeIndirectDrawBlend 456f02b52910aabc ~2.8 ms) via `leila translate` with LEILA_TRANSLATE_ONLY+LEILA_EMIT_OUT, compile with RGA for RDNA3 ISA, find translation overhead; barriers use ACCESS_COMMON (list.rs replay_narrow_barrier_groups) - precise access is a later lever; make relay copy-queue fetch the AMD default in the candidate",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -178,12 +178,68 @@
    "waited_card_ms": 25.09,
    "copyback_ms": 34.83,
    "note": "section card memory active (~504 MB homed); no gain - landing round trip still gates"
+  },
+  "r65-fgui": {
+   "exe": "r6-fgui",
+   "nofg": true,
+   "title_fps": 19.85,
+   "p95": 84.5,
+   "waited_card_ms": 22.94,
+   "copyback_ms": 33.79,
+   "title_in_present_ms": 8.78
+  },
+  "r66-m1": {
+   "exe": "r6-m1",
+   "nofg": true,
+   "title_fps": 19.52,
+   "p95": 85.2
+  },
+  "r67-m1-rcopy": {
+   "exe": "r6-m1",
+   "sets": "LEILA_RELAY_COPY=1",
+   "nofg": true,
+   "title_fps": 21.47,
+   "frame_ms": [
+    46.6,
+    44.1,
+    63.5,
+    70.4
+   ],
+   "waited_card_ms": 4.27,
+   "copyback_ms": 4.7,
+   "title_in_present_ms": 25.05,
+   "card_lists_ms": 35.36,
+   "submit_thread_worked_ms": 39.2,
+   "title_waited_at_present_ms": 17.1,
+   "card_busy_pct_leila": 84,
+   "thin_translation_cpu_ms_all_threads": 90.9,
+   "thin_calls": 26587,
+   "warnings": "same classes as baseline, no crash"
+  },
+  "r68-m1-rcopy-air": {
+   "sets": "LEILA_RELAY_COPY=1;LEILA_LATE_WAIT_LISTS=1024",
+   "title_fps": 21.8,
+   "p95": 62.0,
+   "waited_card_ms": 0.57
+  },
+  "r69-m1-capture": {
+   "sets": "LEILA_LAND_CAPTURE=1",
+   "title_fps": 20.7,
+   "p95": 64.1,
+   "copyback_ms": 1.91,
+   "title_in_present_ms": 27.8
+  },
+  "r70-m1-capture-rcopy": {
+   "sets": "LEILA_LAND_CAPTURE=1;LEILA_RELAY_COPY=1",
+   "title_fps": 20.49,
+   "p95": 64.6
   }
  },
  "critical_path_finding": {
   "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
   "code": "host.rs relay_card_back (~7975 `ahead = line().target`), sender cap host.rs:8519/8531 late_most()",
   "test": "r67 LEILA_RELAY_COPY=1, r68 + LEILA_LATE_WAIT_LISTS=1024 (diagnostics, not the milestone)",
-  "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers"
+  "architectural_follow_up": "fetch on a dedicated copy queue waiting the flight's own fence (or in-stream GPU-compacted capture), landing off the sender's critical path except for CPU readers",
+  "result": "Confirmed: copy-queue fetch removes the landing stall (copyback 34->4.7 ms, waited_card 23->4.3, p95 84->63 ms, +8% FPS). M1 alone neutral (19.3-19.5 vs 19.85). After it every variant plateaus at 20.5-21.8 FPS: title waits 25-28 ms at Present; GPU list time ~35-36 ms/frame (84% busy) is now the ceiling (~28 FPS max). Need GPU work < 16 ms."
  }
 }
