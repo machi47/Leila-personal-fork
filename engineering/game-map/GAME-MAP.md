@@ -74,6 +74,11 @@ Decoded offsets reconstructed this way end **exactly** at the header's decoded t
 | ui / vfx / lighting / graphics | 5 | 1.18 | 2.52 | 21,177 | — |
 | **total** | **46** | **56.82** | **138.99** | **1,014,501** | **2.45** |
 
+**Codecs [verified by block signatures, `gamemap_sig.py`]:** kind 0 blocks begin `78 da` = **zlib/deflate (max
+compression)**; kinds 4/12/20/24/28 begin with BC4/BC5-style endpoint byte pairs (`30 30`, `31 31`, `1f de`…) = BCn
+texel blocks, kind 4 compressed 1.38× (consistent with Xbox **BCPack**), kinds 20–28 ≈ stored. Leila decodes both on
+CPU worker threads (`leila-hle/src/modules/dstorage.rs`: `zlib_rs` inflate, `leila_formats::bcpack::decode`; 4 workers).
+
 Block kinds: kind 0 = 908,648 blocks, 45.5 → 123.3 GB (2.71×); kind 4 = 100,026 blocks, 10.1 → 13.9 GB (1.38×);
 kind 28 = 5,120 blocks (1.12×, near-stored); others rare. Decoded block sizes are 2 KiB multiples, mostly 16–128 KiB.
 Leila already contains an Xbox BCPack decoder (`crates/leila-formats/src/bcpack.rs`), the console texture codec.
@@ -126,8 +131,8 @@ python scripts/gamemap/gamemap_rtti.py   <install>/game_scarlett_master.exe out.
 
 ## 8. Open questions worth outside analysis
 
-1. RDS5 bits 48..63 and block kinds 0/4/28: which codecs? (BCPack vs zlib/Oodle vs stored) — decide by signature scan.
-2. Is runtime texture decode/transcode/retile on the frame's critical path, and how many MB/s does gameplay stream?
+1. RDS5 bits 48..63: checksum or per-block sub-size? Kind values beyond codec (0=zlib, 4=BCPack?, 20-28=stored BCn variants: which BC format each?).
+2. Is runtime texture decode/transcode/retile on the frame's critical path, and how many MB/s does gameplay stream? GPU is ~91 % busy, so average FPS is GPU-limited; streaming is a candidate for p99 hitches (68 ms) and CPU load. A GPU-decompression (DirectStorage GDeflate) or offline re-encode would move 123 GB of zlib inflate off the CPU.
 3. Can `core_bvh4` prebuilt BVHs be converted offline to the PC driver's acceleration-structure format instead of rebuilt?
 4. Which shader families dominate GPU time (map §4 names to per-pipeline timings) and which translation patterns inflate them?
 5. Barrier precision: replaying the title's enhanced-barrier access scopes instead of `ACCESS_COMMON` (in progress).
