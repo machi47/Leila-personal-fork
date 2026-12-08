@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "ci-native-runtime-installation",
+  "status": "installed",
+  "sourceCommit": "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+  "architecture": "x64",
+  "receiptPath": "D:\\a\\_temp\\leila-native-runtime\\native-runtime.json",
+  "warp": {
+    "dllPath": "D:\\a\\_temp\\leila-native-runtime\\WARP\\d3d10warp.dll",
+    "dllSha256": "8b8b327d7c8afad4b0af38a0720b218194947e861d3bf2853bfb79c45d40377d",
+    "packageVersion": "1.0.23",
+    "packageSha256": "700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5"
+  },
+  "agility": {
+    "directory": "D:\\a\\_temp\\leila-native-runtime\\D3D12",
+    "sdkVersion": 614,
+    "coreSha256": "8a23d826b25b4329522ff451cb52b7f2b34d7f2913cfeb878371ce8bd765fe2d",
+    "layersSha256": "10a1bb05c914ff8dcea45b50166759edb970677e9458c34a1a99f7e0aee7be87",
+    "packageVersion": "1.614.1",
+    "packageSha256": "9880aa91602dd51dd6cf7911a2bca7a2323513b15338573cde014b3356eeaff2"
+  },
+  "runtimeLoaded": false,
+  "nativeTestsExecuted": 0,
+  "runtimes": [
+    {
+      "id": "Microsoft.Direct3D.WARP",
+      "version": "1.0.23",
+      "packageUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg",
+      "packageSha256": "700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5",
+      "directory": "D:\\a\\_temp\\leila-native-runtime\\WARP",
+      "files": [
+        {
+          "name": "d3d10warp.dll",
+          "sha256": "8b8b327d7c8afad4b0af38a0720b218194947e861d3bf2853bfb79c45d40377d",
+          "bytes": 7892792,
+          "version": "1.0.23.0.20261130.1",
+          "signatureStatus": "Valid",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+        }
+      ]
+    },
+    {
+      "id": "Microsoft.Direct3D.D3D12",
+      "version": "1.614.1",
+      "packageUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.614.1/microsoft.direct3d.d3d12.1.614.1.nupkg",
+      "packageSha256": "9880aa91602dd51dd6cf7911a2bca7a2323513b15338573cde014b3356eeaff2",
+      "directory": "D:\\a\\_temp\\leila-native-runtime\\D3D12",
+      "files": [
+        {
+          "name": "D3D12Core.dll",
+          "sha256": "8a23d826b25b4329522ff451cb52b7f2b34d7f2913cfeb878371ce8bd765fe2d",
+          "bytes": 3328032,
+          "version": "1.614.1.0.20240716.3",
+          "signatureStatus": "Valid",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+        },
+        {
+          "name": "D3D12SDKLayers.dll",
+          "sha256": "10a1bb05c914ff8dcea45b50166759edb970677e9458c34a1a99f7e0aee7be87",
+          "bytes": 5774368,
+          "version": "1.614.1.0.20240716.3",
+          "signatureStatus": "Valid",
+          "signer": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+        }
+      ]
+    }
+  ]
+}

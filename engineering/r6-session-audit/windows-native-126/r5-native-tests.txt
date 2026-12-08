@@ -1,0 +1,998 @@
+**********************
+PowerShell transcript start
+Start time: 20261208034428
+Username: runnervmoglh7\runneradmin
+RunAs User: runnervmoglh7\runneradmin
+Configuration Name: 
+Machine: runnervmoglh7 (Microsoft Windows NT 10.0.20348.0)
+Host Application: C:\Program Files\PowerShell\7\pwsh.dll -command . 'D:\a\_temp\24948f58-2117-4e1d-9510-9f1d4f7844ee.ps1'
+Process ID: 3524
+PSVersion: 7.6.10
+PSEdition: Core
+GitCommitId: 7.6.10
+OS: Microsoft Windows 10.0.20348
+Platform: Win32NT
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1, 6.0, 7.0
+PSRemotingProtocolVersion: 2.4
+SerializationVersion: 1.1.0.1
+WSManStackVersion: 3.0
+**********************
+Transcript started, output file is D:\a\_temp\leila-r5-native\native-tests.txt
+
+
+PASSED: exact-count-success
+PASSED: group-count-success
+PASSED: explicit-ignored-group
+PS>TerminatingError(): "Required native environment is missing or differs: LEILA_R6_GATE_TEST_403577D28F0B42B2951FDC9A0110251F"
+PASSED: missing-required-environment
+PASSED: explicit-next-campaign
+PS>TerminatingError(): "Invalid or empty R5 native manifest"
+PASSED: wrong-campaign
+PS>TerminatingError(): "Native manifest declared counts do not match its required selectors"
+PASSED: wrong-declared-selectors
+PS>TerminatingError(): "Native manifest declared counts do not match its required selectors"
+PASSED: wrong-declared-test-count
+PS>TerminatingError(): "R5 selector selected 0 tests; expected 1: mock::required"
+PASSED: zero-selection
+PS>TerminatingError(): "R5 selector selected 2 tests; expected 1: mock::required"
+PASSED: over-selection
+PS>TerminatingError(): "Cannot list required selector: mock::required"
+PASSED: listing-failure
+PS>TerminatingError(): "Injected listing exception"
+PS>TerminatingError(): "Injected listing exception"
+PASSED: list-throws
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: ignored
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: nonzero-exit
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: failed-result
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: missing-summary
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: wrong-run-count
+PS>TerminatingError(): "Injected execution exception"
+PS>TerminatingError(): "Injected execution exception"
+PASSED: run-throws
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: validator-unavailable
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: adapter-skipped
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: device-unavailable
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: heap-skipped
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: ambiguous-summary
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: failed-state-zero-count
+PS>TerminatingError(): "R5 native test failed, skipped required setup, or executed the wrong count: mock::required"
+PASSED: embedded-summary
+PS>TerminatingError(): "Invalid, duplicate or zero-count R5 native selector: mock-crate//mock::required"
+PASSED: duplicate-manifest
+PS>TerminatingError(): "Invalid, duplicate or zero-count R5 native selector: mock-crate//mock::required"
+PASSED: zero-count-manifest
+PS>TerminatingError(): "Invalid or empty R5 native manifest"
+PASSED: empty-manifest
+Mock-only checks: 28 passed; 0 failed; 0 native tests executed.
+[2026-12-08T03:44:49.0965169Z] Native test selector: leila-hle / modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.1878425Z] Native test finished: leila-hle / modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels; exit=0
+[2026-12-08T03:44:49.1893781Z] Native test selector: leila-hle / modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.2387841Z] Native test finished: leila-hle / modules::audio::tests::r5_overlap_marker_canaries_copies_and_channels; exit=0
+[2026-12-08T03:44:49.2399688Z] Native test selector: leila-hle / modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.2864552Z] Native test finished: leila-hle / modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse; exit=0
+[2026-12-08T03:44:49.2876295Z] Native test selector: leila-hle / modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.01s
+
+[2026-12-08T03:44:49.3474666Z] Native test finished: leila-hle / modules::audio::tests::r5_carry_eviction_and_identity_exhaustion_refuse; exit=0
+[2026-12-08T03:44:49.3486610Z] Native test selector: leila-hle / modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.4097552Z] Native test finished: leila-hle / modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate; exit=0
+[2026-12-08T03:44:49.4108623Z] Native test selector: leila-hle / modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.4578665Z] Native test finished: leila-hle / modules::audio::tests::r5_carry_reallocation_and_context_release_invalidate; exit=0
+[2026-12-08T03:44:49.4589434Z] Native test selector: leila-hle / modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.5044553Z] Native test finished: leila-hle / modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases; exit=0
+[2026-12-08T03:44:49.5055188Z] Native test selector: leila-hle / modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.5507405Z] Native test finished: leila-hle / modules::audio::tests::r5_carry_refuses_unaligned_truncated_and_ring_aliases; exit=0
+[2026-12-08T03:44:49.5517407Z] Native test selector: leila-hle / modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.5955129Z] Native test finished: leila-hle / modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return; exit=0
+[2026-12-08T03:44:49.5964935Z] Native test selector: leila-hle / modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.6438666Z] Native test finished: leila-hle / modules::audio::tests::r5_heap_frame_borrow_keeps_allocation_live_until_return; exit=0
+[2026-12-08T03:44:49.6448980Z] Native test selector: leila-hle / modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.6901832Z] Native test finished: leila-hle / modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer; exit=0
+[2026-12-08T03:44:49.6912001Z] Native test selector: leila-hle / modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.7378844Z] Native test finished: leila-hle / modules::audio::tests::consecutive_contexts_go_on_through_the_overlap_buffer; exit=0
+[2026-12-08T03:44:49.7389319Z] Native test selector: leila-hle / modules::audio::tests::a_loop_skips_subframes_of_its_first_frame; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::a_loop_skips_subframes_of_its_first_frame: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.7832407Z] Native test finished: leila-hle / modules::audio::tests::a_loop_skips_subframes_of_its_first_frame; exit=0
+[2026-12-08T03:44:49.7842082Z] Native test selector: leila-hle / modules::audio::tests::a_loop_skips_subframes_of_its_first_frame; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::a_loop_skips_subframes_of_its_first_frame ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.8293425Z] Native test finished: leila-hle / modules::audio::tests::a_loop_skips_subframes_of_its_first_frame; exit=0
+[2026-12-08T03:44:49.8304064Z] Native test selector: leila-hle / modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.8820533Z] Native test finished: leila-hle / modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap; exit=0
+[2026-12-08T03:44:49.8831677Z] Native test selector: leila-hle / modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:49.9341010Z] Native test finished: leila-hle / modules::audio::tests::xma_read_blocks_past_the_ring_end_wrap; exit=0
+[2026-12-08T03:44:49.9354448Z] Native test selector: leila-hle / modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:49.9832163Z] Native test finished: leila-hle / modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap; exit=0
+[2026-12-08T03:44:49.9846692Z] Native test selector: leila-hle / modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.0442707Z] Native test finished: leila-hle / modules::audio::tests::xma_write_blocks_past_the_ring_end_wrap; exit=0
+[2026-12-08T03:44:50.0454687Z] Native test selector: leila-hle / modules::audio::tests::xma_contexts_decode_into_their_output_rings; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::xma_contexts_decode_into_their_output_rings: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.0953337Z] Native test finished: leila-hle / modules::audio::tests::xma_contexts_decode_into_their_output_rings; exit=0
+[2026-12-08T03:44:50.0965028Z] Native test selector: leila-hle / modules::audio::tests::xma_contexts_decode_into_their_output_rings; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::xma_contexts_decode_into_their_output_rings ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.1469781Z] Native test finished: leila-hle / modules::audio::tests::xma_contexts_decode_into_their_output_rings; exit=0
+[2026-12-08T03:44:50.1481899Z] Native test selector: leila-hle / modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.1934548Z] Native test finished: leila-hle / modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider; exit=0
+[2026-12-08T03:44:50.1945352Z] Native test selector: leila-hle / modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.2419481Z] Native test finished: leila-hle / modules::xasync::tests::r5_simultaneous_begin_admits_only_one_provider; exit=0
+[2026-12-08T03:44:50.2429898Z] Native test selector: leila-hle / modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.2879038Z] Native test finished: leila-hle / modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once; exit=0
+[2026-12-08T03:44:50.2889729Z] Native test selector: leila-hle / modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.3365569Z] Native test finished: leila-hle / modules::xasync::tests::r5_simultaneous_get_result_and_retry_claim_once; exit=0
+[2026-12-08T03:44:50.3375926Z] Native test selector: leila-hle / modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.3866001Z] Native test finished: leila-hle / modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation; exit=0
+[2026-12-08T03:44:50.3876930Z] Native test selector: leila-hle / modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.4342994Z] Native test finished: leila-hle / modules::xasync::tests::r5_result_provider_reuse_does_not_retire_new_generation; exit=0
+[2026-12-08T03:44:50.4353058Z] Native test selector: leila-hle / modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.4809375Z] Native test finished: leila-hle / modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination; exit=0
+[2026-12-08T03:44:50.4820320Z] Native test selector: leila-hle / modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.5397737Z] Native test finished: leila-hle / modules::xasync::tests::r5_completion_reservation_survives_result_and_queue_termination; exit=0
+[2026-12-08T03:44:50.5408426Z] Native test selector: leila-hle / modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.5858240Z] Native test finished: leila-hle / modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup; exit=0
+[2026-12-08T03:44:50.5868933Z] Native test selector: leila-hle / modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.6375126Z] Native test finished: leila-hle / modules::xasync::tests::r5_completion_callback_waits_for_provider_and_deferred_cleanup; exit=0
+[2026-12-08T03:44:50.6386397Z] Native test selector: leila-hle / modules::xasync::tests::async_calls_complete_and_return_results; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::async_calls_complete_and_return_results: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.6866634Z] Native test finished: leila-hle / modules::xasync::tests::async_calls_complete_and_return_results; exit=0
+[2026-12-08T03:44:50.6876995Z] Native test selector: leila-hle / modules::xasync::tests::async_calls_complete_and_return_results; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::async_calls_complete_and_return_results ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.7356923Z] Native test finished: leila-hle / modules::xasync::tests::async_calls_complete_and_return_results; exit=0
+[2026-12-08T03:44:50.7368832Z] Native test selector: leila-hle / modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.7971765Z] Native test finished: leila-hle / modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call; exit=0
+[2026-12-08T03:44:50.7982919Z] Native test selector: leila-hle / modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.8457699Z] Native test finished: leila-hle / modules::xasync::tests::a_new_block_where_a_result_was_left_begins_a_call; exit=0
+[2026-12-08T03:44:50.8468527Z] Native test selector: leila-hle / modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.8918135Z] Native test finished: leila-hle / modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone; exit=0
+[2026-12-08T03:44:50.8928023Z] Native test selector: leila-hle / modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:50.9459270Z] Native test finished: leila-hle / modules::xasync::tests::a_finished_calls_work_result_leaves_the_next_call_alone; exit=0
+[2026-12-08T03:44:50.9472361Z] Native test selector: leila-hle / modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:50.9947656Z] Native test finished: leila-hle / modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone; exit=0
+[2026-12-08T03:44:50.9958510Z] Native test selector: leila-hle / modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:51.0495251Z] Native test finished: leila-hle / modules::xasync::tests::a_canceled_call_leaves_the_next_call_alone; exit=0
+[2026-12-08T03:44:51.0506396Z] Native test selector: leila-hle / modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:51.0991886Z] Native test finished: leila-hle / modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block; exit=0
+[2026-12-08T03:44:51.1002672Z] Native test selector: leila-hle / modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.30s
+
+[2026-12-08T03:44:51.4500876Z] Native test finished: leila-hle / modules::xasync::tests::a_canceled_pending_call_cannot_complete_the_next_call_on_its_block; exit=0
+[2026-12-08T03:44:51.4511433Z] Native test selector: leila-hle / modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:51.4969008Z] Native test finished: leila-hle / modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result; exit=0
+[2026-12-08T03:44:51.4978624Z] Native test selector: leila-hle / modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:51.5449612Z] Native test finished: leila-hle / modules::xasync::tests::status_waits_for_cleanup_to_publish_the_result; exit=0
+[2026-12-08T03:44:51.5459221Z] Native test selector: leila-hle / modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:51.5916366Z] Native test finished: leila-hle / modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call; exit=0
+[2026-12-08T03:44:51.5925876Z] Native test selector: leila-hle / modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:51.6390354Z] Native test finished: leila-hle / modules::xasync::tests::a_block_reused_during_cleanup_keeps_its_new_call; exit=0
+[2026-12-08T03:44:51.6400019Z] Native test selector: leila-hle / modules::xasync::tests::cleanup_waits_for_work_under_way; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::cleanup_waits_for_work_under_way: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:51.6874730Z] Native test finished: leila-hle / modules::xasync::tests::cleanup_waits_for_work_under_way; exit=0
+[2026-12-08T03:44:51.6885359Z] Native test selector: leila-hle / modules::xasync::tests::cleanup_waits_for_work_under_way; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::cleanup_waits_for_work_under_way ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:51.7387052Z] Native test finished: leila-hle / modules::xasync::tests::cleanup_waits_for_work_under_way; exit=0
+[2026-12-08T03:44:51.7398776Z] Native test selector: leila-hle / modules::xasync::tests::terminate_cancels_delayed_callbacks; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::terminate_cancels_delayed_callbacks: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:51.7884608Z] Native test finished: leila-hle / modules::xasync::tests::terminate_cancels_delayed_callbacks; exit=0
+[2026-12-08T03:44:51.7897474Z] Native test selector: leila-hle / modules::xasync::tests::terminate_cancels_delayed_callbacks; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::terminate_cancels_delayed_callbacks ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.20s
+
+[2026-12-08T03:44:52.0441347Z] Native test finished: leila-hle / modules::xasync::tests::terminate_cancels_delayed_callbacks; exit=0
+[2026-12-08T03:44:52.0453514Z] Native test selector: leila-hle / modules::xasync::tests::terminate_cancels_what_is_queued; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::terminate_cancels_what_is_queued: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.0910361Z] Native test finished: leila-hle / modules::xasync::tests::terminate_cancels_what_is_queued; exit=0
+[2026-12-08T03:44:52.0928031Z] Native test selector: leila-hle / modules::xasync::tests::terminate_cancels_what_is_queued; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::terminate_cancels_what_is_queued ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:52.1384604Z] Native test finished: leila-hle / modules::xasync::tests::terminate_cancels_what_is_queued; exit=0
+[2026-12-08T03:44:52.1394237Z] Native test selector: leila-hle / modules::xasync::tests::terminate_completes_once_running_callbacks_return; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::terminate_completes_once_running_callbacks_return: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.1843526Z] Native test finished: leila-hle / modules::xasync::tests::terminate_completes_once_running_callbacks_return; exit=0
+[2026-12-08T03:44:52.1852979Z] Native test selector: leila-hle / modules::xasync::tests::terminate_completes_once_running_callbacks_return; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::terminate_completes_once_running_callbacks_return ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:52.2314589Z] Native test finished: leila-hle / modules::xasync::tests::terminate_completes_once_running_callbacks_return; exit=0
+[2026-12-08T03:44:52.2324048Z] Native test selector: leila-hle / modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.2787136Z] Native test finished: leila-hle / modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone; exit=0
+[2026-12-08T03:44:52.2797838Z] Native test selector: leila-hle / modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:52.3312776Z] Native test finished: leila-hle / modules::xasync::tests::terminate_leaves_other_queues_on_the_port_alone; exit=0
+[2026-12-08T03:44:52.3323708Z] Native test selector: leila-hle / modules::xasync::tests::terminate_waiting_from_its_own_callback_returns; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::terminate_waiting_from_its_own_callback_returns: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.3786057Z] Native test finished: leila-hle / modules::xasync::tests::terminate_waiting_from_its_own_callback_returns; exit=0
+[2026-12-08T03:44:52.3797539Z] Native test selector: leila-hle / modules::xasync::tests::terminate_waiting_from_its_own_callback_returns; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::terminate_waiting_from_its_own_callback_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.01s
+
+[2026-12-08T03:44:52.4373056Z] Native test finished: leila-hle / modules::xasync::tests::terminate_waiting_from_its_own_callback_returns; exit=0
+[2026-12-08T03:44:52.4382526Z] Native test selector: leila-hle / modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.4830161Z] Native test finished: leila-hle / modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end; exit=0
+[2026-12-08T03:44:52.4839352Z] Native test selector: leila-hle / modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.10s
+
+[2026-12-08T03:44:52.6314316Z] Native test finished: leila-hle / modules::xasync::tests::terminate_with_wait_returns_after_its_running_callback_and_its_end; exit=0
+[2026-12-08T03:44:52.6323940Z] Native test selector: leila-hle / modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.6776506Z] Native test finished: leila-hle / modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm; exit=0
+[2026-12-08T03:44:52.6785629Z] Native test selector: leila-hle / modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:52.7249069Z] Native test finished: leila-hle / modules::audio::tests::r5_non_silent_carry_roundtrip_preserves_exact_pcm; exit=0
+[2026-12-08T03:44:52.7258882Z] Native test selector: leila-hle / modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:52.7792791Z] Native test finished: leila-hle / modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail; exit=0
+[2026-12-08T03:44:52.7804583Z] Native test selector: leila-hle / modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 1 test
+test modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 554 filtered out; finished in 0.01s
+
+[2026-12-08T03:44:52.8373547Z] Native test finished: leila-hle / modules::audio::tests::r5_full_carry_map_preserves_old_tail_and_flushes_new_tail; exit=0
+[2026-12-08T03:44:52.8383252Z] Native test selector: leila-hle / modules::dstorage::completion_io::tests; target=lib; features='diagnostics'; harness=--list
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+modules::dstorage::completion_io::tests::fake_cancel_after_admission_before_kernel_submission: test
+modules::dstorage::completion_io::tests::fake_cancel_before_submission_during_io_ready_and_landing: test
+modules::dstorage::completion_io::tests::fake_close_keeps_file_and_pending_owner_until_drain: test
+modules::dstorage::completion_io::tests::fake_out_of_order_matches_sequential_bytes_and_marks: test
+modules::dstorage::completion_io::tests::fake_owner_limit_and_oversized_winner_progress: test
+modules::dstorage::completion_io::tests::fake_partial_eof_retry_and_first_error_order: test
+modules::dstorage::completion_io::tests::fake_prepared_partial_read_reuses_decode_through_fragmented_remap: test
+modules::dstorage::completion_io::tests::native_allocation_failure_and_cached_association_fallback: test
+modules::dstorage::completion_io::tests::native_cancel_after_issue_before_actual_drain: test
+modules::dstorage::completion_io::tests::native_temporary_file_iocp_parity_and_eof: test
+
+10 tests, 0 benchmarks
+[2026-12-08T03:44:52.8872325Z] Native test finished: leila-hle / modules::dstorage::completion_io::tests; exit=0
+[2026-12-08T03:44:52.8883116Z] Native test selector: leila-hle / modules::dstorage::completion_io::tests; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_hle-4919c19249d5bb31.exe
+
+running 10 tests
+test modules::dstorage::completion_io::tests::fake_cancel_after_admission_before_kernel_submission ... ok
+test modules::dstorage::completion_io::tests::fake_cancel_before_submission_during_io_ready_and_landing ... ok
+test modules::dstorage::completion_io::tests::fake_close_keeps_file_and_pending_owner_until_drain ... ok
+test modules::dstorage::completion_io::tests::fake_out_of_order_matches_sequential_bytes_and_marks ... ok
+test modules::dstorage::completion_io::tests::fake_owner_limit_and_oversized_winner_progress ... ok
+test modules::dstorage::completion_io::tests::fake_partial_eof_retry_and_first_error_order ... ok
+test modules::dstorage::completion_io::tests::fake_prepared_partial_read_reuses_decode_through_fragmented_remap ... ok
+test modules::dstorage::completion_io::tests::native_allocation_failure_and_cached_association_fallback ... ok
+test modules::dstorage::completion_io::tests::native_cancel_after_issue_before_actual_drain ... ok
+test modules::dstorage::completion_io::tests::native_temporary_file_iocp_parity_and_eof ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 545 filtered out; finished in 0.03s
+
+[2026-12-08T03:44:52.9592826Z] Native test finished: leila-hle / modules::dstorage::completion_io::tests; exit=0
+[2026-12-08T03:44:52.9602883Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.0041930Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read; exit=0
+[2026-12-08T03:44:53.0052162Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.0532828Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::old_generation_is_rejected_before_poisoned_handle_read; exit=0
+[2026-12-08T03:44:53.0543609Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.1004524Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it; exit=0
+[2026-12-08T03:44:53.1015004Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.1475930Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::callback_upgraded_before_retirement_cannot_enqueue_after_it; exit=0
+[2026-12-08T03:44:53.1486329Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.1937465Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it; exit=0
+[2026-12-08T03:44:53.1947790Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.2419476Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::reset_cancels_detached_item_and_restore_cannot_resurrect_it; exit=0
+[2026-12-08T03:44:53.2429823Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.2861621Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore; exit=0
+[2026-12-08T03:44:53.2870675Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.3316846Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::completion_during_bake_lease_preserves_exact_fence_on_restore; exit=0
+[2026-12-08T03:44:53.3336288Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.3810476Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work; exit=0
+[2026-12-08T03:44:53.3819499Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.4262303Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::completed_bake_lease_cannot_be_overtaken_by_later_ready_work; exit=0
+[2026-12-08T03:44:53.4271469Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.4703155Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced; exit=0
+[2026-12-08T03:44:53.4711922Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.5156979Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::only_adjacent_exact_nonforced_new_later_is_coalesced; exit=0
+[2026-12-08T03:44:53.5167000Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.5603450Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore; exit=0
+[2026-12-08T03:44:53.5612442Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.6051789Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::dropped_or_retired_owner_refuses_pending_callback_and_wrong_restore; exit=0
+[2026-12-08T03:44:53.6061204Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.6499944Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice; exit=0
+[2026-12-08T03:44:53.6511229Z] Native test selector: leila-gpu / descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:53.7053902Z] Native test finished: leila-gpu / descriptor::host::deferred::tests::a_successfully_consumed_bake_lease_does_not_publish_twice; exit=0
+[2026-12-08T03:44:53.7064497Z] Native test selector: leila-gpu / descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.7497227Z] Native test finished: leila-gpu / descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners; exit=0
+[2026-12-08T03:44:53.7505987Z] Native test selector: leila-gpu / descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.09s
+
+[2026-12-08T03:44:53.8897606Z] Native test finished: leila-gpu / descriptor::host::tests::releasing_dynamic_slots_removes_only_their_resource_owners; exit=0
+[2026-12-08T03:44:53.8907625Z] Native test selector: leila-gpu / descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:53.9328529Z] Native test finished: leila-gpu / descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep; exit=0
+[2026-12-08T03:44:53.9337467Z] Native test selector: leila-gpu / descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.09s
+
+[2026-12-08T03:44:54.0758784Z] Native test finished: leila-gpu / descriptor::host::tests::a_batch_gives_slots_back_and_takes_what_only_the_taken_ones_keep; exit=0
+[2026-12-08T03:44:54.0769878Z] Native test selector: leila-gpu / descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:54.1272789Z] Native test finished: leila-gpu / descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner; exit=0
+[2026-12-08T03:44:54.1285260Z] Native test selector: leila-gpu / descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.08s
+
+[2026-12-08T03:44:54.2679831Z] Native test finished: leila-gpu / descriptor::host::tests::old_batch_cleanup_cannot_take_a_reacquired_slots_owner; exit=0
+[2026-12-08T03:44:54.2689673Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:54.3136815Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key; exit=0
+[2026-12-08T03:44:54.3146192Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.02s
+
+[2026-12-08T03:44:54.3828140Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::stale_show_later_keeps_the_replacement_and_the_upload_key; exit=0
+[2026-12-08T03:44:54.3837455Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:54.4264848Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up; exit=0
+[2026-12-08T03:44:54.4273143Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:54.4712029Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::pending_list_flips_promote_once_and_clean_up; exit=0
+[2026-12-08T03:44:54.4721650Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:54.5175465Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped; exit=0
+[2026-12-08T03:44:54.5185055Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:54.5649667Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped; exit=0
+[2026-12-08T03:44:54.5659416Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:54.6097755Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work; exit=0
+[2026-12-08T03:44:54.6107145Z] Native test selector: leila-gpu / descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.16s
+
+[2026-12-08T03:44:54.8387004Z] Native test finished: leila-gpu / descriptor::host::bake_flip_tests::retirement_removes_only_its_own_gpu_range_and_pending_work; exit=0
+[2026-12-08T03:44:54.8399171Z] Native test selector: leila-gpu / descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:54.8830088Z] Native test finished: leila-gpu / descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry; exit=0
+[2026-12-08T03:44:54.8838430Z] Native test selector: leila-gpu / descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.23s
+
+[2026-12-08T03:44:55.1734922Z] Native test finished: leila-gpu / descriptor::safety_tests::released_view_heap_evicts_memory_heap_entry; exit=0
+[2026-12-08T03:44:55.1745047Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:55.2144828Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding; exit=0
+[2026-12-08T03:44:55.2152849Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.12s
+
+[2026-12-08T03:44:55.3793876Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_serializes_every_raw_encoding; exit=0
+[2026-12-08T03:44:55.3801966Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:55.4249460Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer; exit=0
+[2026-12-08T03:44:55.4258266Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:55.4675325Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_cast_and_arithmetic_records_before_after_optimizer; exit=0
+[2026-12-08T03:44:55.4683973Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:55.5069492Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast; exit=0
+[2026-12-08T03:44:55.5077052Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+
+thread 'emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast' (3644) panicked at crates\leila-shader\src\emit\bitcode.rs:566:13:
+invalid half cast
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast - should panic ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:55.5500136Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_rejects_width_changing_bitcast; exit=0
+[2026-12-08T03:44:55.5508974Z] Native test selector: leila-shader / emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:55.5904858Z] Native test finished: leila-shader / emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings; exit=0
+[2026-12-08T03:44:55.5914137Z] Native test selector: leila-shader / emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.23s
+
+[2026-12-08T03:44:55.8653447Z] Native test finished: leila-shader / emit::bitcode::opt::tests::native_half_optimizer_raw_bitcasts_all_encodings; exit=0
+[2026-12-08T03:44:55.8662641Z] Native test selector: leila-shader / emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:55.9050401Z] Native test finished: leila-shader / emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop; exit=0
+[2026-12-08T03:44:55.9057539Z] Native test selector: leila-shader / emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:55.9452509Z] Native test finished: leila-shader / emit::lower::round16::native_tests::native_half_cfg_mode_joins_and_loop; exit=0
+[2026-12-08T03:44:55.9460096Z] Native test selector: leila-shader / emit::native_half::tests::native_half_fail_closed_contract_and_identity; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::native_half::tests::native_half_fail_closed_contract_and_identity: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:55.9852361Z] Native test finished: leila-shader / emit::native_half::tests::native_half_fail_closed_contract_and_identity; exit=0
+[2026-12-08T03:44:55.9859807Z] Native test selector: leila-shader / emit::native_half::tests::native_half_fail_closed_contract_and_identity; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+
+thread 'emit::native_half::tests::native_half_fail_closed_contract_and_identity' (5560) panicked at crates\leila-shader\src\emit\native_half.rs:239:13:
+intentional scoped unwind
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test emit::native_half::tests::native_half_fail_closed_contract_and_identity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:56.0270453Z] Native test finished: leila-shader / emit::native_half::tests::native_half_fail_closed_contract_and_identity; exit=0
+[2026-12-08T03:44:56.0278209Z] Native test selector: leila-shader / emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:56.0665736Z] Native test finished: leila-shader / emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback; exit=0
+[2026-12-08T03:44:56.0672932Z] Native test selector: leila-shader / emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.01s
+
+[2026-12-08T03:44:56.1192931Z] Native test finished: leila-shader / emit::valu_tests::native_half_adjacent_chain_and_unknown_mode_fallback; exit=0
+[2026-12-08T03:44:56.1202725Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:56.1602106Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer; exit=0
+[2026-12-08T03:44:56.1610684Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:56.2063196Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_requirements_before_after_optimizer; exit=0
+[2026-12-08T03:44:56.2071715Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_dxil_required; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::native_half_tests::native_half_standalone_dxil_required: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:56.2477550Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_dxil_required; exit=0
+[2026-12-08T03:44:56.2485535Z] Native test selector: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_dxil_required; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::bitcode::native_half_tests::native_half_standalone_dxil_required ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.01s
+
+[2026-12-08T03:44:56.2986586Z] Native test finished: leila-shader / emit::bitcode::native_half_tests::native_half_standalone_dxil_required; exit=0
+[2026-12-08T03:44:56.2995443Z] Native test selector: leila-shader / emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:56.3394907Z] Native test finished: leila-shader / emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic; exit=0
+[2026-12-08T03:44:56.3403164Z] Native test selector: leila-shader / emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:56.3810502Z] Native test finished: leila-shader / emit::bitcode::opt::tests::out_of_range_value_indices_do_not_panic; exit=0
+[2026-12-08T03:44:56.3818948Z] Native test selector: leila-gpu / shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:56.4258067Z] Native test finished: leila-gpu / shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants; exit=0
+[2026-12-08T03:44:56.4265425Z] Native test selector: leila-gpu / shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:56.4714025Z] Native test finished: leila-gpu / shader_cache::tests::native_half_full_configuration_partitions_cache_and_linked_variants; exit=0
+**********************
+PowerShell transcript end
+End time: 20261208034456
+**********************

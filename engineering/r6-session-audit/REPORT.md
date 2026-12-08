@@ -112,6 +112,8 @@ UI. The newer M1 overlay patch is preserved but not activated. The FPS line is
 on by default; set `LEILA_FPS_LINE=0` and close host overlays to exercise separate
 UI composition. This work repairs specific correctness defects; it does not
 establish that default HUD artifacts or every generated-frame defect are cured.
+For a direct `leila play` launch, pass this as `--set LEILA_FPS_LINE=0`;
+the play command deliberately clears inherited experimental environment settings.
 
 The latest other-session checkpoint, `db39006`, reports active UI registration,
 no AMD checker violations and the user's confirmation that hat ghosting improved
@@ -171,6 +173,14 @@ storage; none is labeled saved GPU transfer time. Seven portable cache tests
 include a real concurrent mutation/replay exclusion case. Four required native
 tests exercise the production merge/publication/refresh adapters with the option
 explicitly enabled, including partial writes, CPU changes and remapped generations.
+
+For title execution through `leila play`, opt in with the existing explicit
+`--set LEILA_ALIAS_SNAPSHOTS=1` argument; use `--set LEILA_ALIAS_SNAPSHOTS=0` for
+the control. Setting only the parent shell's environment is insufficient because
+`play` clears unkept switches, and the performance runner also clears inherited
+`LEILA_*` values. A custom experiment must pass the explicit setting through the
+recorded launch arguments and verify eligible capture/replay counters. The
+tracked performance GUI has no new snapshot toggle in this change.
 
 ## Why a shared allocation is not automatically a shared-memory solution
 
@@ -304,6 +314,31 @@ production and test types; they do not execute Windows code. Native CI uses the
 ordinary production configuration without those overrides. Software WARP, if
 available, is separate from actual Radeon/title qualification.
 
+## Completed native validation of the 126-patch engine
+
+Run [47979993372](https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372)
+executed source `9956ae7b049e45201b2bcc1770ac62b237eda7cc`, engine tree
+`56433a1a322db0cbda58a2be68429495e4bf24b9`. Its downloaded artifacts were checked
+against GitHub's archive SHA-256 values and the receipts' runtime-installation
+hashes. The retained files preserve their original bytes.
+
+| Native gate | Observed result |
+| --- | --- |
+| Inherited R5 ownership/semantic gates | 68 passed across 59 selectors; zero failed or ignored |
+| R6 repairs and runtime bootstrap | 40 passed across eleven selectors; zero failed or ignored |
+| Opt-in production snapshot adapters | All four explicitly selected tests passed |
+| Actual capture/state/pixel oracle | Passed after the log confirmed the pinned WARP image was loaded |
+| Unit-test Agility ABI | Both running test EXEs exported SDK 614 and the expected runtime path |
+| Shader Model 6.6 and DXIL preflight | Passed |
+| Shader/texture replay | All four required tests passed, including shared bounds, exact normalized loads, wide MAD and RGBA/BC7 readback |
+
+The raw installation receipt records valid Microsoft signatures for WARP,
+D3D12Core and SDKLayers. This is actual Windows software-adapter execution.
+Radeon image quality, title progression, the cutscene-skip hang and measured
+frame-time improvement remain unqualified. Candidate build/qualification status
+and artifact hashes are recorded in [the verification receipt](windows-native-126/verification.json),
+alongside the original R5/R6 and replay receipts and transcripts.
+
 ## Original save-file request
 
 An available candidate is [Chapter 1 – Jason House.zip](https://raw.githubusercontent.com/isaac-btw/AmericasLauncher/8deba90a463d9b07321fd629a3d9e9fbbf51bc1e/saves/Chapter%201%20-%20Jason%20House.zip),
@@ -324,6 +359,18 @@ incoming settings container, retains current settings and backs up existing
 saves before replacement. Keep that backup and use a stable copy of the starter
 save for repeatable tests. A save that bypasses the intro is a testing workaround,
 not a repair for the intro hang.
+
+For repeated performance-kit launches, also set **Source data folder** (the
+`-SourceDataDirectory` parameter) to the populated Leila data root containing
+the title directory `7952987A`. The runner copies this root into each new
+run's isolated `data` directory and records `save-seed.json`. A blank or
+unprogressed source therefore starts every run from that same early state;
+importing into one isolated run does not update the source of the next run.
+After verifying a desired checkpoint and exiting the game, preserve that
+populated data root as the seed. The launcher's normal data root is
+`<install directory>/data`; a completed isolated run also has a `data` root.
+This describes the tracked performance runner; it does not establish the
+effective paths of the other session's external launch helpers.
 
 ### The user's own Xbox Series S save
 

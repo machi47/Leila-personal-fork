@@ -1,0 +1,248 @@
+**********************
+PowerShell transcript start
+Start time: 20261208034457
+Username: runnervmoglh7\runneradmin
+RunAs User: runnervmoglh7\runneradmin
+Configuration Name: 
+Machine: runnervmoglh7 (Microsoft Windows NT 10.0.20348.0)
+Host Application: C:\Program Files\PowerShell\7\pwsh.dll -command . 'D:\a\_temp\62b4fb54-6384-40d1-a379-7a48848a3e75.ps1'
+Process ID: 1244
+PSVersion: 7.6.10
+PSEdition: Core
+GitCommitId: 7.6.10
+OS: Microsoft Windows 10.0.20348
+Platform: Win32NT
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1, 6.0, 7.0
+PSRemotingProtocolVersion: 2.4
+SerializationVersion: 1.1.0.1
+WSManStackVersion: 3.0
+**********************
+Transcript started, output file is D:\a\_temp\leila-r6-native\native-tests.txt
+[2026-12-08T03:44:58.0981781Z] Native test selector: leila-shader / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+native_test_agility_tests::test_harness_exports_pinned_agility_sdk: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:58.1954769Z] Native test finished: leila-shader / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; exit=0
+[2026-12-08T03:44:58.2042776Z] Native test selector: leila-shader / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test native_test_agility_tests::test_harness_exports_pinned_agility_sdk ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:58.2490360Z] Native test finished: leila-shader / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; exit=0
+[2026-12-08T03:44:58.2656128Z] Native test selector: leila-gpu / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+native_test_agility_tests::test_harness_exports_pinned_agility_sdk: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:58.3118486Z] Native test finished: leila-gpu / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; exit=0
+[2026-12-08T03:44:58.3129311Z] Native test selector: leila-gpu / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test native_test_agility_tests::test_harness_exports_pinned_agility_sdk ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:58.3591454Z] Native test finished: leila-gpu / native_test_agility_tests::test_harness_exports_pinned_agility_sdk; exit=0
+[2026-12-08T03:44:58.3603095Z] Native test selector: leila-shader / warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name; target=lib; features=''; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:58.4035575Z] Native test finished: leila-shader / warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name; exit=0
+[2026-12-08T03:44:58.4046192Z] Native test selector: leila-shader / warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name; target=lib; features=''; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe
+
+running 1 test
+test warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:58.4495038Z] Native test finished: leila-shader / warp_runtime::tests::redistributable_location_rejects_relative_exe_directory_and_wrong_name; exit=0
+[2026-12-08T03:44:58.4505923Z] Native test selector: leila-gpu / watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:58.5161355Z] Native test finished: leila-gpu / watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view; exit=0
+[2026-12-08T03:44:58.5170910Z] Native test selector: leila-gpu / watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:58.5641552Z] Native test finished: leila-gpu / watch::tests::what_is_put_in_beside_the_guards_is_told_at_every_view; exit=0
+[2026-12-08T03:44:58.5651372Z] Native test selector: leila-gpu / watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:58.6085131Z] Native test finished: leila-gpu / watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy; exit=0
+[2026-12-08T03:44:58.6094715Z] Native test selector: leila-gpu / watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:58.6564464Z] Native test finished: leila-gpu / watch::tests::simultaneous_alias_landings_do_not_claim_an_incomplete_held_copy; exit=0
+[2026-12-08T03:44:58.6574785Z] Native test selector: leila-gpu / watch::landing_publication::tests::; target=lib; features='diagnostics'; harness=--list
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+watch::landing_publication::tests::concurrent_alias_producers_cannot_stamp_each_others_held_copies_current: test
+watch::landing_publication::tests::duplicate_unsorted_pages_and_invalid_edges_are_bounded: test
+watch::landing_publication::tests::every_dirty_mask_is_preserved_across_aliases_and_duplicate_edges: test
+watch::landing_publication::tests::large_alias_fanout_is_not_silently_dropped: test
+watch::landing_publication::tests::multiple_origins_match_an_independent_per_kernel_page_oracle: test
+watch::landing_publication::tests::one_subpage_never_invalidates_fifteen_unmodified_subpages: test
+
+6 tests, 0 benchmarks
+[2026-12-08T03:44:58.7037829Z] Native test finished: leila-gpu / watch::landing_publication::tests::; exit=0
+[2026-12-08T03:44:58.7048665Z] Native test selector: leila-gpu / watch::landing_publication::tests::; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 6 tests
+test watch::landing_publication::tests::concurrent_alias_producers_cannot_stamp_each_others_held_copies_current ... ok
+test watch::landing_publication::tests::duplicate_unsorted_pages_and_invalid_edges_are_bounded ... ok
+test watch::landing_publication::tests::every_dirty_mask_is_preserved_across_aliases_and_duplicate_edges ... ok
+test watch::landing_publication::tests::large_alias_fanout_is_not_silently_dropped ... ok
+test watch::landing_publication::tests::multiple_origins_match_an_independent_per_kernel_page_oracle ... ok
+test watch::landing_publication::tests::one_subpage_never_invalidates_fifteen_unmodified_subpages ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 2090 filtered out; finished in 0.29s
+
+[2026-12-08T03:44:59.0434313Z] Native test finished: leila-gpu / watch::landing_publication::tests::; exit=0
+[2026-12-08T03:44:59.0456677Z] Native test selector: leila-gpu / landing_cache::tests::; target=lib; features='diagnostics'; harness=--list
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+landing_cache::tests::cpu_write_newer_publication_missing_predecessor_and_remap_all_refuse: test
+landing_cache::tests::eviction_keeps_acquired_snapshots_alive_and_bounds_metadata: test
+landing_cache::tests::immutable_completed_delta_replaces_only_its_changed_subpages: test
+landing_cache::tests::old_publication_cannot_replace_a_newer_physical_generation_version: test
+landing_cache::tests::partial_capture_duplicates_and_other_producers_never_publish: test
+landing_cache::tests::randomized_replay_matches_independent_byte_memory_with_cpu_changes: test
+landing_cache::tests::replay_lease_excludes_new_mutators_and_active_batches_refuse_replay: test
+
+7 tests, 0 benchmarks
+[2026-12-08T03:44:59.0955505Z] Native test finished: leila-gpu / landing_cache::tests::; exit=0
+[2026-12-08T03:44:59.0967676Z] Native test selector: leila-gpu / landing_cache::tests::; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 7 tests
+test landing_cache::tests::cpu_write_newer_publication_missing_predecessor_and_remap_all_refuse ... ok
+test landing_cache::tests::eviction_keeps_acquired_snapshots_alive_and_bounds_metadata ... ok
+test landing_cache::tests::immutable_completed_delta_replaces_only_its_changed_subpages ... ok
+test landing_cache::tests::old_publication_cannot_replace_a_newer_physical_generation_version ... ok
+test landing_cache::tests::partial_capture_duplicates_and_other_producers_never_publish ... ok
+test landing_cache::tests::randomized_replay_matches_independent_byte_memory_with_cpu_changes ... ok
+test landing_cache::tests::replay_lease_excludes_new_mutators_and_active_batches_refuse_replay ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 2089 filtered out; finished in 0.07s
+
+[2026-12-08T03:44:59.2124745Z] Native test finished: leila-gpu / landing_cache::tests::; exit=0
+[2026-12-08T03:44:59.2171504Z] Native test selector: leila-gpu / shadow::landing_snapshot_tests::; target=lib; features='diagnostics'; harness=--list --ignored
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+shadow::landing_snapshot_tests::allocation_generation_change_refuses_the_previous_physical_snapshot: test
+shadow::landing_snapshot_tests::completed_landing_refreshes_an_alias_from_owned_bytes_and_reports_copy_coverage: test
+shadow::landing_snapshot_tests::cpu_writes_before_or_after_publication_refuse_snapshot_replay: test
+shadow::landing_snapshot_tests::partial_pages_and_competing_alias_producers_use_the_normal_refresh: test
+
+4 tests, 0 benchmarks
+[2026-12-08T03:44:59.2633266Z] Native test finished: leila-gpu / shadow::landing_snapshot_tests::; exit=0
+[2026-12-08T03:44:59.2645224Z] Native test selector: leila-gpu / shadow::landing_snapshot_tests::; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --ignored
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 4 tests
+test shadow::landing_snapshot_tests::allocation_generation_change_refuses_the_previous_physical_snapshot ... ok
+test shadow::landing_snapshot_tests::completed_landing_refreshes_an_alias_from_owned_bytes_and_reports_copy_coverage ... ok
+test shadow::landing_snapshot_tests::cpu_writes_before_or_after_publication_refuse_snapshot_replay ... ok
+test shadow::landing_snapshot_tests::partial_pages_and_competing_alias_producers_use_the_normal_refresh ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 2092 filtered out; finished in 0.01s
+
+[2026-12-08T03:44:59.3178974Z] Native test finished: leila-gpu / shadow::landing_snapshot_tests::; exit=0
+[2026-12-08T03:44:59.3190828Z] Native test selector: leila-gpu / streamline::ui::tests::; target=lib; features='diagnostics'; harness=--list
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+streamline::ui::tests::disabling_generation_or_ui_clears_previous_registration_before_original_present: test
+streamline::ui::tests::every_blend_component_is_required_for_recomposition: test
+streamline::ui::tests::failed_clear_never_presents_stale_ui_over_original_image: test
+streamline::ui::tests::failed_close_or_ambiguous_present_retains_ui_without_a_generator: test
+streamline::ui::tests::failed_registration_and_failed_clear_block_present_until_successful_drain: test
+streamline::ui::tests::failed_replay_keeps_original_composite_and_later_writes_invalidate_capture: test
+streamline::ui::tests::generation_rect_matches_actual_output_including_a_genuine_display_offset: test
+streamline::ui::tests::host_frame_mismatch_quarantines_ui: test
+streamline::ui::tests::invalidation_covers_targets_outside_the_present_discovery_ring: test
+streamline::ui::tests::malformed_generation_rect_is_never_sent_to_provider: test
+streamline::ui::tests::owners_are_bounded_and_current_pixels_survive_successful_present: test
+streamline::ui::tests::producer_reexecution_requires_drain_including_duplicates_in_one_batch: test
+streamline::ui::tests::registration_failure_keeps_original_and_retains_potentially_consumed_owner: test
+streamline::ui::tests::replay_is_unavailable_until_recorded_and_invalidation_cannot_be_undone: test
+streamline::ui::tests::side_effects_extra_stages_and_nonordinary_targets_refuse_replay: test
+streamline::ui::tests::submission_order_invalidates_older_captures_without_poisoning_new_recordings: test
+
+16 tests, 0 benchmarks
+[2026-12-08T03:44:59.3707488Z] Native test finished: leila-gpu / streamline::ui::tests::; exit=0
+[2026-12-08T03:44:59.3720173Z] Native test selector: leila-gpu / streamline::ui::tests::; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 16 tests
+test streamline::ui::tests::disabling_generation_or_ui_clears_previous_registration_before_original_present ... ok
+test streamline::ui::tests::every_blend_component_is_required_for_recomposition ... ok
+test streamline::ui::tests::failed_clear_never_presents_stale_ui_over_original_image ... ok
+test streamline::ui::tests::failed_close_or_ambiguous_present_retains_ui_without_a_generator ... ok
+test streamline::ui::tests::failed_registration_and_failed_clear_block_present_until_successful_drain ... ok
+test streamline::ui::tests::failed_replay_keeps_original_composite_and_later_writes_invalidate_capture ... ok
+test streamline::ui::tests::generation_rect_matches_actual_output_including_a_genuine_display_offset ... ok
+test streamline::ui::tests::host_frame_mismatch_quarantines_ui ... ok
+test streamline::ui::tests::invalidation_covers_targets_outside_the_present_discovery_ring ... ok
+test streamline::ui::tests::malformed_generation_rect_is_never_sent_to_provider ... ok
+test streamline::ui::tests::owners_are_bounded_and_current_pixels_survive_successful_present ... ok
+test streamline::ui::tests::producer_reexecution_requires_drain_including_duplicates_in_one_batch ... ok
+test streamline::ui::tests::registration_failure_keeps_original_and_retains_potentially_consumed_owner ... ok
+test streamline::ui::tests::replay_is_unavailable_until_recorded_and_invalidation_cannot_be_undone ... ok
+test streamline::ui::tests::side_effects_extra_stages_and_nonordinary_targets_refuse_replay ... ok
+test streamline::ui::tests::submission_order_invalidates_older_captures_without_poisoning_new_recordings ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 2080 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:59.4275344Z] Native test finished: leila-gpu / streamline::ui::tests::; exit=0
+[2026-12-08T03:44:59.4287976Z] Native test selector: leila-gpu / streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations; target=lib; features='diagnostics'; harness=--list --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:59.4736813Z] Native test finished: leila-gpu / streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations; exit=0
+[2026-12-08T03:44:59.4747519Z] Native test selector: leila-gpu / streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+test streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.00s
+
+[2026-12-08T03:44:59.5205581Z] Native test finished: leila-gpu / streamline::fg_rect::tests::letterbox_invalidation_forgets_held_shot_without_releasing_allocations; exit=0
+[2026-12-08T03:44:59.5216912Z] Native test selector: leila-gpu / streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels; target=lib; features='diagnostics'; harness=--list --ignored --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels: test
+
+1 test, 0 benchmarks
+[2026-12-08T03:44:59.5652690Z] Native test finished: leila-gpu / streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels; exit=0
+[2026-12-08T03:44:59.5663505Z] Native test selector: leila-gpu / streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels; target=lib; features='diagnostics'; harness=--nocapture --test-threads=1 --ignored --exact
+Using built test executable: D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.02s
+
+[2026-12-08T03:44:59.6326314Z] Native test finished: leila-gpu / streamline::ui_state_tests::hudless_copy_restores_cached_render_target_and_preserves_capture_pixels; exit=0
+**********************
+PowerShell transcript end
+End time: 20261208034459
+**********************

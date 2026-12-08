@@ -1,0 +1,66 @@
+WARP availability is separate from required CPU/DXIL validation and from Radeon/game validation.
+    Finished `test` profile [unoptimized] target(s) in 0.06s
+     Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+native replay ready: Microsoft Basic Render Driver, software adapter 1414:008c, SM >= 6.6, DXIL validator Some("C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\dxil.dll")
+test emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.04s
+
+Replay: emit::intersect_tests::phase_four_shared_bounds_keep_mixed_node_intersections_exact; shader LEILA_WARP=1; engine diagnostics LEILA_D3D12_WARP=1
+    Finished `test` profile [unoptimized] target(s) in 0.06s
+     Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test emit::intersect_tests::phase_four_shared_bounds_keep_mixed_node_intersections_exact ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.92s
+
+Replay: emit::valu_tests::phase_four_normalized_11_bit_loads_keep_every_exact_code; shader LEILA_WARP=1; engine diagnostics LEILA_D3D12_WARP=1
+    Finished `test` profile [unoptimized] target(s) in 0.05s
+     Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test emit::valu_tests::phase_four_normalized_11_bit_loads_keep_every_exact_code ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 2.15s
+
+Replay: emit::valu_tests::v_mad_u64_u32_matches_its_definition; shader LEILA_WARP=1; engine diagnostics LEILA_D3D12_WARP=1
+    Finished `test` profile [unoptimized] target(s) in 0.05s
+     Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_shader-a9b3cc14b9cf43e2.exe)
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test emit::valu_tests::v_mad_u64_u32_matches_its_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 1.16s
+
+Replay: texture::alias_copy_tests::immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7; shader LEILA_WARP=1; engine diagnostics LEILA_D3D12_WARP=1
+warning: variants `FpTrunc` and `FpExt` are never constructed
+  --> crates\leila-shader\src\emit\bitcode.rs:95:5
+   |
+87 | pub(crate) enum Cast {
+   |                 ---- variants in this enum
+...
+95 |     FpTrunc = 7,
+   |     ^^^^^^^
+96 |     FpExt = 8,
+   |     ^^^^^
+   |
+   = note: `Cast` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `leila-shader` (lib) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 0.09s
+     Running unittests src\lib.rs (D:\a\_temp\leila-tests\debug\deps\leila_gpu-2215764d7a5001d6.exe)
+
+running 1 test
+LEILA_WARP_DLL loaded and retained: \\?\D:\a\_temp\leila-native-runtime\WARP\d3d10warp.dll
+test texture::alias_copy_tests::immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2095 filtered out; finished in 0.03s
+

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "sourceCommit": "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+  "backend": "Microsoft WARP software adapter",
+  "status": "passed",
+  "available": true,
+  "softwareWarpValidated": true,
+  "nativeWindowsCpuValidated": true,
+  "nativeDxilCompilerValidated": true,
+  "hardwareGpuValidated": false,
+  "radeonGpuValidated": false,
+  "gameValidated": false,
+  "validatorPath": "C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64\\dxil.dll",
+  "validatorSha256": "db108ffef7bcecb984bdccf2b4725719d65b2ce7f1ebc40019dbe6c5a7016e09",
+  "preflight": {
+    "selector": "emit::host::adapter_tests::phase_four_warp_sm66_and_dxil_validator_are_available",
+    "status": "available",
+    "exitCode": 0
+  },
+  "tests": [
+    {
+      "crate": "leila-shader",
+      "selector": "emit::intersect_tests::phase_four_shared_bounds_keep_mixed_node_intersections_exact",
+      "diagnostics": false,
+      "includedIgnored": false,
+      "exitCode": 0,
+      "passed": true
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::valu_tests::phase_four_normalized_11_bit_loads_keep_every_exact_code",
+      "diagnostics": false,
+      "includedIgnored": false,
+      "exitCode": 0,
+      "passed": true
+    },
+    {
+      "crate": "leila-shader",
+      "selector": "emit::valu_tests::v_mad_u64_u32_matches_its_definition",
+      "diagnostics": false,
+      "includedIgnored": false,
+      "exitCode": 0,
+      "passed": true
+    },
+    {
+      "crate": "leila-gpu",
+      "selector": "texture::alias_copy_tests::immutable_row_uploads_match_full_gpu_readback_for_rgba_and_bc7",
+      "diagnostics": true,
+      "includedIgnored": true,
+      "exitCode": 0,
+      "passed": true
+    }
+  ]
+}

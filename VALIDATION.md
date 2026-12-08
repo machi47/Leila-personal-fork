@@ -5,7 +5,17 @@ Windows 11, Series X profile, 3840×2160 output, FSR Quality and Software RT.
 The authoritative source identity and ordered patch count are in
 [performance-provenance.json](performance-provenance.json).
 
-## R6 session repair — source checks passed, native qualification pending
+## R6 session repair — required native tests and WARP replay passed
+
+Source **`9956ae7b049e45201b2bcc1770ac62b237eda7cc`**, engine tree
+`56433a1a322db0cbda58a2be68429495e4bf24b9` (126 patches), passed **all 68 required
+R5 tests, all 40 required R6 tests, the SM 6.6/DXIL preflight and all four required
+shader/texture replay tests** in
+[Windows run 47979993372](https://github.com/machi47/Leila-personal-fork/actions/runs/47979993372).
+Downloaded native receipts, transcripts and archive digests were independently
+checked and retained in [the verification record](engineering/r6-session-audit/windows-native-126/verification.json).
+The record separately tracks candidate packaging; Radeon/gameplay acceptance
+remains unmeasured.
 
 The active continuation is `dev/r6-session-repair`, on the latest exported fork
 head `db390069dee12070c1e0d9c99d62c08913c65ee9`. The canonical runtime preserves
@@ -54,7 +64,8 @@ sidecar; an explicit full-path loader selects WARP before device creation.
 It refuses conflicting DLLs and retains the image for process lifetime. The
 SM 6.6 capability check, required native selectors and exact counts remain.
 Package integrity/extraction and cross-linked PE exports are local checks;
-successful Windows loading and execution still require the new CI run.
+successful Windows loading and execution were subsequently established by the
+126-patch run above.
 
 The [125-patch run](https://github.com/machi47/Leila-personal-fork/actions/runs/47978722626)
 passed installation, all 29 Windows sidecar-deployment checks, and native core

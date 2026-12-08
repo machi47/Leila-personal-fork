@@ -96,7 +96,7 @@
     "General alias coherence across remaps between deferred landing merge and publication predates this repair; do not infer full generation-safe GPU forwarding from exact invalidation masks."
   ],
   "current_milestone": "Integrate bounded production repairs on the complete 106+14 source, require exact-source Windows native qualification, then validate FG imagery and matched FG-off performance on the target PC.",
-  "next_action": "Execute the 126-patch Windows candidate after classifying the new WARP runtime location in the existing shader-switch inventory. The 125-patch run verified signed runtime installation, 29 Windows deployment checks and native core checks, then failed on the missing inventory entry; R5/R6 were not reached. Keep all assertions and capability requirements.",
+  "next_action": "Required R5/R6 native tests and all shader/texture replay gates passed on the 126-patch source. Finish candidate packaging/independent payload qualification, then use the exact candidate on the target PC with a fixed progressed save. Validate default/fallback and separate-UI imagery and matched FG-off costs.",
   "pending_presentation_work_deferred": [],
   "m1_design": {
     "name": "GPU-to-GPU alias forwarding by physical page",
@@ -186,14 +186,21 @@
     }
   ],
   "validation": {
-    "nativeWindowsExecuted": false,
+    "nativeWindowsExecuted": true,
     "targetHardwareMeasured": false,
     "releasePublished": false,
     "requiredNativeTests": "engineering/r6-session-audit/native-tests.json",
     "sourceChecks": "engineering/r6-session-audit/source-checks.json",
     "firstWindowsAttempt": "engineering/r6-session-audit/windows-first-attempt/attempt.json",
     "nativeBootstrapChecks": "engineering/r6-session-audit/native-bootstrap-checks.json",
-    "secondWindowsAttempt": "engineering/r6-session-audit/windows-second-attempt/attempt.json"
+    "secondWindowsAttempt": "engineering/r6-session-audit/windows-second-attempt/attempt.json",
+    "nativeWindowsSource": "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+    "nativeWindowsRun": 47979993372,
+    "requiredR5Passed": 68,
+    "requiredR6Passed": 40,
+    "softwareWarpValidated": true,
+    "requiredNativeReplayPassed": 4,
+    "verification": "engineering/r6-session-audit/windows-native-126/verification.json"
   },
   "rgp_r62": {
     "file": "D:/Dev/leila-bench/rgp/r62.rgp (local, 204 MB)",

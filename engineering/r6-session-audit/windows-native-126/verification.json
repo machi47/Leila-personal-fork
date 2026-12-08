@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "sourceCommit": "9956ae7b049e45201b2bcc1770ac62b237eda7cc",
+  "engineTree": "56433a1a322db0cbda58a2be68429495e4bf24b9",
+  "orderedPatchCount": 126,
+  "workflowRun": 47979993372,
+  "buildJob": 147186680167,
+  "status": "native-gates-passed-build-pending",
+  "r5": {
+    "status": "passed",
+    "selectors": 59,
+    "required": 68,
+    "selected": 68,
+    "executed": 68,
+    "failed": 0,
+    "ignored": 0
+  },
+  "r6": {
+    "status": "passed",
+    "selectors": 11,
+    "required": 40,
+    "selected": 40,
+    "executed": 40,
+    "failed": 0,
+    "ignored": 0
+  },
+  "replay": {
+    "status": "passed",
+    "preflightPassed": true,
+    "requiredReplayTests": 4,
+    "passed": 4,
+    "softwareWarpValidated": true
+  },
+  "runtime": {
+    "warpPackage": "Microsoft.Direct3D.WARP/1.0.23",
+    "agilityPackage": "Microsoft.Direct3D.D3D12/1.614.1",
+    "actualPinnedWarpLoadLogged": true,
+    "bothTestExeAgilityExportAssertionsPassed": true,
+    "allThreeDllSignatures": "Valid; CN=Microsoft Corporation"
+  },
+  "evidenceFilesSha256": {
+    "input-validation.json": "2e9ba26fb59c20e3df635e214fd30bd991c8c635537260049fe73a747d927410",
+    "native-replay.json": "2297864e16394646bca27b7fba04bf412daab60299cba91254601e4e3bf611d0",
+    "native-replay.log": "f5e481251b66c2bff1ee81e56039f7dd518f86891455f6d28e3995265afaea5c",
+    "native-runtime.json": "57e221d2beed1d0946537bf3a813e8a2455675ba056589d3eae69645feb7c99d",
+    "r5-native-results.json": "dc839d9768e5c2d8c2462249c8de76488cc6b054df5a05cda999135dbc71dd3e",
+    "r5-native-tests.txt": "b3ee72fd41f3a635a9e53942896e618a3c9ef2e7ab026447c2dc324fedbd897a",
+    "r6-native-results.json": "16ea2c110057e0451044eb0b4a3361a912a3efc9815b954f64cfda3f01a8ab82",
+    "r6-native-tests.txt": "75afab77e71e2e280d0cbe9620d8d1201c46f63772038e7d451cc8e4b21df081"
+  },
+  "artifacts": [
+    {
+      "id": 16131518520,
+      "kind": "r5-native",
+      "sha256": "233c492eaf37d9e7163361db271998646d293eff0b5709249bf1cc4ee8b1b943"
+    },
+    {
+      "id": 16133045460,
+      "kind": "r6-native",
+      "sha256": "87b5ba972ab6e8429e0c76c0acfbd3adac06895cf17f8ee4467fe927d03588a4"
+    },
+    {
+      "id": 16132543010,
+      "kind": "native-replay",
+      "sha256": "52656c3440a0eb462dc891af553ae38213e32481d80777c015c3d47c06508b87"
+    }
+  ],
+  "candidateBuilt": false,
+  "candidateQualified": false,
+  "releasePublished": false,
+  "hardwareGpuValidated": false,
+  "radeonGpuValidated": false,
+  "gameValidated": false
+}
