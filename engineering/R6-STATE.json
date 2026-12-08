@@ -1,48 +1,81 @@
 {
-  "updated": "2026-12-07",
-  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
-  "development_source": {
-    "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
-    "worktree": "D:/Dev/leila-r6",
-    "branch": "r6-dev",
-    "base_commit": "070c33b",
-    "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
-    "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)"
+ "updated": "2026-12-07",
+ "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
+ "development_source": {
+  "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
+  "worktree": "D:/Dev/leila-r6",
+  "branch": "r6-dev",
+  "base_commit": "070c33b",
+  "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+  "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)"
+ },
+ "regression_control": {
+  "branch": "r6-base84",
+  "base_commit": "a2eb1fd (patch 84, installed engine sourceCommit 8db2921)",
+  "control_exe": "D:/Dev/leila-out/installed-8db2921/leila.exe",
+  "cache": "D:/Dev/leila-bench/cache-8db2921"
+ },
+ "tooling": {
+  "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
+  "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
+  "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
+  "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)"
+ },
+ "baseline_measurements": {
+  "84_installed_fg_on_gameplay": {
+   "title_fps": 19.4,
+   "frame_ms_p50": 52,
+   "card_lists_ms": 36.1,
+   "waited_card_ms": 22.8,
+   "copyback_ms": 34.6,
+   "copyback_mb": 1.03,
+   "prep_ms": 12.9,
+   "submit_before_prep_ms": 11.0,
+   "title_in_present_ms": 7.7,
+   "draws": 4150,
+   "dispatches": 1780
   },
-  "regression_control": {
-    "branch": "r6-base84",
-    "base_commit": "a2eb1fd (patch 84, installed engine sourceCommit 8db2921)",
-    "control_exe": "D:/Dev/leila-out/installed-8db2921/leila.exe",
-    "cache": "D:/Dev/leila-bench/cache-8db2921"
+  "106_dev_fg_off_gameplay": "pending (build r6-dev-base running)"
+ },
+ "confirmed_facts": [
+  "Title manages GPU memory as physical pages (XMemAllocatePhysicalPages, XMemMapPhysicalPages(Scatter), D3D12ConfigureVirtualMemoryX); aliases by design",
+  "Leila: CPU-side aliasing native (section views, inplace.rs view table); GPU shadows keyed by virtual address (shadow.rs lookup_buffer); coherence between aliases through CPU: landing -> watch -> update_free/copy_stale re-upload",
+  "~466 of ~476 landed pages a frame first touched by Leila's own fan-out (78%+ copy_stale/take_landed); title touches ~1%",
+  "copyback is waiting, not transfer: 34.6 ms for 1.0 MB a frame",
+  "GPU: 36-38 ms a frame over ~1,400 pipelines, no hot spot",
+  "Existing switches cover little: LEILA_INPLACE=3 14 MB, +INPLACE_VIEW=2 20 MB (section views refused); LAZY_BACK no reproducible gain (r55 34 FPS was a scene artefact, r57 18.8)",
+  "Frame generation artefacts are generated frames only (dxcam captures); camera pose and generation rectangle fixed on r6-base84 (2f093b7), fading titles still warp (needs FSR UI resource) - deferred by spec"
+ ],
+ "failed_or_neutral": [
+  {
+   "what": "throttle outside submission lock (559fda5)",
+   "result": "no gain"
   },
-  "tooling": {
-    "build": "LEILA_SRC=<tree> LEILA_TARGET=<target dir> powershell -File D:/Dev/leila-out/build-engine.ps1 <name> -> D:/Dev/leila-out/<name>/leila.exe; r6 tree uses D:/Dev/leila-target-r6",
-    "bench": "D:/Dev/leila-out/series.ps1 -Plan <file> -ExitAfterWorldS 240; plan line label|exe|SET;SET|cache; token NOFG = frame generation off (acceptance)",
-    "analyze": "python D:/Dev/leila-out/analyze.py <run> --gameplay (series log UTF-16)",
-    "frame_capture": "python D:/Dev/leila-out/capture.py <run> (dxcam bursts; game window must be in front)"
-  },
-  "baseline_measurements": {
-    "84_installed_fg_on_gameplay": {"title_fps": 19.4, "frame_ms_p50": 52, "card_lists_ms": 36.1, "waited_card_ms": 22.8, "copyback_ms": 34.6, "copyback_mb": 1.03, "prep_ms": 12.9, "submit_before_prep_ms": 11.0, "title_in_present_ms": 7.7, "draws": 4150, "dispatches": 1780},
-    "106_dev_fg_off_gameplay": "pending (build r6-dev-base running)"
-  },
-  "confirmed_facts": [
-    "Title manages GPU memory as physical pages (XMemAllocatePhysicalPages, XMemMapPhysicalPages(Scatter), D3D12ConfigureVirtualMemoryX); aliases by design",
-    "Leila: CPU-side aliasing native (section views, inplace.rs view table); GPU shadows keyed by virtual address (shadow.rs lookup_buffer); coherence between aliases through CPU: landing -> watch -> update_free/copy_stale re-upload",
-    "~466 of ~476 landed pages a frame first touched by Leila's own fan-out (78%+ copy_stale/take_landed); title touches ~1%",
-    "copyback is waiting, not transfer: 34.6 ms for 1.0 MB a frame",
-    "GPU: 36-38 ms a frame over ~1,400 pipelines, no hot spot",
-    "Existing switches cover little: LEILA_INPLACE=3 14 MB, +INPLACE_VIEW=2 20 MB (section views refused); LAZY_BACK no reproducible gain (r55 34 FPS was a scene artefact, r57 18.8)",
-    "Frame generation artefacts are generated frames only (dxcam captures); camera pose and generation rectangle fixed on r6-base84 (2f093b7), fading titles still warp (needs FSR UI resource) - deferred by spec"
+  {
+   "what": "existing in-place/lazy switches",
+   "result": "insufficient coverage / no gain"
+  }
+ ],
+ "unresolved": [
+  "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
+  "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
+ ],
+ "current_milestone": "M1: physical-section GPU identity - aliased buffer views of one physical section share one GPU allocation; no CPU fan-out between them; landing only for CPU readers",
+ "next_action": "r6-dev-base built -> preload cache-r6 -> NOFG baseline run; implement M1 in D:/Dev/leila-r6 (shadow.rs copy_stale, host.rs landing)",
+ "pending_presentation_work_deferred": [
+  "FSR UI resource for fading titles",
+  "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
+ ],
+ "m1_design": {
+  "name": "GPU-to-GPU alias forwarding by physical page",
+  "evidence": "landing is eager (land.rs; LEILA_LAND_READS is only a meter); alias shadows re-read landed guest pages in Shadow::update_free -> copy_stale -> take/take_landed and upload diffs during prep, so B's preparation depends on A's landing",
+  "mechanism": [
+   "1. landing (host.rs relay_land / shadow.copy_back_done) records for each physical page (section,offset via inplace::section_pages) the producing shadow id, its card resource and offset, and the watch stamp of the landing write",
+   "2. copy_stale in shadow B: for a written page whose newest write is a recorded GPU landing from shadow A != B with A's card copy still current, push a GPU copy A->B (CopyBufferRegion on the list B is prepared for, A's resource in COPY_SOURCE via the existing barrier machinery) and stamp the page as copied; no read_plain, no compare, no upload",
+   "3. everything else (CPU-written pages, A gone, A overwritten, textures, non-card shadows) keeps the current path",
+   "4. then: make the landing itself lazy for pages only aliases consumed (title reads ~1%)"
   ],
-  "failed_or_neutral": [
-    {"what": "throttle outside submission lock (559fda5)", "result": "no gain"},
-    {"what": "existing in-place/lazy switches", "result": "insufficient coverage / no gain"}
-  ],
-  "unresolved": [
-    "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
-    "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
-  ],
-  "current_milestone": "M1: physical-section GPU identity - aliased buffer views of one physical section share one GPU allocation; no CPU fan-out between them; landing only for CPU readers",
-  "next_action": "measure 106 dev baseline with NOFG; implement M1 in D:/Dev/leila-r6",
-  "pending_presentation_work_deferred": ["FSR UI resource for fading titles", "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"]
+  "activation_evidence": "counter of bytes forwarded GPU->GPU vs re-uploaded per frame in the host per-frame line",
+  "acceptance": "NOFG gameplay title FPS and frame-time p50/p95 vs r6-dev-base, same cache warmth; no device removal; dxcam frames identical in kind"
+ }
 }
