@@ -80,16 +80,19 @@ Findings (shader work excluding the replay-only runaway 9c15):
   ~1.3 ms on one WGP of 42. Well-filled passes run CS-busy ~90 % with **texture-unit busy 77–91 %** (GenerateMaterialMasks,
   ApplyCombinedDeferred, Disocclusion, BloomDownsample) → texture/vector-memory-instruction bound, not DRAM.
 - **Barrier serialisation bound:** replay without any barrier 23.3 ms vs 25.0 ms (runaway skipped) → ≤1.7 ms, picture identical.
-- **Runtime-added GPU work 4.26 ms** (timestamps, not serialised): FSR 4 ML upscaler (fp8 model, 12 passes, no fp8
-  hardware on RDNA3) 2.64 ms — it services the title's own upscale call, which on the console is an analytic FSR;
-  ambient estimate (`LEILA_AMBIENT=0.80`, hardware RT off in the bench config) 0.71; argument clamps 0.46; card compare
-  0.29. With the format-alias copies (2.54, now removed) our runtime originated ~6.8 of 25 ms.
+- **Runtime-added GPU work 1.62 ms** (timestamps, not serialised): ambient estimate (`LEILA_AMBIENT=0.80`, hardware RT
+  off in the bench config) 0.71; argument clamps 0.46; card compare 0.29; plus uploads/copies listed below. With the
+  format-alias copies (2.54, now removed) our runtime originated ~4.2 of 25 ms.
+  *Correction (2026-12-08):* the FSR 4 ML upscaler (fp8 model, 12 passes, 2.64 ms) was first counted here as
+  runtime-added. It is the title's own shipping upscaler (the title creates the FSR 4 context; the HLE maps it to the PC
+  provider), so it is title work. Its shipping build takes 1280×720 or 1920×1080 in → 1920×1080 out; the bench's
+  `--res 4k` makes it 2560×1440 → 3840×2160 (see 0d).
 
 Opportunity budget (replay f111, 25.0 ms, non-overlapping):
 | Item | ms | Status |
 |---|---:|---|
 | format-alias copies | 2.54 | removed (O4), in-game +1.35 FPS |
-| FSR 4 ML vs console-equivalent analytic FSR | ~2 | owner decision: upscaler choice defines "equivalent work" |
+| FSR 4 at the bench's 1440p→4K vs the shipping 1080p→1080p | (title work) | owner decision: output resolution defines "equivalent work"; bench keeps 4K |
 | under-filled dispatches overlapped with independent work | ≤1.7 (barrier-free bound) | needs dependency-precise scheduling / second queue |
 | texture-unit-bound passes: fewer/wider vector-memory instructions (typed→raw, uniform→scalar, merged loads) | unknown | next: VMEM instruction census translated vs console |
 | our clamps + compares | 0.75 | architectural (GPU-resident ownership) |
@@ -121,6 +124,13 @@ Tools: `scripts/r6-closure/profile_split.py`, `profile_incl.py`, `profile_callee
   bench keeps 4K.
 - Translation inflation per wave, real instructions (excluding RDNA3 `s_delay_alu`/`s_code_end`): ~1.5× (8bb272e7: 313 → 489),
   memory instructions identical. The classes are the ones already recorded in R6-STATE shader_translation_findings.
+
+**GPU clock in gameplay (p122, ADL sampler `scripts/r6-closure/gpuclock.py` + `clock_join.py`, 20 ms samples):** the card is
+not clock-starved. In steady play it holds 2.59–2.69 GHz at 87–92 % gfx activity. Clock follows idle: 1.9 GHz at 68 %
+activity in the 20 s after gameplay starts, when card idle is 20–23 ms per frame and submit-thread prep 26–31 ms per frame
+(streaming-heavy start). Replay-vs-game card-time differences are not clocks.
+Note: `-ExitAfterWorldS 150` runs end ~40 s after the last cutscene skip (cutscenes until ~106 s after world); use ≥240 s
+for gameplay windows.
 
 GPU work in the f111 frame that is not the title's own shading (replay ms): our ambient estimate 0.71, argument clamps 0.47
 (295 dispatches), card compare 0.29 (771 dispatches) plus their barriers, PC→card uploads 0.65, committed/twin copies 0.66,
