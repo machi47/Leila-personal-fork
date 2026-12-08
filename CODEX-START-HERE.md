@@ -1,5 +1,7 @@
 # Codex: start implementation here
 
+> Current campaign (R6): read `engineering/R6-HARDWARE-RECONSTRUCTION.md` (spec) and `engineering/R6-STATE.json` (machine state) first; update the state at every checkpoint.
+
 ## R5 integration handoff
 
 For this campaign, start lane 10 from the exact committed
