@@ -84,7 +84,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M1 built as r6-m1 (section card memory); next M2: GPU-side critical path - remove CPU round trips in title GPU memory waits and the lists-in-the-air settle",
- "next_action": "1) read series30 (v79/v80 PNG visual pair, r82/r84 m1c vs r83/r85 m1b); if visuals match, export candidate dir engine/candidates/r6-m1-<head> and push; 2) movrel alloca window lowering; 3) next spill sources in the 5 remaining 256-VGPR shaders (CS_ScreenProbes_ActivateRays 2.5 KB, CS_GatherRaymarchedLocalLights 2.2 KB); 4) legacy-mul finiteness proof (13% of instructions).",
+ "next_action": "1) inspect v87/v88 in-world PNGs; 2) r86 per-pipeline meter on m1c: split graphics vs compute GPU time and pick next translation target; 3) movrel alloca window; 4) legacy mul: operands mostly constant loads/fmad/select - no exact cheap proof",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -242,6 +242,11 @@
    "r76-m1b": "20.78 FPS p95 64.2",
    "v77/v78 repeat (180 s)": "PORT_CBV 26.05 vs base 21.74",
    "note": "r73 was a cold-cache warm-up (8.2 FPS, pipe_wait 274 ms) - excluded"
+  },
+  "r79-r85": {
+   "exe": "r6-m1c (tree 525c1fc6) vs r6-m1b",
+   "NOFG 240 s": "r82 m1c 27.68 (p95 46.3), r84 m1c 26.44 (p95 50.1); r83 m1b 21.24 (p95 63.6), r85 m1b 21.47 (p95 62.6). card_lists 29.5-31.3 vs 35.5-35.8 ms; title_in_present 19-20 vs 25-28 ms",
+   "diag pair v79 (defaults) 25.13 vs v80 (PORT_CBV=0 MOVREL_LANES=0) 20.55": "intro/loading frames identical apart from timing; in-world visual pair queued (v87/v88, LEILA_CAPTURE_WORLD=1)"
   }
  },
  "critical_path_finding": {
@@ -259,5 +264,6 @@
   "nan_scrub": "negligible (2.11->2.09)",
   "movrel": "Console CS_ShadowTileBalanceRTCost uses v_movreld/v_movrels in waterfall loops (index 0..11 from an unrolled counter loop, array v11..v22). Translation built a loop with ~87 register phis per site. Waterfall recognition (resource.rs movrel_at, LEILA_MOVREL_LANES) removes the loops: 5472->4268 insts, top-29 bloat 2.011->1.897. Remaining cost: 87-register select chains (index not provably <12). Tried: uniform fast path branch on index<16 -> AMD flattens it ([branch] hint also ignored in HLSL probe): no gain, reverted. Tried merging guard+index select: DXIL already single select, no change, reverted. Next: dynamically indexed alloca window (HLSL probe: [87 x i32] alloca with dynamic index -> one v_movreld, no scratch) or induction-variable range proof (start 0, step const, exit on == const).",
   "tests": "leila-shader --release: 586 pass, 9 fail, all 9 fail identically with LEILA_PORT_CBV=0 LEILA_MOVREL_LANES=0 (pre-existing hardware/WARP/cost tests)"
- }
+ },
+ "best_rendered_fps": "~27 (r6-m1c, NOFG)"
 }
