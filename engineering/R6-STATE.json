@@ -64,7 +64,8 @@
   "copyback is waiting, not transfer: 34.6 ms for 1.0 MB a frame",
   "GPU: 36-38 ms a frame over ~1,400 pipelines, no hot spot",
   "Existing switches cover little: LEILA_INPLACE=3 14 MB, +INPLACE_VIEW=2 20 MB (section views refused); LAZY_BACK no reproducible gain (r55 34 FPS was a scene artefact, r57 18.8)",
-  "Frame generation artefacts are generated frames only (dxcam captures); camera pose and generation rectangle fixed on r6-base84 (2f093b7), fading titles still warp (needs FSR UI resource) - deferred by spec"
+  "Frame generation artefacts are generated frames only (dxcam captures); camera pose and generation rectangle fixed on r6-base84 (2f093b7), fading titles still warp (needs FSR UI resource) - deferred by spec",
+  "r61 (106, NOFG): GPU executes title lists 36.2 ms/frame + 8.5 ms idle; ~223 lists/frame; title thread settles ~1x/frame for '256 lists in the air' (20-27 ms waiting for the card); relay thread waits 32.6 ms for card fetches; per frame 5 MB sent up, ~800 pieces compared on the card, ~200 fetched (6 MB). => GPU busy time is the ceiling (removing all CPU waits caps at ~27 FPS); 60 FPS needs GPU work per frame < ~15 ms"
  ],
  "failed_or_neutral": [
   {
@@ -80,7 +81,7 @@
   "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
- "current_milestone": "M1: physical-section GPU identity - aliased buffer views of one physical section share one GPU allocation; no CPU fan-out between them; landing only for CPU readers",
+ "current_milestone": "M0: GPU-time attribution with Radeon GPU Profiler (D:/Dev/tools/rdts, rgp_capture.py) on r6 NOFG gameplay -> split 36 ms into title shader work vs Leila-inserted copies/compares/barriers/flushes/idle; then M1 (section GPU memory, reserved buffers tiled onto per-section heaps, design in m1_design_v2) or shader/barrier work depending on attribution",
  "next_action": "build r6-fgui; FG validation run with debug checker; implement M1 in worktree D:/Dev/leila-r6m (branch r6-m1)",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
@@ -116,5 +117,12 @@
   ],
   "next": "run r6-fgui with FG on + LEILA_FG_DEBUG_CHECK=1 + dxcam bursts; read checker warnings; fix every reported input violation (motion vectors scale/coverage, depth, distortion)",
   "reference": "FidelityFX-SDK Kits/FidelityFX/docs/techniques/frame-interpolation-api.md"
+ },
+ "m1_design_v2": {
+  "name": "section GPU memory: reserved buffers whose 64 KB tiles map onto one device-local heap set per physical section (inplace::section_pages gives section + page list), so every virtual alias shares GPU bytes as on the console",
+  "eligibility": "buffer entry start 64K-aligned, single section, aliased pages; reserved buffer replaces card_for() buffer in lookup_buffer via buffer_sides make_card",
+  "mapping": "crate::host::with_copy_queue_sync + UpdateTileMappings (pattern alias_rt.rs/pagebuf.rs); heaps in 32 MB chunks per section created on demand, dropped at title_memory_section_gone; heaps kept alive by the shadow",
+  "fan_out": "sibling landing marks shared pages; take_landed copies title->mirror without card upload for them",
+  "worktree": "D:/Dev/leila-r6m branch r6-m1"
  }
 }
