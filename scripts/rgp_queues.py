@@ -56,3 +56,30 @@ for q in sorted(set(r[1] for r in subs)):
     print('   per frame summed ms:', ' '.join('%d:%.1f' % (k, per[k]) for k in sorted(per)[:12]))
 pres = sorted(r[4] for r in recs if r[0] == 3)
 print('presents', len(pres))
+
+# Starved or backlogged: GPU start minus CPU submit (clock calibration maps CPU ticks to GPU ticks).
+cal = next(chunks('ClockCalibration'))
+cpu_ref, gpu_ref = struct.unpack('<QQ', cal[8:24])
+import ctypes
+qpf = ctypes.c_int64(); ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(qpf))
+main = max(set(r[1] for r in subs), key=lambda q: sum(1 for r in subs if r[1] == q))
+s = sorted((r[5], r[6], r[4]) for r in subs if r[1] == main)
+lags = []
+for t0, t1, cpu in s:
+    gpu_of_cpu = gpu_ref + (cpu - cpu_ref) * freq / qpf.value
+    lags.append((t0 - gpu_of_cpu) / freq * 1e3)
+lags.sort()
+n = len(lags)
+print('GPU start after CPU submit, ms (main queue): p10 %.2f p50 %.2f p90 %.2f p99 %.2f; share starting within 0.05 ms of submit (GPU was waiting): %.0f%%' % (
+    lags[n // 10], lags[n // 2], lags[n * 9 // 10], lags[n * 99 // 100], 100 * sum(1 for l in lags if l < 0.05) / n))
+
+# Bubbles between consecutive submissions while work was already queued (the GPU had the next one).
+gaps = []
+end = s[0][1]
+for (t0, t1, cpu), lag in zip(s[1:], lags[1:] if False else [None] * (len(s) - 1)):
+    if t0 > end:
+        gaps.append((t0 - end) / freq * 1e3)
+    end = max(end, t1)
+small = [g for g in gaps if g < 1.0]
+print('gaps between submissions: %d; under 1 ms: %d summing %.1f ms (median %.3f ms); 1 ms or more: %d summing %.1f ms' % (
+    len(gaps), len(small), sum(small), sorted(small)[len(small) // 2] if small else 0, len(gaps) - len(small), sum(g for g in gaps if g >= 1.0)))
