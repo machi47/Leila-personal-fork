@@ -134,3 +134,36 @@ lists, direct queue 35.7 ms in 211 lists**. A host compute queue for the title's
 ~2 ms: rejected as a first implementation (VIctory-xmem's estimate was "0 to 17 ms, weeks, high risk"; the deciding
 number is now measured). Same run: the card is busy 38.5 ms (union of timed lists) of a 46.1 ms frame, so it idles
 ~7.6 ms a frame, all of it in our scheduling (submit thread late ~3.1 ms at n002, list boundaries ~3 ms at p131).
+
+## 8. Native frame on the card (RGP n015), queue gaps, mesh shaders (2026-12-09)
+
+**RGP n015** (r6-m11-prod, native, card meter on, `rgp/n015.rgp` local): GPU idle 20.0 %; per frame 3,555
+ResourceBarrier, 3,105 Dispatch, 3,041 DispatchMesh, 1,258 DrawInstanced, 375 DrawIndexedInstanced, 268 + 268 timestamp
+resolve stalls/copies (the meter's per-span ResolveQueryData). Context rolls: 1,067 from 4,700 draws (4.4 draws per
+context, none redundant). Barrier table (`rgp_barriers.py`, all 4,363 rows): 3,551 ours, median 0.83 µs, 90 longer
+than 50 µs carry 18.65 ms of RGP "duration" (they span the tail of the preceding work), drain 2.25 ms; 754 L2, 922
+colour and 924 depth cache flushes a frame. Not pursued: dropping every barrier was measured neutral (c100).
+Large idle gaps sit at frame start where our submit thread is late; small gaps ~2.3 ms a frame at ~49 submissions.
+
+**Queue gaps** (n016, `LEILA_QUEUE_GAPS=1`): graphics queue empty 2.83 ms a frame, 2.50 ms of it while our submit
+thread prepares the next submission (submit_work); correlates with copies (+0.51). Card meter A/B (n011–n014): the
+meter costs ~1.2 %. Resolution scaling (n006 vs p133): card time ≈ 24.6 ms resolution-independent + ~14 ms
+pixel-dependent at native.
+
+**Mesh shaders (b50d3bf).** G-buffer geometry (11.5 ms native, ×1.21 vs 1440p) is drawn by translated mesh shaders.
+The translation declared 128/128 outputs and pre-filled every primitive slot as degenerate; the console sends
+`MSG_GS_ALLOC_REQ` with its exact counts. RGA (gfx1100, controlled HLSL variants e1–e7): a second store to the index
+array, even an exclusive one, makes the AMD compiler stage every output in LDS and export at the end; dynamic counts
+plus one store export straight from registers; the driver allocates from wave 0's `SetMeshOutputCounts` arguments
+(the console's semantics). Implemented: counts from the console's M0, recomputed at the nearest block every lane of
+the group runs once; the packed primitive carried by phis to the program's one end and stored once. Results: 485/485
+dumped mesh shaders translate and pass dxv (one emitIndices site, dynamic counts); MS_VS_TransformD b7a81f5b96f4ca93
+LDS 11,776 → 1,024 bytes, LDS operations 29 → 3; f111 replay picture bit-identical (f632418c, 45 of 996 shaders
+differ); native A/B on one build (n019/n021 `LEILA_MESH_STATIC_COUNTS=1` 21.80/21.88 FPS, n020/n022 default
+21.85/21.80; card lists 39.0–39.1 ms in all four): **neutral**. Kept on: exact and smaller; the G-buffer's time is not
+in the mesh shaders' output path.
+
+Two translation costs in the same shader that DXIL cannot remove (RGA): the AMD compiler keeps DXIL FMad unfused in
+the mesh stage (89 FMad → 0 fused ops; the pixel shader of the same pipeline fuses 128; a compute `mad()` fuses), and
+no DXIL form of the DX9 multiply reaches gfx11's `v_mul_dx9_zero_f32` (three candidate patterns: compare + select).
+Both are ALU the card hides (c98: removing the DX9 emulation entirely was neutral).

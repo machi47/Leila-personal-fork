@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-08T22:00 (local)",
+ "updated": "2026-12-09",
  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
  "development_source": {
   "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -88,7 +88,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M10: first physical-memory-identity slice (R6 spec step 3) -- implementation, not investigation",
- "next_action": "Implement physical identity for GPU-written aliased title memory: one D3D12 heap region per physical section (xmem section views; inplace.rs openability()/cover() gives section+offset for contiguous runs), every alias placed at its section offset, so GPU writes need no landing/re-upload to other aliases (relay 7.7 ms CPU/frame, card copies 2.7 ms). Start: inplace.rs place_for + shadow.rs made_window; measure landed pieces/frame and native FPS vs n002 (r6-m9-prod, INDIRECT_DIRECT=0). In parallel: production frame compiler (one host list per submission; replay -1.7 ms). Then GPU pass substitution in ledger order (GI probes/final gather, tiled lighting, shadow masks) and an RT-on max-quality native baseline.",
+ "next_action": "Frame compiler in production: one host list per title submission (replay -1.7 ms), measured as native FPS A/B on one build behind a switch; then the submit-path lead (queue empty 2.5 ms/frame while our submit thread prepares: prepare submission N+1 while N runs). Card idle at native is ~6.7 ms between card busy (39.1 ms) and the frame (45.8 ms). Then GPU pass substitution in ledger order and an RT-on max-quality native baseline.",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -338,11 +338,13 @@
  "best_rendered_fps": "~26.8 canonical (r6-m1d, M1 off); 27.4 with unsafe M1",
  "development_source_latest": {
   "worktree": "D:/Dev/leila-r6m",
-  "commit": "46c89c2",
-  "tree": "7b41e812de0fed21fb99ad763f56396782280434",
-  "patches": "engine/candidates/r6-m9-46c89c2 (33 on 070c33b)",
-  "prod_build": "D:/Dev/leila-out/r6-m9-prod/leila.exe sha256 16cd64fa...",
-  "play_package": "D:/Dev/leila-play/r6-m9 (PLAY.cmd: 1440p->4K FSR4 + FSR4 FG 2x, own cache/data/home)"
+  "commit": "b50d3bf",
+  "tree": "4a782c53dcf6abdcb41e0c89ee83ceb22db10b28",
+  "export": "engine/candidates/r6-m12-b50d3bf (37 patches on 070c33b)",
+  "builds": {
+   "r6-m12-prod": "5eb257a64556a90263840d62c051bd8cec3d2b1ff8182f9697bb642dea6721f6",
+   "r6-m12-diag": "f557fcc0e50876dccb39fe5371717c95d2abb8cae40669b1645e1cbeb7034556"
+  }
  },
  "critical_path_finding_20261208": {
   "title_wait": "title +0x4fb0bd0 MONITORX/MWAITX on fence counter [rdi] vs rsi then SleepEx; 76% of the main thread; profile p120",
@@ -371,5 +373,35 @@
   },
   "translation_audit": "hot compute: vector memory x1.03, VALU x2.09 vs console code (legacy mul emulation largest); not ALU-bound (c98) -> conversion is a weak lever",
   "submit_thread_native": "19.7 ms in submissions (write watch 3.4, list steps 9.4 of which refreshes 3.2 over 9842 with 8837 no-op, card copies 2.7, lock 1.9); relay landing 7.7 ms (317 pieces 4.5 MB); heap twin 3.2 ms; card idle 3.4 ms of which 3.1 behind our submit thread"
+ },
+ "mesh_output_counts_20261209": {
+  "change": "b50d3bf: SetMeshOutputCounts from the console MSG_GS_ALLOC_REQ M0 (hoisted to the nearest group-uniform once-per-thread block), one primitive store per lane at the program end; LEILA_MESH_STATIC_COUNTS=1 = old lowering",
+  "rga": "MS_VS_TransformD b7a81f5b96f4ca93: LDS 11776 -> 1024 B, LDS ops 29 -> 3, ISA 6536 -> 6296 B; cause of staging = a second store to the index array (HLSL variants e1-e7)",
+  "coverage": "485/485 dumped mesh shaders translate, pass dxv, one emitIndices site, dynamic counts",
+  "picture": "f111 replay bit-identical f632418c (45 of 996 shaders differ)",
+  "native_ab": {
+   "n019-m12s-a": 21.8,
+   "n020-m12d-b": 21.85,
+   "n021-m12s-a": 21.88,
+   "n022-m12d-b": 21.8,
+   "card_lists_ms": "39.0-39.1 all"
+  },
+  "verdict": "neutral; kept (exact, smaller LDS)",
+  "dead_ends": "AMD keeps DXIL FMad unfused in the mesh stage (pixel/compute fuse); no DXIL pattern reaches v_mul_dx9_zero_f32"
+ },
+ "native_rgp_20261209": {
+  "capture": "rgp/n015.rgp (local), r6-m11-prod native, meter on",
+  "gpu_idle_pct": 19.99,
+  "events_per_frame": {
+   "ResourceBarrier": 3555,
+   "Dispatch": 3105,
+   "DispatchMesh": 3041,
+   "DrawInstanced": 1258,
+   "DrawIndexedInstanced": 375,
+   "timestamp_stalls": 268
+  },
+  "context_rolls": "1067 from 4700 draws (4.4 per context)",
+  "barriers": "3551 ours, median 0.83 us, drain 2.25 ms; 754 L2 / 922 CB / 924 DB flushes a frame; not pursued (c100 drop-all neutral)",
+  "queue_gaps_n016": "queue empty 2.83 ms/frame, 2.50 while our submit thread prepares"
  }
 }

@@ -1,0 +1,111 @@
+From e96e2c1b6094738b54f3e0f36a3f7b8f020a5bef Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 19:19:05 -0700
+Subject: [PATCH 16/37] FSR UI layer: keep Leila's own overlays above the
+ title's interface
+
+The title's interface layer (which includes the cutscene bars) is composited by the swap chain
+after Leila draws its overlays on the back buffer, so it covered the FPS line and panels. The
+rectangles Leila's overlays draw are recorded each present and cleared out of the interface layer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs           |  4 ++++
+ crates/leila-gpu/src/host/leila.rs     |  1 +
+ crates/leila-gpu/src/host/menu.rs      |  1 +
+ crates/leila-gpu/src/host/overlay.rs   |  9 +++++++++
+ crates/leila-gpu/src/streamline/fsr.rs | 12 ++++++++++++
+ 5 files changed, 27 insertions(+)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 97e8f42..bbcfbf8 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -15793,6 +15793,10 @@ impl Host {
+             p.low_commit.check();
+             p.menu.draw(self, copy, &back, (width, height), format);
+             p.leila.draw(self, copy, &back, (width, height), format);
++            let overlays = std::mem::take(&mut *overlay::DRAWN.lock().unwrap_or_else(|e| e.into_inner()));
++            if !composed && !overlays.is_empty() {
++                crate::streamline::fsr::clear_ui_layer(self, copy, &overlays);
++            }
+             #[cfg(not(feature = "diagnostics"))]
+             let _ = frame;
+             if composed {
+diff --git a/crates/leila-gpu/src/host/leila.rs b/crates/leila-gpu/src/host/leila.rs
+index 077e906..59c56d9 100644
+--- a/crates/leila-gpu/src/host/leila.rs
++++ b/crates/leila-gpu/src/host/leila.rs
+@@ -693,6 +693,7 @@ impl Leila {
+             return;
+         }
+         let view = self.view();
++        super::overlay::drawn(windows::Win32::Foundation::RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 });
+         self.painter.draw(host, list, back, size, format, view);
+     }
+ }
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index 7cda871..ef0c612 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -2568,6 +2568,7 @@ impl Menu {
+             };
+             let part = D3D12_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+             list.CopyTextureRegion(&to, x, y, 0, &from, Some(&part));
++            super::overlay::drawn(windows::Win32::Foundation::RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 });
+         }
+     }
+ }
+diff --git a/crates/leila-gpu/src/host/overlay.rs b/crates/leila-gpu/src/host/overlay.rs
+index ad6a848..8b7a7f1 100644
+--- a/crates/leila-gpu/src/host/overlay.rs
++++ b/crates/leila-gpu/src/host/overlay.rs
+@@ -123,6 +123,14 @@ pub(super) fn solid() -> Option<f32> {
+     (see > 0.0).then(|| 1.0 - see.clamp(0.0, 100.0) / 100.0)
+ }
+ 
++/// Rectangles of the back buffer Leila's own overlays drew this present: the title's interface layer
++/// is cleared there, so FSR's composite of that layer does not cover them.
++pub(super) static DRAWN: std::sync::Mutex<Vec<RECT>> = std::sync::Mutex::new(Vec::new());
++
++pub(super) fn drawn(rect: RECT) {
++    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).push(rect);
++}
++
+ pub(super) fn takes(format: DXGI_FORMAT) -> bool {
+     [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT].contains(&format)
+ }
+@@ -155,6 +163,7 @@ pub(super) fn draw(
+         right: (at.0 + size.0).min(width) as i32,
+         bottom: (at.1 + size.1).min(height) as i32,
+     };
++    drawn(rect);
+     list.keep(&pipeline);
+     let l = &list.list;
+     unsafe {
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index dc4b219..27fe3e8 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -77,6 +77,18 @@ fn match_inputs(base: &ID3D12Resource, two_planes: bool, video: bool) -> (Option
+ /// Before the presented texture is copied into the back buffer: when this frame's capture carries
+ /// the title's interface as a separate layer, returns the HUD-less colour to copy instead; the swap
+ /// chain then composites the interface over it exactly as the title's premultiplied composite did.
++/// Leila's own overlays were drawn on the back buffer in `rects`: clear the title's interface layer
++/// there so the swap chain's composite of it does not cover them.
++pub(crate) fn clear_ui_layer(host: &crate::host::Host, list: &crate::host::HostList, rects: &[windows::Win32::Foundation::RECT]) {
++    MATCHED.with_borrow(|m| {
++        if let Some((ui, _)) = m.as_ref().and_then(|m| m.ui.as_ref()) {
++            let rtv = host.rtv(Some(ui), None);
++            unsafe { list.list.ClearRenderTargetView(rtv, &[0.0; 4], Some(rects)) };
++            list.keep(ui);
++        }
++    });
++}
++
+ pub(crate) fn scene_for_present(base: &ID3D12Resource, video: bool) -> Option<ID3D12Resource> {
+     if !SWAP_CHAIN.load(Acquire) || FFX.get().is_none() || !super::ui_layer_on() { return None; }
+     let (fresh, captured) = match_inputs(base, false, video);
+-- 
+2.49.0.windows.1
+
