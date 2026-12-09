@@ -8,7 +8,9 @@
     "engine_head": "ec9bfa0",
     "engine_tree": "dcdb6aba985ea30d9fdc4753205c0ba07776fa6a",
     "source_packet": "engine/candidates/r6-m19-ec9bfa0",
-    "baseline_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402"
+    "baseline_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
+    "subsequent_documentation_commit_reviewed": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+    "subsequent_documentation_engine_changes": "No new engine packet in the reviewed delta; M19 remains the audited engine source."
   },
   "objective": {
     "render_size": [
@@ -254,6 +256,46 @@
       "kind": "published_summary_or_derived_output",
       "raw_native_frame_rows": false,
       "scope": "Read the file and associated run provenance; filename is not proof of current-native comparability."
+    },
+    {
+      "path": "engineering/r6-closure/pass-efficiency-f111.md",
+      "commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/8c1db586f6780eade27a12b921ccea9ef84881d1/engineering/r6-closure/pass-efficiency-f111.md",
+      "bytes": 7341,
+      "sha256": "fa0ad89bc6dff1e46a6790e6e0a15664d50d3ad79b91e6eaf6bc43d90bbd3c0a",
+      "kind": "published_summary_or_derived_output",
+      "raw_native_frame_rows": false,
+      "scope": "Later local analysis publication; raw input CSV/logs are not included by this file."
+    },
+    {
+      "path": "engineering/r6-closure/STUTTER-AND-PIPELINES-2026-12-09.md",
+      "commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/8c1db586f6780eade27a12b921ccea9ef84881d1/engineering/r6-closure/STUTTER-AND-PIPELINES-2026-12-09.md",
+      "bytes": 3479,
+      "sha256": "9aa83991a2bf021928a745c2ac2bd1ef7bfc4590884a8dc6e47a8610e283ecbf",
+      "kind": "published_summary_or_derived_output",
+      "raw_native_frame_rows": false,
+      "scope": "Later local analysis publication; raw input CSV/logs are not included by this file."
+    },
+    {
+      "path": "scripts/r6-closure/frame_atlas.py",
+      "commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/8c1db586f6780eade27a12b921ccea9ef84881d1/scripts/r6-closure/frame_atlas.py",
+      "bytes": 5393,
+      "sha256": "88bfdcd714012aaa8c074b879f7d7254bf08d0639dc39b04575954b368acd9af",
+      "kind": "analysis_script",
+      "raw_native_frame_rows": false,
+      "scope": "Later local analysis publication; raw input CSV/logs are not included by this file."
+    },
+    {
+      "path": "scripts/r6-closure/pass_efficiency.py",
+      "commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/8c1db586f6780eade27a12b921ccea9ef84881d1/scripts/r6-closure/pass_efficiency.py",
+      "bytes": 3215,
+      "sha256": "ab2530f280f205fa6aa19f31ca4cb3ae85d79aa5f5f672038bebfd07025ba35f",
+      "kind": "analysis_script",
+      "raw_native_frame_rows": false,
+      "scope": "Later local analysis publication; raw input CSV/logs are not included by this file."
     }
   ],
   "reported_observations": [
@@ -437,6 +479,37 @@
         "url": "https://github.com/machi47/Leila-personal-fork/blob/c2a763bea28bcf4947a672d5579f394a2704ed31/engineering/r6-closure/M10-PHYSICAL-IDENTITY.md",
         "section": "parked status"
       }
+    },
+    {
+      "id": "f111_pass_efficiency",
+      "evidence": "published_serialized_counter_summary_not_reproduced_here",
+      "scope": "old f111 replay, commands sampled individually; not current native elapsed frame",
+      "sampled_commands": 8731,
+      "sampled_gpu_ms": 30.1,
+      "raw_input_name": "counters_merged2.csv",
+      "raw_input_in_audited_public_snapshot": false,
+      "limitation": "Publish counter validity and merge inputs; the parser turns blanks into zero. Low measured bandwidth is not proof of a universal native bottleneck or available speedup.",
+      "source": {
+        "path": "engineering/r6-closure/pass-efficiency-f111.md",
+        "commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+        "url": "https://github.com/machi47/Leila-personal-fork/blob/8c1db586f6780eade27a12b921ccea9ef84881d1/engineering/r6-closure/pass-efficiency-f111.md"
+      }
+    },
+    {
+      "id": "m10_shortcut_free_roam_stutter",
+      "evidence": "published_session_summary_not_reproduced_here",
+      "scope": "older M10 play bundle,1440p internal to4K withFG on andRT off",
+      "duration_seconds_reported": 418,
+      "one_second_bins_with_frame_ge_300ms": 51,
+      "those_bins_with_first_pipeline_bind": 46,
+      "one_second_bins_with_frame_ge_100ms": 95,
+      "those_bins_with_first_pipeline_bind_ge_100ms": 83,
+      "limitation": "These are associations in one-second bins; preserve actual blocking durations and event rows. Separate preload/compilation stutter from current native4K steady throughput.",
+      "source": {
+        "path": "engineering/r6-closure/STUTTER-AND-PIPELINES-2026-12-09.md",
+        "commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+        "url": "https://github.com/machi47/Leila-personal-fork/blob/8c1db586f6780eade27a12b921ccea9ef84881d1/engineering/r6-closure/STUTTER-AND-PIPELINES-2026-12-09.md"
+      }
     }
   ],
   "source_verified_export_gaps": [
@@ -505,6 +578,16 @@
       ],
       "fact": "Automatic capture arms after15seconds and waits for complete subsequent recordings; it is not adaptive hotspot selection. Live evidence-session FPS is marked ineligible for acceptance.",
       "next_action": "Verify which phase the existing capture represents; do not present an intro capture as steady gameplay."
+    },
+    {
+      "id": "new_atlas_still_needs_provenance_and_validity",
+      "source_commit": "8c1db586f6780eade27a12b921ccea9ef84881d1",
+      "fork_files": [
+        "scripts/r6-closure/frame_atlas.py",
+        "scripts/r6-closure/pass_efficiency.py"
+      ],
+      "fact": "frame_atlas exports original-list command rows and executed-list flow rows without their mapping, aggregates timing by pipeline, discards parsed view ranges and uses0 for missing program costs. pass_efficiency converts blank counters to0.",
+      "next_action": "Extend these existing scripts with explicit joins, ranges, missing-status and selected-report identity; publish their raw inputs. No competing atlas."
     }
   ],
   "first_drop_missing_from_audited_public_snapshot": [

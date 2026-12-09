@@ -10,6 +10,16 @@ Start with source/data through fork `c2a763b` and M19 engine `ec9bfa0`, verified
 
 The adjacent [published-evidence-index.json](published-evidence-index.json) indexes the currently published results and their limitations. It is an index of existing evidence, not a new measurement or a completed export of the local data.
 
+### Subsequent work checked at 12:04 p.m. MST
+
+The development branch advanced through `8c1db58` while this assignment was prepared. It now publishes `pass-efficiency-f111.md`, `frame_atlas.py`, `pass_efficiency.py`, and a free-roam stutter report. These are useful additions; incorporate them rather than restart their work.
+
+The pass-efficiency table includes graphics and compute and uses existing per-command hardware-counter samples. Publish its actual `counters_merged2.csv` inputs, original counter availability/units and merge procedure. The table alone cannot establish the ordinary native frame's bandwidth limitation: commands were sampled individually, and the parser converts blank metric cells to zero. Missing values must remain distinguishable from measured zero.
+
+The new atlas script exports pipeline aggregate timing, as described in section 2 below. It still lacks the executed-list-to-source-list mapping, discards parsed descriptor view ranges, and uses zero for absent native/1440p program rows. Its `last_report` selection groups rows by timestamp second and a count threshold; publish explicit report/window identity rather than treating that heuristic as completeness. Extend this script and the existing collectors where useful; do not create a competing atlas.
+
+The free-roam report concerns the older M10 shortcut at 1440p internal, 4K output, FG on and RT off. It reports 46 of 51 one-second bins containing a >=300 ms hitch also containing a first pipeline bind. Preserve the underlying event rows and durations so correlation and actual blocking work can be checked. Keep that stutter problem separate from steady native-4K throughput. The reported disabled preload is a concrete delivery issue, not evidence that a whole Xbox OS is being emulated.
+
 ## 1. First data drop: existing files, exact identities, no new GPU runs by default
 
 Create one versioned snapshot under `engineering/r6-review-data/snapshots/<snapshot-id>/`. Use the established commit/push workflow. Keep large local binary payloads out of this public repository under the user's standing rule. Publish reviewed derived text/JSON/CSV, runtime source and analysis scripts. A second independent GPT chat should be able to fetch this directory and follow its index without a transcript relay.
@@ -125,7 +135,22 @@ The following are evidence corrections, not new experiments:
 
 The detailed source pointers and existing result locators are in the evidence index.
 
-## 6. Delivery and review workflow
+## 6. Architectural question: which console mechanisms should become PC implementations?
+
+The title's ordinary CPU code already executes directly on a Windows host thread. Imports are resolved to HLE, host or title implementations; selected unsupported instructions are patched/handled. This execution path does not boot a whole Xbox OS or interpret every title CPU instruction. PC D3D12 and host-compiled shaders are already used.
+
+The deeper goal is still valid: preserve game-visible behavior while replacing expensive console-specific mechanisms with PC-oriented internals. A thin compatibility interface can remain while its implementation changes substantially.
+
+| Candidate scope | Substantive change | Evidence needed to choose it |
+| --- | --- | --- |
+| Resource ownership/coherence | Share physical backing and authoritative state, choose CPU/GPU-friendly storage, avoid duplicate mirrors and unnecessary transfers | Actual alias/generation relationships, CPU consumers, copy/landing paths and critical-path cost |
+| Command/dependency backend | Translate the workload into resource dependencies and useful host batches/queues rather than reproducing every guest boundary | Ordered native events, dependency expressions with unknowns, guest fence/query/CPU visibility requirements |
+| Shader translation | Preserve ranges, control-flow and arithmetic meaning while avoiding expensive low-level representations | Actual selected variants, compiler dataflow/ISA statistics and native pipeline cost |
+| Selected rendering-pass replacements | Use an equivalent host-oriented algorithm or work decomposition, remove redundant intermediate traffic where legal | Actual pass semantics, producers/consumers, temporal state and verified cost; labels and sizes are insufficient |
+
+“Time in title lists” is not proof that all that time is irreducible game work. Those lists contain the runtime's translated shaders and chosen host representations. Conversely, removing an API shim or recompiling an already-native CPU executable does not automatically eliminate GPU work. The data pack must expose the physical cost and semantics needed to choose among these backend changes. No single overhead experiment establishes the ceiling of a selective port or the feasibility of native 60 FPS.
+
+## 7. Delivery and review workflow
 
 Publish the first data drop immediately after extracting the existing files. The manifest should list each expected artifact as present, partial, unavailable or not yet collected; absent timings/accesses must not become zeros/empty sets. Keep the first export scoped to one identified native workload plus clearly separate existing diagnostic comparisons. Add other scenes only when they resolve a specific generality question.
 
