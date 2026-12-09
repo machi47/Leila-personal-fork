@@ -78,3 +78,19 @@ current per-window shadows. Coverage counters: eligible/shared/refused bytes in 
 Ceiling at native (honest): the card is the wall (title lists ~39.4 ms of 45 ms). Part A removes coherence work off
 the card's path (alias re-uploads, landing dependencies, part of the 2.3-2.9 ms queue idle and 2.6 ms of card copies):
 expected 0-3 ms a frame; it may be neutral at native. It is a prerequisite for Part B (landing on demand).
+
+### Parked 2026-12-09 (user: "M10 first briefly, then GPU work"): why the narrowest correct form is not brief
+
+- Returning the canonical shadow for an alias address breaks callers that compare title addresses with `span()`:
+  host/card_steps.rs 185, 537-546, 808, 1861; host/place.rs 545; host/upcheck.rs 173-869 (8 sites); host.rs 4047;
+  host/lazy.rs 44-102; host/send/onepass.rs 240. Each needs the address canonicalized first.
+- The alternative (each alias keeps a thin shadow with its own span, forwarding every method to the canonical one with
+  the address translated; same resource, same offsets for exact runs) needs the 114 direct field reads of looked-up
+  shadows outside `impl Shadow` in shadow.rs audited (`card`, `data`, `start`, `len`, `place`, `copied`, `landings`,
+  `copy_lock`, ...), since they bypass forwarding.
+- Coverage evidence (LEILA_SECTION_CARD runs v79/v80/v87): 141-160 title buffers (535-572 MB) are 64 KB-aligned
+  single-section aliases; 1.5-4.4 GB a run was landed by one alias and needed by its siblings. Sized title buffers carry
+  it (loose 4 MB windows also keep per-address usage records: `asked`, `used`; leave them out of the first slice).
+- Next action to resume: implement `inplace::shared_run(start, len) -> Option<(handle, generation, offset)>`
+  (`current_cover` + `pages.get(physical, page) >= 2`), a weak registry keyed (handle, generation, offset, len,
+  allow_uav), the forwarding view shadow in `lookup_buffer` before `card_admission`, then the 114-site audit.
