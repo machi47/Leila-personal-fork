@@ -94,3 +94,22 @@ expected 0-3 ms a frame; it may be neutral at native. It is a prerequisite for P
 - Next action to resume: implement `inplace::shared_run(start, len) -> Option<(handle, generation, offset)>`
   (`current_cover` + `pages.get(physical, page) >= 2`), a weak registry keyed (handle, generation, offset, len,
   allow_uav), the forwarding view shadow in `lookup_buffer` before `card_admission`, then the 114-site audit.
+
+### Resumed 2026-12-09 evening (after the defragmenter fix, r6m e49352a)
+
+Why first: the memory model's whole per-frame cost at native is ~8-10 ms, not the 3-4 ms of idle alone: card idle
+behind the submit thread ~5.2 ms (n077 landing-on phases), our copies on the card ~2.3 ms (f111 after alias sharing),
+and a share of ~2.4 ms barrier drain. Landing switched off entirely (n077, 17 A/B phases): frame 46.11 -> 44.36 ms,
+idle 5.23 -> 3.59, copy-back 3.52 -> 1.11 ms: the idle saving passes to the frame 1:1. 78 % of landed pages exist for
+alias re-uploads, which Part A removes; Part B handles the rest.
+
+Order (each step compiles and keeps behaviour unchanged until the last):
+1. `inplace::shared_run(start, len) -> Option<SharedRun { handle, generation, offset }>`: `current_cover` gives one
+   run of one live generation, and some page of it has two or more views (`pages.get(physical, page) >= 2`).
+2. Weak registry in shadow.rs keyed (handle, generation, offset, len, allow_uav) -> Weak<Shadow>, dropped in
+   `inplace::views_gone` / section generation end.
+3. `lookup_buffer`, before `card_admission`: a registry hit makes the alias entry's shadow the canonical one,
+   behind LEILA_PHYS_IDENTITY (default off until measured).
+4. Address canonicalization at the ~15 span-comparing call sites listed above (card_steps, place, upcheck, lazy,
+   onepass, host.rs 4047), then measure: landed pieces, copy_stale bytes, idle, frame (in-game A/B is not possible for
+   a lookup-time switch: two sessions, same save, 200 s).
