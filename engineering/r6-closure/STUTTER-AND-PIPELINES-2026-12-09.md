@@ -55,3 +55,33 @@ machine-wide cache: not done.
    the dispatch's results are provably unused this frame; otherwise block (correctness first).
 3. Count stalls by cause per second in the frame-times line (pipeline, texture room, readback), so a session log
    names its hitches directly.
+
+## Correction: the 3-second hitch was pipelines too
+
+18:53:46-50 (3.1 s): screen passes (full-screen mesh/pixel pipelines, R8G8B8A8_SRGB targets) are waited for rather
+than dropped ("a pass over the screen was waited for", 859 ms and 782 ms in consecutive frames, built one after
+another). They began compiling at first bind, so the title creates them just before use. Practically every hitch is
+a pipeline build; `leila preload --all` for the bundle (88,631 known pipelines, ~73,700 to build) covers the known ones.
+
+r6m 776c86c: compute pipelines start building at the title's creation (`LEILA_COMPUTE_EARLY=0` restores first use);
+the first-bind line says `ready` (was it made already). Build r6-m20-early-prod.
+
+## The cost of ours that remains at native 4K (measured, not estimated)
+
+n072 (r6-m19 fold, native 3840x2160, uninstrumented): the card has nothing of ours queued 3.3 ms a frame, 3.2 ms of it
+while the submitting thread works ("idle behind us"). The submitting thread's preparation is 14.5 ms a frame (write
+watch 3.3, list steps 6.3 with 10,188 refreshes of which 9,362 copy nothing, card copies 1.8, submission lock 1.3,
+after sending 1.9). The relay thread lands 6.7 ms a frame: 277 pieces, 2,053 pages of 4 KiB fetched (8 MB), 1,025
+with a changed byte (4 MB).
+
+n048 timeline (instrumented, so inflated) charges card idle to the submitting thread's state: landing 6.2 (+1.2 waiting
+on the landing pool), GetWriteWatch 3.0, card copies 2.5, refreshes ahead of writes 0.9, submitting thread idle 4.6 ms
+a frame. Landing (copying what the card wrote back into the title's CPU memory, at every submission, whether the title
+reads it or not) is the largest piece.
+
+Size, honestly: removing all of the idle behind us is ~3.3 ms a frame (45 -> ~42 ms, ~22 -> ~24 FPS). No measured cost
+of ours at native is larger; the rest of the frame is the title's own passes on the card (94 % busy).
+
+Next action (plan84, ready): native ABBA of r6-m20 control against `LEILA_LAND_LEAVE` covering every title address
+(nothing lands; `D:/Dev/leila-bench/land-leave-all.txt`): the ceiling of landing on demand (M10 Part B) and whether
+the title reads what was not landed. Run after the bundle preload finishes (no CPU contention).
