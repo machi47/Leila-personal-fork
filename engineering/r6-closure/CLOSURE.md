@@ -32,7 +32,7 @@ Non-overlapping per-command GPU time (`data/gpu_ledger_f111.txt`, `data/copy_cen
 | compute dispatches (direct + indirect) | 17.1 | includes 4.6 ms replay-only runaway (9c15…, game ~0.3) → ~12.6 real |
 | draws (direct, indirect, mesh) | 2.8 | |
 | copies | 4.8 | 1,527 commands; census below |
-| barriers | 2.4 | mostly drain of preceding work; dropping every barrier in game: no gain (c100) |
+| barriers | 2.4 | mostly drain of preceding work; c100 "dropping every barrier: no gain" did not engage (narrow path only, off by default; corrected 2026-12-09) |
 | our own passes (argument clamps 0.46, card compare 0.29) | 0.75 | |
 | clears | 0.6 | |
 | gaps between commands | 1.2 | |
@@ -192,7 +192,7 @@ unattributed copies 0.6 → ~3.4 ms. Title work ≈ 19 ms at 1440p → ~52 FPS c
 | Item | Result | Evidence |
 |---|---|---|
 | Legacy-multiply emulation (0.27 instr/console instr) | removing entirely: 27.38 vs 27.31 FPS | c98 vs c101 |
-| Translated barriers / cache flushes | dropping all: 25.99 FPS; precise access scopes: neutral | c100, m105 vs m107 |
+| Translated barriers / cache flushes | c100 "dropping all" did not engage (corrected 2026-12-09); precise access scopes: neutral | c100, m105 vs m107 |
 | Streaming decode on CPU | resident decoded stream exact (199,562 verified hits, 0 mismatch), removes 15.4 GB read+decode / 200 s: FPS neutral | m105 vs m106 |
 
 ## 2. Execution order

@@ -142,7 +142,8 @@ ResourceBarrier, 3,105 Dispatch, 3,041 DispatchMesh, 1,258 DrawInstanced, 375 Dr
 resolve stalls/copies (the meter's per-span ResolveQueryData). Context rolls: 1,067 from 4,700 draws (4.4 draws per
 context, none redundant). Barrier table (`rgp_barriers.py`, all 4,363 rows): 3,551 ours, median 0.83 µs, 90 longer
 than 50 µs carry 18.65 ms of RGP "duration" (they span the tail of the preceding work), drain 2.25 ms; 754 L2, 922
-colour and 924 depth cache flushes a frame. Not pursued: dropping every barrier was measured neutral (c100).
+colour and 924 depth cache flushes a frame. (c100's "dropping every barrier: neutral" did not engage: its ceiling sat
+in the narrow-group path, which is off by default; see §10.)
 Large idle gaps sit at frame start where our submit thread is late; small gaps ~2.3 ms a frame at ~49 submissions.
 
 **Queue gaps** (n016, `LEILA_QUEUE_GAPS=1`): graphics queue empty 2.83 ms a frame, 2.50 ms of it while our submit
@@ -204,3 +205,41 @@ test: lowering the target to 11 GB doubles the parked textures (8.6–9.4 GB) an
 (39.18 vs 39.19 ms; `LEILA_TEX_PARK=2` moves likewise neutral). **Where textures live is not an FPS lever.** Card
 sensors (ADL power-management log, read-only): 2.55–2.64 GHz, graphics activity ~90 %, memory activity ~21 %, ~320 W
 at the board limit — full clocks, not bandwidth-bound.
+
+## 10. Translation cost at native, and a replay that measures translations again (2026-12-09)
+
+**DX9 multiply ceiling (plan73, r6m 4a1d692 diagnostics, `LEILA_CEILING=legacy`).** Every `v_mul_legacy_f32` as a plain
+multiply, native bench, fresh caches, warm-ups discarded: card time 39.82 / 39.64 ms (control) against 37.23 / 36.41 ms,
+−2.9 ms (−7.3 %), frame 46.1 → 44.5 ms. c98 found this neutral on 2026-12-08 because the 1440p frame was not card-bound
+then; at native it is. About 13 % fewer instructions gave 7.3 % card time (sensitivity ~0.55), so all translation bloat
+(×1.85 time-weighted) bounds at roughly 9–10 ms of native card time. That is the largest class of our own cost on the
+card, but even its full removal leaves the frame near 36 ms.
+
+What can be had exactly: the translation already emits a plain multiply when `bounded()` proves both operands finite and
+tests one operand when one is proven. The proof's leaves are constants, int→float, saturate, abs, sin/cos/frac,
+rounding and constant clamps; texture samples, buffer and constant loads, interpolants and phis are unknown at
+translation time. Most DX9 multiplies in the hot shaders take at least one such operand, so exact proofs reach little
+of the 2.9 ms. Forms that turn NaN into 0 save one operation of four but change results for NaN inputs: rejected.
+
+**Wave width is not a lever.** The driver already compiles translated compute without a WaveSize attribute as wave64
+(RGA gfx1100: `s_version UC_VERSION_W64_BIT`).
+
+**Replay retranslation fixed (r6m 4eeaa64).** Since the m12 translator, replay with `--retranslate` silently fell back to
+the recorded shaders for 818 of 905 f111 pipelines (E_INVALIDARG: an extra `t252, space1` strides table). The cause
+was the environment, not the translator: the bench profile's translation switches (`LEILA_VIEW_START_REMAINDER=0`,
+`LEILA_SIZE_FROM_TABLE=1`, `LEILA_HW_RT=0`, `LEILA_BVH_BUILDER=0`) and the launcher defaults (`play.rs DEFAULTS`)
+were missing when replay translated. Replay now applies the launcher defaults itself and reports the first refusal.
+The bench switches still come from `emit_env.sh`. With both, all 867 pipelines take the new shaders and the f111 frame
+replays in 25.5 ms. The 84 ms of earlier replays today came from the fallback: replaying f111 with its recorded
+shaders alone takes 85 ms (checked), and why those run slowly in replay is not explained. The replay still holds more
+memory than the card's budget (§9), but at 25.5 ms against ~27 ms of card time in game at 1440p that costs little. Replays of 2026-12-08 that swapped 867 pipelines (barrier bound, geometry share) are not affected. Replay A/B of the DX9 multiply (1440p, ABAB×3, 5 loops): 25.6 → 25.1 ms, same
+picture hash. The capture leaves out the 28 lists the title sends to other queues, and with them part of the ALU-heavy
+compute, so in-game numbers stay the acceptance measure. The native capture n111 still fails in replay, before
+descriptor heaps (device removed), with the recorded shaders too; unresolved.
+
+**Barriers at native (plan74, plan76).** `LEILA_CEILING=barriers` and c100 sat in `replay_narrow_barrier_groups`, which the
+title's groups never reach with narrow barriers off (the default): both dropped nothing (914 title group waits a frame
+with and without). `LEILA_BARRIER_TEST=both|groups` does drop them, and every such run lost the device 100–130 s
+after the world loaded, before the gameplay window. Over the same cutscene seconds: card time 32.9/33.1 ms (control)
+against 33.1/34.1 (both) and 39.1 (groups) for 70–100 s, and 32.8/33.0 against 34.8/36.1 and 40.2 for 100–125 s.
+Dropping the title's ~900 global UAV waits a frame does not reduce the card's time: barriers are not a lever in game.

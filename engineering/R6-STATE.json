@@ -273,7 +273,8 @@
    "c100_barriers_dropped": {
     "fps": 25.99,
     "p95_ms": 44.9,
-    "note": "all translated title barriers dropped: no gain -> barrier/cache flushes are not the frame limiter (Cut D low value)"
+    "note": "all translated title barriers dropped: no gain -> barrier/cache flushes are not the frame limiter (Cut D low value)",
+    "correction_20261209": "NOT a bound: the ceiling sat in replay_narrow_barrier_groups, which the title's groups never reach with narrow barriers off (default). It dropped nothing (n042: 914 title group waits a frame with and without). Re-measured with LEILA_BARRIER_TEST=groups|both (plan76)."
    }
   },
   "t102_functional_map": {
@@ -401,7 +402,7 @@
    "timestamp_stalls": 268
   },
   "context_rolls": "1067 from 4700 draws (4.4 per context)",
-  "barriers": "3551 ours, median 0.83 us, drain 2.25 ms; 754 L2 / 922 CB / 924 DB flushes a frame; not pursued (c100 drop-all neutral)",
+  "barriers": "3551 ours, median 0.83 us, drain 2.25 ms; 754 L2 / 922 CB / 924 DB flushes a frame; c100's 'drop-all neutral' did not engage (narrow path only); re-measured in plan76",
   "queue_gaps_n016": "queue empty 2.83 ms/frame, 2.50 while our submit thread prepares"
  },
  "native_wall_20261209": {
@@ -433,5 +434,67 @@
   "park2_ab": "n029/n031 default 21.68/21.75 FPS (card lists 39.23/39.00) vs n030/n032 LEILA_TEX_PARK=2 21.96/21.80 (38.52/39.05): within noise, but the mover moved 0 out and 0.2 GB back; not a test of all-on-card",
   "dose_test": "n033 LEILA_TEX_PARK_CARD_MB=11000: parked 8.6-9.4 GB (card textures 3.3 GB) vs n034 default parked 4.2-4.8 GB (card textures 4.7 GB): card lists 39.18 vs 39.19 ms, FPS 21.52 vs 21.82 -> textures in PC memory do not cost card time; card capacity is not an FPS lever (footprint still matters for robustness)",
   "hardware": "ADL PMLog (scratchpad adl_clocks.py, adapter 5 = 7900 XT) during native gameplay: gfx 2549-2642 MHz, mem 2487 MHz, GFX activity 89-91%, MEM activity 20-22%, board 307-328 W (at the power limit), hotspot 84-90 C"
+ },
+ "alu_ceiling_20261209": {
+  "source": "r6m b50d3bf + LEILA_CEILING (diagnostics only; tree 4a782c53, exe 062C46AF), r6-m13-ceil-diag",
+  "method": "plan73, native bench, fresh caches per arm, warm-up runs discarded; ADL sensors sampled (runs/plan73-adl.csv)",
+  "control_card_lists_ms": [
+   39.82,
+   39.64
+  ],
+  "control_fps": [
+   21.53,
+   21.9
+  ],
+  "legacy_plain_card_lists_ms": [
+   37.23,
+   36.41
+  ],
+  "legacy_plain_fps": [
+   21.93,
+   23.04
+  ],
+  "result": "every v_mul_legacy_f32 as a plain multiply: card time -2.9 ms (39.73 -> 36.82, -7.3%), frame 46.1 -> 44.5 ms. The card is partly ALU-bound at native; c98 (neutral) was measured while the 1440p frame was not card-bound. Instructions removed ~13% -> card time 7.3%: sensitivity ~0.55, so all translation bloat (x1.85 time-weighted) bounds at roughly 9-10 ms of card time at native.",
+  "replay_caveat": "replay --retranslate did not apply the launcher defaults (play.rs DEFAULTS: early depth, NaN scrub, TABLE_SAME, CBV_ALIGN ...), so its translations differed from the game's and 818/905 f111 pipelines refused them (t252 space1 strides table); fixed in r6m (replay applies play::apply_defaults before translating; first refusal reason reported)",
+  "wave": "the driver already compiles translated compute without WaveSize as wave64 (RGA: UC_VERSION_W64_BIT); wave width is not a lever"
+ },
+ "native_idle_20261209": {
+  "rgp_n015_gaps": "main queue idle 39.9 of 247.5 ms (~7.4 ms/frame): 13 gaps >=1 ms (28.4 ms, ~2.2 ms each, ~2.4/frame) and 243 short gaps (11.6 ms, median 11 us). The command buffer ending each long gap was submitted 1.6-2.9 ms before it started; the constant 1.6 ms floor is probably a calibration offset (scratchpad rgp_gaps.py), so some long gaps are late submissions and some are GPU-side waits of 0.6-1.4 ms",
+  "queue_gaps_n016": "queue empty only while our submit thread works (submit_work 38-58 ms per window, unknown 5-10, fence/recording 0)",
+  "frame_account_n039": "lists reset in 7.5 ms a frame (copystat ResetNs, summed over ~213 resets); process 327 ms user + 75 ms kernel CPU per frame on all threads",
+  "timeline_n010": "native timeline (m11 diag): card idle 19.71 ms/frame in timeline mode, 9.34 ms of it while the chain to the next submission was in 'resetting a host list' (host.rs reset); one 35 ms frame's chain spent 26.3 ms there. Sub-spans added per reset step (r6m, uncommitted at time of writing) to find which step waits",
+  "csv_walls": "frame tracks card time (corr ~0.8); submit thread worked_ms 17-20 a frame; frame - card lists ~6 ms (idle 2.0-2.6 + list boundaries/sync)"
+ },
+ "barrier_ceiling_20261209": {
+  "source": "r6-m14-ceil-diag (r6m 4a1d692, tree 7a4a7b64, exe C63AE2EC), plan76, native bench, shared warm cache",
+  "method": "LEILA_BARRIER_TEST=both (title barrier groups + our indirect-clamp waits dropped) and =groups, against control; LEILA_CEILING=barriers (plan74) never engaged (narrow path only)",
+  "outcome": "every run without barriers lost the device 100-130 s after world (before the 170-228 s gameplay window); compared over the same cutscene seconds instead",
+  "cutscene_70_100s_card_ms": {
+   "control": [
+    32.9,
+    33.1
+   ],
+   "both": [
+    33.1,
+    34.1
+   ],
+   "groups": [
+    39.1
+   ]
+  },
+  "cutscene_100_125s_card_ms": {
+   "control": [
+    32.8,
+    33.0
+   ],
+   "both": [
+    34.8,
+    36.1
+   ],
+   "groups": [
+    40.2
+   ]
+  },
+  "result": "dropping the title's ~900 global UAV waits a frame does not reduce card time at native; barriers are not a lever (replay's -1.7 ms at 1440p does not carry to the game). c100 (2026-12-08) never measured this: its ceiling did not engage."
  }
 }
