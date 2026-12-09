@@ -94,3 +94,32 @@ grow with pixels (×1.0–1.15), the screen-probe GI, tiled material lighting an
 `VS_TileGridDefaultPass` + `PS_CompositeIndirectDrawBlend` (pixel 456f02b52910aabc), costs 3.08 ms at native and 2.72 at
 1440p: the frame's most expensive draw does not follow the screen's size. The full ledger by subsystem (every program,
 with pixel-shader invocations) is in §6.
+
+## 6. Native ledger by subsystem, and what translation costs
+
+n006 (native, r6-m9-prod, every program metered, 99 % of card time named) against p133 (1440p→4K):
+
+| Subsystem | native ms | 1440p ms | × |
+|---|---:|---:|---:|
+| G-buffer geometry | 11.53 | 9.54 | 1.21 |
+| GI: screen probes / final gather | 8.37 | 4.59 | 1.82 |
+| other (364 programs < 0.2 ms each) | 5.64 | 4.67 | 1.21 |
+| lighting: tiled material resolve | 4.45 | 2.20 | 2.02 |
+| shadows | 4.32 | 3.25 | 1.33 |
+| decals / blend | 3.17 | 2.80 | 1.13 |
+| post / composite | 1.71 | 1.20 | 1.43 |
+| visibility / culling | 1.30 | 1.05 | 1.25 |
+| water, volumetrics, temporal, particles, hair, UI | 3.57 | 2.67 | |
+
+(The meter's per-binding timestamps slow the frame: 61.4 ms vs 43.8 unmetered; shares, not absolute times.) Pixel
+shading in draw pipelines: 114 M invocations a frame native (13.8 native screens), 80 M at 1440p.
+
+Translation audit (`scripts/r6-closure/translation_audit.py`, `translation-audit-n006.txt`): for the compute programs
+holding 80 % of the metered time, the title's RDNA2 code against what AMD's compiler makes of our DXIL for gfx1100
+(RGA, live driver). Time-weighted over 12.96 ms: **vector memory ×1.03, vector ALU ×2.09** (dual-issue counted as two),
+no spills; the largest single cause is the DX9 multiply (`v_mul_legacy_f32`, 0·x = 0) DXIL cannot express: 128–941 a
+shader, mul + min + compare + select where range analysis cannot prove both operands finite. The hot passes are not
+ALU-limited (c98: −15 % ALU no gain; occupancy cut neutral, EXTERNAL.md): translation adds ALU the card hides; the
+native frame's card time is the title's own memory and texture work. The levers are what runs (substituted passes,
+fused intermediates, concurrency for 84 CUs, work that cannot reach the picture) and our ~9 ms around it (card idle
+4.8 ms, pipeline waits 3.6 ms, coherence copies), not faster conversion of the same programs.

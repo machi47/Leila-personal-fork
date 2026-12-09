@@ -1,0 +1,35 @@
+D:/Dev/leila-bench/runs/n006-m9-native-ledger: 37.89 ms in 143 programs; auditing compute programs up to 80% of card time
+    ms program                                        VALU c/pc     x  VMEM c/pc  SMEM c/pc legacy VGPR spill
+  2.18 CS_ScreenProbes_TemporalResolve_ReflectiveCa   994/1552   1.56   53/53      80/97       214   69     0
+  0.85 CS_ShadowTileBalanceRTCost                    1405/3203   2.28   70/70      46/65       204  133     0
+  0.70 CS_GenerateShadowMasks_Checkerboard_NoHair    4320/9220   2.13  145/198    231/142      811  237     0
+  0.68 CS_Gather_Classified_2                        2088/3961   1.90   70/70     313/353      529  235     0
+  0.64 CS_FinalGather_1_1_1_0                        1823/2641   1.45   70/68      96/118      338   80     0
+  0.60 CS_ShadowRenderTiledCascadesAlphaCB           9927/15049  1.52  430/430    811/643      941  138     0
+  0.57 CS_ScreenProbes_ActivateRays                  9707/65093  6.71 1934/407   2546/509      128  256     0
+  0.55 CS_FinalGather_0_1_1_0                        1403/2116   1.51   55/55      81/91       282   72     0
+  0.50 CS_GenerateMaterialMasks                      2284/3355   1.47   31/30     119/118      400   65     0
+  0.48 CS_Gather_Classified_1                        1691/3427   2.03   67/67     267/293      423  256     0
+  0.46 CS_Gather_Classified_18                       2088/3961   1.90   70/70     313/353      529  235     0
+  0.40 CS_ReconstructRaymarchClassifiedFull          2349/6875   2.93  103/213    110/238      546  135     0
+  0.39 CS_BatchCullInitArgs                             6/8      1.33    1/1        1/1          0    7     0
+  0.38 CS_ScreenSpaceBentConesCheckerboard            966/1846   1.91   19/19      35/37       244   70     0
+  0.35 CS_TemporalResolve2_Opaque_FrameStatistics    1098/1967   1.79   26/26      55/67       194   47     0
+  0.32 CS_ReconstructSurfaces                          63/142    2.25    7/7        6/10        11   15     0
+  0.31 CS_MainBlur                                   1070/2720   2.54   18/23      34/42       253   57     0
+  0.30 CS_ScreenProbes_RadianceSpatialFilter          939/2300   2.45   25/27      77/68       220  144     0
+  0.28 CS_ApplyCombinedDeferred                       555/1227   2.21   65/77      73/75        99   96     0
+  0.28 CS_Disocclusion                                275/450    1.64   13/13      18/24        10   19     0
+  0.28 CS_MaterialTilesInitial                        905/1245   1.38   36/36      93/100       60   38     0
+  0.25 CS_Gather_Classified_9                        1717/3545   2.06   67/67     272/298      431  256     0
+  0.23 CS_SceneColorTemporalResolveDualOutputDOFAwa   538/1329   2.47   14/14      33/34       160   86     0
+  0.22 CS_Gather_Classified_0                        1455/2860   1.97   61/61     239/260      363  192     0
+  0.22 CS_WriteOutDeepOceanTexture                  (no DXIL dump)
+  0.20 CS_ScreenProbes_EvaluateRayRequests_RayBinni   503/839    1.67   23/23      50/55        27   46     0
+  0.20 CS_ComputeLuminanceBilateralGrid               347/795    2.29    6/6       16/18        79   47     0
+  0.18 CS_GenerateShadowMasks_HairOnly               3863/7803   2.02  118/170    235/141      776  192     0
+  0.18 CS_AlphTransmissionPrefilterMip                341/872    2.56   19/19      16/16        82   52     0
+time-weighted over 12.96 ms of audited compute: VALU x2.09, vector memory x1.03 (PC dual-issue counted as two operations)
+#define RS "RootFlags(CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED), RootConstants(num32BitConstants=8, b0, space=0), StaticSampler(s0, space=0), StaticSampler(s1, space=0)"
+
+[exited with code 0]
