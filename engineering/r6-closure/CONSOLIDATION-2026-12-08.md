@@ -123,3 +123,14 @@ ALU-limited (c98: −15 % ALU no gain; occupancy cut neutral, EXTERNAL.md): tran
 native frame's card time is the title's own memory and texture work. The levers are what runs (substituted passes,
 fused intermediates, concurrency for 84 CUs, work that cannot reach the picture) and our ~9 ms around it (card idle
 4.8 ms, pipeline waits 3.6 ms, coherence copies), not faster conversion of the same programs.
+
+## 7. The title's compute queue (sizing a host compute queue)
+
+n007 (r6-m10-prod, native, `LEILA_ASYNC_QUEUE=plan`, 21.85 FPS): per frame the title submits 6 times to its direct
+queue and 9 times (12 lists) to its compute queue; all 9 could move to a host compute queue (6.2 after a texture's
+state is moved on the direct queue first), with ~11 waits between the queues. n008 (r6-m11-prod ef991f8,
+`LEILA_CARD_TIMES=1`, card time by the title queue a list was sent to, 21.68 FPS): **compute queue 2.1 ms a frame in 12
+lists, direct queue 35.7 ms in 211 lists**. A host compute queue for the title's own compute queue could hide at most
+~2 ms: rejected as a first implementation (VIctory-xmem's estimate was "0 to 17 ms, weeks, high risk"; the deciding
+number is now measured). Same run: the card is busy 38.5 ms (union of timed lists) of a 46.1 ms frame, so it idles
+~7.6 ms a frame, all of it in our scheduling (submit thread late ~3.1 ms at n002, list boundaries ~3 ms at p131).
