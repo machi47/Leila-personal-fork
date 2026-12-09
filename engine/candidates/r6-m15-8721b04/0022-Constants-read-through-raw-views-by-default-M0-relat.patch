@@ -1,0 +1,107 @@
+From ce01714f021a229b215378b2bd5e086b7c6eabdd Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 23:18:25 -0700
+Subject: [PATCH 22/41] Constants read through raw views by default;
+ M0-relative moves in a waterfall loop run per lane
+
+Title constant buffers bound in place get a raw view twin and scalar constant loads read them as
+raw buffer loads, which the AMD compiler keeps uniform: no vector typed loads held across loops
+(top compute shaders: spill 19.8 -> 5.8 KB, 9 -> 5 at 256 VGPRs; gameplay 20.9 -> 24.8 FPS).
+LEILA_PORT_CBV=0 restores CBV loads.
+
+A v_movrel inside a console waterfall (readfirstlane index, compare, retry) is proven like a
+descriptor waterfall: each lane moves at its own index and the loop runs once, dropping the
+per-register loop phis (CS_ShadowTileBalanceRTCost 5472 -> 4268 instructions). LEILA_MOVREL_LANES=0 is off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/shader_cache.rs   |  1 +
+ crates/leila-shader/src/emit/shader.rs |  2 +-
+ crates/leila-shader/src/resource.rs    | 25 +++++++++++++++++++++++++
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index b5525d2..bc4a7ea 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -80,6 +80,7 @@ const KEYED: [&str; 63] = [
+     "LEILA_FIRST_HALF",
+     "LEILA_STRICT_JOINS",
+     "LEILA_UNIFORM_LOADS",
++    "LEILA_MOVREL_LANES",
+     "LEILA_MESH_OUTPUT_STRICT",
+     "LEILA_BVH_FENCES",
+     "LEILA_BVH_BOUNDS",
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index 573fa5d..c210574 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -172,7 +172,7 @@ pub fn constants_raw() -> bool {
+         return on;
+     }
+     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    *ON.get_or_init(|| std::env::var("LEILA_PORT_CBV").is_ok_and(|v| v.trim() == "1"))
++    *ON.get_or_init(|| std::env::var("LEILA_PORT_CBV").map_or(true, |v| v.trim() != "0"))
+ }
+ 
+ pub fn raw_views() -> u32 {
+diff --git a/crates/leila-shader/src/resource.rs b/crates/leila-shader/src/resource.rs
+index ecfd9e7..7834db0 100644
+--- a/crates/leila-shader/src/resource.rs
++++ b/crates/leila-shader/src/resource.rs
+@@ -113,6 +113,12 @@ pub struct Waterfall {
+     pub loads: Vec<Site>,
+ }
+ 
++/// LEILA_MOVREL_LANES=0: M0-relative moves in a waterfall loop keep the loop (one first-lane index a pass).
++pub fn movrel_lanes() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_MOVREL_LANES").map_or(true, |v| v.trim() != "0"))
++}
++
+ pub fn track(
+     p: &Program,
+     layout: &[RootParam],
+@@ -132,6 +138,9 @@ pub fn track(
+         ..Resources::default()
+     };
+     let mut first_lane_at = std::collections::BTreeMap::<usize, (Vec<usize>, Vec<Value>)>::new();
++    // M0-relative moves indexed by a first-lane read in a console waterfall loop (one lane value at a time):
++    // proven, each lane moves at its own index and the loop runs once.
++    let mut movrel_at = std::collections::BTreeMap::<usize, (Vec<usize>, Vec<Value>)>::new();
+     let mut offset_at =
+         std::collections::BTreeMap::<usize, (Vec<usize>, Vec<Value>, Vec<Site>)>::new();
+     for (b, block) in p.blocks.iter().enumerate() {
+@@ -147,6 +156,14 @@ pub fn track(
+             };
+             let mut first_lane = Vec::new();
+             let mut offset = Vec::new();
++            if movrel_lanes() && inst.name().starts_with("v_movrel") {
++                let m0 = Operand::Scalar { code: crate::ir::M0, dwords: 1 };
++                if let Some(words) = t.first_lane_words(inst, &m0) {
++                    let (accesses, reads) = movrel_at.entry(b).or_default();
++                    accesses.push(i);
++                    reads.extend(words);
++                }
++            }
+             let mut descriptor = |op: &Operand, role| -> Result<(), ShaderError> {
+                 let source = t.descriptor(inst, op, site).map_err(fail)?;
+                 if !t.kept_per_lane(inst, op) {
+@@ -257,6 +274,14 @@ pub fn track(
+         out.waterfall.compares.extend(proof.compares);
+         out.waterfall.reads.extend(proof.reads);
+     }
++    for (block, (accesses, mut reads)) in movrel_at {
++        reads.sort_unstable();
++        reads.dedup();
++        if let Ok(proof) = t.waterfall(block, &accesses, &reads) {
++            out.waterfall.compares.extend(proof.compares);
++            out.waterfall.reads.extend(proof.reads);
++        }
++    }
+     for (block, (accesses, mut reads, loads)) in offset_at {
+         reads.sort_unstable();
+         reads.dedup();
+-- 
+2.49.0.windows.1
+

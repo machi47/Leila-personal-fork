@@ -1,0 +1,306 @@
+From 6049642b5aa9712c1efba48d1b6e78964ed5150d Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 14:57:04 -0700
+Subject: [PATCH 05/41] Find the cutscene letterbox in the colour and keep it
+ out of frame generation
+
+The title renders full-frame and paints the letterbox afterwards, so depth
+and motion carry scene content in the bar rows (depth/motion detection never
+sees them) and FSR warped scene motion into the bars. Copy four 256-byte
+columns of the top and bottom 30% of the HUD-less colour per frame (~1.3 MB
+GPU copy at 4K, 8 read-back slots), scan from each edge on the CPU for rows
+of one exact dark colour, hold for 8 frames, and pass the picture band as the
+generation rectangle. Fades (dark through the scan region) make no band.
+LEILA_FG_LETTERBOX=0 disables.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fg_rect.rs | 216 +++++++++++++++++++++
+ crates/leila-gpu/src/streamline/fsr.rs     |   9 +-
+ 2 files changed, 222 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fg_rect.rs b/crates/leila-gpu/src/streamline/fg_rect.rs
+index d92cb6a..0113d97 100644
+--- a/crates/leila-gpu/src/streamline/fg_rect.rs
++++ b/crates/leila-gpu/src/streamline/fg_rect.rs
+@@ -549,6 +549,222 @@ impl Bars {
+     }
+ }
+ 
++
++/// Cutscene letterbox, found in the colour the viewer actually sees.
++///
++/// The title renders the full frame and paints the letterbox afterwards, so depth and motion still
++/// carry scene content in the bar rows and FSR warped that motion into the bars. The bars only
++/// exist in the colour: rows from the top or bottom edge that are one exact dark value across the
++/// width. Each frame four 256-byte-wide columns of the top and bottom 30% of the HUD-less colour
++/// are copied to a read-back buffer (about 1.3 MB of GPU copy at 4K); the CPU scans from each
++/// edge and stops at the first row of picture. A band must hold for CONSISTENT frames before it
++/// becomes the generation rectangle, and a frame that is dark through the whole scan region
++/// (fades) never makes one. LEILA_FG_LETTERBOX=0 turns it off.
++pub(crate) struct Letterbox {
++    on: bool,
++    slots: Vec<Option<(ID3D12Resource, u64, Option<ColorLayout>)>>,
++    kept: Vec<ID3D12Resource>,
++    frame: u64,
++    hysteresis: Hysteresis,
++    logged: Option<Option<Band>>,
++}
++
++#[derive(Clone, Copy)]
++struct ColorLayout {
++    kind: ColorKind,
++    bpp: u32,
++    height: u32,
++    rows: u32,
++    width: u32,
++    strips: u32,
++    part: u64,
++}
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++enum ColorKind {
++    Rgba8,
++    Rgb10A2,
++    Rgba16F,
++}
++
++const LETTERBOX_SLOTS: usize = 8;
++const STRIPS: u32 = 4;
++const ROW_BYTES: u32 = 256;
++
++fn color_kind(format: DXGI_FORMAT) -> Option<(ColorKind, u32)> {
++    match format.0 {
++        27..=32 | 87..=93 => Some((ColorKind::Rgba8, 4)),
++        23..=25 => Some((ColorKind::Rgb10A2, 4)),
++        9 | 10 => Some((ColorKind::Rgba16F, 8)),
++        _ => None,
++    }
++}
++
++/// The colour of a texel without alpha, and whether it is dark enough to be a letterbox.
++fn texel_key(kind: ColorKind, px: &[u8]) -> (u64, bool) {
++    match kind {
++        ColorKind::Rgba8 => {
++            let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
++            (u64::from(v & 0x00ff_ffff), px[..3].iter().all(|&c| c <= 4))
++        }
++        ColorKind::Rgb10A2 => {
++            let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]) & 0x3fff_ffff;
++            (u64::from(v), (0..3).all(|i| (v >> (10 * i)) & 0x3ff <= 16))
++        }
++        ColorKind::Rgba16F => {
++            let v = u64::from_le_bytes([px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7]]) & 0xffff_ffff_ffff;
++            // |half| <= 0.02 (0x251f) for red, green and blue.
++            (v, (0..3).all(|i| (v >> (16 * i)) as u16 & 0x7fff <= 0x251f))
++        }
++    }
++}
++
++impl Letterbox {
++    pub(crate) fn new() -> Self {
++        let on = std::env::var("LEILA_FG_LETTERBOX").map_or(true, |v| v.trim() != "0");
++        Letterbox { on, slots: Vec::new(), kept: Vec::new(), frame: 0, hysteresis: Hysteresis::default(), logged: None }
++    }
++
++    pub(crate) fn invalidate(&mut self) {
++        self.hysteresis.reset();
++        self.slots.iter_mut().flatten().for_each(|slot| slot.2 = None);
++    }
++
++    /// The letterbox-free rows in a display `display` rows tall.
++    pub(crate) fn band(&self, display: u32) -> Option<Band> {
++        let (top, bottom) = self.hysteresis.active()?;
++        Some((top.min(display), bottom.min(display)))
++    }
++
++    /// Read the oldest copy, then record this frame's copy of `color` into `list`.
++    pub(crate) fn before_prepare(&mut self, list: &ID3D12GraphicsCommandList, color: (&ID3D12Resource, u32), display: u32) {
++        if !self.on {
++            return;
++        }
++        let Some(host) = crate::host::host() else { return };
++        let index = (self.frame % LETTERBOX_SLOTS as u64) as usize;
++        self.frame += 1;
++        if self.slots.len() < LETTERBOX_SLOTS {
++            self.slots.resize_with(LETTERBOX_SLOTS, || None);
++        }
++        // The slot about to be reused was written LETTERBOX_SLOTS frames ago: read it first.
++        if let Some((buffer, size, Some(layout))) = &self.slots[index] {
++            if let Some(seen) = read_color(buffer, *size, layout, display) {
++                self.hysteresis.feed(seen);
++                let band = self.hysteresis.active();
++                if self.logged != Some(band) {
++                    self.logged = Some(band);
++                    let rows_shown = display;
++                    tracing::info!(band = ?band, rows_shown, "FSR frame generation: letterbox from the colour (generation rectangle top, bottom)");
++                }
++            }
++        }
++        let desc = unsafe { color.0.GetDesc() };
++        let Some((kind, bpp)) = color_kind(desc.Format) else {
++            once!(warn, format = desc.Format.0, "FSR frame generation: the letterbox cannot be looked for in this colour format");
++            self.on = false;
++            return;
++        };
++        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 || desc.Height < 64 {
++            self.on = false;
++            return;
++        }
++        let (width, height) = (desc.Width as u32, desc.Height);
++        let strip = ROW_BYTES / bpp;
++        if width < strip * STRIPS * 2 {
++            self.on = false;
++            return;
++        }
++        let rows = height * SCAN_PERCENT / 100;
++        let part = align(u64::from(rows) * u64::from(ROW_BYTES), 512);
++        let size = part * u64::from(STRIPS) * 2;
++        if self.slots[index].as_ref().is_none_or(|s| s.1 != size) {
++            let Some(buffer) = host.read_back_buffer(size) else {
++                once!(warn, size, "FSR frame generation: the letterbox read-back buffer could not be made");
++                self.on = false;
++                return;
++            };
++            if let Some((old, _, _)) = self.slots[index].replace((buffer, size, None)) {
++                self.kept.push(old);
++            }
++        }
++        let Some((buffer, _, layout)) = self.slots[index].as_mut() else { return };
++        let from_state = D3D12_RESOURCE_STATES(color.1 as i32);
++        let needs = (from_state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0) == 0 || from_state == D3D12_RESOURCE_STATE_COMMON;
++        unsafe {
++            if needs {
++                list.ResourceBarrier(&[transition_sub(color.0, 0, from_state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++            }
++            let src = D3D12_TEXTURE_COPY_LOCATION {
++                pResource: std::mem::transmute_copy(color.0),
++                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++            };
++            for s in 0..STRIPS {
++                let left = width * (2 * s + 1) / (2 * STRIPS) - strip / 2;
++                for (p, top) in [(0u32, 0u32), (1, height - rows)].into_iter() {
++                    let dst = D3D12_TEXTURE_COPY_LOCATION {
++                        pResource: std::mem::transmute_copy(&*buffer),
++                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
++                            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
++                                Offset: part * u64::from(s * 2 + p),
++                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: desc.Format, Width: strip, Height: rows, Depth: 1, RowPitch: ROW_BYTES },
++                            },
++                        },
++                    };
++                    let bx = D3D12_BOX { left, top, front: 0, right: left + strip, bottom: top + rows, back: 1 };
++                    list.CopyTextureRegion(&dst, 0, 0, 0, &src, Some(&bx));
++                }
++            }
++            if needs {
++                list.ResourceBarrier(&[transition_sub(color.0, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, from_state)]);
++            }
++        }
++        *layout = Some(ColorLayout { kind, bpp, height, rows, width: strip, strips: STRIPS, part });
++    }
++}
++
++fn read_color(buffer: &ID3D12Resource, size: u64, l: &ColorLayout, display: u32) -> Option<Option<Band>> {
++    let mut data = std::ptr::null_mut();
++    let range = D3D12_RANGE { Begin: 0, End: size as usize };
++    if unsafe { buffer.Map(0, Some(&range), Some(&mut data)) }.is_err() || data.is_null() {
++        return None;
++    }
++    let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
++    // Row `r` of part `p` (0 top, 1 bottom) is a bar when every sampled texel is the same dark colour.
++    let bar = |p: u32, r: u32| {
++        let mut first = None;
++        for s in 0..l.strips {
++            let at = (l.part * u64::from(s * 2 + p)) as usize + (r * ROW_BYTES) as usize;
++            for x in 0..l.width {
++                let o = at + (x * l.bpp) as usize;
++                let (key, dark) = texel_key(l.kind, &bytes[o..o + l.bpp as usize]);
++                match first {
++                    None if !dark => return false,
++                    None => first = Some(key),
++                    Some(k) if k != key => return false,
++                    Some(_) => {}
++                }
++            }
++        }
++        true
++    };
++    let run = |p: u32| {
++        let mut n = 0;
++        while n < l.rows && bar(p, if p == 0 { n } else { l.rows - 1 - n }) {
++            n += 1;
++        }
++        // Dark through the whole scan region (a fade) or a stray row: no letterbox.
++        if n >= l.rows || n < 2 { 0 } else { n }
++    };
++    let (t, b) = (run(0), run(1));
++    unsafe { buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
++    let scale = |rows: u32| (u64::from(rows) * u64::from(display)).div_ceil(u64::from(l.height.max(1))) as u32;
++    let (top, bottom) = (scale(t), display.saturating_sub(scale(b)));
++    Some((top < bottom && (top, bottom) != (0, display)).then_some((top, bottom)))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index d930f1f..fce1168 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -350,6 +350,7 @@ struct Live {
+     missing_camera: camera::MissingCameraWarning,
+     history: lifecycle::History,
+     bars: super::fg_rect::Bars,
++    letterbox: super::fg_rect::Letterbox,
+     frames: ownership::Frames<FrameOwner>,
+     colors: Vec<Arc<ColorSnapshot>>,
+     fallback_reason: Option<&'static str>,
+@@ -625,6 +626,7 @@ fn make_swap_chain(
+         swap_chain_context: context, swap_chain: swap_chain.as_raw(), framegen: None,
+         frame_id: 0, refused: None, ml, missing_camera: Default::default(), history: Default::default(),
+         bars: super::fg_rect::Bars::new(),
++        letterbox: super::fg_rect::Letterbox::new(),
+         frames: Default::default(), colors: Vec::with_capacity(2), fallback_reason: None,
+     });
+     ML_ACTIVE.store(ml.is_some(), Release);
+@@ -737,7 +739,7 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
+         return false;
+     }
+     live.frames.drained(true);
+-    live.bars.invalidate();
++    live.bars.invalidate(); live.letterbox.invalidate();
+     live.colors.clear();
+     live.refused = None;
+     ON.store(false, Relaxed);
+@@ -905,6 +907,7 @@ pub(crate) fn before_present(
+     if let Some(frame) = current {
+         let inputs = &frame.owner.inputs;
+         live.bars.before_prepare(&host_list.list, &inputs.camera, size, (&inputs.depth.0, inputs.depth.1), (&inputs.motion.0, inputs.motion.1));
++        if let Some((color, state)) = &frame.owner.color { live.letterbox.before_prepare(&host_list.list, (color, *state), size[1]); }
+         let (depth_desc, motion_desc) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
+         live.bars.note(size, [depth_desc.Width as u32, depth_desc.Height], [motion_desc.Width as u32, motion_desc.Height]);
+     }
+@@ -918,7 +921,7 @@ pub(crate) fn before_present(
+         frame_generation_enabled: eligible, allow_async_workloads: eligible && async_requested(),
+         hudless_color: match (color, eligible) { (Some((texture, state)), true) => Resource::texture(texture, *state), _ => Resource::NONE },
+         flags: debug, only_present_generated: false,
+-        generation_rect: { let (top, bottom) = live.bars.band().unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
++        generation_rect: { let (top, bottom) = live.bars.band().or(live.letterbox.band(size[1])).unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
+         frame_id,
+     };
+     // The SDK contract configures this frame before PrepareV2. In particular,
+@@ -1002,7 +1005,7 @@ pub(crate) fn recording_ready(swap_chain: &IDXGISwapChain3, host_frame: u64, rec
+     // Still omit this ordinary proxy Present: its backbuffer copy was erased.
+     let ready = if live.framegen.is_some() { live.frames.authorize_present(recording_kept) } else { recording_kept };
+     if !ready {
+-        live.history.invalidate(); live.bars.invalidate(); ON.store(false, Relaxed);
++        live.history.invalidate(); live.bars.invalidate(); live.letterbox.invalidate(); ON.store(false, Relaxed);
+         FAILED.fetch_add(1, Relaxed);
+         tracing::warn!(host_frame, provider_frame=live.frame_id, recording_kept,
+             "FidelityFX presentation recording is invalid; omit Execute/Present and retain provider owners until retirement");
+-- 
+2.49.0.windows.1
+
