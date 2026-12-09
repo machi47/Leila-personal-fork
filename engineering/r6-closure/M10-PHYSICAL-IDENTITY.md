@@ -54,3 +54,27 @@ GPU-written pages and not a global fault handler.
 2. Extend to every shader-written window, then part B.
 3. Correctness gates: f111 replay picture identical (blake3); the opening drive and cutscene visually checked;
    no device removal over 240 s.
+
+## Part A design v3 (2026-12-09, r6m ec9bfa0), chosen after the M1 review
+
+The M1 candidate (`section_card.rs`, off) gave each aliased title buffer its own reserved resource over shared
+heap tiles. Rejected by review (dev/r6-session-repair `engineering/r6-session-audit/m1-candidate-memory-review.md`):
+no alias barriers between distinct resources over the same memory, whole-span sibling mirroring over newer CPU bytes,
+mirror writes outside the siblings' locks, section key without the allocation generation, chunks outside admission.
+
+Legal representation: **one canonical `Shadow` per physical run, shared by its alias windows.** A window whose pages
+are one run of one section generation (`inplace::cover` → `Run`) and whose run equals that of a live shadow is entered
+in the buffer table with that shadow; the shadow canonicalizes title addresses of its alias views (`canon(a)`) at
+every address-taking entry point (gpu, offset, offset_in, left, refresh*, gpu_writes, shader_writes, writing,
+copy_back*, relay_*, *_under_writes, update, nothing_new*, sync/merge/stamp_from_gpu_owned, placed_copy, card_span,
+card_merge*, land_back, landed). One D3D12 resource, so no alias barriers: the existing per-resource states apply.
+One host mirror, one dirty/sent/before/onepass state per physical byte, so one alias's landing can never overwrite
+another alias's newer upload, and CPU bytes are uploaded once. CPU writes through any view already reach every view's
+blocks in the watch (`ALIASED`, `inplace::pages_of`). Retirement: registry keyed by (section, generation, offset, len)
+with weak entries; when the canonical view goes (`inplace::views_gone`) or its section generation ends, the key and the
+alias entries are dropped so the next lookup makes fresh shadows. Fallback: anything not an exact run match keeps the
+current per-window shadows. Coverage counters: eligible/shared/refused bytes in the per-frame line.
+
+Ceiling at native (honest): the card is the wall (title lists ~39.4 ms of 45 ms). Part A removes coherence work off
+the card's path (alias re-uploads, landing dependencies, part of the 2.3-2.9 ms queue idle and 2.6 ms of card copies):
+expected 0-3 ms a frame; it may be neutral at native. It is a prerequisite for Part B (landing on demand).
