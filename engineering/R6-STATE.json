@@ -403,5 +403,35 @@
   "context_rolls": "1067 from 4700 draws (4.4 per context)",
   "barriers": "3551 ours, median 0.83 us, drain 2.25 ms; 754 L2 / 922 CB / 924 DB flushes a frame; not pursued (c100 drop-all neutral)",
   "queue_gaps_n016": "queue empty 2.83 ms/frame, 2.50 while our submit thread prepares"
+ },
+ "native_wall_20261209": {
+  "source": "r6m b50d3bf, builds r6-m12-prod / r6-m12-diag (fork engine/candidates/r6-m12-b50d3bf)",
+  "present_gate_depth": "n023/n025 default 21.77/21.75 FPS vs n024/n026 LEILA_SUBMIT_FRAMES=2 22.19/21.78: title time in Present 31.3 -> 0.01 ms, FPS neutral; the card is the wall",
+  "frame_chain_n027": "medians over 1301 frames: interval 44.5 ms, title submit burst 7.7 ms, title begins next frame 0.7 ms after the card completes the frame first flight, our submit thread busy 32.3 ms / head blocked 13.7 ms, card flights complete over 43.8 ms",
+  "card_meter": "41.2 ms/frame in the title 224 lists, 0.4 ms our copy lists, 0.1 ms our compare lists; copies_ms in the bench CSV is CPU preparation time, not card time",
+  "ruled_out": [
+   "beside fills (LEILA_TEAM_FAST off)",
+   "upload queue (LEILA_UPLOAD_QUEUE unset)",
+   "put-off fills (LEILA_LATE_FILLS off)",
+   "wait_sent is CPU-only",
+   "early depth honoured by default (play.rs LEILA_EARLY_DEPTH=1)",
+   "sampled marks off by default",
+   "per-object ExecuteIndirect(1): 1950 indirect mesh draws 1.23 ms in f111 replay (0.6 us each)",
+   "DCC: compression ON for nearly all large targets (RGP n015)"
+  ],
+  "f111_replay": "dispatches 11.2 ms/2296, all geometry ~2.8 ms; meter had 9.5 ms G-buffer geometry at 1440p -> meter attribution misleads; leaving out 2908 UAV barriers (title own kind 2; 1259 global) 26.4 -> 24.7 ms/loop, picture identical (upper bound only)",
+  "replay_caveat": "f111 replay holds 22.1 GB vs 18.5 GB budget (no aliasing across ~56k resources): its times and GPA counters (incl. the texture-unit-bound reading) include system-memory traffic; n111 native recording cannot be replayed (device removed creating descriptor heaps; 1031/1129 pipelines refused retranslated shaders)"
+ },
+ "card_memory_20261209": {
+  "measure": "n028 r6-m12-prod native + Windows GPU memory counters (scratchpad gpumem.ps1) + card ledger",
+  "card": "DXGI local 17.0-17.3 GB of 19.0 GB budget; park target 17.1 GB (90%); process non-local 12.6-13.1 GB",
+  "jump": "card 5.9 -> 17.4 GB in frames 17401-18601 (world start); texture blocks only 3.3 -> 4.5 GB in that period",
+  "ledger_kinds_MB": "textures 4.4 GB (~40k), window-mapped 2.4-3.0 GB (~400-500 windows of 4 MB grid + 2 MB reach), render-target 2.1-2.6 GB, uav-texture 1.4 GB, buffer-copy 1.2 GB, window 0.4-0.8 GB, depth 0.5 GB, unaccounted 2.9 GB",
+  "windows_span": "sized 1040 MB 13% within the span asked; unsized 3432 MB 48% within -> ~2.7 GB of window bytes outside any asked span",
+  "parking": "LEILA_TEX_PARK=1 (default): new textures made whole in PC memory once the card is over target, never brought back; in the window 20742 textures (2.7 GB) parked per 600 frames; 4.3-5.9 GB live parked textures at the end of runs",
+  "rt_heap": "LEILA_RT_HEAP_MB=8000 patches the title heap table (Series X stock RT heap 2199 MB, total 13312 -> 19113 MB) so native 4K targets fit",
+  "park2_ab": "n029/n031 default 21.68/21.75 FPS (card lists 39.23/39.00) vs n030/n032 LEILA_TEX_PARK=2 21.96/21.80 (38.52/39.05): within noise, but the mover moved 0 out and 0.2 GB back; not a test of all-on-card",
+  "dose_test": "n033 LEILA_TEX_PARK_CARD_MB=11000: parked 8.6-9.4 GB (card textures 3.3 GB) vs n034 default parked 4.2-4.8 GB (card textures 4.7 GB): card lists 39.18 vs 39.19 ms, FPS 21.52 vs 21.82 -> textures in PC memory do not cost card time; card capacity is not an FPS lever (footprint still matters for robustness)",
+  "hardware": "ADL PMLog (scratchpad adl_clocks.py, adapter 5 = 7900 XT) during native gameplay: gfx 2549-2642 MHz, mem 2487 MHz, GFX activity 89-91%, MEM activity 20-22%, board 307-328 W (at the power limit), hotspot 84-90 C"
  }
 }

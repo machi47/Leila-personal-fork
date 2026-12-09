@@ -167,3 +167,40 @@ Two translation costs in the same shader that DXIL cannot remove (RGA): the AMD 
 the mesh stage (89 FMad → 0 fused ops; the pixel shader of the same pipeline fuses 128; a compute `mad()` fuses), and
 no DXIL form of the DX9 multiply reaches gfx11's `v_mul_dx9_zero_f32` (three candidate patterns: compare + select).
 Both are ALU the card hides (c98: removing the DX9 emulation entirely was neutral).
+
+## 9. Where the native frame waits (2026-12-09, r6-m12 b50d3bf)
+
+**The card is the wall.** Present-gate depth A/B on one build (n023/n025 default, n024/n026 `LEILA_SUBMIT_FRAMES=2`):
+the title's time inside Present falls 31.3 → 0.01 ms, FPS 21.77/21.75 vs 22.19/21.78 (neutral); the title then waits
+on its own fence instead. Frame chain (n027, diagnostics, `LEILA_FRAME_CHAIN=1`, 1,301 frames in the window, medians):
+interval 44.5 ms; the title submits its 20 submissions in a 7.7 ms burst and begins the next frame 0.7 ms after the
+card completes the frame's first flight; our submitting thread is busy 32.3 ms in 30 jobs and stands 13.7 ms at a head
+not free to go; the card's flights complete over 43.8 ms. Card meter per frame: 41.2 ms in the title's 224 lists, 0.4
+ms in our 9 copy lists, 0.1 ms in our compare lists. (`copies_ms` in the bench CSV is CPU preparation time on the
+submitting thread, not card time.)
+
+Ruled out as sources of the card's idle: fills beside submissions (`LEILA_TEAM_FAST` off), the upload queue
+(`LEILA_UPLOAD_QUEUE` unset), put-off fills (`LEILA_LATE_FILLS` off); `wait_sent` waits on the CPU only. Ruled out
+for pixel shading: early depth is honoured by default (`play.rs` sets `LEILA_EARLY_DEPTH=1`; the console's
+`DB_SHADER_CONTROL` bit 12 decides), sampled marks are off by default (no UAV atomics in pixel shaders of ours).
+
+**Replay of f111 (1440p, unmetered, per command):** dispatches 11.2 ms in 2,296; indirect mesh draws 1.23 ms in 1,950
+(0.6 µs each: the title's per-object `ExecuteIndirect` with one record is not the cost); all geometry ~2.8 ms. The
+in-game meter had given G-buffer geometry 9.5 ms at 1440p: its per-binding attribution charges waits to the bound
+program, so §6's "resolution-independent" split is not a card-side fact. Leaving out the frame's 2,908 UAV barriers
+(1,372 barrier calls; 1,259 global, the rest on 690 resources; usually dispatch → UAV barrier → dispatch): 26.4 →
+24.7 ms a loop (−1.7 ms, picture identical) — the upper bound of dependency-driven barrier removal at 1440p. The
+replay itself holds 22.1 GB against an 18.5 GB budget (it makes each of ~56,000 resources apart, without the console's
+aliasing), so its times include system-memory traffic; the native recording n111 cannot be replayed (device removed
+creating descriptor heaps; 1,031 of 1,129 pipelines refused the retranslated shaders).
+
+**Card memory (n028–n034).** At native the card holds 17.0–17.3 GB of a 19.0 GB budget (the title's render-target
+heap is patched 2.2 → 8.0 GB so 4K targets fit); the process also holds 12.6–13.1 GB of system-memory GPU
+allocations. Ledger: textures 4.4 GB (~40,000), title-memory windows 2.9–3.9 GB (4 MB grid + 2 MB reach; 13 % of
+sized and 48 % of unsized window bytes inside any span asked for), render targets 2.1–2.6 GB, UAV textures 1.4 GB,
+buffer copies 1.2 GB, 2.9 GB not in our ledger. Once over the target, new textures are made in system memory and
+stay there (`LEILA_TEX_PARK=1`): ~20,000 textures (2.7 GB) per 600 frames in the window, 4.2–5.9 GB parked. Dose
+test: lowering the target to 11 GB doubles the parked textures (8.6–9.4 GB) and leaves the card's time unchanged
+(39.18 vs 39.19 ms; `LEILA_TEX_PARK=2` moves likewise neutral). **Where textures live is not an FPS lever.** Card
+sensors (ADL power-management log, read-only): 2.55–2.64 GHz, graphics activity ~90 %, memory activity ~21 %, ~320 W
+at the board limit — full clocks, not bandwidth-bound.
