@@ -139,3 +139,30 @@ title address; writes through other aliases still reach it because the watch rep
 marks the shadow; `lookup_buffer` must treat a hit on a lost shared shadow as a miss for alias entries (fresh shadow).
 Step 1 done: r6m 981c083 (`inplace::shared_run`, tested). Next: step 2 (registry + `canon` + lookup hook behind
 LEILA_PHYS_IDENTITY, default off).
+
+#### State at the usage limit (2026-12-09 late), next action exactly
+
+Read this pass (shadow.rs, r6m 981c083): `Entry { end, allow_uav, shadow: Option<Arc<Shadow>> }` (9052); the table is
+`Buffers { map: BTreeMap<(start, resource), Entry>, sizes, index }`, and entries leave at `Buffers::remove` (9113).
+The shadow is made lazily in `lookup_buffer` (9494); the quick cache is `found`/`remember` keyed by address and
+invalidated by BUFFERS_CHANGED. `forward`/`before_me` is the existing take-over chain, which is unrelated.
+ALIAS_SHARE is for textures only.
+
+Chosen form (shared Arc; state per physical byte):
+1. `Shadow.aliases: [AtomicU64; 8]` (other alias starts) and `fn canon(&self, a) -> u64`. The fast path is
+   `a - start < len`; otherwise scan the aliases. Ranges are unambiguous because VA ranges never overlap. Page
+   indexing is preserved because alias starts are congruent mod 64 KiB.
+2. Canonicalize at the shadow's address-taking pub(crate) methods (62 listed by
+   `grep -nE "fn [a-z_0-9]+\(&self, (at|start|address|from)..."`); private helpers take canonical addresses.
+3. Registry `SHARED: Mutex<HashMap<(handle, generation, offset, len, allow_uav), Weak<Shadow>>>`:
+   - Insert at every sized-entry shadow creation whose range is one current run, even with one view, since B's view
+     can appear after A's shadow. That needs a `physical_run(at, len)` variant of `shared_run` without the
+     two-view test.
+   - Look up in `lookup_buffer` when `entry.shadow.is_none()`, before the placed and `card_admission` paths.
+   - On a hit, re-check `shared_run(S.start, len) == Some(run)` (A's view still maps it), add B to `aliases`, and set
+     `entry.shadow = S`.
+   - Behind LEILA_PHYS_IDENTITY, default off.
+4. Retirement: when S's own entry goes (`Buffers::remove`, title freed or remapped at A), clear the shadow of every
+   alias entry in `S.aliases`, bump BUFFERS_CHANGED and remove the registry key.
+5. Canonicalize the ~15 external `span()` / `.start` comparisons (list above), then build a candidate.
+6. Measure with two native sessions, same save, 200 s: landed pieces, copy_stale bytes, idle, frame.
