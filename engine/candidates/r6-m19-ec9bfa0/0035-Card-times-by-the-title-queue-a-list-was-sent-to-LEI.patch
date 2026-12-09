@@ -1,0 +1,155 @@
+From ef991f898c36331cb918180e7863af8918693f1f Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 21:48:30 -0700
+Subject: [PATCH 35/46] Card times by the title queue a list was sent to
+ (LEILA_CARD_TIMES): sizes a host compute queue
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/cardmeter.rs       | 27 +++++++++++++++++++++++++
+ crates/leila-gpu/src/host.rs            | 13 +++++++++++-
+ crates/leila-gpu/src/host/two_queues.rs |  1 -
+ 3 files changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index 2334d12..53eca4e 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -92,6 +92,9 @@ fn union_ticks(spans: &mut [(u64, u64)]) -> (u64, u64) {
+ struct Times {
+     own: [(u64, u64); OWNS],
+     pass: [(u64, u64); 5],
++    /// The title's lists by the type of the title queue they were sent to (D3D12_COMMAND_LIST_TYPE: 0 direct, 2
++    /// compute, 3 copy; 1 other).
++    queue: [(u64, u64); 4],
+     busy: u64,
+     spanned: u64,
+     frames: u64,
+@@ -143,6 +146,7 @@ struct Meter {
+     pipe_reported: std::time::Instant,
+     frames: u64,
+     classes: std::collections::HashMap<u32, u8>,
++    queues: std::collections::HashMap<u32, u8>,
+     times: Times,
+     stats: Option<(ID3D12QueryHeap, ID3D12Resource, usize)>,
+     stats_open: std::collections::HashSet<u32>,
+@@ -222,6 +226,7 @@ fn make() -> Option<Meter> {
+             by_pipeline: Default::default(),
+             frames: 0,
+             classes: Default::default(),
++            queues: Default::default(),
+             times: Times::default(),
+             cmds: Default::default(),
+             pipe_frames: 0,
+@@ -292,6 +297,7 @@ impl Meter {
+         self.names.remove(&pair);
+         self.cmds.remove(&pair);
+         self.classes.remove(&pair);
++        self.queues.remove(&pair);
+         self.stats_open.remove(&pair);
+         self.stats_wanted.remove(&pair);
+     }
+@@ -627,6 +633,16 @@ fn pixel_report(table: std::collections::HashMap<String, (u64, u64)>, frames: f6
+     }
+ }
+ 
++/// The title queue type a title list was sent to (LEILA_CARD_TIMES): its card time is added up by queue.
++pub(crate) fn title_queue(span: u32, kind: u32) {
++    if span == u32::MAX || !times() {
++        return;
++    }
++    if let Some(Some(m)) = METER.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
++        m.queues.insert(span, kind.min(3) as u8);
++    }
++}
++
+ pub(crate) fn end_named(list: &ID3D12GraphicsCommandList, span: Span, names: &std::collections::BTreeSet<String>) {
+     if span.0 == u32::MAX {
+         return;
+@@ -676,6 +692,12 @@ fn report(t: &Times) {
+         let (us, n) = t.pass[i];
+         tracing::info!("  card times: title's lists, {name}: {:6.2} ms a frame in {:6.1} lists", ms(us), n as f64 / frames);
+     }
++    for (i, name) in ["its direct queue", "another queue", "its compute queues", "its copy queues"].iter().enumerate() {
++        let (us, n) = t.queue[i];
++        if n > 0 {
++            tracing::info!("  card times: title's lists sent to {name}: {:6.2} ms a frame in {:6.1} lists", ms(us), n as f64 / frames);
++        }
++    }
+     for (i, name) in OWN_NAMES.iter().enumerate() {
+         let (us, n) = t.own[i];
+         tracing::info!("  card times: {name}: {:6.2} ms a frame in {:6.1}", ms(us), n as f64 / frames);
+@@ -755,6 +777,11 @@ pub(crate) fn collect() {
+                     e.0 += us;
+                     e.1 += 1;
+                 }
++                if let Some(&queue) = m.queues.get(&pair) {
++                    let e = &mut m.times.queue[usize::from(queue).min(3)];
++                    e.0 += us;
++                    e.1 += 1;
++                }
+                 if let Some(name) = m.names.get(&pair).cloned() {
+                     let e = m.by_name.entry(name).or_insert((0, 0));
+                     e.0 += 1;
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 359448b..a37da6c 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -2189,6 +2189,8 @@ pub(crate) struct HostList {
+     rests: std::sync::atomic::AtomicU64,
+     _alive: Counted,
+     meter: AtomicU32,
++    /// The meter span this list closed with (u32::MAX: none), for its title queue at submission.
++    metered: AtomicU32,
+     pipeline_meter: AtomicU32,
+     pipeline_cmds: AtomicU32,
+     #[cfg(feature = "diagnostics")]
+@@ -6843,6 +6845,7 @@ impl Host {
+                 rests: std::sync::atomic::AtomicU64::new(0),
+                 _alive: Counted::new(),
+                 meter: AtomicU32::new(meter),
++                metered: AtomicU32::new(u32::MAX),
+                 pipeline_meter: AtomicU32::new(u32::MAX),
+                 pipeline_cmds: AtomicU32::new(0),
+                 #[cfg(feature = "diagnostics")]
+@@ -9034,6 +9037,12 @@ impl Host {
+         };
+         let parts: Vec<usize> = parts.iter().map(|&n| n + usize::from(own.is_some())).collect();
+         let probe = two_queues::on().then(|| two_queues::probe(runs));
++        if crate::cardmeter::times() {
++            let kind = two_queues::title_kind().unwrap_or(0);
++            for list in &runs[usize::from(own.is_some()).min(runs.len())..] {
++                crate::cardmeter::title_queue(list.metered.load(Ordering::Relaxed), kind);
++            }
++        }
+         next("submit: the sweep");
+         let behind = late && flying();
+         static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+@@ -10080,9 +10089,11 @@ impl HostList {
+             crate::cardmeter::Span::from_raw(self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed)),
+             self.pipeline_cmds.swap(0, Ordering::Relaxed),
+         );
++        let metered = self.meter.swap(u32::MAX, Ordering::Relaxed);
++        self.metered.store(metered, Ordering::Relaxed);
+         crate::cardmeter::end_named(
+             &self.list,
+-            crate::cardmeter::Span::from_raw(self.meter.swap(u32::MAX, Ordering::Relaxed)),
++            crate::cardmeter::Span::from_raw(metered),
+             &self.pipelines.lock().unwrap_or_else(|e| e.into_inner()),
+         );
+         #[cfg(feature = "diagnostics")]
+diff --git a/crates/leila-gpu/src/host/two_queues.rs b/crates/leila-gpu/src/host/two_queues.rs
+index 09a7417..a07b63e 100644
+--- a/crates/leila-gpu/src/host/two_queues.rs
++++ b/crates/leila-gpu/src/host/two_queues.rs
+@@ -172,7 +172,6 @@ pub(crate) fn for_title<R>(kind: Option<u32>, after: u64, send: impl FnOnce() ->
+     sent
+ }
+ 
+-#[cfg(feature = "diagnostics")]
+ pub(crate) fn title_kind() -> Option<u32> {
+     TITLE.get().map(|t| t.0)
+ }
+-- 
+2.49.0.windows.1
+

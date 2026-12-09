@@ -1,0 +1,49 @@
+From 81229217124d404106644462dbaeaa486ad17fab Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 08:12:58 -0700
+Subject: [PATCH 45/46] Loader: keep the stack walker diagnostics-only
+
+79fb9aa put the scan marker and call test between unwind_copy and its cfg attributes, so production builds
+compiled unwind_copy without SCANNED and failed. The walker, marker, scan size and call test are all
+diagnostics-only again, as unwind_copy was before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-loader/src/crash.rs | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-loader/src/crash.rs b/crates/leila-loader/src/crash.rs
+index af49c52..f519209 100644
+--- a/crates/leila-loader/src/crash.rs
++++ b/crates/leila-loader/src/crash.rs
+@@ -666,14 +666,16 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
+     }
+ }
+ 
+-#[cfg(any(test, feature = "diagnostics"))]
+-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+ /// Marks, in a walked stack, where frames were found by scanning past a caller with no unwind data: the frames after
+ /// it are a heuristic (a stale return address can be taken for a live one).
++#[cfg(any(test, feature = "diagnostics"))]
+ pub(crate) const SCANNED: u64 = 0x5ca;
++#[cfg(any(test, feature = "diagnostics"))]
+ const SCAN_BYTES: usize = 16 << 10;
+ 
+ /// Whether the bytes before `address` end in a call instruction (rel32, or `FF /2` through a register or memory).
++#[cfg(any(test, feature = "diagnostics"))]
++#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+ fn after_call(address: u64) -> bool {
+     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+@@ -700,6 +702,8 @@ fn after_call(address: u64) -> bool {
+         || call(7, |md, rm| md == 2 && rm == 4)
+ }
+ 
++#[cfg(any(test, feature = "diagnostics"))]
++#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+ pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mut Vec<u64>, max: usize) {
+     let mut aligned = Aligned16(context);
+     let context = &mut aligned.0;
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,605 @@
+From e5b62d063fec30d0af5909acedc047715bb91c6b Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Tue, 8 Dec 2026 10:10:36 -0700
+Subject: [PATCH 25/46] Resident decoded stream; title barrier access scopes
+ replayed instead of COMMON
+
+Resident decoded stream (LEILA_STREAM_RESIDENT_MB, default 12288; 0 off): the title's compressed archive reads are
+keyed by (archive path, offset, sizes, codec); the archives are read-only, so the decoded bytes are immutable. Hits
+write the kept bytes through the unchanged destination path and skip the file read, zlib inflate and BCPack decode.
+Measured gameplay re-requests 53% of decoded bytes (median 10 s after first load); unique working set 13.6 GB per
+200 s. LEILA_STREAM_RESIDENT_VERIFY=1 decodes every hit again and compares (oracle).
+
+Precise access (LEILA_PRECISE_ACCESS, default on): CompactBarrier carries the title's access scopes (host access
+widened with shader-resource for constant/vertex/index reads); merged barriers carry the union; buffer barriers stay
+whole-buffer. Tests for mapping, union and merge.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/list.rs                  | 153 +++++++++---
+ crates/leila-hle/src/modules/dstorage.rs      |  52 ++++-
+ .../src/modules/dstorage/completion_io.rs     |   4 +
+ .../src/modules/dstorage/resident.rs          | 218 ++++++++++++++++++
+ 4 files changed, 396 insertions(+), 31 deletions(-)
+ create mode 100644 crates/leila-hle/src/modules/dstorage/resident.rs
+
+diff --git a/crates/leila-gpu/src/list.rs b/crates/leila-gpu/src/list.rs
+index 18cc60f..4c9219a 100644
+--- a/crates/leila-gpu/src/list.rs
++++ b/crates/leila-gpu/src/list.rs
+@@ -3074,10 +3074,47 @@ pub(crate) struct CompactBarrier {
+     kind: u32,
+     sync_before: u32,
+     sync_after: u32,
++    /// The title's own access scopes, as the host reads and writes them (host_access); merged barriers
++    /// carry the union. Replayed instead of ACCESS_COMMON on both sides (LEILA_PRECISE_ACCESS=0: COMMON).
++    access_before: u32,
++    access_after: u32,
+     _pad: u32,
+     resource: This,
+ }
+ 
++const ACCESS_NO: u32 = 0x8000_0000;
++
++/// LEILA_PRECISE_ACCESS=0: replay the title's barriers with ACCESS_COMMON on both sides (every cache
++/// written back and invalidated) instead of the access the title named.
++pub(crate) fn precise_access() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_PRECISE_ACCESS").map_or(true, |v| v.trim() != "0"))
++}
++
++/// The host's access for an access the title named. The host reads constants, vertices and indices the
++/// title names as their own kinds through shader views as well (raw constant views, vertex fetch in
++/// shaders), so those add shader-resource access; everything else is the same D3D12 access.
++/// COMMON (0) and NO_ACCESS stay what they are.
++fn host_access(title: u32) -> u32 {
++    const VERTEX: u32 = 0x1;
++    const CONSTANT: u32 = 0x2;
++    const INDEX: u32 = 0x4;
++    const SHADER_RESOURCE: u32 = 0x80;
++    if title == 0 || title == ACCESS_NO {
++        return title;
++    }
++    if title & (VERTEX | CONSTANT | INDEX) != 0 { title | SHADER_RESOURCE } else { title }
++}
++
++/// Two barriers' accesses on one side merged: COMMON if either is COMMON, NO_ACCESS only if both are.
++fn union_access(a: u32, b: u32) -> u32 {
++    match (a, b) {
++        (0, _) | (_, 0) => 0,
++        (ACCESS_NO, x) | (x, ACCESS_NO) => x,
++        (a, b) => a | b,
++    }
++}
++
+ pub(crate) enum PackedGroups {
+     Skip,
+     Global,
+@@ -3176,17 +3213,24 @@ fn classify_texture_barrier(
+     TextureBarrierKind::Skip
+ }
+ 
+-fn push_scoped_global(out: &mut Vec<CompactBarrier>, sync_before: u32, sync_after: u32) {
++fn push_scoped_global(out: &mut Vec<CompactBarrier>, sync_before: u32, sync_after: u32, access: (u32, u32)) {
+     let sb = safe_sync(sync_before);
+     let sa = safe_sync(sync_after);
+-    if !out.iter().any(|c| c.kind == 0 && c.sync_before == sb && c.sync_after == sa) {
+-        out.push(CompactBarrier {
++    let (ab, aa) = (host_access(access.0), host_access(access.1));
++    match out.iter_mut().find(|c| c.kind == 0 && c.sync_before == sb && c.sync_after == sa) {
++        Some(c) => {
++            c.access_before = union_access(c.access_before, ab);
++            c.access_after = union_access(c.access_after, aa);
++        }
++        None => out.push(CompactBarrier {
+             kind: 0,
+             sync_before: sb,
+             sync_after: sa,
++            access_before: ab,
++            access_after: aa,
+             _pad: 0,
+             resource: std::ptr::null(),
+-        });
++        }),
+     }
+ }
+ 
+@@ -3213,7 +3257,7 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
+                 for i in 0..group.num as usize {
+                     let b = unsafe { p.add(i).read_unaligned() };
+                     if global_barrier_needs_host(b.sync_before, b.sync_after, b.access_before, b.access_after) {
+-                        push_scoped_global(&mut out, b.sync_before, b.sync_after);
++                        push_scoped_global(&mut out, b.sync_before, b.sync_after, (b.access_before, b.access_after));
+                     }
+                 }
+             }
+@@ -3224,16 +3268,18 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
+                     match classify_texture_barrier(b.sync_before, b.sync_after, b.access_before, b.access_after) {
+                         TextureBarrierKind::Skip => {}
+                         TextureBarrierKind::ScopedGlobal => {
+-                            push_scoped_global(&mut out, b.sync_before, b.sync_after);
++                            push_scoped_global(&mut out, b.sync_before, b.sync_after, (b.access_before, b.access_after));
+                         }
+                         TextureBarrierKind::UavOnly => {
+                             if b.resource.is_null() {
+-                                push_scoped_global(&mut out, b.sync_before, b.sync_after);
++                                push_scoped_global(&mut out, b.sync_before, b.sync_after, (b.access_before, b.access_after));
+                             } else {
+                                 out.push(CompactBarrier {
+                                     kind: 1,
+                                     sync_before: safe_sync(b.sync_before),
+                                     sync_after: safe_sync(b.sync_after),
++                                    access_before: host_access(b.access_before),
++                                    access_after: host_access(b.access_after),
+                                     _pad: 0,
+                                     resource: b.resource,
+                                 });
+@@ -3254,6 +3300,8 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
+                             kind: 2,
+                             sync_before: safe_sync(b.sync_before),
+                             sync_after: safe_sync(b.sync_after),
++                            access_before: host_access(b.access_before),
++                            access_after: host_access(b.access_after),
+                             _pad: 0,
+                             resource: b.resource,
+                         });
+@@ -3360,16 +3408,29 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
+     let enhanced = crate::host::host().is_some_and(crate::host::place::enhanced_barriers);
+     let mut g = bar_scratch::take();
+     let mut need_global_uav = false;
++    let precise = precise_access();
++    let access = |b: &CompactBarrier| if precise { (b.access_before, b.access_after) } else { (0, 0) };
++    // A global barrier for a sync pair, merged with one already made for the same pair (accesses joined).
++    let global = |globals: &mut Vec<D3D12_GLOBAL_BARRIER>, sb: u32, sa: u32, (ab, aa): (u32, u32)| {
++        let (sb, sa) = (D3D12_BARRIER_SYNC(sb as i32), D3D12_BARRIER_SYNC(sa as i32));
++        match globals.iter_mut().find(|x| x.SyncBefore == sb && x.SyncAfter == sa) {
++            Some(x) => {
++                x.AccessBefore = D3D12_BARRIER_ACCESS(union_access(x.AccessBefore.0 as u32, ab) as i32);
++                x.AccessAfter = D3D12_BARRIER_ACCESS(union_access(x.AccessAfter.0 as u32, aa) as i32);
++            }
++            None => globals.push(D3D12_GLOBAL_BARRIER {
++                SyncBefore: sb,
++                SyncAfter: sa,
++                AccessBefore: D3D12_BARRIER_ACCESS(ab as i32),
++                AccessAfter: D3D12_BARRIER_ACCESS(aa as i32),
++            }),
++        }
++    };
+     for &b in slice {
+         match b.kind {
+             0 => {
+                 if enhanced {
+-                    g.globals.push(D3D12_GLOBAL_BARRIER {
+-                        SyncBefore: D3D12_BARRIER_SYNC(b.sync_before as i32),
+-                        SyncAfter: D3D12_BARRIER_SYNC(b.sync_after as i32),
+-                        AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+-                        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+-                    });
++                    global(&mut g.globals, b.sync_before, b.sync_after, access(&b));
+                 } else {
+                     need_global_uav = true;
+                 }
+@@ -3377,16 +3438,7 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
+             1 => {
+                 if crate::resource::is_aliased(b.resource) {
+                     if enhanced {
+-                        let sb = D3D12_BARRIER_SYNC(b.sync_before as i32);
+-                        let sa = D3D12_BARRIER_SYNC(b.sync_after as i32);
+-                        if !g.globals.iter().any(|b| b.SyncBefore == sb && b.SyncAfter == sa) {
+-                            g.globals.push(D3D12_GLOBAL_BARRIER {
+-                                SyncBefore: sb,
+-                                SyncAfter: sa,
+-                                AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+-                                AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+-                            });
+-                        }
++                        global(&mut g.globals, b.sync_before, b.sync_after, access(&b));
+                     } else {
+                         need_global_uav = true;
+                     }
+@@ -3430,13 +3482,18 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
+                         list.keep(&res);
+                         if enhanced {
+                             let key = (raw, b.sync_before, b.sync_after);
+-                            if !seen.contains(&key) {
++                            let (ab, aa) = access(&b);
++                            if let Some(at) = seen.iter().position(|k| *k == key) {
++                                let x = &mut buffers[at];
++                                x.AccessBefore = D3D12_BARRIER_ACCESS(union_access(x.AccessBefore.0 as u32, ab) as i32);
++                                x.AccessAfter = D3D12_BARRIER_ACCESS(union_access(x.AccessAfter.0 as u32, aa) as i32);
++                            } else {
+                                 seen.push(key);
+                                 buffers.push(D3D12_BUFFER_BARRIER {
+                                     SyncBefore: D3D12_BARRIER_SYNC(b.sync_before as i32),
+                                     SyncAfter: D3D12_BARRIER_SYNC(b.sync_after as i32),
+-                                    AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+-                                    AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
++                                    AccessBefore: D3D12_BARRIER_ACCESS(ab as i32),
++                                    AccessAfter: D3D12_BARRIER_ACCESS(aa as i32),
+                                     pResource: std::mem::ManuallyDrop::new(Some(res)),
+                                     Offset: 0,
+                                     Size: u64::MAX,
+@@ -4119,6 +4176,47 @@ mod tests {
+         assert_eq!(release(tex), 0);
+     }
+ 
++    #[test]
++    fn title_access_becomes_the_host_access() {
++        const UAV: u32 = 0x10;
++        const SRV: u32 = 0x80;
++        // Constants, vertices and indices are also read through shader views on the host.
++        assert_eq!(host_access(0x2), 0x2 | SRV);
++        assert_eq!(host_access(0x1 | 0x4), 0x1 | 0x4 | SRV);
++        assert_eq!(host_access(UAV), UAV);
++        // COMMON and NO_ACCESS are kept.
++        assert_eq!(host_access(0), 0);
++        assert_eq!(host_access(ACCESS_NO), ACCESS_NO);
++    }
++
++    #[test]
++    fn merged_accesses_are_their_union() {
++        assert_eq!(union_access(0x10, 0x80), 0x90);
++        // COMMON absorbs everything; NO_ACCESS gives way to a real access.
++        assert_eq!(union_access(0, 0x80), 0);
++        assert_eq!(union_access(0x80, 0), 0);
++        assert_eq!(union_access(ACCESS_NO, 0x10), 0x10);
++        assert_eq!(union_access(ACCESS_NO, ACCESS_NO), ACCESS_NO);
++    }
++
++    #[test]
++    fn global_barriers_of_one_sync_pair_join_their_accesses() {
++        let globals = [
++            TitleGlobalBarrier { sync_before: 0x80, sync_after: 0x80, access_before: 0x10, access_after: 0x80 },
++            TitleGlobalBarrier { sync_before: 0x80, sync_after: 0x80, access_before: 0x10, access_after: 0x2 },
++        ];
++        let group = TitleBarrierGroup { kind: 0, num: 2, ptr: globals.as_ptr().cast() };
++        match pack_barrier_groups(1, (&raw const group).cast()) {
++            PackedGroups::Narrow(items) => {
++                assert_eq!(items.len(), 1);
++                assert_eq!(items[0].access_before, 0x10);
++                // shader read plus a constant read, which the host also reads as a shader view
++                assert_eq!(items[0].access_after, 0x80 | 0x2);
++            }
++            _ => panic!("expected one global barrier"),
++        }
++    }
++
+     #[test]
+     fn narrow_barrier_classification() {
+         assert!(!buffer_transition_needs_uav(0x40, 0x80));
+@@ -4184,6 +4282,9 @@ mod tests {
+                 assert_eq!(items[0].kind, 0);
+                 assert_eq!(items[0].sync_before, 0x40);
+                 assert_eq!(items[0].sync_after, 0x10);
++                // The merged barrier names the title's render target write and shader read, not COMMON.
++                assert_eq!(items[0].access_before, 0x8);
++                assert_eq!(items[0].access_after, 0x80);
+             }
+             _ => panic!("expected deduplicated scoped global barrier for RTV -> SRV"),
+         }
+diff --git a/crates/leila-hle/src/modules/dstorage.rs b/crates/leila-hle/src/modules/dstorage.rs
+index 8703b0a..34c5d23 100644
+--- a/crates/leila-hle/src/modules/dstorage.rs
++++ b/crates/leila-hle/src/modules/dstorage.rs
+@@ -350,6 +350,22 @@ fn source_path(request: &Request) -> &str {
+ mod native_dstorage;
+ mod transfer;
+ mod completion_io;
++mod resident;
++
++/// The identity of a compressed archive read for the resident decoded stream: only compressed reads from files.
++fn resident_key(request: &Request) -> Option<resident::Key> {
++    if request.options & (ZLIB | BCPACK) == 0 || request.options & MEMORY_SOURCE != 0 || request.source.is_null() {
++        return None;
++    }
++    Some(resident::Key {
++        path: source_path(request).into(),
++        offset: request.offset,
++        source_size: request.source_size,
++        destination_size: request.destination_size,
++        intermediate_size: request.intermediate_size,
++        codec: request.options & (ZLIB | BCPACK),
++    })
++}
+ 
+ use transfer::{Decoded, Initialization, LiveLease, LiveScratch, Purpose, RetryError};
+ 
+@@ -1293,6 +1309,11 @@ impl Lanes {
+         let since = *self.since.get_or_insert(started);
+         let elapsed = since.elapsed();
+         if elapsed.as_secs() >= 5 {
++            if let Some([hits, misses, hit_bytes, kept, evicted]) = resident::counters() {
++                let (verified, mismatched) = resident::verified();
++                tracing::info!(hits, misses, hit_mb = hit_bytes >> 20, resident_mb = kept >> 20, evicted_mb = evicted >> 20,
++                    verified, mismatched, "dstorage: resident decoded stream (totals)");
++            }
+             let waiting: usize = self.lanes.values().map(|l| l.reads.len()).sum();
+             let reading = READING.swap(0, Ordering::Relaxed) as f64 / 1e9;
+             let native_attempts = NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed);
+@@ -2199,6 +2220,18 @@ fn execute_prepared(
+             .map_err(|hr| fail(hr, "copying"));
+     }
+     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
++    let key = resident_key(request);
++    let cached = key.as_ref().and_then(resident::get);
++    if let Some(bytes) = cached.as_ref().filter(|_| !resident::verify()) {
++        drop(prepared);
++        landed();
++        return into_destination(request, size, |out| {
++            let n = bytes.len().min(out.len());
++            out[..n].copy_from_slice(&bytes[..n]);
++            Ok(n)
++        })
++        .map_err(|hr| fail(hr, "writing resident decoded bytes"));
++    }
+     let source = match prepared {
+         Some(bytes) => bytes.map(Held::Scratch),
+         None => read_source(request),
+@@ -2216,11 +2249,20 @@ fn execute_prepared(
+     } else {
+         source
+     };
+-    into_destination(request, size, |out| match tables {
+-        Some(tables) => bcpack::decode(bc, &source, out, tables)
+-            .map(|()| out.len())
+-            .map_err(|e| fail(INVALID_DATA, &e.to_string())),
+-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
++    into_destination(request, size, |out| {
++        let written = match tables {
++            Some(tables) => bcpack::decode(bc, &source, out, tables)
++                .map(|()| out.len())
++                .map_err(|e| fail(INVALID_DATA, &e.to_string())),
++            None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
++        };
++        if let (Ok(n), Some(key)) = (&written, &key) {
++            match &cached {
++                Some(kept) => resident::check(key, kept, &out[..*n]),
++                None => resident::put(key.clone(), &out[..*n]),
++            }
++        }
++        written
+     })?;
+     tracing::trace!(
+         options = format_args!("{options:#x}"),
+diff --git a/crates/leila-hle/src/modules/dstorage/completion_io.rs b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+index 6a16934..7e3ee5e 100644
+--- a/crates/leila-hle/src/modules/dstorage/completion_io.rs
++++ b/crates/leila-hle/src/modules/dstorage/completion_io.rs
+@@ -248,6 +248,10 @@ pub(super) fn wake() {
+ pub(super) fn dispatch(job: Job, started: Instant, traced: Option<Traced>) -> Option<Ready> {
+     let ready = Ready { job, started, traced, source: None, preparation: Duration::ZERO };
+     if ready.job.completion.as_ref().is_none_or(|c| c.cancelled()) { return Some(ready); }
++    // Resident decoded bytes: no file read to issue; the synchronous path writes them.
++    if !super::resident::verify() && super::resident_key(&ready.job.request).is_some_and(|k| super::resident::contains(&k)) {
++        return Some(ready);
++    }
+     let Some(Some(backend)) = BACKEND.get() else { return Some(ready); };
+     backend.prepare(ready)
+ }
+diff --git a/crates/leila-hle/src/modules/dstorage/resident.rs b/crates/leila-hle/src/modules/dstorage/resident.rs
+new file mode 100644
+index 0000000..6eb6048
+--- /dev/null
++++ b/crates/leila-hle/src/modules/dstorage/resident.rs
+@@ -0,0 +1,218 @@
++﻿//! Resident decoded stream: the decoded bytes of the title's compressed archive reads, kept in host memory.
++//!
++//! The console streams from a 16 GB unified pool and evicts constantly: in measured gameplay 53 % of all decoded
++//! bytes were requests for exactly the same archive range the title had already loaded (median 10 s later).
++//! The archives are read-only, so the decoded result of (file, offset, sizes, codec) never changes; this host has
++//! several times the console's memory. A hit writes the same bytes the decoder would have produced through the
++//! same destination path, skipping the file read, zlib inflate and BCPack decode. Misses decode as before and
++//! keep a copy. Bounded by `LEILA_STREAM_RESIDENT_MB` (default 12288; 0 disables), least recently used first.
++
++use std::collections::{BTreeMap, HashMap};
++use std::hash::{Hash, Hasher};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Arc, Mutex, OnceLock};
++
++const SHARDS: usize = 16;
++
++pub(super) fn budget() -> u64 {
++    static MB: OnceLock<u64> = OnceLock::new();
++    *MB.get_or_init(|| {
++        let mb = std::env::var("LEILA_STREAM_RESIDENT_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(12_288u64);
++        tracing::info!(mb, "dstorage: resident decoded stream budget (LEILA_STREAM_RESIDENT_MB; 0: off)");
++        mb
++    }) << 20
++}
++
++/// Everything that determines a request's decoded bytes. `codec` is the request's compression options only.
++#[derive(Clone, PartialEq, Eq, Hash, Debug)]
++pub(super) struct Key {
++    pub path: Box<str>,
++    pub offset: u64,
++    pub source_size: u32,
++    pub destination_size: u32,
++    pub intermediate_size: u32,
++    pub codec: u64,
++}
++
++impl Key {
++    fn digest(&self) -> u64 {
++        let mut h = std::collections::hash_map::DefaultHasher::new();
++        self.hash(&mut h);
++        h.finish()
++    }
++}
++
++struct Entry {
++    key: Key,
++    bytes: Arc<[u8]>,
++    stamp: u64,
++}
++
++#[derive(Default)]
++struct Shard {
++    map: HashMap<u64, Entry>,
++    order: BTreeMap<u64, u64>,
++    bytes: u64,
++}
++
++struct Resident {
++    shards: [Mutex<Shard>; SHARDS],
++    clock: AtomicU64,
++    hits: AtomicU64,
++    misses: AtomicU64,
++    hit_bytes: AtomicU64,
++    evicted_bytes: AtomicU64,
++}
++
++fn resident() -> Option<&'static Resident> {
++    static R: OnceLock<Option<Resident>> = OnceLock::new();
++    R.get_or_init(|| {
++        (budget() > 0).then(|| Resident {
++            shards: std::array::from_fn(|_| Mutex::new(Shard::default())),
++            clock: AtomicU64::new(0),
++            hits: AtomicU64::new(0),
++            misses: AtomicU64::new(0),
++            hit_bytes: AtomicU64::new(0),
++            evicted_bytes: AtomicU64::new(0),
++        })
++    })
++    .as_ref()
++}
++
++impl Resident {
++    fn shard(&self, digest: u64) -> std::sync::MutexGuard<'_, Shard> {
++        self.shards[(digest as usize) % SHARDS].lock().unwrap_or_else(|e| e.into_inner())
++    }
++}
++
++/// The decoded bytes for `key`, if resident; marks them recently used.
++pub(super) fn get(key: &Key) -> Option<Arc<[u8]>> {
++    let r = resident()?;
++    let d = key.digest();
++    let mut s = r.shard(d);
++    let stamp = r.clock.fetch_add(1, Relaxed);
++    let found = match s.map.get_mut(&d) {
++        Some(e) if e.key == *key => {
++            let old = std::mem::replace(&mut e.stamp, stamp);
++            Some((old, e.bytes.clone()))
++        }
++        _ => None,
++    };
++    match found {
++        Some((old, bytes)) => {
++            s.order.remove(&old);
++            s.order.insert(stamp, d);
++            r.hits.fetch_add(1, Relaxed);
++            r.hit_bytes.fetch_add(bytes.len() as u64, Relaxed);
++            Some(bytes)
++        }
++        None => {
++            r.misses.fetch_add(1, Relaxed);
++            None
++        }
++    }
++}
++
++/// Whether `key` is resident, without counting or reordering (used to skip issuing the file read).
++pub(super) fn contains(key: &Key) -> bool {
++    let Some(r) = resident() else { return false };
++    let d = key.digest();
++    r.shard(d).map.get(&d).is_some_and(|e| e.key == *key)
++}
++
++/// Keeps a successful decode. Entries larger than a shard's budget are not kept.
++pub(super) fn put(key: Key, bytes: &[u8]) {
++    let Some(r) = resident() else { return };
++    let limit = budget() / SHARDS as u64;
++    let len = bytes.len() as u64;
++    if len == 0 || len > limit {
++        return;
++    }
++    let d = key.digest();
++    let stamp = r.clock.fetch_add(1, Relaxed);
++    let mut s = r.shard(d);
++    if let Some(old) = s.map.remove(&d) {
++        s.order.remove(&old.stamp);
++        s.bytes -= old.bytes.len() as u64;
++    }
++    while s.bytes + len > limit {
++        let Some((_, victim)) = s.order.pop_first() else { break };
++        if let Some(e) = s.map.remove(&victim) {
++            s.bytes -= e.bytes.len() as u64;
++            r.evicted_bytes.fetch_add(e.bytes.len() as u64, Relaxed);
++        }
++    }
++    s.order.insert(stamp, d);
++    s.bytes += len;
++    s.map.insert(d, Entry { key, bytes: Arc::from(bytes), stamp });
++}
++
++/// `LEILA_STREAM_RESIDENT_VERIFY=1`: every hit is decoded again from the file and compared (oracle; costs the
++/// full decode, so not for timing).
++pub(super) fn verify() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_STREAM_RESIDENT_VERIFY").is_ok_and(|v| v.trim() == "1"))
++}
++
++static CHECKED: AtomicU64 = AtomicU64::new(0);
++static MISMATCHED: AtomicU64 = AtomicU64::new(0);
++
++/// Verify mode: compares a fresh decode with the resident bytes.
++pub(super) fn check(key: &Key, resident: &[u8], fresh: &[u8]) {
++    CHECKED.fetch_add(1, Relaxed);
++    if resident != fresh {
++        let n = MISMATCHED.fetch_add(1, Relaxed);
++        if n < 16 {
++            tracing::error!(?key, resident = resident.len(), fresh = fresh.len(), "dstorage: resident decoded bytes differ from a fresh decode");
++        }
++    }
++}
++
++/// (verified hits, mismatches)
++pub(super) fn verified() -> (u64, u64) {
++    (CHECKED.load(Relaxed), MISMATCHED.load(Relaxed))
++}
++
++/// (hits, misses, hit bytes, resident bytes, evicted bytes)
++pub(super) fn counters() -> Option<[u64; 5]> {
++    let r = resident()?;
++    let resident: u64 = r.shards.iter().map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).bytes).sum();
++    Some([
++        r.hits.load(Relaxed),
++        r.misses.load(Relaxed),
++        r.hit_bytes.load(Relaxed),
++        resident,
++        r.evicted_bytes.load(Relaxed),
++    ])
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn key(offset: u64) -> Key {
++        Key { path: "G:\\levels.rpf".into(), offset, source_size: 10, destination_size: 20, intermediate_size: 0, codec: 1 }
++    }
++
++    #[test]
++    fn a_kept_decode_is_returned_only_for_its_exact_request() {
++        put(key(4096), &[7u8; 20]);
++        assert_eq!(get(&key(4096)).as_deref(), Some(&[7u8; 20][..]));
++        assert!(contains(&key(4096)));
++        // any differing field is a different request
++        assert!(get(&key(8192)).is_none());
++        let mut other = key(4096);
++        other.codec = 2;
++        assert!(get(&other).is_none());
++        let mut other = key(4096);
++        other.path = "G:\\anim.rpf".into();
++        assert!(!contains(&other));
++    }
++
++    #[test]
++    fn replacing_an_entry_keeps_one_copy() {
++        put(key(1), &[1u8; 20]);
++        put(key(1), &[2u8; 20]);
++        assert_eq!(get(&key(1)).as_deref(), Some(&[2u8; 20][..]));
++    }
++}
+-- 
+2.49.0.windows.1
+

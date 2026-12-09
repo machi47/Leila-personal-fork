@@ -1,0 +1,44 @@
+From 46c89c250fab0dc824e18278e81e220cafff7a28 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 18:25:10 -0700
+Subject: [PATCH 33/46] Card meter: LEILA_CARD_METER_PROGRAMS lists more than
+ 40 programs a report
+
+The first 40 held 58% of the card's time at 3840x2160 (n005); a ledger by
+rendering subsystem needs the tail.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/cardmeter.rs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index fd49aa0..2334d12 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -509,6 +509,13 @@ fn named_pipeline(pipeline: &str, programs: &std::collections::HashMap<String, S
+     (lead, all)
+ }
+ 
++/// Programs listed in each pipeline report: 40, or `LEILA_CARD_METER_PROGRAMS` (every program of the frame for a
++/// ledger by subsystem; the tail below the first 40 held 42% of the card's time at 3840x2160).
++fn programs_listed() -> usize {
++    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *N.get_or_init(|| std::env::var("LEILA_CARD_METER_PROGRAMS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(40))
++}
++
+ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, frames: f64) {
+     let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+     let mut rows: Vec<(String, (u64, u64, u64))> = table.into_iter().collect();
+@@ -543,7 +550,7 @@ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, fr
+     }
+     let mut by_program: Vec<_> = by_program.into_iter().collect();
+     by_program.sort_by_key(|(_, (_, us, ..))| std::cmp::Reverse(*us));
+-    for (name, (n, us, c, pipelines)) in by_program.into_iter().take(40) {
++    for (name, (n, us, c, pipelines)) in by_program.into_iter().take(programs_listed()) {
+         tracing::info!(
+             "  card program {:6.2} ms a frame, {:7.1} bindings {:7.1} draws/dispatches a frame, {pipelines} pipelines: {name}",
+             us as f64 / 1e3 / frames,
+-- 
+2.49.0.windows.1
+

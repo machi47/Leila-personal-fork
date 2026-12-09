@@ -528,5 +528,63 @@
   "hardware": "gfx1100 has V_MUL_DX9_ZERO_F32 but DXIL cannot name it; six exact HLSL forms through RGA (live driver) all compile to 3-4 instructions, none to the DX9 multiply",
   "operands": "28 hottest shaders: 8354 DX9 multiplies, 3001 scalar x vector, 137 scalar x scalar, 5201 vector x vector",
   "conclusion": "closed as a lever: a uniform-operand form (zero test on the scalar's bits on the SALU) saves one VALU of four on ~38% of them, ~0.35 ms of the 2.9 ms ceiling, below A/B resolution; the rest needs ISA control D3D12 does not give"
+ },
+ "card_meter_cost_20261209": {
+  "plan81": "r6-m12-prod native, LEILA_CARD_METER=0 21.61/21.65 FPS vs control 21.76/21.96, queue idle 2.80/2.68 vs 2.49/2.57 ms",
+  "result": "the meter's per-list timestamps, resolves and global lock cost nothing measurable; the ~3 ms a frame between lists (vs 3.4 us/boundary in replay) is not the meter"
+ },
+ "single_group_kernel_20261209": {
+  "kernel": "compute 8bb272e763f76148 (two dispatches of [1,1,1], 1024 threads, list 6 of submission 4 in f111): coalesces a block allocator's free list (heap #39551 1.4 MB, 1024 bucket heads #39549); per-thread pointer chase, one dependent load per iteration in both console and gfx1100 code (RGA: 509 vs 313 instructions, no extra serial loads)",
+  "replay_skip_ab": "rtE shaders, f111: 24.51/24.71 ms with it vs 23.19/23.26 without (-1.4 ms; 83 of 84 CUs idle meanwhile)",
+  "consumers": "53af89c0 (list 11), 0aa79340 x2 (list 27, also single-group), 970c4fbb (list 39) bind the same heap; overlap needs per-dispatch read/write sets from descriptor contents (frame compiler), not a barrier drop",
+  "status": "open; needs dependency analysis"
+ },
+ "dx9_multiply_recheck_20261209": {
+  "false_alarm": "546 V_MUL_DX9_ZERO_F32 in RGA output of d9978c76 lie after s_endpgm: embedded data disassembled as code; isa_sum.py now cuts at the last s_endpgm",
+  "ags": "AMD AGS DX12 intrinsics (opcodes 0x01-0x20) expose no DX9/legacy multiply or legacy FMA",
+  "more_forms": "ten more exact forms through RGA (finite-proof via sitofp, clamp, saturate, isfinite branch, wave64): none reach the DX9 multiply",
+  "conclusion": "unchanged: closed"
+ },
+ "translation_bloat_mix_20261209": {
+  "set": "26 hot compute shaders (n006 dumps, ActivateRays 39f0e9ae excluded as an outlier at x6.7)",
+  "valu": "console 44019 -> PC 81396 (x1.85)",
+  "largest": "v_cndmask +14144, v_mul +9599, v_cmp_neq_f32 +5958, v_min_f32 +5322 (legacy multiply ~ half), booleans kept in VGPRs and compared again (v_cndmask 0,-1 + v_cmp_ne_i32 0: 8-11% of VALU in 922e1d0e/5cf00dc3)",
+  "bounds_checks": "the view-start shift/bounds code is off in the game (bench env LEILA_VIEW_START_REMAINDER=0); not a source"
+ },
+ "list_boundaries_replay_20261209": {
+  "capture": "f111 (1440p internal), rtE shaders, 6 loops, ABAB",
+  "base_ms": [
+   26.1,
+   26.05
+  ],
+  "one_submit_ms": [
+   25.25,
+   25.2
+  ],
+  "one_list_ms": [
+   24.4,
+   24.35
+  ],
+  "both_ms": [
+   23.45,
+   23.55
+  ],
+  "result": "list and submission boundaries cost ~2.65 ms of a 26.1 ms replayed frame (one_list -1.75, one_submit -0.9); f111 has 583 title lists in 80 submissions, 359 of them only queries/barriers (title GPU timing markers), 224 with work",
+  "in_game": "thin lists (LEILA_THIN=1, launcher default) translate each title list onto its own back list on leila-list workers; the submission line unfolds a submission's recordings into Run jobs; LEILA_JOIN_PARTS (submission joining) exists, default 1",
+  "next": "done in game: thin_fold_20261209",
+  "fold_tiny_replay": "r6m 9afb761 --fold-tiny: -0.87 ms of the 26.1 ms f111 frame (~60% of one_list), picture f632418c unchanged"
+ },
+ "thin_fold_20261209": {
+  "source": "r6m 51635cb + ec9bfa0 (candidate r6-m19-ec9bfa0), build r6-m19-fold-prod",
+  "design": "title Close holds back the closing word until ExecuteCommandLists; a list of only Reset/queries/barriers/syncs/unused state following a list of its kind in the same submission is appended to it ahead of that word (translation stays on the list workers); LEILA_THIN_FOLD=0 off",
+  "first_try": "51635cb counted no list as tiny in game (title timing lists also set heaps/signatures/pipelines, absent from replay captures); deferring the closing word alone n065-n068: 21.81/21.68 vs 21.52/21.60 FPS, neutral",
+  "ab_native": "n069-n072 ABBA, B env: fold 22.20/22.00 FPS vs control 21.50/21.53; frame 45.0/45.5 vs 46.5/46.4 ms; card lists 39.41/39.50 vs 39.47/39.42 ms; queue idle 2.34/2.63 vs 2.87/2.89 ms",
+  "per_frame": "107 lists appended, 8.9 first in their submission (kept); short lists kept apart by COPY_BUFFER 7, WRITE32 3, WRITE64 2, COPY_TEXTURE 2, WAIT_VALUE64 2, DISPATCH 1.9",
+  "status": "default on; efficiency gain ~1.2 ms/frame, no quality change"
+ },
+ "bool_select_finding_20261209": {
+  "observation": "5cf00dc3 (gfx1100 RGA): 221 v_cndmask 0,-1 + 157 v_cmp_ne_i32 0 from divergent `select i1 c, i1 a, i1 b` (387 i1 selects in its DXIL); the driver backend materializes i1 selects in VGPRs",
+  "microtest": "HLSL select(c,p,r) vs or(and(c,p),and(!c,r)): -4 VALU single; nested 3-select case +3 VALU (loop-carried i1 phis live in VGPRs); inconclusive",
+  "status": "open, not implemented; would need Module::select i1 lowering + rtE retranslation + RGA census + replay A/B"
  }
 }

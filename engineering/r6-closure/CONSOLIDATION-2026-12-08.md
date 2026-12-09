@@ -262,3 +262,20 @@ multiply (`v_mul_legacy_f32` → `v_mul` + `v_min |a|,|b|` + `v_cmp` + `v_cndmas
 (`V_MUL_DX9_ZERO_F32`) but DXIL cannot express it, and none of six exact HLSL forms compiled by the live driver (RGA)
 turns into it. 38 % of the 8,354 DX9 multiplies in the 28 hottest programs have a scalar operand; testing the scalar's
 bits on the scalar unit would save one instruction of four on those, ~0.35 ms of the 2.9 ms ceiling.
+
+## 12. List boundaries: tiny lists appended in game (2026-12-09, r6m 51635cb + ec9bfa0)
+
+**Replay f111 (1440p, rtE shaders, 6 loops):** list and submission boundaries cost ~2.65 ms of a 26.1 ms frame
+(`--one-list` -1.75, `--one-submit` -0.9). 359 of the 583 title lists only hold timing queries, resolves and barriers;
+`--fold-tiny` (append them to the previous host list of their submission) recovers 0.87 ms, picture f632418c unchanged.
+
+**In game (thin lists):** the title's Close now holds back the closing word until ExecuteCommandLists; a list of only a
+Reset, queries, barriers, pipeline syncs and state is appended, ahead of that word, to the list before it in its
+submission (same kind) and takes no host list. State set in a list that draws, dispatches and copies nothing is used by
+nothing (a list starts from none of the state of the one before), so it is left out; the first version (51635cb) ignored
+that the title's timing lists also set heaps and signatures, and appended none. `LEILA_THIN_FOLD=0` restores the old way.
+
+**Native 3840x2160, ABBA n069-n072 (r6-m19-fold-prod):** 22.20/22.00 FPS vs control 21.50/21.53 (frame 45.0/45.5 vs
+46.5/46.4 ms, queue idle 2.34/2.63 vs 2.87/2.89 ms); 107 lists a frame appended. An efficiency gain (same work, fewer
+host list boundaries), no quality change. Submissions are already joined in game (`LEILA_JOIN_PARTS=8`, launcher
+default: 23.4 of 38.4 submissions a frame joined to the one before), so replay's `--one-submit` is largely taken.
