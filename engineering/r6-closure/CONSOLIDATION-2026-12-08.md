@@ -1,0 +1,96 @@
+# Cross-project consolidation, 2026-12-08: other runtimes measured on this PC, every named mechanism placed
+
+Machine: RX 7900 XT (20 GB, RDNA3), Ryzen 7 7800X3D, 61 GB RAM, Windows 11 26300, monitor 3440x1440 at 144 Hz.
+Workload for every runtime: the bench save (`D:\Dev\leila-bench\data\7952987A`, copied into each runtime's own data
+folder), menus passed with A/Enter, then **no input**: the opening cutscenes play out, a load, then the player stands in
+the world. (Our keys file never skipped the cutscenes: `"Space"` is not a key name it knows, in our tree and in Darner's,
+so every one of our runs has played them; the cross-runtime scripts reproduce that.) Matched settings: 3840x2160 output,
+2560x1440 rendered, no frame generation, no frame cap, ray tracing off, light estimate 0.8, Series X, the title's own
+quality. Window: steady gameplay after the cutscene-to-world load.
+
+Tools (`scripts/r6-closure/`): `xbench.ps1` (ReVIctory through its own `VICTORY_BENCH` script: gamepad state injected
+inside the runtime, no focus, no input to other windows), `dbench.ps1` (Leila-lineage runtimes that kept upstream's
+harness: `<PREFIX>_BENCH_CSV`, `_EXIT_AFTER_WORLD_S`, `_KEYS_FILE`; same `drive.py` and `analyze.py` as ours),
+`xdrive.py` (SendInput + ADL activity driver for runtimes with neither; not used yet). PresentMon 2.6.1 was tried for a
+runtime-neutral frame source: it records nothing here because the `Performance Log Users` membership is not in this
+logon's token (it is effective after the next sign-in); every number below is the runtime's own frame accounting.
+
+## 1. Runtimes on this PC
+
+| Runtime (exact identity) | Matched gameplay FPS | Notes |
+|---|---:|---|
+| ReVIctory v0.9.0 `victory.exe` sha256 c02fc50a… (release digest matches) | **37.4** (5 s samples over 87 s of steady gameplay; its own measure 36.74 incl. the load's 1.1 s frame) | its defaults for an AMD card (`play.ps1`: -Fast -Stream -SoftPages -GpuOpt), PC FSR 4.1.2 2560x1440→3840x2160 in place of the title's FidelityFX; frame ~27 ms of which present 16–21 ms (card-bound), prep ~6 ms. **Device lost in 2 of 3 starts** (0x887A0006 hung, both while pipelines were still compiling, 4 s into the measured window and at 225 s); stable after `warm --used` |
+| Darner v2026.12.08.01 `darner.exe` sha256 8af09ac2… (release digest matches) | (running) | |
+| upstream Leila v2.0.0 `leila.exe` sha256 c79f9579… (release digest matches) | (queued) | |
+| CNF/LARP v1.2.4-amd (FULL package) | (queued: first start builds shaders 30–60 min) | `LARP_INPUT_SCRIPT` for input; no per-frame CSV switch in the binary |
+| **our runtime** r6-m5-diag (m123, diagnostics build, DRED crumbs) | 26.3 | card lists 28.7 ms/frame, card idle 5.5, title waits 10.3 ms in Present |
+| **our runtime** r6-m6-prod (production, r6m 9c229b9 tree 94542cf8, exe F762CD8A…), indirect clamped (p129) | **29.59** | card: title's lists 27.2 ms a frame, idle 2.8, the title waits 18.2 ms in Present (card-bound) |
+| our runtime r6-m6-prod, indirect direct (p130) | 28.45 | title's lists +1.7 ms: see §3 |
+
+## 2. Mechanisms named in the assignment
+
+Status vocabulary: present-active / present-disabled / missing-applicable / implemented-awaiting-qualification /
+inapplicable / rejected-measured.
+
+| Mechanism | Our counterpart | Status | Evidence / constraint |
+|---|---|---|---|
+| ReVIctory 13bf0e9 (#289) synced direct ExecuteIndirect | `draw.rs` `execute_indirect_inner` direct path + `indirect::sync_arguments` (r6m 9c229b9, narrowed in dd4190c) | as built for every execution: **rejected-measured** (p130 28.45 vs p129 29.59 FPS; ~830 single-record executions a frame each got a barrier the clamp path shares across a batch or a window). Narrowed to executions with several records or a count (each had its own clamp pass): implemented-awaiting-qualification | host signature = title record layout, so the clamp only bounded records; the barrier gives AMD's PFP sync that ReVIctory's water artifact lacked; mesh stays clamped. Our clamp path already amortizes what ReVIctory's direct path saves them: windows of up to 16→doubling records clamped ahead, batches of single records, one clamp and one wait for many executions; all clamps together 0.45 ms a frame (f111) |
+| LARP 81f6c0ec4 (#1477) clamp shader without per-thread global atomics | `indirect.rs` SOURCE: one CAS per 64-record group already (group-level budget) | present-active (equivalent or lighter); superseded for DRAW/INDEXED/DISPATCH by direct execution | the remaining clamped kind is MESH |
+| Card compare batching vs 771 compare dispatches (f111) | `host.rs` card compare: batches only the runs of **one** shadow (`runs.len() > 1`), its jobs table bound to that buffer's address | present-active, does not cover single-run shadows | the 771 dispatches are mostly one per dirty single-run shadow; cross-shadow batching needs bindless raw views (SM 6.6 descriptor-heap indexing). Whole cost 0.29 ms/frame GPU |
+| LARP 9a1190075 (#1526) regions seqlock | LARP-only module (`regions.rs` absent here) | inapplicable as code; technique applies where our lookups contend | production profile pending (diagnostics builds distort CPU attribution) |
+| LARP e81f3a05c (#1537) bufobj seqlock | LARP-only (`bufobj.rs` absent) | inapplicable as code | as above |
+| LARP 0db921c3d (#1566) finals per-class bounds | LARP-only (`finals.rs` absent) | inapplicable as code | as above |
+| LARP 73c684b9d (#1602) heapfeed copy coalescing | `heap_twin.rs` (GPU_UPLOAD twin synced by the ahead thread) | inapplicable as code; the producer-fed design differs | LARP's feed is fed by detours into the title's engine functions (`heap_events.rs`: material sets, transient page kicks, flips, draw packets). Our twin costs 0.15 ms/frame on the submit thread (2.8 ms write-watch + 3.6 ms ahead off it) |
+| LARP 040205745 (#1161) copy fence right after submission uploads | our submission uploads and fence order | present-active (equivalent) | |
+| ReVIctory 81d8ab1 `Memory::bring_up` / DirDirtyChunks | `memory.rs` `bring_up` | measured negligible here | 0.03–0.10 ms/frame in game, ray tracing off |
+| LARP 78e65bc03 (#1765) object private data / SetName | `object.rs`: O(log N) range removal already, no NAMED map (no leak) | present-active (equivalent); lock-free empty check absent and immaterial | one uncontended mutex per boxed-object release |
+| LARP 6308c71d9 (#1450) tiered residency priorities | `LEILA_RESIDENCY_PRIORITY` (targets, depth, written UAVs → HIGH) | present-disabled; inapplicable at measured headroom | m123 card use 17.4–17.6 GB of a 19.4 GB budget: nothing is evicted for priorities to order |
+| LARP 3bf768cff (#1065) root constants changed-span | `draw.rs` graphics root constants skipped when unchanged (`root_args`) | partly present; span narrowing missing | CPU recording on worker threads, not the critical path |
+| Darner `hostmem.rs` / `cardmem.rs` / `residency.rs` memory ledger | `cardledger.rs` (card memory by kind), `procmem.rs` (title-owned memory), `copystat` memory line | present-active | m123: 54.9 GB private, 42.5 GB in memory, 4.7 GB free; 12 GB of it was the decoded-stream resident cache, off since 5a9f267 |
+| Resident decoded stream cache | `dstorage/resident.rs` | default 0 (5a9f267) | FPS-neutral in gameplay, pushed the PC into memory pressure |
+| D3D12 auto-breadcrumbs (`LEILA_D3D12_DRED=crumbs`, set by the installed launcher and our bench) | `host.rs` `dred_kept` | present-active in the bench; to be off in the candidate | a breadcrumb write after every recorded operation |
+
+## 3. Where our production frame goes (p129/p131, matched workload)
+
+Production build (no diagnostics), clamped indirect, frame generation off: 29.59 FPS, 33.8 ms a frame. The title waits
+18.2 ms a frame inside Present: the frame is the card's. With `LEILA_CARD_TIMES=1` (p131, 29.54 FPS, same frame):
+
+| Card time a frame | ms |
+|---|---:|
+| union of every timed list (title's lists 26.4–28.9, preludes 0.1, sends 0.3–0.4, compares 0.1) | 27.1–29.5 |
+| first timed list to last, per read | 32.2–34.5 |
+| of the difference: queue empty (`card_idle_ms`) | 2.5 |
+| of the difference: queue not empty, no list running = **boundaries between ~240 lists** | **2.5–3.0** |
+
+So against ReVIctory's ~27 ms frame the card-side gap is not shader work: it is the 2.5–3 ms between lists plus 2.5 ms
+of idle. The title's 223 lists a frame are translated 1:1 into host lists (each `leila-list-N` worker translates one
+recording into its own back list, `list/thin.rs`); every boundary costs the card ~11 µs.
+
+Being sized on the recorded gameplay frame f111: `leila replay --one-list` (r6m dd4190c) records each submission's
+title lists into one host list, same commands, same barriers.
+
+## 4. Replay: one host list per submission (f111)
+
+`leila replay --one-list` on the recorded 1440p gameplay frame f111 (r6-m7-diag, `--awake --no-restore`, A B A B):
+583 lists, 31.05–31.23 ms a loop; one list per submission (80), 29.21–29.75 ms; busy 28.64/29.61 → 27.82/27.86 ms; the
+same picture both ways (blake3 f632418c). About 3.4 µs of the card's time per list boundary removed.
+
+## 5. Native 3840x2160 (the objective's resolution)
+
+Native scene was blocked by our own patch, not by the title: the UI pool was sized for 2560x1440 targets (r6m 59d8345).
+With the render-target heap 8000 MB and the scene pool 1600 MB (as upstream's DLSS DLAA 4K path sets), the title runs
+its whole frame at 3840x2160: first upscale dispatch render [3840, 2160] output [3840, 2160], no change of render size
+over a run (af7dbb9 logs each change).
+
+n002 (r6-m7-prod): **22.86 FPS**, 43.8 ms a frame; title's lists 34.65 ms on the card (27.17 at 1440p: +7.5 ms for
+2.25× the pixels), card idle 4.80 ms, pipeline waits 3.62 ms (first run of the configuration).
+
+Not the Series X feature set yet: ray tracing is left out in every bench (`LEILA_RT_HARDWARE=0`, `LEILA_BVH_BUILDER=0`);
+the maximum-quality baseline has to include it.
+
+Per-program card time (`LEILA_CARD_METER_PIPELINES=1`, n005 native vs p132 1440p, same scripted scene; the meter's
+per-binding timestamps slow the frame ~20 %, most for programs with many bindings): the title's G-buffer draws barely
+grow with pixels (×1.0–1.15), the screen-probe GI, tiled material lighting and shadow masks grow ×2–6. One draw,
+`VS_TileGridDefaultPass` + `PS_CompositeIndirectDrawBlend` (pixel 456f02b52910aabc), costs 3.08 ms at native and 2.72 at
+1440p: the frame's most expensive draw does not follow the screen's size. The full ledger by subsystem (every program,
+with pixel-shader invocations) is in §6.

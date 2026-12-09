@@ -1,0 +1,21 @@
+# Same workload as our bench (drive.py): A through the account picker and title menus until the save's
+# world loads, then no input: the opening cutscenes play out (our keys file never skipped them: "Space" is
+# not a key it knows), then the player stands in the world. Our gameplay window is world+138 s .. world+235 s.
+[[step]]
+type = "wait_world"
+press_a = true
+timeout_s = 900
+settle_s = 0
+
+[[step]]
+type = "wait"
+seconds = 138
+
+[[step]]
+type = "measure"
+name = "gameplay"
+settle_s = 0
+seconds = 95
+
+[[step]]
+type = "exit"

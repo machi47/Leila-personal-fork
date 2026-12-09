@@ -1,0 +1,47 @@
+From 9ff529f5dff820295e62e7517e4087fc84c43552 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 18:02:06 -0700
+Subject: [PATCH 11/33] Frame generation: depth planes in order, and log the
+ camera given to Prepare
+
+Captured frames show every generated frame broken where things move
+(background shredded around moving objects, doubled edges) while real frames
+are clean. Upscaling already orders the title's reversed planes; Prepare got
+them raw. LEILA_FG_PLANES_RAW=1 restores the old values.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fsr.rs | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index 4b9d1d9..ca6a6e8 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -942,7 +942,22 @@ pub(crate) fn before_present(
+     }
+     if let Some(frame) = current {
+         let inputs = &frame.owner.inputs;
+-        let camera = inputs.camera;
++        // Frame generation linearises depth from the planes, as upscaling does: the title gives
++        // them reversed (reverse-Z), and upscaling already puts them in order.
++        static RAW_PLANES: OnceLock<bool> = OnceLock::new();
++        let raw = *RAW_PLANES.get_or_init(|| std::env::var("LEILA_FG_PLANES_RAW").is_ok_and(|v| v.trim() == "1"));
++        let camera = if raw { inputs.camera } else { inputs.camera.planes_in_order() };
++        static SAID: AtomicU64 = AtomicU64::new(0);
++        if SAID.fetch_add(1, Relaxed) % 600 == 0 {
++            let (dd, md) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
++            tracing::info!(
++                title_near = inputs.camera.near, title_far = inputs.camera.far, near = camera.near, far = camera.far,
++                fov_y = camera.fov_y, jitter = ?camera.jitter, motion_scale = ?camera.motion_scale, render = ?camera.render,
++                output = ?camera.output, flags = format_args!("{:#x}", camera.flags), frame_ms = inputs.frame_ms,
++                depth = ?(dd.Width, dd.Height, dd.Format.0), motion = ?(md.Width, md.Height, md.Format.0),
++                "FSR frame generation camera (title values and those given to Prepare)"
++            );
++        }
+         let pose = inputs.pose.unwrap_or(camera::Pose::LEGACY);
+         let mut prepare = PrepareV2 {
+             header: Header::new(DISPATCH_PREPARE_V2), frame_id, flags: debug,
+-- 
+2.49.0.windows.1
+
