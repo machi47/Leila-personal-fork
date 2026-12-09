@@ -113,3 +113,18 @@ Order (each step compiles and keeps behaviour unchanged until the last):
 4. Address canonicalization at the ~15 span-comparing call sites listed above (card_steps, place, upcheck, lazy,
    onepass, host.rs 4047), then measure: landed pieces, copy_stale bytes, idle, frame (in-game A/B is not possible for
    a lookup-time switch: two sessions, same save, 200 s).
+
+#### Design refinement (2026-12-09): the canonical address is our own mapping
+
+The parked v3 made the first alias's title address canonical; if the title unmaps that view while a sibling buffer
+lives, landing and uploads through the canonical address hit unmapped memory (the "alias retirement" correction).
+Instead the canonical shadow owns `inplace::SectionView::map(handle, offset & !0xffff, bytes)` (existing type,
+ref-counted, unmapped on drop) and its `start` is that mapping plus the run's offset within it; every title alias
+(including the first) canonicalizes into it (`canon(a) = a - alias_start + start`; ranges: canonicalize the start,
+keep the length, never canonicalize an end address on its own). Consequences:
+- Title views can come and go; the shadow's addresses stay valid as long as it lives (outstanding-work lifetime).
+- Landing writes the physical pages through our mapping, which does not set dirty bits in the title's write-watched
+  mappings: no echo re-upload into any alias, without echo bookkeeping.
+- Every `span()` comparison against title addresses (the ~15 external sites) and the watch's own per-shadow ranges
+  (`watch_sent`, `pages_declared`, `leaves`) must take the alias start from the buffer-table entry: the entry, not the
+  shadow, knows which title address it covers. Registry key (handle, generation, offset, len, allow_uav).
