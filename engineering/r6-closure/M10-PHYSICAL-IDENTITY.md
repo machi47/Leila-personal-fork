@@ -128,3 +128,14 @@ keep the length, never canonicalize an end address on its own). Consequences:
 - Every `span()` comparison against title addresses (the ~15 external sites) and the watch's own per-shadow ranges
   (`watch_sent`, `pages_declared`, `leaves`) must take the alias start from the buffer-table entry: the entry, not the
   shadow, knows which title address it covers. Registry key (handle, generation, offset, len, allow_uav).
+
+#### Correction (same day): keep v3's canonical title address
+
+Rejected after reading the watch queries: a shadow asks the write watch about its own addresses
+(`crate::watch::writes(from, to, ..)`, `guarded`, `nothing_new_*`, `asked`, ~15 sites in shadow.rs); our own
+mapping is not write-watched, so CPU writes would be missed. v3 stands: the canonical address is the first alias's
+title address; writes through other aliases still reach it because the watch reports a write to every view of a page
+(`ALIASED`, `inplace::pages_of`). Retirement: when the canonical view's memory goes, the existing freed/lost handling
+marks the shadow; `lookup_buffer` must treat a hit on a lost shared shadow as a miss for alias entries (fresh shadow).
+Step 1 done: r6m 981c083 (`inplace::shared_run`, tested). Next: step 2 (registry + `canon` + lookup hook behind
+LEILA_PHYS_IDENTITY, default off).
