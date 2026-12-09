@@ -243,3 +243,22 @@ with and without). `LEILA_BARRIER_TEST=both|groups` does drop them, and every su
 after the world loaded, before the gameplay window. Over the same cutscene seconds: card time 32.9/33.1 ms (control)
 against 33.1/34.1 (both) and 39.1 (groups) for 70–100 s, and 32.8/33.0 against 34.8/36.1 and 40.2 for 100–125 s.
 Dropping the title's ~900 global UAV waits a frame does not reduce the card's time: barriers are not a lever in game.
+
+## 11. The submit thread's Present, and the DX9 multiply (2026-12-09)
+
+**Present and Radeon Anti-Lag (n055, n056, plan80).** A production-like profile (diagnostics build, `LEILA_D3D12_DRED=0`:
+with DRED markers on, half the list workers' CPU is breadcrumb text) showed 29.5 % of the submit thread in a timed
+`SleepEx`+QPC loop inside `amdxc64`, reached through a frame in private executable memory that ended every stack walk.
+r6m 79fb9aa lets the sampler scan past such frames: the loop is under `Presenter::show → dxgi → hook → amdxc64`.
+The adapter's settings have Radeon Anti-Lag on globally (`KMD_DeLagEnabled=1`; Chill and frame-rate target off), which
+sleeps the presenting thread; ours is the submit thread. `LEILA_PRESENT_ASIDE=1` (Present on its own thread) against
+control, production r6-m12-prod: 21.51/21.30 vs 21.25/21.59 FPS, card lists 38.9–39.3 ms in all four, title time in
+Present 31 → 5 ms. Neutral: the sleep is back-pressure while the card is busy; at native the card is the wall.
+Card clocks under load 2.5–2.7 GHz at the 315 W limit, memory busy ~21 % (plan73 ADL log).
+
+**The DX9 multiply, closed.** For the costliest translated program (CS_ScreenProbes_TemporalResolve, 2.18 ms native)
+the vector-instruction diff (`scripts/r6-closure/isa_diff.py`) puts 511 of the 558 added instructions on the DX9
+multiply (`v_mul_legacy_f32` → `v_mul` + `v_min |a|,|b|` + `v_cmp` + `v_cndmask`). RDNA3 has the instruction
+(`V_MUL_DX9_ZERO_F32`) but DXIL cannot express it, and none of six exact HLSL forms compiled by the live driver (RGA)
+turns into it. 38 % of the 8,354 DX9 multiplies in the 28 hottest programs have a scalar operand; testing the scalar's
+bits on the scalar unit would save one instruction of four on those, ~0.35 ms of the 2.9 ms ceiling.

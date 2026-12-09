@@ -88,7 +88,7 @@
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
  "current_milestone": "M10: first physical-memory-identity slice (R6 spec step 3) -- implementation, not investigation",
- "next_action": "Frame compiler in production: one host list per title submission (replay -1.7 ms), measured as native FPS A/B on one build behind a switch; then the submit-path lead (queue empty 2.5 ms/frame while our submit thread prepares: prepare submission N+1 while N runs). Card idle at native is ~6.7 ms between card busy (39.1 ms) and the frame (45.8 ms). Then GPU pass substitution in ledger order and an RT-on max-quality native baseline.",
+ "next_action": "M10 Part A (one card allocation per physical section, engineering/r6-closure/M10-PHYSICAL-IDENTITY.md): the native timeline charges card idle to the submit thread's coherence work (landing jobs, copies in card memory, write watch 2.6-3.0 ms/frame, list resets). Closed this session: barriers (plan76), Present/Anti-Lag (plan80, neutral), DX9 multiply (ISA ceiling only), clocks/power (healthy). Async compute: <=2.1 ms title compute, 11 cross-queue waits/frame planned (n007) -> after M10.",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -496,5 +496,37 @@
    ]
   },
   "result": "dropping the title's ~900 global UAV waits a frame does not reduce card time at native; barriers are not a lever (replay's -1.7 ms at 1440p does not carry to the game). c100 (2026-12-08) never measured this: its ceiling did not engage."
+ },
+ "submit_thread_present_20261209": {
+  "profiles": "n055 (m15 diag, LEILA_D3D12_DRED=0) and n056 (r6m 79fb9aa: sampler scans past frames with no unwind data; tree a5f49f50, exe 5E1FBA27)",
+  "finding": "29.5% of the submit thread's samples are a timed SleepEx+QPC loop in amdxc64 reached from Presenter::show -> dxgi -> a hook trampoline in private memory: Radeon Anti-Lag (KMD_DeLagEnabled=1, global Adrenalin setting; Chill off, FRTC off) sleeps the thread that presents, which is our submit thread",
+  "diag_build_caveat": "with DRED markers on (diag default) half of the list workers' CPU is note_op/op_text breadcrumb formatting; production does none of it",
+  "ab_plan80": {
+   "exe": "r6-m12-prod",
+   "control_fps": [
+    21.25,
+    21.59
+   ],
+   "present_aside_fps": [
+    21.51,
+    21.3
+   ],
+   "control_card_ms": [
+    39.4,
+    39.34
+   ],
+   "aside_card_ms": [
+    38.92,
+    39.27
+   ],
+   "title_in_present_ms": "31-32 -> 5"
+  },
+  "result": "LEILA_PRESENT_ASIDE=1 moves Present (and the Anti-Lag sleep) off the submit thread; FPS neutral. The sleep was back-pressure, not card starvation: at native the frame is card-bound (card lists ~39 ms of ~46.5 ms). CPU/present-side work cannot raise native FPS materially; card time is the only lever there."
+ },
+ "dx9_multiply_20261209": {
+  "isa_diff": "CS_ScreenProbes_TemporalResolve (34fb51b8, 2.18 ms native): console VALU 994 -> PC 1552; +511 of the +558 are the DX9 multiply's emulation (214 v_mul_legacy_f32 -> v_mul + v_min|.| + v_cmp_neq + v_cndmask). scripts/r6-closure/isa_diff.py",
+  "hardware": "gfx1100 has V_MUL_DX9_ZERO_F32 but DXIL cannot name it; six exact HLSL forms through RGA (live driver) all compile to 3-4 instructions, none to the DX9 multiply",
+  "operands": "28 hottest shaders: 8354 DX9 multiplies, 3001 scalar x vector, 137 scalar x scalar, 5201 vector x vector",
+  "conclusion": "closed as a lever: a uniform-operand form (zero test on the scalar's bits on the SALU) saves one VALU of four on ~38% of them, ~0.35 ms of the 2.9 ms ceiling, below A/B resolution; the rest needs ISA control D3D12 does not give"
  }
 }
