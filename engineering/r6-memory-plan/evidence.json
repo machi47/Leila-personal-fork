@@ -1,0 +1,382 @@
+{
+  "schema_version": 1,
+  "review_date": "2026-12-09",
+  "timezone": "America/Denver",
+  "repository": "machi47/Leila-personal-fork",
+  "fork_source_commit": "686987fa690be7ac7ac0c46eec78ac48346cdbaf",
+  "fork_source_tree": "fd20a3f2ee721c9021afbcf65373a1a40ef92347",
+  "fork_last_published_time": "2026-12-09T13:10:29-07:00",
+  "reconstructed_engine": {
+    "upstream_reported_commit_short": "ec9bfa0",
+    "tree": "dcdb6aba985ea30d9fdc4753205c0ba07776fa6a",
+    "local_reconstruction_commit": "14082268ff641e7faf0a9335fc227f530b68aeee",
+    "candidate_packet": "engine/candidates/r6-m19-ec9bfa0",
+    "candidate_patches": 46,
+    "tree_verified": true
+  },
+  "scope": {
+    "source_inspection": "Memory ownership, mapped storage, refresh/landing, retirement, placement and scheduling paths; not an assertion of exhaustive review of every engine line.",
+    "new_production_code": false,
+    "new_windows_build": false,
+    "new_gameplay_measurement": false,
+    "intent": "Concrete implementation handoff and primary research; no guaranteed FPS improvement."
+  },
+  "published_resume_state": [
+    {
+      "item": "GPU heap defragmenter fix",
+      "engine_commit": "e49352a10f04f4ca9ef26cc67aa5239ddb58edf5",
+      "status": "source_patch_published",
+      "native_result_status": "author/user report in note; no new native validation by reviewer"
+    },
+    {
+      "item": "Early compute compilation",
+      "engine_commit_short": "776c86c",
+      "status": "documented_local_source_delta_not_published_at_reviewed_head"
+    },
+    {
+      "item": "M10 shared_run helper",
+      "engine_commit_short": "981c083",
+      "status": "documented_local_source_delta_not_published_at_reviewed_head"
+    },
+    {
+      "item": "M10 shared-backing registry",
+      "status": "next_action_described_not_published_as_implemented_candidate"
+    }
+  ],
+  "measurement_limits": [
+    {
+      "name": "n077 landing off",
+      "origin": "M10-PHYSICAL-IDENTITY.md",
+      "domain": "reported native 4K bypass diagnostic",
+      "raw_phase_data_published": false,
+      "reported_frame_ms": [
+        46.11,
+        44.36
+      ],
+      "calculated_delta_ms": 1.75,
+      "calculated_fps": [
+        21.68726957276079,
+        22.54283137962128
+      ],
+      "interpretation": "Visibility work omitted; not a safe optimization, full-memory ceiling, or assurance of correct equivalent output."
+    },
+    {
+      "name": "8-10ms memory estimate",
+      "origin": "M10-PHYSICAL-IDENTITY.md",
+      "interpretation": "Combines n077 idle, older 1440p f111 copies and barrier attribution; not a verified nonoverlapping native savings budget."
+    },
+    {
+      "name": "CPU reads of mapped GPU_UPLOAD windows",
+      "origin": "source anchors below",
+      "interpretation": "Source path verified; actual path frequency and critical-frame cost not measured in this review. Ordinary WB mirrors and sized mapped-buffer exclusions differ."
+    },
+    {
+      "name": "RT heap 8000 MB",
+      "origin": "apps/leila/src/heap_budget.rs",
+      "interpretation": "Title heap-table budget patch; not a measured 8 GB resident PC GPU allocation."
+    }
+  ],
+  "fork_evidence": [
+    {
+      "path": "engineering/r6-closure/M10-PHYSICAL-IDENTITY.md",
+      "sha256": "370954a344a280dfa68cad841ddb62500586980d8e5da3e18d8b544bb69414ac",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engineering/r6-closure/M10-PHYSICAL-IDENTITY.md"
+    },
+    {
+      "path": "engineering/r6-closure/STUTTER-AND-PIPELINES-2026-12-09.md",
+      "sha256": "108799164e54bde0c7de0bf0966be09cace5bf97f5018fc396de94e5199f5f86",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engineering/r6-closure/STUTTER-AND-PIPELINES-2026-12-09.md"
+    },
+    {
+      "path": "engineering/r6-closure/DEFRAG-AND-PLACEMENT-2026-12-09.md",
+      "sha256": "74dac97944109ada76938bb91e16b4f5981ac59982fbbd58483885d11a5b0782",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engineering/r6-closure/DEFRAG-AND-PLACEMENT-2026-12-09.md"
+    },
+    {
+      "path": "engineering/r6-closure/CONSOLIDATION-2026-12-08.md",
+      "sha256": "24e0efd8db10b86215a0cf9e6e3783dc2e82baed0768ac3c9f1d48e9c217d5bd",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engineering/r6-closure/CONSOLIDATION-2026-12-08.md"
+    },
+    {
+      "path": "engineering/r6-closure/CONTEXT-PACK-DEPENDENCIES-AND-PASSES.md",
+      "sha256": "33b517c5e5ecb73ef255705b942894ed49ccf0908baec799579e2a617de84b40",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engineering/r6-closure/CONTEXT-PACK-DEPENDENCIES-AND-PASSES.md"
+    },
+    {
+      "path": "engine/candidates/r6-m19-ec9bfa0/README.md",
+      "sha256": "bddbc20106890fbec90037ac2b7ba57cdec9504a858bf22a11192d5cc3e8e1fe",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engine/candidates/r6-m19-ec9bfa0/README.md"
+    },
+    {
+      "path": "engine/candidates/r6-defrag-e49352a/0001-run-the-heap-defragmenter.patch",
+      "sha256": "dc5183a7b9b75239f7175a56b06e3c0af9066d08edaadae9b0e243fb8be96973",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/engine/candidates/r6-defrag-e49352a/0001-run-the-heap-defragmenter.patch"
+    },
+    {
+      "path": "scripts/r6-closure/ab_phases.py",
+      "sha256": "383cc4deae251d1100eeacecac33cfc4a69b92e25354f8ab64929b483c7496e7",
+      "url": "https://github.com/machi47/Leila-personal-fork/blob/686987fa690be7ac7ac0c46eec78ac48346cdbaf/scripts/r6-closure/ab_phases.py"
+    }
+  ],
+  "engine_source_anchors": [
+    {
+      "path": "crates/leila-gpu/src/shadow.rs",
+      "sha256": "9d8041e61e0132d529b6bb969834bad67cd76325eebfe4c92cce151c143fc888",
+      "anchors": [
+        {
+          "symbol_match": "pub(crate) struct Shadow {",
+          "line": 45,
+          "purpose": "Mixed view/backing/coherence state"
+        },
+        {
+          "symbol_match": "pub(crate) fn nothing_new_all",
+          "line": 3088,
+          "purpose": "Bulk range path outside scalar method normalization"
+        },
+        {
+          "symbol_match": "pub(crate) fn writing(&self",
+          "line": 6677,
+          "purpose": "CPU pre-write baseline path"
+        },
+        {
+          "symbol_match": "pub(crate) fn relay_merge",
+          "line": 6858,
+          "purpose": "CPU merge path"
+        },
+        {
+          "symbol_match": "pub(crate) fn land_back",
+          "line": 8747,
+          "purpose": "Direct landing CPU-read path"
+        },
+        {
+          "symbol_match": "struct Entry {",
+          "line": 9052,
+          "purpose": "Registered buffer table entry"
+        },
+        {
+          "symbol_match": "fn lookup_buffer(",
+          "line": 9494,
+          "purpose": "Registered backing creation and quick cache"
+        },
+        {
+          "symbol_match": "fn made_window(",
+          "line": 9989,
+          "purpose": "GPU_UPLOAD mapped-window creation"
+        },
+        {
+          "symbol_match": "fn new_look(",
+          "line": 7366,
+          "purpose": "Range clamp may treat out-of-domain range as clean"
+        },
+        {
+          "symbol_match": "pub(crate) fn nothing_new_with",
+          "line": 7391,
+          "purpose": "Ahead range list has its own coordinate domain"
+        },
+        {
+          "symbol_match": "fn buffer_sides(",
+          "line": 339,
+          "purpose": "Existing GPU/CPU storage split"
+        },
+        {
+          "symbol_match": "fn window_mapped_for(",
+          "line": 1101,
+          "purpose": "Mapped-window allocation"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/inplace.rs",
+      "sha256": "f28f1b0ab8adb4eebba6772995a6122567caf222195143c4f9b8791d1c88123f",
+      "anchors": [
+        {
+          "symbol_match": "pub(crate) struct SectionView",
+          "line": 87,
+          "purpose": "Owned physical mapping lifetime"
+        },
+        {
+          "symbol_match": "pub fn title_memory_view",
+          "line": 552,
+          "purpose": "View registration and identity"
+        },
+        {
+          "symbol_match": "pub(crate) fn views_gone",
+          "line": 568,
+          "purpose": "Mapping retirement"
+        },
+        {
+          "symbol_match": "fn current_cover(",
+          "line": 874,
+          "purpose": "Generation-qualified cover check"
+        },
+        {
+          "symbol_match": "pub(crate) fn pages_of",
+          "line": 753,
+          "purpose": "Existing physical alias mapping"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/watch.rs",
+      "sha256": "2d896ea72254933cfcc8fc18586fb5e6335c67728a1e1dff482121d688c78d23",
+      "anchors": [
+        {
+          "symbol_match": "pub(crate) fn lost(",
+          "line": 4386,
+          "purpose": "Warning counter, not a Shadow invalidation flag"
+        },
+        {
+          "symbol_match": "fn title_memory_changed(",
+          "line": 4600,
+          "purpose": "Remapping integration"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/gpu_owned.rs",
+      "sha256": "3f140f458bec62304b99037040cfafd7c215b8cdc644b85b17b7cd76fe42591e",
+      "anchors": [
+        {
+          "symbol_match": "pub(crate) fn on()",
+          "line": 23,
+          "purpose": "Opt-in activation"
+        },
+        {
+          "symbol_match": "fn materialize_block(",
+          "line": 441,
+          "purpose": "Block producer combined with global latest fence"
+        },
+        {
+          "symbol_match": "pub(crate) fn ensure_for_shadow",
+          "line": 508,
+          "purpose": "Per-shadow ownership can materialize aliases"
+        },
+        {
+          "symbol_match": "pub(crate) fn drop_range",
+          "line": 524,
+          "purpose": "Surviving alias ownership/protection review point"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/gpu_owned/lazy_back.rs",
+      "sha256": "b37dbe7c3005cb27149218d4fa8751e0f8419a2b7c9b7427ac23e446986a952d",
+      "anchors": [
+        {
+          "symbol_match": "pub(crate) fn on()",
+          "line": 7,
+          "purpose": "Existing adaptive demand-landing path"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/host.rs",
+      "sha256": "f77d6fcaae6b2ada32b382785f864c4a84ab96f5008deec819e7fb747278ce6e",
+      "anchors": [
+        {
+          "symbol_match": "fn submit<",
+          "line": 8881,
+          "purpose": "Submission publication lock and preparation scope"
+        },
+        {
+          "symbol_match": "pub(crate) fn shared_buffer_own",
+          "line": 16631,
+          "purpose": "Cached L0 shared CPU storage"
+        },
+        {
+          "symbol_match": "pub(crate) fn mapped_card_memory",
+          "line": 16693,
+          "purpose": "OPTIONS16 capability query"
+        },
+        {
+          "symbol_match": "pub(crate) fn mapped_card_buffer",
+          "line": 16727,
+          "purpose": "GPU_UPLOAD factory"
+        },
+        {
+          "symbol_match": "pub(crate) fn video_memory_groups",
+          "line": 16565,
+          "purpose": "Local and nonlocal memory budgets"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/host/two_queues.rs",
+      "sha256": "a0d3908ff58b660b73aade6dcb60fc6d0414e92bb88ec7fe417a01c16aa4e934",
+      "anchors": [
+        {
+          "symbol_match": "pub(crate) fn on()",
+          "line": 146,
+          "purpose": "Planner only; option 1 does not implement compute queue execution"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/resource/park.rs",
+      "sha256": "82d4b0e69a1f11a13139bf18e1871cc1703343dedf969f0a2b2ca8c52259fccf",
+      "anchors": [
+        {
+          "symbol_match": "fn plan(",
+          "line": 70,
+          "purpose": "Existing movement budget and hysteresis"
+        },
+        {
+          "symbol_match": "fn may_move(",
+          "line": 198,
+          "purpose": "Migration eligibility"
+        },
+        {
+          "symbol_match": "fn move_copies(",
+          "line": 259,
+          "purpose": "Existing replacement/retirement lifecycle"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/pool.rs",
+      "sha256": "82b704b493b22b2020f76649565b53d195d69553e23fe1cc14a8482e5d9885c3",
+      "anchors": [
+        {
+          "symbol_match": "fn parked_properties",
+          "line": 1075,
+          "purpose": "System-memory placement"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/host/bus.rs",
+      "sha256": "ca14e632718baddddd7a18c7817120e21bee1b7a53aa57560e027bd4ff6c9a73",
+      "anchors": [
+        {
+          "symbol_match": "fn shader_reads_and_stores_by_where_a_buffer_lies",
+          "line": 201,
+          "purpose": "Existing optional hardware throughput test"
+        }
+      ]
+    },
+    {
+      "path": "apps/leila/src/heap_budget.rs",
+      "sha256": "1a09413eb6b2099ed9fffccd691fd2fbb8dabd83282429b753bf387dc9f7f99a",
+      "anchors": [
+        {
+          "symbol_match": "pub(super) fn prepare_rt_heap",
+          "line": 29,
+          "purpose": "Changes title heap table; not an 8GB host-residency measurement"
+        }
+      ]
+    },
+    {
+      "path": "crates/leila-gpu/src/safecopy.rs",
+      "sha256": "53b17b63eaa389bb4142e61875cc25cedf99eee4e22c09c0d6bb81de5d02bdc8",
+      "anchors": []
+    }
+  ],
+  "acceptance_examples": [
+    "A and B alias old physical bytes; a GPU write is pending; unmap and reuse A for new bytes; B sees the old result and the new A remains untouched.",
+    "Late CPU writes through B survive delayed GPU readback.",
+    "Alias batches and ahead ranges use the correct address domains; no false clean result from empty clamping.",
+    "Section-handle generation reuse and partial remapping cannot revive an old backing.",
+    "Actual CPU consumption waits for its required version, while unrelated later work does not extend the dependency.",
+    "Unsupported capability or overlap fallback preserves coherence; surviving protected aliases remain accessible or correctly owned."
+  ]
+}
