@@ -1,0 +1,219 @@
+From 9c229b99ac8561b8a30bce923132826bcde8420f Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 17:06:12 -0700
+Subject: [PATCH 29/34] Direct indirect execution behind one argument barrier
+ (LEILA_INDIRECT_DIRECT, on; 0 clamps)
+
+The host command signature is the title's own record layout (one argument of the D3D12 kind at the title's
+stride), so the clamp pass only bounded the records and was the wait between the commands that write them and
+the execution that reads them. DRAW / INDEXED / DISPATCH records past frame 120 are now executed where they lie:
+an enhanced buffer barrier (ALL_SHADING|COPY, UAV|COPY_DEST -> EXECUTE_INDIRECT, INDIRECT_ARGUMENT; AMD's
+PFP_SYNC_ME) on the argument and count buffers when anything was written on the list since the last one
+(the writes that end `quiet`, or the list's first execution), no clamp dispatch, scratch, pipeline switch or
+second wait. Mesh records stay clamped ((n, 0, 0) one-dimensional records). Direct calls are never held by the
+opt-in merge (a held run would be recorded later without its barrier). Lists without enhanced barriers, records
+not 4-byte aligned or not wholly inside the title buffer, and LEILA_INDIRECT_DIRECT=0 keep the clamp.
+
+Same scheme as ReVIctory 13bf0e9 (#289, synced direct ExecuteIndirect), whose trailing-water artifact under
+unsynced direct execution was the missing EXECUTE_INDIRECT sync given here.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/draw.rs     | 56 ++++++++++++++++++++++++++++--
+ crates/leila-gpu/src/indirect.rs | 59 ++++++++++++++++++++++++++++++++
+ 2 files changed, 112 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 90a5f54..6822434 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -512,6 +512,9 @@ pub(crate) struct State {
+     window: Option<Window>,
+     batch: Option<Batch>,
+     quiet: bool,
++    /// Direct indirect arguments made visible to the argument fetch since the last write on this list
++    /// ([`State::arguments_unsynced`]).
++    args_synced: bool,
+     #[cfg(feature = "diagnostics")]
+     user: Vec<u32>,
+     ambient_tables: Vec<(u8, u32)>,
+@@ -5833,6 +5836,7 @@ impl State {
+ 
+     fn buffers_written(&mut self) {
+         self.quiet = false;
++        self.args_synced = false;
+         match &mut self.batch {
+             Some(batch) if batches() >= 2 => batch.wrote = true,
+             batch => *batch = None,
+@@ -5922,11 +5926,25 @@ impl State {
+         }
+         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().writes)) {
+             self.quiet = false;
++            self.args_synced = false;
+         }
+     }
+ 
+     pub(crate) fn wrote(&mut self) {
+         self.quiet = false;
++        self.args_synced = false;
++    }
++
++    const ARGS_SYNC_USE: usize = usize::MAX - 0x7a;
++
++    /// Whether the next direct indirect execution needs [`crate::indirect::sync_arguments`]: the list's first, or
++    /// anything written on the card since the last one (the writes that end `quiet`: shader stores, copies, fills).
++    /// Back-to-back executions with nothing written between share one barrier, as clamped ones shared one window.
++    fn arguments_unsynced(&mut self, list: &HostList) -> bool {
++        if list.first_use(Self::ARGS_SYNC_USE) {
++            self.args_synced = false;
++        }
++        !self.args_synced
+     }
+ 
+     pub(crate) fn wait_needed(&mut self, list: &HostList) -> bool {
+@@ -5957,6 +5975,7 @@ impl State {
+ 
+     pub(crate) fn copied(&mut self) {
+         self.quiet = false;
++        self.args_synced = false;
+         if crate::barstat::on() {
+             self.bar.other_work();
+         }
+@@ -6111,7 +6130,20 @@ impl State {
+             why("mesh draws are switched off (LEILA_MESH_TEST=skip)");
+             return false;
+         }
+-        let batch = if batches() > 0 && max == 1 && count.is_none() {
++        // The records where they lie (`LEILA_INDIRECT_DIRECT`): no clamp pass, one argument barrier before the
++        // execution when anything was written since the last one ([`State::arguments_unsynced`]).
++        let direct = crate::indirect::direct_on()
++            && list.list7().is_some()
++            && args.left(arguments) >= len
++            && counter.as_ref().is_none_or(|(s, at)| s.left(*at) >= 4)
++            && crate::indirect::direct_layout(
++                kind,
++                stride,
++                max,
++                args.offset(arguments),
++                counter.as_ref().map(|(s, at)| s.offset(*at)),
++            );
++        let batch = if !direct && batches() > 0 && max == 1 && count.is_none() {
+             args.refresh(list, arguments, len);
+             self.batched(list, &args, (arguments, len), kind)
+         } else {
+@@ -6137,7 +6169,16 @@ impl State {
+             .filter(|w| same(w) && offset >= w.base)
+             .filter(|w| (offset - w.base) % u64::from(w.step) == 0 && (offset - w.base) / u64::from(w.step) < u64::from(w.records))
+             .map(|w| (w.scratch.clone(), offset - w.base, w.step, false));
+-        let (bounded, at, step, clamped) = match batch.or(hit) {
++        let direct_hit = direct.then(|| {
++            args.refresh(list, arguments, len);
++            if let Some((s, at)) = &counter {
++                s.refresh(list, *at, 4);
++            }
++            unsettle_indirect(list);
++            self.window = None;
++            (args.buffer.clone(), offset, stride, false)
++        });
++        let (bounded, at, step, clamped) = match direct_hit.or(batch).or(hit) {
+             Some(hit) => hit,
+             None => {
+                 let (step, records) = match &self.window {
+@@ -6200,7 +6241,8 @@ impl State {
+             kind,
+             pipeline: p.pso.as_raw() as usize,
+             single: max == 1 && count.is_none(),
+-            alone: crate::pipeline::is_builder(self.pipeline as This) || kind == MESH && mesh_test() == 2,
++            // (Direct executions are recorded at once: a held run would be recorded later without its barrier.)
++            alone: direct || crate::pipeline::is_builder(self.pipeline as This) || kind == MESH && mesh_test() == 2,
+             clamped,
+             epoch: list.epoch(),
+             buffer: bounded.as_raw() as usize,
+@@ -6275,6 +6317,14 @@ impl State {
+                 if kind == MESH {
+                     self.mesh_scissor(list, true);
+                 }
++                if direct && self.arguments_unsynced(list) {
++                    let count_buffer = counter.as_ref().map(|(s, _)| &s.buffer).filter(|c| c.as_raw() != args.buffer.as_raw());
++                    let synced = match count_buffer {
++                        Some(c) => crate::indirect::sync_arguments(list, &[&args.buffer, c]),
++                        None => crate::indirect::sync_arguments(list, &[&args.buffer]),
++                    };
++                    self.args_synced = synced;
++                }
+                 unsafe {
+                     list.list.ExecuteIndirect(
+                         signature,
+diff --git a/crates/leila-gpu/src/indirect.rs b/crates/leila-gpu/src/indirect.rs
+index 97782d3..c1225e0 100644
+--- a/crates/leila-gpu/src/indirect.rs
++++ b/crates/leila-gpu/src/indirect.rs
+@@ -286,6 +286,65 @@ pub(crate) fn bound_ahead(
+     clamp_into(list, c, &dst, budget, src, None, spec, (true, wait)).then_some(dst)
+ }
+ 
++/// Whether the title's indirect records are executed where they lie (`LEILA_INDIRECT_DIRECT`, on unless `0`):
++/// the host command signature is the title's own record layout (one argument of the D3D12 kind at the title's
++/// stride), so the clamp pass only bounded the records and was the wait between the commands that write them and
++/// the execution that reads them. Direct execution keeps the wait as one barrier ([`sync_arguments`]) and drops the
++/// pass, its scratch, its pipeline switch and its second wait. Mesh records stay clamped (the title's `(n, 0, 0)`
++/// one-dimensional records are made `(n, 1, 1)` there). Not during the first 120 frames (loading), like the
++/// clamp's own wide mode. ReVIctory 13bf0e9 (#289) is the same scheme; its trailing-water artifact under unsynced
++/// direct execution was the missing EXECUTE_INDIRECT sync, which [`sync_arguments`] gives.
++pub(crate) fn direct_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let on = *ON.get_or_init(|| {
++        let on = std::env::var_os("LEILA_INDIRECT_DIRECT").is_none_or(|v| v != "0");
++        tracing::info!(on, "indirect records executed where they lie, behind one argument barrier (LEILA_INDIRECT_DIRECT; 0: clamped)");
++        on
++    });
++    on && crate::frame::current() > 120
++}
++
++/// Whether records of `kind` at `stride` (`records` of them at `offset`, the count at `count_offset`) can be read by
++/// the host's command processor as they are: the layout rules the clamp keeps (4-byte alignment, a stride of at least
++/// the argument's size).
++pub(crate) fn direct_layout(kind: u32, stride: u32, records: u32, offset: u64, count_offset: Option<u64>) -> bool {
++    kind != 10 && validate_layout((kind, stride, records), offset, count_offset).is_some()
++}
++
++/// One enhanced buffer barrier for each argument (and count) buffer before a direct `ExecuteIndirect`: every shader
++/// store and copy recorded before it made visible to the argument fetch (`SYNC_EXECUTE_INDIRECT` /
++/// `ACCESS_INDIRECT_ARGUMENT`; on AMD the PFP_SYNC_ME a plain UAV barrier does not give). False when the list has
++/// no enhanced barriers (the caller clamps instead).
++pub(crate) fn sync_arguments(list: &HostList, buffers: &[&ID3D12Resource]) -> bool {
++    let Some(list7) = list.list7() else {
++        return false;
++    };
++    let mut barriers: [std::mem::MaybeUninit<D3D12_BUFFER_BARRIER>; 2] = [const { std::mem::MaybeUninit::uninit() }; 2];
++    let n = buffers.len().min(2);
++    for (slot, buffer) in barriers.iter_mut().zip(buffers) {
++        slot.write(D3D12_BUFFER_BARRIER {
++            SyncBefore: D3D12_BARRIER_SYNC_ALL_SHADING | D3D12_BARRIER_SYNC_COPY,
++            SyncAfter: D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
++            AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS | D3D12_BARRIER_ACCESS_COPY_DEST,
++            AccessAfter: D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
++            pResource: std::mem::ManuallyDrop::new(Some((*buffer).clone())),
++            Offset: 0,
++            Size: u64::MAX,
++        });
++    }
++    let made = unsafe { std::slice::from_raw_parts_mut(barriers.as_mut_ptr().cast::<D3D12_BUFFER_BARRIER>(), n) };
++    let group = [D3D12_BARRIER_GROUP {
++        Type: D3D12_BARRIER_TYPE_BUFFER,
++        NumBarriers: n as u32,
++        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: made.as_ptr() },
++    }];
++    unsafe { list7.Barrier(&group) };
++    for b in made {
++        unsafe { std::mem::ManuallyDrop::drop(&mut b.pResource) };
++    }
++    true
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn clamp_into(
+     list: &HostList,
+-- 
+2.49.0.windows.1
+

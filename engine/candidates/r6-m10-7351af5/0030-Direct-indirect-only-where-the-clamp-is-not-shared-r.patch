@@ -1,0 +1,125 @@
+From dd4190c1163af807d9b8d014dc840749cb142d55 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 17:32:56 -0700
+Subject: [PATCH 30/34] Direct indirect only where the clamp is not shared;
+ replay --one-list
+
+Direct execution put an argument barrier before each of ~830 single-record
+executions a frame that the clamp path serves from a batch or a window
+clamped ahead: p130 (direct) 28.45 FPS against p129 (clamped) 29.59, the
+title's lists +1.7 ms a frame. Direct now takes only executions of several
+records or with a count, each of which had a clamp pass of its own.
+
+replay --one-list records each submission's title lists into one host list,
+to size the card's cost at list boundaries (p131, LEILA_CARD_TIMES: union of
+timed lists 27.1-29.5 ms a frame, first to last 32.2-34.5, idle ~2.5).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/replay.rs            |  3 +++
+ crates/leila-gpu/src/draw.rs        |  6 +++++-
+ crates/leila-gpu/src/replay/play.rs | 21 +++++++++++++++++++++
+ 3 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/apps/leila/src/replay.rs b/apps/leila/src/replay.rs
+index b96af8c..5cf061e 100644
+--- a/apps/leila/src/replay.rs
++++ b/apps/leila/src/replay.rs
+@@ -58,6 +58,8 @@ pub(crate) struct Replay {
+     #[arg(long)]
+     one_submit: bool,
+     #[arg(long)]
++    one_list: bool,
++    #[arg(long)]
+     no_merge: bool,
+     #[arg(long)]
+     wait_all: bool,
+@@ -219,6 +221,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
+         batch_clamps: r.batch_clamps,
+         skip_hash_passes: r.skip_hash_passes,
+         one_submit: r.one_submit,
++        one_list: r.one_list,
+         merge: !r.no_merge,
+         wait_all: r.wait_all,
+         wait_lists: r.wait_lists,
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 6822434..747f74c 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -6131,8 +6131,12 @@ impl State {
+             return false;
+         }
+         // The records where they lie (`LEILA_INDIRECT_DIRECT`): no clamp pass, one argument barrier before the
+-        // execution when anything was written since the last one ([`State::arguments_unsynced`]).
++        // execution when anything was written since the last one ([`State::arguments_unsynced`]). Only for
++        // executions whose clamp is not shared: several records or a count. A single record without a count is
++        // clamped in a batch or a window of records ahead, one clamp and one barrier for many executions; taking
++        // those here put a barrier before each (p130: 830 a frame, the title's lists +1.7 ms against p129).
+         let direct = crate::indirect::direct_on()
++            && (max > 1 || count.is_some())
+             && list.list7().is_some()
+             && args.left(arguments) >= len
+             && counter.as_ref().is_none_or(|(s, at)| s.left(*at) >= 4)
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 954bd91..e68b2d4 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -61,6 +61,8 @@ pub struct Options {
+     pub batch_clamps: u32,
+     pub skip_hash_passes: bool,
+     pub one_submit: bool,
++    /// Each submission's title lists recorded into one host list (the cost of the lists' boundaries).
++    pub one_list: bool,
+     pub merge: bool,
+     pub wait_all: bool,
+     pub wait_lists: bool,
+@@ -92,6 +94,7 @@ impl Default for Options {
+             batch_clamps: 0,
+             skip_hash_passes: false,
+             one_submit: false,
++            one_list: false,
+             merge: true,
+             wait_all: false,
+             wait_lists: false,
+@@ -117,6 +120,7 @@ impl Options {
+             || self.batch_clamps > 0
+             || self.skip_hash_passes
+             || self.one_submit
++            || self.one_list
+             || self.wait_all
+             || self.wait_lists
+             || self.only.is_some()
+@@ -131,6 +135,7 @@ impl Options {
+             batch_clamps: 0,
+             skip_hash_passes: false,
+             one_submit: false,
++            one_list: false,
+             wait_all: false,
+             wait_lists: false,
+             awake: false,
+@@ -2304,6 +2309,22 @@ impl Player {
+                 _ => None,
+             };
+             let mut built = Vec::new();
++            if o.one_list && !lists.is_empty() {
++                let open = self.open(&heap, &mut next)?;
++                let mut stamps = Vec::new();
++                for cmds in lists {
++                    stamps.extend(self.translate(
++                        &open.1,
++                        cmds,
++                        i,
++                        o.detailed.then_some((&heap, &mut next)),
++                        o.wait_all,
++                    ));
++                }
++                built.push(self.close(open, &heap, &mut next, stamps)?);
++                steps.push((delta, built));
++                continue;
++            }
+             for cmds in lists {
+                 let open = self.open(&heap, &mut next)?;
+                 let stamps = self.translate(
+-- 
+2.49.0.windows.1
+

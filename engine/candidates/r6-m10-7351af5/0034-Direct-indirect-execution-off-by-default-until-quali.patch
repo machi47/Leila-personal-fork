@@ -1,0 +1,31 @@
+From 7351af51594eca00b9eb8e65ae2f4c08be819106 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 18:56:51 -0700
+Subject: [PATCH 34/34] Direct indirect execution off by default until
+ qualified (LEILA_INDIRECT_DIRECT=1 opts in)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/indirect.rs | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/indirect.rs b/crates/leila-gpu/src/indirect.rs
+index c1225e0..7447883 100644
+--- a/crates/leila-gpu/src/indirect.rs
++++ b/crates/leila-gpu/src/indirect.rs
+@@ -297,8 +297,10 @@ pub(crate) fn bound_ahead(
+ pub(crate) fn direct_on() -> bool {
+     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     let on = *ON.get_or_init(|| {
+-        let on = std::env::var_os("LEILA_INDIRECT_DIRECT").is_none_or(|v| v != "0");
+-        tracing::info!(on, "indirect records executed where they lie, behind one argument barrier (LEILA_INDIRECT_DIRECT; 0: clamped)");
++        // Off until qualified: executing every record in place lost (p130 28.45 vs p129 29.59 FPS); the narrowed form
++        // (several records or a count) has not been measured yet.
++        let on = std::env::var_os("LEILA_INDIRECT_DIRECT").is_some_and(|v| v == "1");
++        tracing::info!(on, "indirect records executed where they lie, behind one argument barrier (LEILA_INDIRECT_DIRECT=1; default: clamped)");
+         on
+     });
+     on && crate::frame::current() > 120
+-- 
+2.49.0.windows.1
+
