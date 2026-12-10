@@ -769,10 +769,15 @@
       "n083 LEILA_WINDOWS_BAR_MB=0 + LEILA_CARD_WINDOWS_MB=0: device lost while loading; unsupported configuration, now refused at startup (issue #6)",
       "n116/n117 first ONE_CALL form: device lost (one barrier list reused within a call), fixed in 9698080"
     ],
-    "placement_scope": "only the tested placement policies (n082-n084 window caps, n029-n034 texture park) showed no gain; the CPU-read/backing-policy question (issue #5) is open: one bounded run with LEILA_WINDOWS_BAR_MB=0 and LEILA_CARD_WINDOWS_MB=6656 (4096 mapped + 2560 ordinary defaults at a 19 GB budget)",
+    "placement_scope": "tested placement policies (n082-n084 caps, n029-n034 texture park, n132/n133 issue #5) showed no gain; the default never reads windows through mapped memory; page-buffer tiles in PC memory are the untested placement",
     "test_attribution": "the same two leila-gpu tests fail alone on base 981c083 and candidates; three more fail only in the full parallel run; their relation to later changes is unresolved without a comparable base run",
     "open_correctness": "issue #3 alias lifetime gap: blocks promotion of sharing; sharing is off by default and inactive in this title",
     "measured_now": "plan115 (r6-m36-split): LEILA_PARKED_IDLE A/B + heavy/light frame-class report",
     "export": "engine/candidates/r6-m36-1328686 (71 patches) + engineering/r6-closure/data/run_receipts_n079_n127.md"
+  },
+  "window_placement_issue5_20261210": {
+    "runs": "n132/n133 LEILA_WINDOWS_BAR_MB=0 LEILA_CARD_WINDOWS_MB=6656 (21.99/22.16 FPS, card 39.16/38.86) vs n130/n131 defaults (22.30/22.24, 39.01/39.44), r6-m36-split",
+    "placement": "0 windows read over the bus in all four (the mapped GPU_UPLOAD window path is unused by default); on the card 552-572 windows 3.4-3.5 GB; page-buffer windows 1157-1201 (7.3-7.6 GB) with tiles in PC memory 3.30-3.41 GB",
+    "result": "neutral with the same placement; the CPU-read-via-GPU_UPLOAD question is moot in the default (page buffers took over). New question: page-buffer tiles live in PC memory (pool heaps 0 MB on the card of 2048 allowed) and shaders read them ~2.7-3.6k asks a frame"
   }
 }
