@@ -1,0 +1,39 @@
+From b3b8c6f5468d14188bdaf95fe742bf45fed9cb77 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 15:08:17 -0700
+Subject: [PATCH 07/71] Log what the letterbox scan sees at the frame edges
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fg_rect.rs | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/crates/leila-gpu/src/streamline/fg_rect.rs b/crates/leila-gpu/src/streamline/fg_rect.rs
+index 0113d97..e08baef 100644
+--- a/crates/leila-gpu/src/streamline/fg_rect.rs
++++ b/crates/leila-gpu/src/streamline/fg_rect.rs
+@@ -759,6 +759,21 @@ fn read_color(buffer: &ID3D12Resource, size: u64, l: &ColorLayout, display: u32)
+         if n >= l.rows || n < 2 { 0 } else { n }
+     };
+     let (t, b) = (run(0), run(1));
++    static SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    if SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 240 == 0 {
++        // What the edges hold: texels of rows 0, 8, 40 and 130 from each edge, from each strip.
++        let texel = |p: u32, r: u32, s: u32, x: u32| {
++            let at = (l.part * u64::from(s * 2 + p)) as usize + (r * ROW_BYTES + x * l.bpp) as usize;
++            texel_key(l.kind, &bytes[at..at + l.bpp as usize])
++        };
++        let probe = |p: u32| {
++            [0u32, 8, 40, 130].map(|n| {
++                let r = if p == 0 { n } else { l.rows - 1 - n };
++                (n, [0, 1, 2, 3].map(|s| format!("{:x}{}", texel(p, r, s, 0).0, if texel(p, r, s, 0).1 { "d" } else { "" })))
++            })
++        };
++        tracing::info!(top = t, bottom = b, kind = ?l.kind, top_rows = ?probe(0), bottom_rows = ?probe(1), "FSR frame generation: letterbox scan sample");
++    }
+     unsafe { buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
+     let scale = |rows: u32| (u64::from(rows) * u64::from(display)).div_ceil(u64::from(l.height.max(1))) as u32;
+     let (top, bottom) = (scale(t), display.saturating_sub(scale(b)));
+-- 
+2.49.0.windows.1
+

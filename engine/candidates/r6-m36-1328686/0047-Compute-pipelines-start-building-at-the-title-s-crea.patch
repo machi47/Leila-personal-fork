@@ -1,0 +1,99 @@
+From 776c86cbcf4e92f9a82a2104fa55c1487ef834bd Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 12:14:06 -0700
+Subject: [PATCH 47/71] Compute pipelines start building at the title's
+ creation (LEILA_COMPUTE_EARLY=0: at first dispatch); first-bind log says
+ whether made; emit_one prints the census
+
+Free roam (user session, 418 s): 46 of 51 hitches >=300 ms were pipelines compiled at first use; compute
+pipelines block their dispatch (median 511 ms, max 3.1 s from first bind to made).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/pipeline.rs         |  6 +++++-
+ crates/leila-gpu/src/pipeline/make.rs    | 17 ++++++++++++++++-
+ crates/leila-shader/examples/emit_one.rs | 10 ++++++++++
+ 3 files changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/pipeline.rs b/crates/leila-gpu/src/pipeline.rs
+index 2ddd1c9..ca31c74 100644
+--- a/crates/leila-gpu/src/pipeline.rs
++++ b/crates/leila-gpu/src/pipeline.rs
+@@ -448,8 +448,12 @@ pub(crate) fn bound(this: This) {
+         return;
+     }
+     let frame = crate::frame::current();
++    #[cfg(windows)]
++    let ready = make::made_already(&p.host);
++    #[cfg(not(windows))]
++    let ready = false;
+     for shader in &p.shaders {
+-        tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "first bind");
++        tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, ready, "first bind");
+     }
+     #[cfg(windows)]
+     crate::host::trail(|| {
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index d5f7f03..e356a7e 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -1117,12 +1117,27 @@ fn early_start(p: &Arc<Pending>) {
+         return;
+     }
+     let screen = p.screen && screens_first() && screen_early();
+-    if !p.shaders.is_empty() && (p.scene_input || screen || super::library::wanted_early(&p.key)) {
++    // A compute pipeline cannot be left out of a frame the way a draw can (its dispatch is waited for), so every one
++    // starts building when the title creates it, not at its first dispatch: the driver's compile (0.2-3 s for a new
++    // one) then runs while the title streams, off the frame's path.
++    let compute = p.graphics.is_none() && compute_early();
++    if !p.shaders.is_empty() && (p.scene_input || screen || compute || super::library::wanted_early(&p.key)) {
+         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+         start(p, if p.scene_input { REQUESTED } else { EARLY });
+     }
+ }
+ 
++/// LEILA_COMPUTE_EARLY=0: compute pipelines start building at their first dispatch unless used in an earlier run.
++fn compute_early() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_COMPUTE_EARLY").is_none_or(|v| v != "0"))
++}
++
++/// Whether the pipeline is made already (no side effects; for the first-bind log).
++pub(crate) fn made_already(p: &Pending) -> bool {
++    p.made.get().is_some_and(|m| m.is_some())
++}
++
+ fn shared_budget() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+     *ON.get_or_init(|| std::env::var_os("LEILA_PIPELINE_WAIT_SHARED").is_none_or(|v| v != "0"))
+diff --git a/crates/leila-shader/examples/emit_one.rs b/crates/leila-shader/examples/emit_one.rs
+index 4c7ea78..5b19d62 100644
+--- a/crates/leila-shader/examples/emit_one.rs
++++ b/crates/leila-shader/examples/emit_one.rs
+@@ -1,6 +1,7 @@
+ //! Translate title shader containers exactly as the runtime does on an RDNA host (emit::translate under
+ //! with_program, the runtime's host settings), writing each host DXIL as OUT/<hash16>.dxil.
+ //! usage: emit_one OUT_DIR FILE.cdxil...   (host settings: LEILA_HOST_MAX_WAVE=64, raw views 1<<21)
++//! With LEILA_SHADER_CENSUS=1 each shader's instruction census (kinds of DXIL instructions) is printed as a CSV row.
+ use leila_shader::emit;
+ 
+ fn main() {
+@@ -20,6 +21,15 @@ fn main() {
+         match emit::with_program(&hash[..16], || emit::translate(&bytes)) {
+             Ok(shader) => {
+                 std::fs::write(out.join(format!("{}.dxil", &hash[..16])), &shader.dxil).expect("write");
++                if emit::census::enabled() {
++                    if made == 0 && failed == 0 {
++                        println!("file,{}", emit::census::KINDS.join(","));
++                    }
++                    if let Some(c) = emit::census::take(&shader.dxil) {
++                        let counts: Vec<String> = c.counts.iter().map(u32::to_string).collect();
++                        println!("{path},{}", counts.join(","));
++                    }
++                }
+                 made += 1;
+             }
+             Err(e) => {
+-- 
+2.49.0.windows.1
+

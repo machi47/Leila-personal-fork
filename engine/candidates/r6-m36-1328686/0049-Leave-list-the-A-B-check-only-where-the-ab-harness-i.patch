@@ -1,0 +1,31 @@
+From f4e0f8ccf38cc135bdc3050d4265112af8715b25 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 12:18:10 -0700
+Subject: [PATCH 49/71] Leave list: the A/B check only where the ab harness is
+ built (production without it unchanged)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/land/leave.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/land/leave.rs b/crates/leila-gpu/src/land/leave.rs
+index 9832b82..c979262 100644
+--- a/crates/leila-gpu/src/land/leave.rs
++++ b/crates/leila-gpu/src/land/leave.rs
+@@ -48,7 +48,11 @@ fn parse(text: &str) -> Vec<(usize, usize)> {
+ /// With LEILA_AB naming LEILA_LAND_LEAVE, the list holds only in the A/B phases that turn it on (one session, the
+ /// same scenes on and off).
+ fn phase_off() -> bool {
+-    crate::ab::pick("LEILA_LAND_LEAVE") == Some(false)
++    #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
++    if crate::ab::pick("LEILA_LAND_LEAVE") == Some(false) {
++        return true;
++    }
++    false
+ }
+ 
+ pub(crate) fn on() -> bool {
+-- 
+2.49.0.windows.1
+

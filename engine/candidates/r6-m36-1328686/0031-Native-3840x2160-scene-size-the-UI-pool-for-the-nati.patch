@@ -1,0 +1,37 @@
+From 59d8345cc851700d3c49e3424638b7dde429da99 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 17:47:09 -0700
+Subject: [PATCH 31/71] Native 3840x2160 scene: size the UI pool for the native
+ output
+
+The native-size path sized the title's UI pool for 2560x1440 targets whatever
+LEILA_NATIVE_SIZE asked. At 3840x2160 (scene at full size through the
+FidelityFX path in its native mode, render-target heap 8000 MB, scene pool
+1600 MB) the title's bump allocator at +0x56a2afd asked 0x1fe0000 bytes
+(a 3840x2176 four-byte surface) with 0x1e40000 left and stopped at its int3
+two seconds in. The pool now holds two surfaces at the output's size; the
+1440p default is unchanged (94 MB).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/native_1440p.rs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/apps/leila/src/native_1440p.rs b/apps/leila/src/native_1440p.rs
+index 75ebf23..e12519b 100644
+--- a/apps/leila/src/native_1440p.rs
++++ b/apps/leila/src/native_1440p.rs
+@@ -173,7 +173,9 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, series_s: b
+ 
+     ensure!(same(&field::<16>(image, SDR_MODE)?[..], STOCK_SDR_MODE), "unexpected Series X SDR mode");
+ 
+-    let pool_size = ui_pool_bytes(DEFAULT)?;
++    // The pool holds the two legacy 3840x2160 UI surfaces and two at the output's size: sized for 2560x1440 it ran
++    // out at a 3840x2160 output (the title's bump allocator stops at +0x56a2afd asking 0x1fe0000 with 0x1e40000 left).
++    let pool_size = ui_pool_bytes(size())?;
+     let pool = field::<5>(image, UI_POOL)?;
+     ensure!(*pool == [0xb9, 0, 0, 0, 4], "unexpected Series X UI pool size");
+     pool[1..].copy_from_slice(&pool_size.to_le_bytes());
+-- 
+2.49.0.windows.1
+
