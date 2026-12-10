@@ -217,6 +217,21 @@
       "source": "r6m 4ec0643 (LEILA_ASYNC_QUEUE=1)",
       "result": "plan122: -0.3 FPS (21.72 vs 22.04), card idle 2.3 -> 0.8 ms; power-limited card gains nothing from overlap",
       "kept": "yes, default off"
+    },
+    {
+      "name": "legacy-mul-or-form",
+      "source": "LEILA_RDNA_FLOAT=13 (non-RDNA (a==0||b==0) form) offline",
+      "result": "top-29 compute weighted bloat 1.939 vs 1.800 for the RDNA min(|a|,|b|)==0 form: AMD does not share the per-operand compares; keep the min form"
+    },
+    {
+      "name": "cached-blob-isa-rewrite",
+      "source": "leila-gpu example blob_probe (not kept)",
+      "result": "AMD GetCachedBlob for a compute PSO is a 954-byte reference (no ELF, no literals); the pipeline library (host-pipelines.bin 292 KB for thousands of PSOs) likewise: binaries live in the driver's own global shader cache, so post-compile ISA rewriting (e.g. v_mul_dx9_zero_f32) has no in-process route; not pursued (would change global driver state)"
+    },
+    {
+      "name": "bounded-through-i32-phi-select",
+      "source": "scratchpad legacy_why2.py (mirror of opt.rs bounded())",
+      "result": "looking through i32 phis/selects/bitcasts proves +4 of 652 sites (78a7a69c), 0 elsewhere: the values behind them are loads/rsqrt/fdiv; static finiteness proofs are exhausted"
     }
   ],
   "unresolved": [
@@ -227,7 +242,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "GPU work reduction in translated shaders (power-limited card): lane-mask booleans materialised as 0/-1 VGPRs and compared again (v_cndmask +14144 top category; 8-11% VALU in 922e1d0e/5cf00dc3): emit DXIL for both, find the IR source of the i32 round trip, keep masks as i1 end to end; measure with shader_census then ABBA.",
+  "next_action": "Implement legacy_wave_specialization in leila-shader (emit/bitcode/opt.rs pass + Tag::Legacy in lower.rs legacy_mul); validate with emit tests and RGA census (compute) and frame_census (pixel, needs a capture run), then ABBA.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -897,5 +912,24 @@
       "plan122 ABBA (n145 A, n146 B, n147 B, n148 A; production, cache-m12d)": "A 21.84/22.24 FPS (frame 45.8/45.0 ms, card idle 2.40/2.24 ms); B 21.69/21.75 FPS (46.1/46.0 ms, idle 0.60/0.99 ms)",
       "reading": "the overlap happens (card idle -1.5 ms) but the frame does not shorten (+0.6 ms): the card is power-limited, so concurrent work lowers clocks and the same work takes as long or longer. On this card, instruction/work reduction is the GPU lever, not overlap."
     }
+  },
+  "frame_census_20261210": {
+    "tool": "scripts/frame_census.py METER_STDERR SHADER_SAVE_DIR CAPTURE.rgp [stage] [top]: meter pipeline lines (console hashes) -> LEILA_SHADER_SAVE .dxil container digest bytes 12..20 == one of the stage's PAL .api_shader_hash uint64 in the RGP CodeObject ELF -> llvm-objdump (Rust stable toolchain llvm-tools, amdgcn) per hardware stage; console ISA via isa_dump",
+    "run": "n151 (plan123, r6-m40-aq 693783F3, cold cache cache-m41rgp, LEILA_SHADER_SAVE=shaders-m40, meter pipelines; capture rgp/n151.rgp 244 MB, 4493 code objects, 3169 matched); meter pipeline report is capped at 60 rows (cardmeter.rs rank < 60): 25.2 of 43.4 ms",
+    "pixel": "8.25 of 11.47 ms joined. TL_PS_PBR_MATERIAL_* (tiled lighting, ~2.5 ms) x2.1-2.2 console instructions, ~21% of console instructions are v_mul_legacy_f32 (750-1000 each). Time-weighted extra per console instruction 1.205 of which s_delay_alu 0.34 + s_code_end 0.127 are hints/padding; real ~0.74, of which legacy-multiply emulation (v_cmp_neq 0.132, v_min 0.113, v_cndmask ~0.18, v_mul replacing v_mul_legacy) ~0.43 = ~58%",
+    "compute_baseline": "top-29 compute (RGA, emit-lm-base): weighted bloat 1.800; mix_delta 0.722 extra/console inst, legacy-multiply ~0.275 (38%)",
+    "targets": "RGP n015 targets table: compression ON for the main 3840x2160 colour/depth targets: no DCC/HTILE loss"
+  },
+  "legacy_wave_specialization": {
+    "status": "design (2026-12-10), next implementation",
+    "evidence": "legacy_why3.py with roots (loads, sample, rsqrt/sqrt/log/other dx ops, fdiv) assumed bounded: provable legacy sites 467/652 (78a7a69c TL sheen PS), 416/545 (1cd9bc63 TL standard PS), 582/781 (939cfeb9), 95/96 (6318f669 CompositeNMB), 355/577 (5cf00dc3 CS), 299/647 (922e1d0e CS) vs 57-130 today; most remaining blockers are i32 xor/and sign/abs (magnitude-preserving, add to bounded())",
+    "mechanism": [
+      "opt pass after lowering: legacy selects tagged (Tag::Legacy); bounded_assuming(v, K) treats root values as |x| < 2^K (K ~ 20-24) and proves finiteness of operands under that assumption",
+      "per block: split at the first provable legacy site after its roots are defined; ok = AND over roots of fcmp olt |r|, 2^K (NaN and inf fail); c = waveAllTrue(ok) (wave-uniform scalar branch)",
+      "clone the suffix: fast copy with tagged legacy selects replaced by their fmul (min/cmp dead), slow copy unchanged; join block with phis for suffix values used later, original terminator moved to the join; successor phis re-pointed to the join",
+      "exact in both paths: fast path runs only when every active lane's roots are finite and bounded, which is the precondition of the static proof; otherwise the console-exact emulation runs"
+    ],
+    "expected": "PS: ~0.3 of 1.74 instructions per console instruction removed on the fast path (~17% PS VALU); CS ~10-15%; ceiling for all legacy emulation measured earlier ~2.9 ms",
+    "risks": "code size (slow clone out of line), latency hiding (check at first use, not at load), I-cache on 9-12k-instruction lighting PS"
   }
 }
