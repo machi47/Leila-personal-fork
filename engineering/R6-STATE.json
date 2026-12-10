@@ -138,6 +138,17 @@
         "n123"
       ],
       "result": "native leave-out of 8bb272e763f76148 (allocator coalesce, 1 group): 21.92 FPS vs 21.97 control; the f111 replay's 1.4 ms does not exist in the game at 4K. Lead closed."
+    },
+    {
+      "id": "starve-cut",
+      "r6m": "5280162",
+      "exe": "r6-m34-starve (tree 61216bbc, EEE98ED7)",
+      "runs": [
+        "n125 A 22.09 FPS idle 2.45 ms",
+        "n126 B1 STARVE_CUT=4 FLIGHTS=1 21.99 FPS idle 2.60 ms, 0.75-1.35 cuts a frame"
+      ],
+      "result": "neutral on one run per arm: cutting a submission met by an idle card after 4 lists does not shorten the light-frame idle (card-empty time inside our preparation 1.2-1.7 A vs 2.7 B; the extra submit adds a write watch ask). plan113 stopped by Claude Code under system memory pressure during n127 (B0); n127/n128 not measured.",
+      "note": "the remaining idle needs preparation itself to get shorter (lists' steps: 8.6k refresh checks a frame, 88% no-op; write watch per submission), not more submissions"
     }
   ],
   "unresolved": [
@@ -145,7 +156,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "plan113 (r6-m34-starve): A / B1 (STARVE_CUT=4, FLIGHTS=1) / B0 (FLIGHTS=0) / A. If positive: tune N and make default; then attack the lists' steps cost (8.6k refresh checks a frame, 88% no-op) on the critical path.",
+  "next_action": "Re-run plan113 n127 (B0) only if pursuing; otherwise shorten the critical preparation: per-submission write-watch ask and the no-op refresh checks in the lists' steps (heavy frame's first submission), measured by the card-empty-by-phase line (r6m e4573f9).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
