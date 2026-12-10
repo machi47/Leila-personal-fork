@@ -222,3 +222,21 @@ session variance on the same code path (n077 had prep 16.7). The frame is held b
 Next: r6m baf177a adds a 10 s line saying what the aliased memory is (buffers not one run, buffers over an aliased
 run, unmatched alias lookups, 4 MB windows over pages another view maps); run n081 with it to choose the coverage
 (exact buffers are evidently not where the title's aliases are).
+
+#### n081 (r6-m21b = r6m baf177a, LEILA_PHYS_IDENTITY=1, native, same save): where the title's aliases are
+
+22.15 FPS, frame 45.1 ms, card lists 39.78 ms, card idle 2.10 ms, copy-back 4.14 ms, copies 2.73 ms (same code path
+as n079/n080 apart from the counters; no sharing to speak of). Cumulative at 237 s:
+- registered title buffers not one live run (private memory, scattered pages, mixed generations): 3,864;
+- registered buffers that are one live run: 136 (canonical); of them over an aliased run: 132 (455 MB);
+- alias lookups by a registered buffer with no registered buffer of the same run, length and access: 132 (455 MB);
+  shared: 2; retired 18; drained before unmap 0; orphan landings 0;
+- 4 MB windows made over pages another view maps: 1,812 (11.3 GB made over the run, windows come and go).
+
+So the second view of the title's aliased memory is reached through loose windows (unregistered addresses), not
+through another registered buffer of the same shape: exact buffer-to-buffer sharing covers ~nothing in this title.
+Any physical-identity effect requires window coverage, i.e. the review's workstream 1 proper (title-view bindings,
+including partial windows, over one physical backing), not more exact-match eligibility.
+
+Ceiling at native, from these runs: the frame (45.1 ms) is the card's lists (39.8 ms) plus 2.1 ms idle plus ~3 ms;
+removing every CPU-side memory cost could reach ~41 ms (~24 FPS) at best. The card's own time is the wall for 60 FPS.
