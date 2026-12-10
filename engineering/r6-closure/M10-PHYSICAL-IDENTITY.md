@@ -166,3 +166,45 @@ Chosen form (shared Arc; state per physical byte):
    alias entry in `S.aliases`, bump BUFFERS_CHANGED and remove the registry key.
 5. Canonicalize the ~15 external `span()` / `.start` comparisons (list above), then build a candidate.
 6. Measure with two native sessions, same save, 200 s: landed pieces, copy_stale bytes, idle, frame.
+
+#### Candidate r6-m21 (r6m 6b12977) reconciled with the review (review/r6-memory-plan-20261209, 2f378e8)
+
+Form: one `Shadow` per exact physical run of a registered copied buffer, shared by alias entries (`Entry.shadow` = the
+same Arc); the shadow translates alias addresses at its address-taking methods (`canon`, `canon_range`, `span_at`,
+`each_view_overlap`, `ahead_in_own`); registry `SHARED_RUNS` keyed (handle, generation, offset) + len + allow_uav,
+weak; LEILA_PHYS_IDENTITY=1, default off.
+
+Review concerns already covered by the candidate:
+- First-view backings are registered at creation whether or not a second view exists yet (`share_register`).
+- Generation-qualified key; the canonical view's run is re-validated (`inplace::physical_run`) before an alias binds.
+- One backing per run: creation and registration happen under the buffer-table write lock (no racing duplicates);
+  admission and residency count once.
+- `nothing_new_all` → `new_look` translates its range; quick lookup cache invalidated by any buffer-table write;
+  pending ranges (`writing`) stored in own addresses; descriptor `gpu`/`offset`/`offset_in`/`left` translate.
+- Lock order: view table released before `shadow::views_gone`; registry released before the buffer table; lookup takes
+  buffer table → registry → view table, never the reverse.
+- Incompatible access (`allow_uav` differs) keeps today's separate shadow with today's coherence (landing + re-upload),
+  not an unsynchronized copy.
+- Outside span users comparing a command-stream address with the shadow's span: card_steps 185/546/808, lazy
+  `hot_within`, place 545, memory.rs page directory (close/fill/take/stale), winreads `read`, host.rs refresh preparation
+  (canonical ranges) and the overwrite check before deferred refreshes (`each_view_overlap`), `send_copied`.
+
+Gaps found and fixed in this candidate:
+- `Shadow::nothing_new_with` (host.rs 12428-12912 callers) neither translated its address nor its `ahead` ranges: an
+  alias range clamped to empty and reported "nothing new". Now translated; `ahead` restated per view, merged, clipped.
+- The relay line (`Line::joined`) recorded a write declared through B only at B: a wait over A missed it. Now a write
+  through any view of a shared shadow is pending at every view (reads through either alias wait for it).
+- A unmapped while a GPU write made through B awaits landing: landings went to A's old address. Now
+  `shared_views_unmapping(ranges)` runs in xmem `remapping_and_views` before any view lock and waits for the relay to
+  land pending writes over a shared shadow's own view (`host::land_before_remap`, the mechanism CopyPageMappings
+  already uses); the shadow is then retired from lookup and marked orphaned.
+
+Remaining gap (not fixed here; workstream 1 proper): work recorded against the shared shadow but submitted after its
+own view went still lands through the old address. Counted (`orphan_landings`, warned). The fix is the review's split:
+title-view binding vs physical backing with an owned mapping for bytes and live-view watch queries.
+
+Test baseline: the full parallel leila-gpu suite shows 5 failures with this candidate. Run alone, the same two fail on the
+base 981c083 and on the candidate (`shader_cache::every_switch_of_the_translator_is_in_the_key`,
+`pipeline::make::a_new_first_use_queues_its_siblings`); the other three (`first_use_is_made_by_a_worker`,
+`pending_pipeline_is_recorded_for_the_next_launch`, `watch::ask_once_by_res_splits_reservations_without_refusals`)
+pass alone on both: order-dependent in the full run, not this change.
