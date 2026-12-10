@@ -240,3 +240,13 @@ including partial windows, over one physical backing), not more exact-match elig
 
 Ceiling at native, from these runs: the frame (45.1 ms) is the card's lists (39.8 ms) plus 2.1 ms idle plus ~3 ms;
 removing every CPU-side memory cost could reach ~41 ms (~24 FPS) at best. The card's own time is the wall for 60 FPS.
+
+#### n082 (r6-m21b, LEILA_WINDOW_READS=1, native, same save): where shaders read windows from
+
+21.61 FPS, card lists 39.70 ms. Per frame, by 600-frame period: from windows in the PC's memory 0.9-5.0 MB counted
+exactly, 225-342 MB wide upper bound (unsized root views and heap views counted to the end of their window); from
+windows on the card 93-101 MB exact, 533-952 MB wide; ~710-727 windows read. The exact PC bytes are 0.2-0.8 ms of
+bus time; the wide bound would be 37-56 ms, so the truth decides whether window placement is a card-time lever.
+Dose test next (n083): every window in the PC's memory (LEILA_WINDOWS_BAR_MB=0, LEILA_CARD_WINDOWS_MB=0).
+Also: copy-back runs on the relay at ~0.4 GB/s (1.6 MB in 4.1 ms a frame), consistent with CPU reads of mapped
+(GPU_UPLOAD) windows: review workstream 2.
