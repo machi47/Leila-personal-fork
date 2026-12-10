@@ -221,7 +221,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Owner decision pending (2026-12-10 report): no identified exact lever above ~1-3 ms remains; options reported: keep chipping (low-20s FPS), change the target (internal resolution or quality), or pause. Resume from here.",
+  "next_action": "2026-12-10 late: owner decision still pending (native 4K 60 FPS unreachable with equivalent work on measured bounds: title lists ~39 ms card, all compatibility overhead ~13 ms). Closed today: 34fb51b8 exact rewrite, native half, FSR version (cost only), sampler bias, DX9 multiply NaN form. Remaining sub-noise items: movrel alloca window in 7b2c3c1d (~0.3 ms), uniform-operand DX9 multiply (~0.35 ms), ActivateRays spills (<=0.4 ms). Open correctness item: owner-seen dark skin speckle on Lucia (n140, cutscene ~100 s after start), cause unknown, awaiting whether it recurs at the same shot. Export current: engine/candidates/r6-m39-b864a9c.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
