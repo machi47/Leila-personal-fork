@@ -197,6 +197,14 @@
       "id": "native-half",
       "date": "2026-12-10",
       "result": "not a lever: console shaders in the audit set use 87 FP16/packed ops of 56,837 VALU (0.2 %); nothing for native half to recover"
+    },
+    {
+      "id": "sampler-mip-bias",
+      "date": "2026-12-10",
+      "source": "r6m 9a0cb2b / b864a9c (census + LEILA_SAMPLER_BIAS_ADD), builds r6-m38-bias, r6-m39-census (tree 74afd33b, exe 606CEC19)",
+      "census": "the title makes 64 console samplers in a run, all mip bias 0 (39 point/linear, 12 aniso x4, 6 aniso x8, 7 aniso x1); static samplers (cache static-samplers.txt) 26, 24 at bias 0, one -0.5, one -1.5 aniso x2",
+      "runs": "plan119 n140 default 22.20 FPS card 39.11 / n141 lift 22.12, 39.33; plan120 n142 default 22.27, 39.11 / n143 lift 21.97, 39.47",
+      "result": "no lever: sampler bias is 0 at native; the lift changes nothing. Owner-observed dark skin speckle on Lucia in n140 (cutscene ~100 s) is NOT explained by bias (n141 drew the same samplers); no draws dropped for pipelines in n140/n141. Cause open; not reproduced on request yet"
     }
   ],
   "unresolved": [
