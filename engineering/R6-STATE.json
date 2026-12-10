@@ -221,7 +221,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "2026-12-10 late: owner direction pending. If none: async_compute_slice (the only remaining architectural item with a bound above noise, ~1 ms expected). Sub-noise items: movrel alloca window 7b2c3c1d (~0.3 ms), uniform-operand DX9 multiply (~0.35 ms), ActivateRays spills (<=0.4 ms). Open correctness item: owner-seen skin speckle on Lucia (n140), cause unknown, awaiting recurrence.",
+  "next_action": "Implement async_compute_slice steps 1-4 (LEILA_ASYNC_QUEUE=1, default off), then step 5. Open correctness item: owner-seen skin speckle on Lucia (n140), awaiting recurrence.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -853,10 +853,25 @@
     "replay_caveat": "f111 replay splits (dispatches 11.2, geometry 2.8 of 26.4 ms) do not carry to the game: the replay holds 22.1 GB with system-memory traffic"
   },
   "async_compute_slice": {
-    "status": "scoped, not started (2026-12-10)",
+    "status": "design fixed, implementation starting (2026-12-10); default off behind LEILA_ASYNC_QUEUE=1",
     "bound": "title compute-queue lists 2.25-2.37 ms/frame in 12 lists; planner n104 (LEILA_ASYNC_QUEUE=plan): 9.0 compute submissions/frame placeable, 1.9 without a wait, 11.1 cross-queue waits (6.0 texture state moved first, 2.6 values written by the other queue's flight, 2.5 card copies)",
     "expected": "<= 2.1 ms overlap; realistically ~1 ms on the power-limited card",
     "scope": "host.rs submit() keeps one timeline (self.submitted + self.fence, ~40 uses across 19.5k lines): flights, landing, retirement, allocator recycling and card copies all key on it. Needs: COMPUTE-type host lists for title compute lists (no PIXEL_SHADER_RESOURCE/drawing-state barriers on them; planner's NOW/READ cases transition on the direct queue first), a host compute queue with its own fence, cross-queue Wait() per planner, and per-queue completion in every 'done when fence >= v' check",
-    "entry_points": "host/two_queues.rs (Plan::place, Engine::Compute), host.rs submit() 9008, settle() 8837, card_done() 7771; LEILA_ASYNC_QUEUE=1 currently warns and plans only"
+    "entry_points": "host/two_queues.rs (Plan::place, Engine::Compute), host.rs submit() 9008, settle() 8837, card_done() 7771; LEILA_ASYNC_QUEUE=1 currently warns and plans only",
+    "facts": [
+      "host lists come from one DIRECT pool (host.rs make_list ~6870) with a DIRECT prelude list each (make_prelude); any title list can take any host list",
+      "D3D12 needs list type == queue type, so title compute lists must be recorded into COMPUTE host lists from a second pool at record time",
+      "the title's list kind is known at CreateCommandList (list.rs create_list/new_list kind) and in thin recording (Recording::kind); two_queues::for_title marks the submitting queue kind",
+      "submit() (host.rs ~9008) sends [our preludes/card copies/checks (DIRECT)] + title lists in one call and signals one value *submitted on self.fence; FINISHED holds the last finished submission number",
+      "~80 sites in 17 files read self.fence/h.fence completion or wait_host_fence; FINISHED is set at host.rs 8354, 8960, 9701",
+      "n104 planner: compute submissions never hold STATE or TWINS; 6.2/9 READ (combined PS|NPS read: name NPS alone on compute lists), 5.9/9 NOW (texture in a drawing state: transition on the direct queue first)"
+    ],
+    "steps": [
+      "1. COMPUTE host-list pool (make_list_of(kind)) used for title lists whose kind is COMPUTE when LEILA_ASYNC_QUEUE=1; audit translation paths reachable from compute lists for graphics-only calls (draw.rs, compose.rs, mesh_rest.rs, pagebuf.rs, mirror.rs, indirect.rs, resource.rs SetGraphicsRootSignature/OMSetRenderTargets/IASetPrimitiveTopology/RSSetViewports)",
+      "2. barrier/state translation on compute lists: combined read -> NON_PIXEL_SHADER_RESOURCE; transitions from drawing states go to the prelude on the direct queue (handoff)",
+      "3. host compute queue + fence (Host.compute: queue, fence, value); in submit(), a compute-placed submission sends our lists on the direct queue and signals direct, then compute Wait(direct, that value), ExecuteCommandLists(title compute lists), Signal(compute, v); direct submissions Wait(compute, v) where Plan::place returns a wait",
+      "4. completion: map submission number -> (engine, value); completed() = largest k with every submission <= k done on its own fence; replace direct-fence completion reads and wait_host_fence on submission values with it; FINISHED from completed()",
+      "5. tests: plan/completion unit tests; in-game: device stability over a full bench run, picture check by owner, then ABBA vs LEILA_ASYNC_QUEUE=plan"
+    ]
   }
 }
