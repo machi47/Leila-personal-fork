@@ -99,6 +99,15 @@
         "n101"
       ],
       "result": "neutral: 0 aliases; mirror regions at different title-grid phases, and no second window over the same pages even with section-offset naming; take_landed re-uploads 0 bytes in the current build"
+    },
+    {
+      "id": "M12-i1-select-logic",
+      "date": "2026-12-09",
+      "source": "r6m 3762f78, build r6-m28-i1logic (sha E978E5EB...)",
+      "what": "LEILA_I1_SELECT_LOGIC=1: select i1 c,a,b emitted as (c&a)|(~c&b) so AMD keeps lane masks in SGPRs instead of promoting to 32-bit (0/-1 VGPR + v_cndmask + v_cmp_ne)",
+      "offline": "RGA gfx1100 five hot programs: VALU 37385 -> 35680 (-4.6%), SALU up (922e1d0e +3053), 8bbcbda6 +3.4% VALU with SGPR spills; f111 replay ABAB x3 busy 24.53/24.53 ms, picture identical",
+      "native_abba": "plan105 n107 A 22.04 FPS / n108 B 22.02 / n109 B 21.91 / n110 A 22.01; card meter ~46 ms all four",
+      "verdict": "neutral; switch kept, off by default. Per-shader VALU cuts of a few percent on ~4 ms of programs are below run noise (expected 0.1-0.2 ms)."
     }
   ],
   "unresolved": [
@@ -106,7 +115,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "Offline RGA loop on the 28 hot programs: remove boolean round trips through VGPRs (select i1 -> i32 -1/0 then icmp ne 0, through phis) by keeping console lane-mask/VCC values as i1 in DXIL where every use is boolean; then descriptor-field decodes and buffer bounds checks. Accept a change only with identical results by construction and fewer gfx1100 VALU; then native ABBA.",
+  "next_action": "Resolve the measurement conflict: in-game card meter gives PS_CompositeIndirectDrawBlend 3.14 ms, CS_ScreenProbes_TemporalResolve_ReflectiveCaustics 2.79, TL_PS_NoDir_PBR_MATERIAL_STANDARD 1.46 at native, but f111 replay gives 0.005/0.074/0.001 ms. plan106 (n111-n113) leaves each out in game; the frame-time drop is the true cost. Then attack the largest verified pass (VGPR/occupancy: PC uses 1.4-2.2x console VGPRs on hot programs).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -349,7 +358,8 @@
       "n089/n090 Anti-Lag driver": "21.85/21.89 FPS, card lists 39.9 -> neutral; the wait is back-pressure"
     },
     "n104": "LEILA_ASYNC_QUEUE=plan: 9.0 title compute-queue submissions/frame, 1.9 without wait, 11.1 cross-queue waits",
-    "n105": "LEILA_CARD_TIMES=1 native: compute-queue lists 2.35 ms/frame (12), direct 37.6 ms (104), busy 40.6 of 45.9 ms"
+    "n105": "LEILA_CARD_TIMES=1 native: compute-queue lists 2.35 ms/frame (12), direct 37.6 ms (104), busy 40.6 of 45.9 ms",
+    "plan105_i1_abba": "n107-n110 native 4K, r6-m28-i1logic: A 22.04/22.01 FPS, B (LEILA_I1_SELECT_LOGIC=1) 22.02/21.91"
   },
   "critical_path_finding": {
     "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
