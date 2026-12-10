@@ -281,3 +281,21 @@ canonical window (one resource, no alias barriers; the review's narrower class),
 write-watch fan-out, line.written expansion, unmap drain and detach. Window lengths are multiples of 4 MiB set by
 the asks, so a mirror can also be a prefix/suffix of its canonical window: alias slots need (base, length, offset).
 Sharing removes mirror re-uploads and duplicate card copies; landing itself goes only with landing on demand (Part B).
+
+### M11 mirror-window sharing: built, engaged nowhere (r6m 7edacff, dbce8f8, e84a1f2)
+
+- 7edacff: windows showing the same generation-qualified page list (`inplace::page_key`) share one card copy as Part
+  A aliases (translation, fan-out, unmap drain, detach; both keys rechecked under the registry lock; alias windows
+  weak, reached by `for_each_overlapping`). Tests: page keys over scattered mirrors, alias/detach/retire.
+- ABBA n093-n096 (`LEILA_WINDOW_SHARE=1` in n094/n095): 46.0 / 45.8 / 45.2 / 45.5 ms; 183-190 canonical windows,
+  **0 aliases**. Mirror regions of section 0xde0 sit at different phases of the title's 4 MiB grid.
+- dbce8f8: windows in aliased linear regions named on the section-offset grid; unregistered mirror windows found
+  through the other views of the first page. ABBA n097-n100: 45.8 / 46.2 / 45.4 / 44.9 ms; 210-220 canonical, 25-34
+  named by section offset, **0 aliases**: no second window ever covers the same pages.
+- e84a1f2 census (n101, `LEILA_ALIAS_MAP=1`): **0 bytes** taken again through `take_landed` in 3,000 frames. The
+  2026-12-07 attribution (78 % via `update_free → copy_stale → take_landed`) predates the default changed-bytes
+  upload path (`take_into`); it does not describe the current build.
+
+Conclusion: mirror sharing removes no traffic in this title as it runs now (kept, off by default). The landing
+ceiling (n077, 1.75 ms) stands; its current consumers must be measured again (`LEILA_LAND_READS=1`, first-touch
+call sites) before Part B (landing on demand) is built.
