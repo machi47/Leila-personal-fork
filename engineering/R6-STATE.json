@@ -186,6 +186,17 @@
     {
       "id": "host-compute-queue-sizing",
       "result": "not started: bounded at the title's compute-queue card time, 2.1 ms/frame in 12 lists with ~11 cross-queue waits (n007/n008), on a card at its power limit"
+    },
+    {
+      "id": "34fb51b8-exact-plain-multiply",
+      "date": "2026-12-10",
+      "method": "runtime-exact emit (emit_one from r6m 2f4ba26, emit_env.sh) + legacy_why.py",
+      "result": "rejected: 158 DX9 multiplies; 8 provably finite; blockers rsqrt (33), fdiv (69), texture gather/load/sample (81), loop phis (68), constants (113) - the title relies on 0*inf=0 (e.g. v*rsqrt(dot(v,v)) of a zero vector, x/0 in temporal history); exact gain ~0.07 ms"
+    },
+    {
+      "id": "native-half",
+      "date": "2026-12-10",
+      "result": "not a lever: console shaders in the audit set use 87 FP16/packed ops of 56,837 VALU (0.2 %); nothing for native half to recover"
     }
   ],
   "unresolved": [
@@ -196,7 +207,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Owner decision pending on direction (reported 2026-12-10). Without one: pass substitution via the modpack override path, starting with 34fb51b8 (2.0 ms by leave-out): exact plain multiplies where the console code's operands are finite by construction (+511 of +558 extra VALU are DX9-multiply emulation), validated by replay picture identity, then in-game A/B.",
+  "next_action": "Owner decision pending (2026-12-10 report): no identified exact lever above ~1-3 ms remains; options reported: keep chipping (low-20s FPS), change the target (internal resolution or quality), or pause. Resume from here.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
