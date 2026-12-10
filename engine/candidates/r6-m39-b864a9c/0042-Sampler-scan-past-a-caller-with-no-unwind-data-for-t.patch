@@ -1,0 +1,111 @@
+From 79fb9aac22d119b4d2a788d28c96fc78c9823f4f Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 05:27:27 -0700
+Subject: [PATCH 42/75] Sampler: scan past a caller with no unwind data for the
+ next return address
+
+A frame in generated code or a hook trampoline ended every stack walk, so 33% of the
+submit thread's samples at native (a timed sleep loop in the AMD driver) had no caller
+of ours. The walk now takes the first value up the stack that points just past a call
+in an image with unwind data, marked as scanned.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-loader/src/crash.rs   | 59 +++++++++++++++++++++++++++++-
+ crates/leila-loader/src/sampler.rs |  3 ++
+ 2 files changed, 61 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-loader/src/crash.rs b/crates/leila-loader/src/crash.rs
+index c94f36c..af49c52 100644
+--- a/crates/leila-loader/src/crash.rs
++++ b/crates/leila-loader/src/crash.rs
+@@ -668,6 +668,38 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
+ 
+ #[cfg(any(test, feature = "diagnostics"))]
+ #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++/// Marks, in a walked stack, where frames were found by scanning past a caller with no unwind data: the frames after
++/// it are a heuristic (a stale return address can be taken for a live one).
++pub(crate) const SCANNED: u64 = 0x5ca;
++const SCAN_BYTES: usize = 16 << 10;
++
++/// Whether the bytes before `address` end in a call instruction (rel32, or `FF /2` through a register or memory).
++fn after_call(address: u64) -> bool {
++    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
++    use windows_sys::Win32::System::Threading::GetCurrentProcess;
++    let mut code = [0u8; 8];
++    let mut read = 0usize;
++    let ok = unsafe {
++        ReadProcessMemory(GetCurrentProcess(), (address - 8) as *const _, code.as_mut_ptr().cast(), 8, &mut read)
++    } != 0;
++    if !ok || read != 8 {
++        return false;
++    }
++    let back = |n: usize| code[8 - n];
++    if back(5) == 0xE8 {
++        return true;
++    }
++    let call = |len: usize, ok: fn(u8, u8) -> bool| back(len) == 0xFF && back(len - 1) & 0x38 == 0x10 && {
++        let m = back(len - 1);
++        ok(m >> 6, m & 7)
++    };
++    call(2, |md, rm| md == 3 || (md == 0 && rm != 4 && rm != 5))
++        || call(3, |md, rm| (md == 1 && rm != 4) || (md == 0 && rm == 4))
++        || call(4, |md, rm| md == 1 && rm == 4)
++        || call(6, |md, rm| (md == 2 && rm != 4) || (md == 0 && rm == 5))
++        || call(7, |md, rm| md == 2 && rm == 4)
++}
++
+ pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mut Vec<u64>, max: usize) {
+     let mut aligned = Aligned16(context);
+     let context = &mut aligned.0;
+@@ -692,7 +724,32 @@ pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mu
+         }
+         let mut image = 0;
+         let entry = unsafe { RtlLookupFunctionEntry(context.Rip, &mut image, null_mut()) };
+-        if entry.is_null() {
++        if entry.is_null() && frames.len() > 1 {
++            // A caller with no unwind data (a hook's trampoline, generated code): take the first value up the stack
++            // that points just past a call in an image with unwind data, and go on from there.
++            let mut at = rsp;
++            let found = loop {
++                if at + 8 > buf_hi || at >= rsp + SCAN_BYTES {
++                    break None;
++                }
++                let value = unsafe { (at as *const u64).read_unaligned() };
++                let mut image = 0;
++                if value > 0x10000
++                    && !unsafe { RtlLookupFunctionEntry(value, &mut image, null_mut()) }.is_null()
++                    && after_call(value)
++                {
++                    break Some((value, at));
++                }
++                at += 8;
++            };
++            let Some((rip, slot)) = found else { break };
++            frames.push(SCANNED);
++            if frames.len() >= max {
++                break;
++            }
++            context.Rip = rip;
++            context.Rsp = (slot + 8) as u64;
++        } else if entry.is_null() {
+             context.Rip = unsafe { (rsp as *const u64).read_unaligned() };
+             context.Rsp += 8;
+         } else {
+diff --git a/crates/leila-loader/src/sampler.rs b/crates/leila-loader/src/sampler.rs
+index c6ce91c..c088eaf 100644
+--- a/crates/leila-loader/src/sampler.rs
++++ b/crates/leila-loader/src/sampler.rs
+@@ -314,6 +314,9 @@ fn function_start(address: u64) -> Option<u32> {
+ 
+ fn name_of(address: u64, symbols: Option<&Symbols>) -> Name {
+     let unnamed = |s: String| Name { function: s, line: String::new() };
++    if address == crate::crash::SCANNED {
++        return unnamed("(scanned past a frame with no unwind data)".to_owned());
++    }
+     let Some((file, ours)) = module_of(address) else {
+         return unnamed(format!("{address:#x}"));
+     };
+-- 
+2.49.0.windows.1
+

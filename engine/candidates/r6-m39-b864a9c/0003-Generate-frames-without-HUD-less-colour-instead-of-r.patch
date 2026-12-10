@@ -1,0 +1,50 @@
+From 59adb333f32d7d13c1c44533d647a4c320c8d957 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 13:58:37 -0700
+Subject: [PATCH 03/75] Generate frames without HUD-less colour instead of
+ refusing generation
+
+On the installed build 30% of gameplay frames had no HUD-less capture
+(none held at all, not a mismatched identity). Each was refused, which
+turned generation off for that present and reset interpolation history.
+Measured with LEILA_FRAMEGEN_HUDLESS=0: 70% -> 100% of rendered frames
+receive a generated frame, ~33.4 -> ~37.6 displayed FPS, rendered FPS
+unchanged within noise. Keep the HUD-less colour whenever a capture
+exists and fall back to plain interpolation only for frames without one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fsr.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index f40ccce..fe573f2 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -773,6 +773,8 @@ pub(super) fn take_hudless(captures: &mut Vec<super::Copied>, shown: Option<usiz
+     ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id))
+ }
+ 
++static HUDLESS_FALLBACKS: AtomicU64 = AtomicU64::new(0);
++
+ #[allow(clippy::too_many_arguments)]
+ pub(crate) fn before_present(
+     device: &ID3D12Device,
+@@ -843,9 +845,12 @@ pub(crate) fn before_present(
+     if fresh.is_some() && super::hudless_wanted() && hudless.is_none() {
+         static SAID: AtomicU64 = AtomicU64::new(0);
+         if SAID.fetch_add(1, Relaxed) % 60 == 0 {
+-            tracing::info!(input_id = ?input_id, host_frame, "FidelityFX HUD-less capture missing for this input: {}", super::hudless_held(base.0));
++            tracing::info!(input_id = ?input_id, host_frame, "FidelityFX HUD-less capture missing for this input, generating without it: {}", super::hudless_held(base.0));
+         }
+-        reason = Some("matching_hudless_color_unavailable"); fresh = None;
++        // Generate without the HUD-less colour rather than refusing: a refusal turns generation
++        // off for this present and resets interpolation history, so the next frame starts over.
++        // Without it FSR interpolates the finished image (HUD included) for this one frame.
++        HUDLESS_FALLBACKS.fetch_add(1, Relaxed);
+     }
+     let mut copied_color = None;
+     if fresh.is_some() && async_requested() && hudless.is_some() && captured.as_ref().is_none_or(|copy| copy.owner.is_none()) {
+-- 
+2.49.0.windows.1
+

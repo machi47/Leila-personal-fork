@@ -1,0 +1,203 @@
+From 889507c3db603d362a8156bf8ccbd0755ed5ab30 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 18:39:53 -0700
+Subject: [PATCH 55/75] Radeon Anti-Lag taken over for this process (Anti-Lag 2
+ SDK), off by default
+
+The driver's Anti-Lag sleeps inside Present. Our presents come from the submitting thread and the pacing
+thread; native profiles n086/n087 show the submitting thread 15.8 % waiting on a driver lock in
+ExecuteCommandLists (the card-copies list) against 18.4 % of the pacing thread inside Present, and the
+submitting thread itself asleep in Present 15.6 %. AmdExtD3DCreateInterface(IID_IAmdExtAntiLagApi) +
+UpdateAntiLagState(APIData_v1 eMode=2), the SDK's own initialisation, after device creation; the user's
+global setting is untouched. LEILA_ANTI_LAG=driver leaves it to the driver, =on turns Anti-Lag 2 on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/antilag.rs | 148 ++++++++++++++++++++++++++++++++
+ crates/leila-gpu/src/host.rs    |   1 +
+ crates/leila-gpu/src/lib.rs     |   2 +
+ 3 files changed, 151 insertions(+)
+ create mode 100644 crates/leila-gpu/src/antilag.rs
+
+diff --git a/crates/leila-gpu/src/antilag.rs b/crates/leila-gpu/src/antilag.rs
+new file mode 100644
+index 0000000..979e291
+--- /dev/null
++++ b/crates/leila-gpu/src/antilag.rs
+@@ -0,0 +1,148 @@
++//! Radeon Anti-Lag, taken over for this process.
++//!
++//! With Anti-Lag on in the driver's settings, AMD's driver delays the thread that presents, inside `Present`, in a
++//! timed sleep. Our presents come from the submitting thread and from the pacing thread (held presents), and the
++//! sleep happens inside the driver: the submitting thread is put to sleep there, and while the pacing thread sleeps
++//! in a present, the submitting thread's `ExecuteCommandLists` waits on a lock of the driver (native profiles n086,
++//! n087: 15.8 % of the submitting thread's samples waiting on a driver lock in `ExecuteCommandLists`, against 18.4 %
++//! of the pacing thread's inside `Present`). Either way the card runs out of work at the start of a frame while our
++//! thread is held. The delay is meant for a game whose own thread samples input; here it only starves the card.
++//!
++//! AMD's Anti-Lag 2 SDK (MIT, `ffx_antilag2_dx12.h`) lets an application take the setting for itself through the
++//! driver's extension entry point: `AmdExtD3DCreateInterface(device, IID_IAmdExtAntiLagApi)`, then
++//! `UpdateAntiLagState(APIData_v1 { eMode: 2 })` (2: off). That is the SDK's own initialisation; the user's global
++//! setting is left as it is. `LEILA_ANTI_LAG=driver` leaves the driver's behaviour alone, `LEILA_ANTI_LAG=on` takes
++//! it over and turns Anti-Lag 2 on instead.
++
++use std::ffi::c_void;
++use std::sync::OnceLock;
++
++use windows::Win32::Graphics::Direct3D12::ID3D12Device;
++use windows::core::{GUID, HRESULT, Interface, s};
++
++/// `IAmdExtAntiLagApi` (ffx_antilag2_dx12.h).
++const IID_ANTI_LAG: GUID = GUID::from_u128(0x44085fbe_e839_40c5_bf38_0ebc5ab4d0a6);
++
++/// `APIData_v1` (ffx_antilag2_dx12.h): 32 bytes.
++#[repr(C)]
++struct ApiDataV1 {
++    size: u32,
++    version: u32,
++    mode: u32,
++    control: *const u8,
++    control_len: u32,
++    max_fps: u32,
++}
++
++const _: () = assert!(std::mem::size_of::<ApiDataV1>() == 32);
++
++#[repr(C)]
++struct AntiLagVtbl {
++    query_interface: usize,
++    add_ref: usize,
++    release: usize,
++    update_anti_lag_state: unsafe extern "system" fn(this: *mut c_void, data: *mut c_void) -> HRESULT,
++}
++
++/// The interface is kept for the life of the process: releasing it hands Anti-Lag back to the driver.
++struct Held(usize);
++
++static HELD: OnceLock<Option<Held>> = OnceLock::new();
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Wanted {
++    Driver,
++    Off,
++    On,
++}
++
++fn wanted(value: Option<&str>) -> Wanted {
++    match value.map(str::trim) {
++        Some("driver") => Wanted::Driver,
++        Some("on" | "1") => Wanted::On,
++        _ => Wanted::Off,
++    }
++}
++
++const MODE_ON: u32 = 1;
++const MODE_OFF: u32 = 2;
++
++fn mode(wanted: Wanted) -> Option<u32> {
++    match wanted {
++        Wanted::Driver => None,
++        Wanted::Off => Some(MODE_OFF),
++        Wanted::On => Some(MODE_ON),
++    }
++}
++
++/// Takes Anti-Lag over for this process right after the device is made. Does nothing off AMD's driver.
++pub(crate) fn take_over(device: &ID3D12Device) {
++    HELD.get_or_init(|| {
++        let asked = wanted(std::env::var("LEILA_ANTI_LAG").ok().as_deref());
++        let Some(mode) = mode(asked) else {
++            tracing::info!("Radeon Anti-Lag left to the driver's settings (LEILA_ANTI_LAG=driver)");
++            return None;
++        };
++        match unsafe { take(device, mode) } {
++            Ok(held) => {
++                tracing::info!(
++                    mode = if mode == MODE_OFF { "off" } else { "on" },
++                    "Radeon Anti-Lag taken over for this process (Anti-Lag 2 SDK); the driver no longer delays our presents \
++                     unless asked (LEILA_ANTI_LAG=driver leaves it to the driver)"
++                );
++                Some(held)
++            }
++            Err(e) => {
++                tracing::info!(error = %e, "Radeon Anti-Lag not taken over (not AMD's driver, or no Anti-Lag 2 interface)");
++                None
++            }
++        }
++    });
++}
++
++unsafe fn take(device: &ID3D12Device, mode: u32) -> windows::core::Result<Held> {
++    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
++    type Create = unsafe extern "C" fn(outer: *mut c_void, riid: *const GUID, out: *mut *mut c_void) -> HRESULT;
++    unsafe {
++        let module = GetModuleHandleA(s!("amdxc64.dll"))?;
++        let create: Create = std::mem::transmute(
++            GetProcAddress(module, s!("AmdExtD3DCreateInterface")).ok_or_else(windows::core::Error::from_thread)?,
++        );
++        let mut api: *mut c_void = std::ptr::null_mut();
++        create(device.as_raw(), &IID_ANTI_LAG, &mut api).ok()?;
++        if api.is_null() {
++            return Err(windows::core::Error::empty());
++        }
++        let vtbl = &**api.cast::<*const AntiLagVtbl>();
++        let mut data = ApiDataV1 {
++            size: std::mem::size_of::<ApiDataV1>() as u32,
++            version: 1,
++            mode,
++            control: std::ptr::null(),
++            control_len: 0,
++            max_fps: 0,
++        };
++        let set = (vtbl.update_anti_lag_state)(api, (&raw mut data).cast());
++        if set.is_err() {
++            let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(vtbl.release);
++            release(api);
++            return Err(set.into());
++        }
++        Ok(Held(api as usize))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn off_unless_left_to_the_driver_or_asked_on() {
++        assert_eq!(mode(wanted(None)), Some(MODE_OFF));
++        assert_eq!(mode(wanted(Some("0"))), Some(MODE_OFF));
++        assert_eq!(mode(wanted(Some("off"))), Some(MODE_OFF));
++        assert_eq!(mode(wanted(Some(" driver "))), None);
++        assert_eq!(mode(wanted(Some("on"))), Some(MODE_ON));
++        assert_eq!(mode(wanted(Some("1"))), Some(MODE_ON));
++    }
++}
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index c254840..e59b51c 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -1629,6 +1629,7 @@ fn create() -> anyhow::Result<Host> {
+             .ok_or_else(windows::core::Error::empty)
+             .context("D3D12CreateDevice returned an empty device")?;
+         require_direct_heaps(&device);
++        crate::antilag::take_over(&device);
+         let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+         let queried_half = device.CheckFeatureSupport(
+             D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32
+diff --git a/crates/leila-gpu/src/lib.rs b/crates/leila-gpu/src/lib.rs
+index da51acb..cba6a2d 100644
+--- a/crates/leila-gpu/src/lib.rs
++++ b/crates/leila-gpu/src/lib.rs
+@@ -2,6 +2,8 @@
+ mod ahead;
+ #[cfg(windows)]
+ mod alias_rt;
++#[cfg(windows)]
++mod antilag;
+ #[cfg(all(windows, feature = "diagnostics"))]
+ mod backing;
+ #[cfg(windows)]
+-- 
+2.49.0.windows.1
+

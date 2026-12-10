@@ -1,0 +1,117 @@
+From 213ae67e3ddafe663e8cd2efb83ec6c4644b568a Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 00:21:06 -0700
+Subject: [PATCH 66/75] Card steps: count how each submission's card-step
+ planning ends and the flight waits after it
+
+n114-n120: card steps (LEILA_CARD_STEPS=2) report no steps taken and no refusals over whole runs while the submitting
+thread waits 4.3-6.6 ms a frame for flights, booked as title memory read of a buffer copy. These counters say which
+exit of card_steps() precedes those waits.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs            |  1 +
+ crates/leila-gpu/src/host/card_steps.rs | 35 ++++++++++++++++++++++++-
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index f661898..358efbd 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -9066,6 +9066,7 @@ impl Host {
+             && let Some(why) = late_blocked(runs)
+         {
+             waited_for_flights = true;
++            card_steps::WAITED_AFTER[why.min(11)].fetch_add(1, Ordering::Relaxed);
+             #[cfg(feature = "diagnostics")]
+             let seen = if fill_wait::on() { fill_wait::before(&line().written.clone(), runs) } else { Vec::new() };
+             if relay_exact()
+diff --git a/crates/leila-gpu/src/host/card_steps.rs b/crates/leila-gpu/src/host/card_steps.rs
+index 2923bb2..ef53846 100644
+--- a/crates/leila-gpu/src/host/card_steps.rs
++++ b/crates/leila-gpu/src/host/card_steps.rs
+@@ -1032,6 +1032,13 @@ fn pool_kept() -> usize {
+ 
+ static DONE: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+ 
++/// How card_steps() ended, per submission: called, off, nothing in the air blocks, nothing of these runs blocked,
++/// taken, nothing to take, refused (counted again in DONE[3]); 4 unused.
++static EXITS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
++/// Submissions that waited for flights after card_steps() gave nothing, by why (late_blocked).
++pub(in super::super) static WAITED_AFTER: [std::sync::atomic::AtomicU64; 12] =
++    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
++
+ static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+ 
+ pub(super) struct Taken {
+@@ -1397,13 +1404,17 @@ impl Taken {
+ 
+ impl Host {
+     pub(super) fn card_steps(&self, runs: &[&HostList], later: bool) -> Option<Taken> {
++        let exit = |n: usize| EXITS[n].fetch_add(1, Ordering::Relaxed);
++        exit(0);
+         if stage() == 0 || !relay_exact() {
++            exit(1);
+             return None;
+         }
+         let copying = three() && runs.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..))));
+         let (written, copies) = {
+             let line = line();
+             if line.blocking().is_empty() && !copying {
++                exit(2);
+                 return None;
+             }
+             (line.blocking().clone(), copies(&line))
+@@ -1416,6 +1427,7 @@ impl Host {
+         }
+         let stage2 = blocked || seen.is_some() || !forwards.is_empty();
+         if !stage2 && !copying {
++            exit(3);
+             return None;
+         }
+         let taken = match seen {
+@@ -1423,12 +1435,16 @@ impl Host {
+             None => self.take_steps(&written, runs, forwards, later, stage2),
+         };
+         match taken {
+-            Ok(taken) => taken,
++            Ok(taken) => {
++                exit(if taken.is_some() { 5 } else { 6 });
++                taken
++            }
+             Err(why) if !stage2 => {
+                 count3(why);
+                 None
+             }
+             Err(why) => {
++                exit(7);
+                 DONE[3].fetch_add(1, Ordering::Relaxed);
+                 count_refusal(why);
+                 #[cfg(feature = "diagnostics")]
+@@ -1902,6 +1918,23 @@ pub(super) fn log(frames: f64) {
+         d[3],
+         d[4],
+     );
++    let e: Vec<f64> = EXITS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
++    let w: Vec<f64> = WAITED_AFTER.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
++    tracing::info!(
++        "card steps per frame: {:.1} submissions looked at; {:.1} off, {:.1} with nothing in the air blocking, {:.1} with          nothing of theirs blocked, {:.1} taken, {:.1} with nothing to take, {:.1} refused; then waited for flights by why          [sync {:.1}, read {:.1}, run {:.1}, writes {:.1}, other {:.1}]",
++        e[0],
++        e[1],
++        e[2],
++        e[3],
++        e[5],
++        e[6],
++        e[7],
++        w[2],
++        w[6],
++        w[7],
++        w[9],
++        w.iter().sum::<f64>() - w[2] - w[6] - w[7] - w[9],
++    );
+     let c: Vec<f64> = COPIED.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+     if stage() >= 2 {
+         tracing::info!(
+-- 
+2.49.0.windows.1
+
