@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-09",
+ "updated": "2026-12-09 (evening)",
  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
  "development_source": {
   "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -9,7 +9,8 @@
   "base_tree": "68f04360a4098fe02b9b28afc3e352e18d2d1402",
   "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
   "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker",
-  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): ... ae32613 offline translation env+isa_dump; a7f0e26 emit_one example; ce01714 raw-view constants default + movrel waterfall lanes; then KEYED length fix (tree 525c1fc6). Builds: D:/Dev/leila-out/r6-m1c (tree 525c1fc6), r6-m1c-diag (same tree, --features diagnostics for LEILA_CAPTURE PNGs)."
+  "m1_branch": "r6-m1 (D:/Dev/leila-r6m): ... ae32613 offline translation env+isa_dump; a7f0e26 emit_one example; ce01714 raw-view constants default + movrel waterfall lanes; then KEYED length fix (tree 525c1fc6). Builds: D:/Dev/leila-out/r6-m1c (tree 525c1fc6), r6-m1c-diag (same tree, --features diagnostics for LEILA_CAPTURE PNGs).",
+  "r6m_head": "r6-m1 D:/Dev/leila-r6m baf177a (e49352a defragmenter fix; 981c083 shared_run; 6b12977 M10 part A exact-run sharing, LEILA_PHYS_IDENTITY=1 off by default; baf177a alias census line). Builds: D:/Dev/leila-out/r6-m21-physid (tree 052e2cea), r6-m21b-physid."
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -81,14 +82,15 @@
    "result": "insufficient coverage / no gain"
   },
   "2026-12-08 resident decoded stream: exact (199,562 verified hits, 0 mismatches), removes 15.4 GB of read+decode per 200 s, FPS neutral (26.69 on vs 27.54 off vs 26.78 control) -> streaming decode is not the frame limiter; earlier streaming/frame-time correlation was scene-driven. Keep code, make opt-in (12 GB RAM for no FPS gain) unless a pop-in/latency benefit is measured.",
-  "2026-12-08 precise barrier access scopes: FPS neutral (26.69 vs 26.79 with LEILA_PRECISE_ACCESS=0); consistent with barrier-drop ceiling (25.99). Cut D closed for FPS."
+  "2026-12-08 precise barrier access scopes: FPS neutral (26.69 vs 26.79 with LEILA_PRECISE_ACCESS=0); consistent with barrier-drop ceiling (25.99). Cut D closed for FPS.",
+  "2026-12-09: M10 part A exact registered-buffer sharing (r6m 6b12977): no eligible pairs in this title (n080/n081); window placement dose neutral (n084)."
  ],
  "unresolved": [
   "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
- "current_milestone": "M10: first physical-memory-identity slice (R6 spec step 3) -- implementation, not investigation",
- "next_action": "M10 Part A (one card allocation per physical section, engineering/r6-closure/M10-PHYSICAL-IDENTITY.md): the native timeline charges card idle to the submit thread's coherence work (landing jobs, copies in card memory, write watch 2.6-3.0 ms/frame, list resets). Closed this session: barriers (plan76), Present/Anti-Lag (plan80, neutral), DX9 multiply (ISA ceiling only), clocks/power (healthy). Async compute: <=2.1 ms title compute, 11 cross-queue waits/frame planned (n007) -> after M10.",
+ "current_milestone": "M10 part A measured: exact registered-buffer sharing covers nothing in this title (aliases are reached through 4 MB windows); window and texture placement are not card-time levers (n084, CONSOLIDATION §9). Native frame 45-46 ms = card lists ~39.8 ms + ~5 ms not card-busy.",
+ "next_action": "Close the ~5 ms a frame the card is not busy at native (submit thread late at frame start; prep 13-23 ms/frame serial): prepare title submissions ahead of their turn with ordered publication (review r6-memory-plan WS3 'shorten submission serialization'), then window coverage for physical identity (WS1 proper: per-view bindings over one backing) and cached-RAM CPU bookkeeping for mapped windows (WS2: copy-back ~0.4 GB/s from GPU_UPLOAD). Card-side: translation ALU bloat bound ~9-10 ms (translation-audit-n006: VALU x2.09; ActivateRays x6.7 with spills).",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -315,7 +317,15 @@
    }
   },
   "q116-q119 alias share ABAB": "+1.35 FPS (+4.5%) vs matching control every 50 s window; now default where capable",
-  "p121-gaps (m5, diag)": "26.1 FPS title, p50 37.5 ms, card_lists 29.2 ms/frame, card idle 5.35, prep 13.5"
+  "p121-gaps (m5, diag)": "26.1 FPS title, p50 37.5 ms, card_lists 29.2 ms/frame, card idle 5.35, prep 13.5",
+  "2026-12-09 M10": {
+   "n079 r6-m21 PHYS_IDENTITY=0": "21.89 FPS, 45.7 ms, card lists 39.96, idle 2.31",
+   "n080 r6-m21 PHYS_IDENTITY=1": "21.78 FPS, 45.9 ms, card lists 39.64 (shared nothing)",
+   "n081 r6-m21b census": "22.15 FPS; 132 aliased registered buffers (455 MB) with no buffer twin; 1,812 windows over aliased pages",
+   "n082 window reads": "PC exact 0.9-5 MB/frame, wide <=342 MB; card exact ~100 MB",
+   "n083 all windows in PC": "device removed while loading",
+   "n084 BAR windows 2048 MB": "21.78 FPS, card lists 39.96 (neutral)"
+  }
  },
  "critical_path_finding": {
   "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
