@@ -48,3 +48,20 @@ gfx1100) → VALU count per shader.
   922e1d0e/5cf00dc3), then descriptor-field decodes and bounds checks, judged by RGA gfx1100 instruction counts on the
   hot set before any game run.
 - Sampler: anisotropy is mapped faithfully; lowering it is a quality cut, rejected.
+
+## Bench-env recount and the boolean select (2026-12-09, r6m 3762f78)
+
+- The first M12 census (emit1) was translated without the bench switches (`scripts/emit_env.sh`); with
+  `LEILA_VIEW_START_REMAINDER=0` the descriptor-field decodes and bounds checks are not in the game's code. Recount with
+  the bench env, five hot programs, RGA gfx1100, ops normalized (encoding suffixes, dual issue split):
+  console 22,021 -> PC 37,385 VALU. DX9 multiply ~6,800 of the +15,364 (closed); unfused console `v_mac_f32`/`v_mad_f32`
+  -> `v_mul`+`v_add` ~+1,070 (RDNA3 has no unfused single op; exactness); booleans as 0/-1 in VGPRs + compares again
+  ~2,400; cube emulation ~400 (lowering already shares compares); SGPR spills to VGPR lanes ~550.
+- VGPRs, console max index vs PC: 5cf00dc3 87 -> 192, 0a5ecfee 74 -> 161, 922e1d0e 100 -> 138, 940c2635 64 -> 80,
+  39f0e9ae 49 -> 256 (+2.5 KB scratch; the console program itself is 333 KB of scalar loops). Lower occupancy than the
+  console on the texture-bound passes; scalar loads are not the cause (s_load/s_buffer_load counts match).
+- `LEILA_I1_SELECT_LOGIC=1` (select i1 c,a,b -> (c&a)|(~c&b); AMD promotes i1 selects to 32-bit): VALU 922e1d0e
+  15,050 -> 13,826 (VGPR 138 -> 120), 5cf00dc3 8,807 -> 8,232, 0a5ecfee 7,300 -> 7,272, 8bbcbda6 3,589 -> 3,711 (SGPR
+  spills), 940c2635 = ; SALU grows (922e1d0e 4,929 -> 7,982). f111 replay (1440p, ABAB x3, 5 loops): busy 24.53 vs
+  24.53 ms, picture identical (f632418c), 435 of 996 shaders changed; the hot GI/shadow programs are ~0 ms in f111
+  (5cf00dc3 0.047 ms there vs 1.91 ms native in game, n006), so the in-game native ABBA decides (plan104/105).
