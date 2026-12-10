@@ -196,7 +196,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Placement closed as a lever for now (four families neutral). Next structural slice: dependency-driven overlap - record per-list resource reads/writes the runtime already tracks into a per-frame dependency graph, bound the critical path vs the serial sum on the direct queue, then move independent compute lists to a host compute queue with fences. Bound first, implement if the bound exceeds ~3 ms.",
+  "next_action": "Owner decision pending on direction (reported 2026-12-10). Without one: pass substitution via the modpack override path, starting with 34fb51b8 (2.0 ms by leave-out): exact plain multiplies where the console code's operands are finite by construction (+511 of +558 extra VALU are DX9-multiply emulation), validated by replay picture identity, then in-game A/B.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -798,5 +798,22 @@
     "runs": "n132/n133 LEILA_WINDOWS_BAR_MB=0 LEILA_CARD_WINDOWS_MB=6656 (21.99/22.16 FPS, card 39.16/38.86) vs n130/n131 defaults (22.30/22.24, 39.01/39.44), r6-m36-split",
     "placement": "0 windows read over the bus in all four (the mapped GPU_UPLOAD window path is unused by default); on the card 552-572 windows 3.4-3.5 GB; page-buffer windows 1157-1201 (7.3-7.6 GB) with tiles in PC memory 3.30-3.41 GB",
     "result": "neutral with the same placement; the CPU-read-via-GPU_UPLOAD question is moot in the default (page buffers took over). New question: page-buffer tiles live in PC memory (pool heaps 0 MB on the card of 2048 allowed) and shaders read them ~2.7-3.6k asks a frame"
+  },
+  "native_bound_20261210": {
+    "card": "~39 ms of title lists per ~45 ms frame at native 3840x2160 (22.0-22.3 FPS in n125-n135)",
+    "pass_tail": "n006 compute pipelines by card time: 34fb51b8 CS_ScreenProbes_TemporalResolve 2.18 ms (leave-out 2.0 ms), then 7b2c3c1d 0.85, 5cf00dc3 0.70, 8bbcbda6 0.68, 940c2635 0.64, 922e1d0e 0.60, 39f0e9ae 0.57, 2dc364df 0.55, f0c91b4d 0.50 ... hundreds of programs; draw costs per the meter are not costs (composite draw 3.1 ms on the meter, 0 by leave-out)",
+    "compat_overhead_bound": "translation bloat ~9-10 ms (DX9 multiply 2.9 ms of it, not expressible in DXIL; 2 % reachable by constant checks), card idle ~2.5 ms, our passes ~0.5 ms: removing all of it leaves ~26 ms (~38 FPS)",
+    "pass_substitution_bound": "top-10 compute passes rewritten at half cost: ~3.5 ms; replacement path exists (modpack VSH1 override, binding contract + validator, shader_cache.rs apply_replacement)",
+    "closed_systemic_levers": [
+      "placement (4 families)",
+      "barriers (plan74/76)",
+      "idle cuts (one-call, starve cut, forward placed)",
+      "Anti-Lag",
+      "host compute queue (<=2.1 ms)",
+      "register/ALU cuts (c98)",
+      "i1 selects",
+      "mesh output path"
+    ],
+    "conclusion": "no measured or bounded lever set reaches 16.7 ms at native 4K with the title's work unchanged; reaching it needs the title's own per-frame work reduced, which no exact compatibility change found so far does"
   }
 }
