@@ -156,7 +156,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "Re-run plan113 n127 (B0) only if pursuing; otherwise shorten the critical preparation: per-submission write-watch ask and the no-op refresh checks in the lists' steps (heavy frame's first submission), measured by the card-empty-by-phase line (r6m e4573f9).",
+  "next_action": "Footprint slice (needs no run to write): in resource.rs let_go_idle, idle_sweep_policy drops the host rule whenever the card is pressured, so textures parked in PC memory (pool::is_parked; 54k textures, 7.8 GB at run end) are only let go by the card rule. Add: when residency::host_texture_idle_ms() is Some, a parked texture idle longer than max(host_idle, 10 s) is let go through the existing mapped path, outside the card rule's byte cap; unit-test the policy; build; then, once the owner allows runs, A/B footprint (sys_avail_phys_mb min) and FPS. After that: re-run plan113 n127, then the resolution-independent card time (~21-25 ms; G-buffer geometry 9.5-11.5 ms).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
