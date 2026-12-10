@@ -156,7 +156,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "Footprint slice (needs no run to write): in resource.rs let_go_idle, idle_sweep_policy drops the host rule whenever the card is pressured, so textures parked in PC memory (pool::is_parked; 54k textures, 7.8 GB at run end) are only let go by the card rule. Add: when residency::host_texture_idle_ms() is Some, a parked texture idle longer than max(host_idle, 10 s) is let go through the existing mapped path, outside the card rule's byte cap; unit-test the policy; build; then, once the owner allows runs, A/B footprint (sys_avail_phys_mb min) and FPS. After that: re-run plan113 n127, then the resolution-independent card time (~21-25 ms; G-buffer geometry 9.5-11.5 ms).",
+  "next_action": "Run plan114 (D:/Dev/leila-out/plan114.txt, r6-m35-parkidle) once the owner allows runs: n129/n132 LEILA_PARKED_IDLE=0 vs n130 default (compare sys_avail_phys_mb minimum, parked MB in the park line, the new 'let go while the PC is short of memory' line, tex_remade, FPS) and n131 = the missing starve-cut B0. Then the resolution-independent card time (~21-25 ms; G-buffer geometry 9.5-11.5 ms).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -704,5 +704,12 @@
     "footprint": "n125-n127 native bench: process private peak 50.6-51.5 GB, working set ~32.5 GB, system available physical minimum 4.2-5.4 GB of 61 GB; free physical before a run was 37.8 GB on 2026-12-10 (other apps resident), i.e. less than a run takes",
     "non_local": "GPU non-local (PC memory) 15.6 GB at the end: parked textures 7.8 GB live in 8.7 GB of blocks, pool heaps 2.4 GB, tiles 0.87 GB; parking costs no card time (dose_test), so the footprint is a robustness lever, not an FPS lever",
     "unblock": "owner OK to rerun, or start Claude Code with CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1, or close other large apps before runs"
+  },
+  "parked_idle_20261210": {
+    "r6m": "30215a6",
+    "build": "r6-m35-parkidle (tree d435014e, exe 2D4C0121...)",
+    "what": "second idle-sweep pass: parked (PC-memory) texture copies unused for max(host idle, 10 s) are let go while residency reports the PC short of memory, whatever the card rule; LEILA_PARKED_IDLE=0 = old behaviour",
+    "tests": "3 unit tests pass (policy + park room)",
+    "status": "built, not measured (runs need the owner's OK under the memory-pressure rule)"
   }
 }
