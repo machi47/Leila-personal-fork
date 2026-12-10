@@ -34,3 +34,16 @@ gfx1100) → VALU count per shader.
   `LEILA_ASYNC_QUEUE=plan` (n104): 9.0 compute-queue submissions a frame, 1.9 without a wait; 11.1 cross-queue
   waits (6.0 for texture states moved on the direct queue first, 2.6 for memory values written by the other
   queue's flights, 2.5 for our copies in card memory). Overlap ceiling 2.35 ms.
+
+## Direction after rechecking the record (2026-12-09 late)
+
+- Already measured (CONTEXT-PACK-DEPENDENCIES-AND-PASSES §2): the hot passes are memory/texture bound and removing
+  translation ALU overhead was **neutral**. The M12 select idioms (DX9 test, descriptor emulation, cube math) are ALU;
+  grinding them is not a frame-time lever. Not pursued.
+- Card is ~97 % busy (n105); CPU-side and memory-model items now act only on 1.7 ms idle.
+- Sampler translation maps the console anisotropy ratio faithfully; the console-only tuning fields (aniso threshold/
+  bias, perf_mip/perf_z) have no D3D12 form. Lowering anisotropy would cut quality below the title's: rejected.
+- Remaining card-side levers are concurrency: single-group kernel 8bb272e7 (~1.4 ms, 83 of 84 CUs idle, list 6 of
+  submission 4), title compute-queue lists (2.35 ms), global-UAV-barrier serialization (≤1.7 ms at 1440p). All need
+  per-dispatch read/write sets from descriptor contents (§3 of the context pack: table byte address / 32 = heap
+  index) and a host compute queue with fences.
