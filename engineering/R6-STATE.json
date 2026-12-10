@@ -221,7 +221,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "2026-12-10 late: owner decision still pending (native 4K 60 FPS unreachable with equivalent work on measured bounds: title lists ~39 ms card, all compatibility overhead ~13 ms). Closed today: 34fb51b8 exact rewrite, native half, FSR version (cost only), sampler bias, DX9 multiply NaN form. Remaining sub-noise items: movrel alloca window in 7b2c3c1d (~0.3 ms), uniform-operand DX9 multiply (~0.35 ms), ActivateRays spills (<=0.4 ms). Open correctness item: owner-seen dark skin speckle on Lucia (n140, cutscene ~100 s after start), cause unknown, awaiting whether it recurs at the same shot. Export current: engine/candidates/r6-m39-b864a9c.",
+  "next_action": "2026-12-10 late: owner direction pending. If none: async_compute_slice (the only remaining architectural item with a bound above noise, ~1 ms expected). Sub-noise items: movrel alloca window 7b2c3c1d (~0.3 ms), uniform-operand DX9 multiply (~0.35 ms), ActivateRays spills (<=0.4 ms). Open correctness item: owner-seen skin speckle on Lucia (n140), cause unknown, awaiting recurrence.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -846,5 +846,17 @@
     "title": "the game ships FSR 4 INT8 (amd_fidelityfx_upscaler_xbox.dll, 4.1.1, 'fsr4_full_720p1080p_input' model); the PC loader offers 4.1.2, 3.1.6, 2.3.4 and picks 4.1.2",
     "runs": "plan118 ABBA-order B/A/B/A: FSR 3.1.6 n136/n138 22.89/23.10 FPS, card 37.61/37.64 ms; FSR 4.1.2 n137/n139 22.45/22.39 FPS, card 39.01/39.19 ms",
     "result": "FSR 4 at native 3840x2160 costs ~1.5 ms of card time over FSR 3.1 (+0.6 FPS if swapped); FSR 3 is a quality reduction against the title's own FSR 4, so the default stays 4.1.2; the switch is an opt-in quality setting, not an efficiency gain"
+  },
+  "fixed_vs_pixel_20261210": {
+    "method": "per-program card meter, last 6 report blocks, n006 (native 8.29 Mpix) vs p133 (1440p 3.69 Mpix), linear split per program (scratchpad tools/progs.py)",
+    "result": "program sum 36.06 ms native = ~17.9 ms resolution-independent + ~18.2 ms per-pixel; the fixed part is a long tail over hundreds of programs (top fixed: PS_CompositeIndirectDrawBlend 2.6 ms, which native leave-out n111 showed is meter misattribution). Draw-level attribution is unreliable (closing timestamps wait for earlier work), so the fixed share is indicative only",
+    "replay_caveat": "f111 replay splits (dispatches 11.2, geometry 2.8 of 26.4 ms) do not carry to the game: the replay holds 22.1 GB with system-memory traffic"
+  },
+  "async_compute_slice": {
+    "status": "scoped, not started (2026-12-10)",
+    "bound": "title compute-queue lists 2.25-2.37 ms/frame in 12 lists; planner n104 (LEILA_ASYNC_QUEUE=plan): 9.0 compute submissions/frame placeable, 1.9 without a wait, 11.1 cross-queue waits (6.0 texture state moved first, 2.6 values written by the other queue's flight, 2.5 card copies)",
+    "expected": "<= 2.1 ms overlap; realistically ~1 ms on the power-limited card",
+    "scope": "host.rs submit() keeps one timeline (self.submitted + self.fence, ~40 uses across 19.5k lines): flights, landing, retirement, allocator recycling and card copies all key on it. Needs: COMPUTE-type host lists for title compute lists (no PIXEL_SHADER_RESOURCE/drawing-state barriers on them; planner's NOW/READ cases transition on the direct queue first), a host compute queue with its own fence, cross-queue Wait() per planner, and per-queue completion in every 'done when fence >= v' check",
+    "entry_points": "host/two_queues.rs (Plan::place, Engine::Compute), host.rs submit() 9008, settle() 8837, card_done() 7771; LEILA_ASYNC_QUEUE=1 currently warns and plans only"
   }
 }
