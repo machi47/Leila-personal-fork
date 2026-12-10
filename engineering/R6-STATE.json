@@ -176,6 +176,16 @@
       ],
       "build": "r6-m36-split",
       "result": "LEILA_TEX_PARK_PERCENT=80: 22.14/22.24 FPS (card 39.39/39.20) vs n130-n133 21.99-22.30: neutral; the freed card room went to on-card windows (675-679 vs 552-572, 4.2 GB) not page-buffer heaps (still 0 MB on the card, 2.9-3.1 GB in PC memory), so the page-tile placement question stays untested. Card memory is always filled to ~18.2 GB by the first consumer; across n029-n034, n082-n084, n132-n135 no placement change moved card time."
+    },
+    {
+      "id": "dx9-constant-finiteness-bound",
+      "date": "2026-12-10",
+      "method": "offline: legacy_why.py over runtime-exact emits of 922e1d0e/5cf00dc3/0a5ecfee (1789 DX9 multiplies), raw loads split by constant vs dynamic offset",
+      "result": "rejected before implementation: 151 already bounded; only 19 blocked solely by constant-offset raw (constant-buffer) loads and 35 by raw loads of any offset; the rest combine fdiv, rsqrt, loop phis, texture loads. A bind-time finiteness check of the title's constants would unlock ~2 % of the multiplies."
+    },
+    {
+      "id": "host-compute-queue-sizing",
+      "result": "not started: bounded at the title's compute-queue card time, 2.1 ms/frame in 12 lists with ~11 cross-queue waits (n007/n008), on a card at its power limit"
     }
   ],
   "unresolved": [
