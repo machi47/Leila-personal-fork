@@ -131,6 +131,13 @@
     {
       "id": "native-isa-via-driver-cache",
       "result": "rejected: AMD DxcCache .parc entries (our runtime's, 1.0-1.3 GB) hold no ELF, DXIL, section names or PAL metadata strings; entropy ~6.2 bits/byte -> private compressed/obfuscated format. Injecting native gfx1100 code would require reverse-engineering and rewriting a protected proprietary driver format (owner constraint: do not circumvent access protections). The D3D12 pipeline library holds keys only. DX9 multiply and the rest of DXIL-inexpressible bloat stay at their measured floor."
+    },
+    {
+      "id": "single-group-kernel-overlap",
+      "runs": [
+        "n123"
+      ],
+      "result": "native leave-out of 8bb272e763f76148 (allocator coalesce, 1 group): 21.92 FPS vs 21.97 control; the f111 replay's 1.4 ms does not exist in the game at 4K. Lead closed."
     }
   ],
   "unresolved": [
@@ -138,7 +145,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "plan111 n123 (r6-m32-exits): native leave-out of the single-group allocator coalesce kernel 8bb272e763f76148 to measure its serialized cost at 4K. If >= ~1 ms: overlap it with the independent work after it (exact per-dispatch read/write sets via leila-shader emit/uses.rs, barrier elision or a second queue).",
+  "next_action": "plan113 (r6-m34-starve): A / B1 (STARVE_CUT=4, FLIGHTS=1) / B0 (FLIGHTS=0) / A. If positive: tune N and make default; then attack the lists' steps cost (8.6k refresh checks a frame, 88% no-op) on the critical path.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -674,5 +681,11 @@
       "n122_LEILA_FORWARD_PLACED=1": "21.63 FPS; flight waits 0.0 ms, submitting thread 35.9 -> 17.1 ms/frame in submissions (card copies 17.4 -> 2.1, waits 5.3 -> 0.1), no device loss; card idle behind our thread 2.34 -> 2.73 ms, between-call gaps 3.5 -> 4.1 ms",
       "result": "the submitting thread's flight waits do not starve the card: removing them leaves card idle and FPS unchanged. card_idle_behind is queue-empty time while our thread prepares the next submission; the card runs dry where the title's next submission arrives after the card finished (title-side fence waits), costing one preparation latency each (~2.5 ms/frame in all)."
     }
+  },
+  "heavy_light_frames_20261210": {
+    "runs": "n121 (r6-m32-exits), n124 (r6-m33-empty, r6m e4573f9)",
+    "pattern": "frames alternate strictly (card-time autocorrelation lag1 -0.87, lag2 +0.94): heavy rows card 55.6 ms / 163 lists / frame 57.3; light rows card 23.9 ms / 71 lists / frame 34.2. All queue-empty time is in light rows (4.9 ms each): the heavy frame's submissions are prepared while the card runs the light frame",
+    "card_empty_by_prep_phase_n124": "1.84-2.93 ms a frame while our thread prepares: lists' steps 1.0-1.85, write watch 0.37-0.50, card copies 0.38-0.52; none while sending. queue gap window: submit_work 39-62 of 61-65 ms observed empty per report",
+    "next": "plan113: LEILA_STARVE_CUT=4 (r6m 5280162) cuts a submission met by an idle card after 4 lists"
   }
 }
