@@ -211,6 +211,12 @@
       "date": "2026-12-10",
       "method": "translator switch (not committed): general-case DX9 multiply as fma(a,b,+0) then unordered-compare NaN -> +0 (3 DXIL ops vs mul + min(|a|,|b|) + compare + select); emit_one (r6m b864a9c + patch, emit_env.sh) over shader-study/top, RGA gfx1100 (live driver) census",
       "result": "rejected: AMD's compiler makes it larger, not smaller: top-29 translated instructions 218980 -> 218316 (-0.3 %, all from 39f0e9ae) but weighted bloat 1.800 -> 1.808; 34fb51b8 2172 -> 2176, 7b2c3c1d 4302 -> 4342, 8bbcbda6 4662 -> 4691; the min(|a|,|b|) zero test shares and schedules better than a NaN compare after fma"
+    },
+    {
+      "name": "async-compute-queue",
+      "source": "r6m 4ec0643 (LEILA_ASYNC_QUEUE=1)",
+      "result": "plan122: -0.3 FPS (21.72 vs 22.04), card idle 2.3 -> 0.8 ms; power-limited card gains nothing from overlap",
+      "kept": "yes, default off"
     }
   ],
   "unresolved": [
@@ -221,7 +227,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Implement async_compute_slice steps 1-4 (LEILA_ASYNC_QUEUE=1, default off), then step 5. Open correctness item: owner-seen skin speckle on Lucia (n140), awaiting recurrence.",
+  "next_action": "GPU work reduction in translated shaders (power-limited card): lane-mask booleans materialised as 0/-1 VGPRs and compared again (v_cndmask +14144 top category; 8-11% VALU in 922e1d0e/5cf00dc3): emit DXIL for both, find the IR source of the i32 round trip, keep masks as i1 end to end; measure with shader_census then ABBA.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -853,7 +859,7 @@
     "replay_caveat": "f111 replay splits (dispatches 11.2, geometry 2.8 of 26.4 ms) do not carry to the game: the replay holds 22.1 GB with system-memory traffic"
   },
   "async_compute_slice": {
-    "status": "design fixed, implementation starting (2026-12-10); default off behind LEILA_ASYNC_QUEUE=1",
+    "status": "implemented and validated, neutral-to-negative: kept, default off (LEILA_ASYNC_QUEUE=1). r6m 2e5a647, de7683e, b590393, 7a43d93, a9aefef, 4ec0643; build r6-m40-aq tree 715152c3 exe 693783F3",
     "bound": "title compute-queue lists 2.25-2.37 ms/frame in 12 lists; planner n104 (LEILA_ASYNC_QUEUE=plan): 9.0 compute submissions/frame placeable, 1.9 without a wait, 11.1 cross-queue waits (6.0 texture state moved first, 2.6 values written by the other queue's flight, 2.5 card copies)",
     "expected": "<= 2.1 ms overlap; realistically ~1 ms on the power-limited card",
     "scope": "host.rs submit() keeps one timeline (self.submitted + self.fence, ~40 uses across 19.5k lines): flights, landing, retirement, allocator recycling and card copies all key on it. Needs: COMPUTE-type host lists for title compute lists (no PIXEL_SHADER_RESOURCE/drawing-state barriers on them; planner's NOW/READ cases transition on the direct queue first), a host compute queue with its own fence, cross-queue Wait() per planner, and per-queue completion in every 'done when fence >= v' check",
@@ -872,6 +878,24 @@
       "3. host compute queue + fence (Host.compute: queue, fence, value); in submit(), a compute-placed submission sends our lists on the direct queue and signals direct, then compute Wait(direct, that value), ExecuteCommandLists(title compute lists), Signal(compute, v); direct submissions Wait(compute, v) where Plan::place returns a wait",
       "4. completion: map submission number -> (engine, value); completed() = largest k with every submission <= k done on its own fence; replace direct-fence completion reads and wait_host_fence on submission values with it; FINISHED from completed()",
       "5. tests: plan/completion unit tests; in-game: device stability over a full bench run, picture check by owner, then ABBA vs LEILA_ASYNC_QUEUE=plan"
-    ]
+    ],
+    "implemented": [
+      "HostList.kind; list.rs host_kind/fresh_list take COMPUTE host lists from IDLE_COMPUTE for title compute lists when two_queues::executes() (LEILA_ASYNC_QUEUE=1)",
+      "two_queues::compute_state + HostList::for_queue in transition(), settle(), ensure_state: compute lists name only compute states (PS|NPS read -> NPS read); the DIRECT prelude meets them",
+      "two_queues::run::send: runs split at list-type changes and part cuts; a compute run waits on a handoff fence the direct queue signals after everything before it; direct runs after compute runs wait for it",
+      "host fence meaning kept (k reached: submission k and all before completed): a submission ending in compute defers its host signal to a join (direct Wait compute fence, Signal host) placed before the next host-fence signal (signal_main), so the next direct submission's lists overlap",
+      "join_for: blocking host-fence waits (wait_host_fence_result, gpu_owned::wait_host), all three Present sites and execute_unwaited put a pending join on the direct queue first; stamps.rs signals through signal_main",
+      "direct submissions Wait on compute where Plan::place returns a cross-queue wait (planned -> actual compute value via CARRIED); unplanned direct sends wait for all compute sent",
+      "Plan::place: under executes(), every title compute submission is placed on the compute engine (lists are COMPUTE type)"
+    ],
+    "validation": {
+      "n144/n149 (debug layer)": "found and fixed: reused translation lists kept a host list of the other type (7a43d93); allocator trimming made DIRECT allocators for compute lists (4ec0643)",
+      "n150 (debug layer, full 253 s)": "no host GPU failure; remaining id=538 (root SRV on a buffer promoted to COPY_DEST: title buffer transitions become UAV barriers on the card, state bookkeeping only) and id=1047 (card meter timestamp resolve buffer written by both queues at disjoint offsets)",
+      "per report": "~50 submissions with compute lists, joins at next signal ~16, at a wait ~2, direct waits for compute ~22"
+    },
+    "result": {
+      "plan122 ABBA (n145 A, n146 B, n147 B, n148 A; production, cache-m12d)": "A 21.84/22.24 FPS (frame 45.8/45.0 ms, card idle 2.40/2.24 ms); B 21.69/21.75 FPS (46.1/46.0 ms, idle 0.60/0.99 ms)",
+      "reading": "the overlap happens (card idle -1.5 ms) but the frame does not shorten (+0.6 ms): the card is power-limited, so concurrent work lowers clocks and the same work takes as long or longer. On this card, instruction/work reduction is the GPU lever, not overlap."
+    }
   }
 }
