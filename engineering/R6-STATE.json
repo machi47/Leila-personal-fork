@@ -115,7 +115,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "Resolve the measurement conflict: in-game card meter gives PS_CompositeIndirectDrawBlend 3.14 ms, CS_ScreenProbes_TemporalResolve_ReflectiveCaustics 2.79, TL_PS_NoDir_PBR_MATERIAL_STANDARD 1.46 at native, but f111 replay gives 0.005/0.074/0.001 ms. plan106 (n111-n113) leaves each out in game; the frame-time drop is the true cost. Then attack the largest verified pass (VGPR/occupancy: PC uses 1.4-2.2x console VGPRs on hot programs).",
+  "next_action": "plan107 n114 (r6-m29-gaps, r6m 5dba56b): locate the ~3 ms a frame of untimed card time with work queued (inside one ExecuteCommandLists call vs between calls vs across presents). If between calls dominates: join submissions across the remaining joinable() refusals / defer Signal-only boundaries; if inside calls: per-list boundary cost (preludes 70/frame as separate lists -> fold preludes into the title list). Async compute (title compute queues 0.85-2.35 ms) after that.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -630,5 +630,12 @@
     "observation": "5cf00dc3 (gfx1100 RGA): 221 v_cndmask 0,-1 + 157 v_cmp_ne_i32 0 from divergent `select i1 c, i1 a, i1 b` (387 i1 selects in its DXIL); the driver backend materializes i1 selects in VGPRs",
     "microtest": "HLSL select(c,p,r) vs or(and(c,p),and(!c,r)): -4 VALU single; nested 3-select case +3 VALU (loop-carried i1 phis live in VGPRs); inconclusive",
     "status": "open, not implemented; would need Module::select i1 lowering + rtE retranslation + RGA census + replay A/B"
+  },
+  "leave_out_costs_20261209": {
+    "method": "in-game native, r6-m28-i1logic, LEILA_LEAVE_OUT=<shader hash> (pipeline not made), one run each vs control n107/n110 (22.04/22.01 FPS, 45.4 ms)",
+    "PS_CompositeIndirectDrawBlend 456f02b5 (meter 3.1 ms)": "n111 21.72 FPS / 46.0 ms: no saving -> meter misattribution",
+    "CS_ScreenProbes_TemporalResolve_ReflectiveCaustics 34fb51b8 (meter 2.79 ms)": "n112 23.05 FPS / 43.4 ms: -2.0 ms, title direct queue (direct card time -2.5 ms, compute queues unchanged); RGA 994 -> 1552 VALU, 69 VGPRs, the increase almost all DX9 multiply",
+    "TL_PS_NoDir_PBR_MATERIAL_STANDARD 48e74d16 (meter 1.46 ms)": "n113 21.89 FPS / 45.7 ms: no saving",
+    "lesson": "per-binding card meter times for draws are not costs: a binding's closing bottom-of-pipe timestamp waits for all earlier work still running, so overlapping heavy work is charged to it. Use leave-out (or exact SQTT) for pass costs; f111 replay is unrepresentative for GI/lighting (indirect counts near zero, 1440p)."
   }
 }
