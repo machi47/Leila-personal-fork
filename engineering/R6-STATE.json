@@ -149,6 +149,24 @@
       ],
       "result": "neutral on one run per arm: cutting a submission met by an idle card after 4 lists does not shorten the light-frame idle (card-empty time inside our preparation 1.2-1.7 A vs 2.7 B; the extra submit adds a write watch ask). plan113 stopped by Claude Code under system memory pressure during n127 (B0); n127/n128 not measured.",
       "note": "the remaining idle needs preparation itself to get shorter (lists' steps: 8.6k refresh checks a frame, 88% no-op; write watch per submission), not more submissions"
+    },
+    {
+      "id": "parked-idle",
+      "r6m": "30215a6",
+      "runs": [
+        "n130",
+        "n131"
+      ],
+      "result": "neutral FPS (22.30 off vs 22.24 on), engaged (547 MB let go); kept default on for footprint"
+    },
+    {
+      "id": "heavy-light-lead",
+      "r6m": "1328686",
+      "runs": [
+        "n130",
+        "n131"
+      ],
+      "result": "closed: phase artifact of list completion vs present, not alternating work"
     }
   ],
   "unresolved": [
@@ -159,7 +177,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Run plan114 (D:/Dev/leila-out/plan114.txt, r6-m35-parkidle) once the owner allows runs: n129/n132 LEILA_PARKED_IDLE=0 vs n130 default (compare sys_avail_phys_mb minimum, parked MB in the park line, the new 'let go while the PC is short of memory' line, tex_remade, FPS) and n131 = the missing starve-cut B0. Then the resolution-independent card time (~21-25 ms; G-buffer geometry 9.5-11.5 ms).",
+  "next_action": "Read plan116 (issue #5: n132/n133 LEILA_WINDOWS_BAR_MB=0 + LEILA_CARD_WINDOWS_MB=6656 vs n130/n131 on r6-m36-split; report effective placement from the page-buffer line). Then card time: per-list costs by leave-out for the top meter groups (compute 03c01507/44fdeb70 group ~3.4 ms, 2dc364df/34fb51b8 ~3.9, 00e6aef2 66-pipeline ~3.6, vertex 1d7b3021 182-pipeline G-buffer) to pick the first native pass substitution.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -704,7 +722,8 @@
     "pattern": "frames alternate strictly (card-time autocorrelation lag1 -0.87, lag2 +0.94): heavy rows card 55.6 ms / 163 lists / frame 57.3; light rows card 23.9 ms / 71 lists / frame 34.2. All queue-empty time is in light rows (4.9 ms each): the heavy frame's submissions are prepared while the card runs the light frame",
     "card_empty_by_prep_phase_n124": "1.84-2.93 ms a frame while our thread prepares: lists' steps 1.0-1.85, write watch 0.37-0.50, card copies 0.38-0.52; none while sending. queue gap window: submit_work 39-62 of 61-65 ms observed empty per report",
     "next": "plan113: LEILA_STARVE_CUT=4 (r6m 5280162) cuts a submission met by an idle card after 4 lists",
-    "resolution": "frames.csv card_lists_ms by row, gameplay window: p131 (1440p) heavy 33.1 / light 20.0 ms (diff 13.1, lag1 -0.47); n002 (native) 41.6 / 28.6 (diff 13.0, lag1 -0.51); n124 (native, current lists) 52.7 / 25.2 (diff 27.5, lag1 -0.84). The every-other-frame excess does not grow with pixels in the older builds: a resolution-independent block of card work. The n006 program meter has no per-frame split (fractional dispatch rates are noise), so what makes the heavy frame is still unnamed; next run needs program counts split by heavy/light frame."
+    "resolution": "frames.csv card_lists_ms by row, gameplay window: p131 (1440p) heavy 33.1 / light 20.0 ms (diff 13.1, lag1 -0.47); n002 (native) 41.6 / 28.6 (diff 13.0, lag1 -0.51); n124 (native, current lists) 52.7 / 25.2 (diff 27.5, lag1 -0.84). The every-other-frame excess does not grow with pixels in the older builds: a resolution-independent block of card work. The n006 program meter has no per-frame split (fractional dispatch rates are noise), so what makes the heavy frame is still unnamed; next run needs program counts split by heavy/light frame.",
+    "closed": "plan115 frame-class list meter (r6m 1328686): heavy and light rows contain the SAME list kinds; once-per-frame lists land 1.6x in heavy rows and 0.6x in light rows (mean 1.0). The alternation is a phase artifact (some of a frame's lists complete after its present and are counted in the next row), not extra title work: no resolution-independent every-other-frame block exists. Lead closed; the ~39 ms is per-frame title work."
   },
   "measurement_blocker_20261210": {
     "what": "Claude Code stops background shells when the system runs critically low on memory while the session is idle; it stopped plan113 during n127 and forbids restarting without the owner's request",
@@ -717,7 +736,8 @@
     "build": "r6-m35-parkidle (tree d435014e, exe 2D4C0121...)",
     "what": "second idle-sweep pass: parked (PC-memory) texture copies unused for max(host idle, 10 s) are let go while residency reports the PC short of memory, whatever the card rule; LEILA_PARKED_IDLE=0 = old behaviour",
     "tests": "3 unit tests pass (policy + park room)",
-    "status": "built, not measured (runs need the owner's OK under the memory-pressure rule)"
+    "status": "activated, FPS-neutral, kept default on; the memory effect is small at this run's pressure (headroom mostly >15 GB, the rule's line); it bounds the parked set when the PC is short",
+    "runs": "plan115 on r6-m36-split (tree 6b9b7a6d, exe 2ACE1DB1): n130 LEILA_PARKED_IDLE=0 22.30 FPS (card 39.01, avail min 17.4 GB, parked 2.3-2.4 GB) vs n131 default 22.24 FPS (card 39.44, avail min 15.4 GB, 3184 copies / 547 MB let go, parked 3.2 GB); no device loss; textures made again 1393 vs 1553 in the window. n129 invalid (concurrent receipt hashing during its load: world@64 s, 5 FPS)."
   },
   "status_20261210": {
     "vocabulary": "implemented = code committed; activated = the native workload actually takes the path (counted in the run); correctness-qualified = focused test + no new failures; neutral = activated and measured within noise; inactive = built but the workload does not reach it (NOT a measured neutral); failed diagnostic = non-equivalent experiment that crashed or ended early (not a performance result)",
