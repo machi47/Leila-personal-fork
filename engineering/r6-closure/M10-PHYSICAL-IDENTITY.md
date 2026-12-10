@@ -208,3 +208,17 @@ base 981c083 and on the candidate (`shader_cache::every_switch_of_the_translator
 `pipeline::make::a_new_first_use_queues_its_siblings`); the other three (`first_use_is_made_by_a_worker`,
 `pending_pipeline_is_recorded_for_the_next_launch`, `watch::ask_once_by_res_splits_reservations_without_refusals`)
 pass alone on both: order-dependent in the full run, not this change.
+
+#### n079/n080 (2026-12-09, r6-m21 = r6m 6b12977, native 3840x2160 DLAA, defragmenter runs, same save, 170-238 s)
+
+| run | switch | FPS | frame ms | card lists ms | card idle ms | copy-back ms | prep ms | copies ms |
+|---|---|---|---|---|---|---|---|---|
+| n079 | LEILA_PHYS_IDENTITY=0 | 21.89 | 45.7 | 39.96 | 2.31 | 4.33 | 23.47 | 3.01 |
+| n080 | LEILA_PHYS_IDENTITY=1 | 21.78 | 45.9 | 39.64 | 2.75 | 4.09 | 13.58 | 2.81 |
+
+**Not a measurement of sharing: n080 shared nothing.** The first share logs at once, and no line appeared; the switch
+reached the runtime (args). The CPU-side swings (prep 23.5 vs 13.6 ms; title in Present 4.5 vs 26.8 ms) are therefore
+session variance on the same code path (n077 had prep 16.7). The frame is held by the card (lists ~39.8 ms of ~45.8).
+Next: r6m baf177a adds a 10 s line saying what the aliased memory is (buffers not one run, buffers over an aliased
+run, unmatched alias lookups, 4 MB windows over pages another view maps); run n081 with it to choose the coverage
+(exact buffers are evidently not where the title's aliases are).
