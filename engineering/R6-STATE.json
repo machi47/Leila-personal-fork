@@ -167,6 +167,15 @@
         "n131"
       ],
       "result": "closed: phase artifact of list completion vs present, not alternating work"
+    },
+    {
+      "id": "park-target-80",
+      "runs": [
+        "n134",
+        "n135"
+      ],
+      "build": "r6-m36-split",
+      "result": "LEILA_TEX_PARK_PERCENT=80: 22.14/22.24 FPS (card 39.39/39.20) vs n130-n133 21.99-22.30: neutral; the freed card room went to on-card windows (675-679 vs 552-572, 4.2 GB) not page-buffer heaps (still 0 MB on the card, 2.9-3.1 GB in PC memory), so the page-tile placement question stays untested. Card memory is always filled to ~18.2 GB by the first consumer; across n029-n034, n082-n084, n132-n135 no placement change moved card time."
     }
   ],
   "unresolved": [
@@ -177,7 +186,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Read plan116 (issue #5: n132/n133 LEILA_WINDOWS_BAR_MB=0 + LEILA_CARD_WINDOWS_MB=6656 vs n130/n131 on r6-m36-split; report effective placement from the page-buffer line). Then card time: per-list costs by leave-out for the top meter groups (compute 03c01507/44fdeb70 group ~3.4 ms, 2dc364df/34fb51b8 ~3.9, 00e6aef2 66-pipeline ~3.6, vertex 1d7b3021 182-pipeline G-buffer) to pick the first native pass substitution.",
+  "next_action": "Placement closed as a lever for now (four families neutral). Next structural slice: dependency-driven overlap - record per-list resource reads/writes the runtime already tracks into a per-frame dependency graph, bound the critical path vs the serial sum on the direct queue, then move independent compute lists to a host compute queue with fences. Bound first, implement if the bound exceeds ~3 ms.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
