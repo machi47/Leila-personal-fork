@@ -698,5 +698,11 @@
     "pattern": "frames alternate strictly (card-time autocorrelation lag1 -0.87, lag2 +0.94): heavy rows card 55.6 ms / 163 lists / frame 57.3; light rows card 23.9 ms / 71 lists / frame 34.2. All queue-empty time is in light rows (4.9 ms each): the heavy frame's submissions are prepared while the card runs the light frame",
     "card_empty_by_prep_phase_n124": "1.84-2.93 ms a frame while our thread prepares: lists' steps 1.0-1.85, write watch 0.37-0.50, card copies 0.38-0.52; none while sending. queue gap window: submit_work 39-62 of 61-65 ms observed empty per report",
     "next": "plan113: LEILA_STARVE_CUT=4 (r6m 5280162) cuts a submission met by an idle card after 4 lists"
+  },
+  "measurement_blocker_20261210": {
+    "what": "Claude Code stops background shells when the system runs critically low on memory while the session is idle; it stopped plan113 during n127 and forbids restarting without the owner's request",
+    "footprint": "n125-n127 native bench: process private peak 50.6-51.5 GB, working set ~32.5 GB, system available physical minimum 4.2-5.4 GB of 61 GB; free physical before a run was 37.8 GB on 2026-12-10 (other apps resident), i.e. less than a run takes",
+    "non_local": "GPU non-local (PC memory) 15.6 GB at the end: parked textures 7.8 GB live in 8.7 GB of blocks, pool heaps 2.4 GB, tiles 0.87 GB; parking costs no card time (dose_test), so the footprint is a robustness lever, not an FPS lever",
+    "unblock": "owner OK to rerun, or start Claude Code with CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1, or close other large apps before runs"
   }
 }
