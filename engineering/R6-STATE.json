@@ -826,5 +826,11 @@
       "mesh output path"
     ],
     "conclusion": "no measured or bounded lever set reaches 16.7 ms at native 4K with the title's work unchanged; reaching it needs the title's own per-frame work reduced, which no exact compatibility change found so far does"
+  },
+  "upscaler_cost_20261210": {
+    "source": "r6m 7d6b4ec (LEILA_FFX_UPSCALER_VERSION; versions logged), build r6-m37-ffx (tree 5431c8f7, exe 4F92A5A1)",
+    "title": "the game ships FSR 4 INT8 (amd_fidelityfx_upscaler_xbox.dll, 4.1.1, 'fsr4_full_720p1080p_input' model); the PC loader offers 4.1.2, 3.1.6, 2.3.4 and picks 4.1.2",
+    "runs": "plan118 ABBA-order B/A/B/A: FSR 3.1.6 n136/n138 22.89/23.10 FPS, card 37.61/37.64 ms; FSR 4.1.2 n137/n139 22.45/22.39 FPS, card 39.01/39.19 ms",
+    "result": "FSR 4 at native 3840x2160 costs ~1.5 ms of card time over FSR 3.1 (+0.6 FPS if swapped); FSR 3 is a quality reduction against the title's own FSR 4, so the default stays 4.1.2; the switch is an opt-in quality setting, not an efficiency gain"
   }
 }
