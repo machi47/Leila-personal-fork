@@ -119,6 +119,18 @@
         "n115-n120 (plan108/109)"
       ],
       "result": "neutral: joined parts in one ExecuteCommandLists call (barrier list between parts) halves call boundaries (43 -> 22 a frame) but between-call idle stays 3.0-4.4 ms; A 21.71/22.29 vs B 21.61/22.23 FPS. One shared closed barrier list standing several times in a call lost the device (n116/n117 page faults); a ring of distinct lists fixed it. Between-call gaps are not per-call cost but the card waiting for our submitting thread."
+    },
+    {
+      "id": "forward-placed",
+      "runs": [
+        "n121",
+        "n122"
+      ],
+      "result": "LEILA_FORWARD_PLACED=1 removes the submitting thread's flight waits (5.3 -> 0.1 ms/frame) and halves its submission time, FPS neutral (21.63 vs 21.97). Kept off (unverified picture, no FPS)."
+    },
+    {
+      "id": "native-isa-via-driver-cache",
+      "result": "rejected: AMD DxcCache .parc entries (our runtime's, 1.0-1.3 GB) hold no ELF, DXIL, section names or PAL metadata strings; entropy ~6.2 bits/byte -> private compressed/obfuscated format. Injecting native gfx1100 code would require reverse-engineering and rewriting a protected proprietary driver format (owner constraint: do not circumvent access protections). The D3D12 pipeline library holds keys only. DX9 multiply and the rest of DXIL-inexpressible bloat stay at their measured floor."
     }
   ],
   "unresolved": [
@@ -126,7 +138,7 @@
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
   "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
-  "next_action": "plan110 (r6-m32-exits, r6m 213ae67): n121 control with card_steps() exit counters, n122 LEILA_FORWARD_PLACED=1. Then make the blocked title buffer copies run on the card (no landing round trip) so the submitting thread never waits for flights before sending; target the 2.3 ms/frame queue-empty time behind our thread.",
+  "next_action": "plan111 n123 (r6-m32-exits): native leave-out of the single-group allocator coalesce kernel 8bb272e763f76148 to measure its serialized cost at 4K. If >= ~1 ms: overlap it with the independent work after it (exact per-dispatch read/write sets via leila-shader emit/uses.rs, barrier elision or a second queue).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -655,6 +667,12 @@
     "csv_n115": "gameplay window: card_idle 2.54 ms/frame, 2.28 of it behind our submitting thread (title late 0.13)",
     "submit_thread": "36-37 ms/frame in submissions: 16-18 card copies (driver back-pressure), 4.7-5.9 waiting for flights, 3.7 write watch, 5 list steps, 1.5 lock, 1-3 sending",
     "flight_waits": "all of them WHY_READ booked as 'a buffer copy's memory' (a title Step::Copy whose source/destination is under in-flight writes); card steps (LEILA_CARD_STEPS=2) report 0 taken and 0 refused over whole runs -> plan110 counts card_steps() exits",
-    "translation_checks": "texture paths faithful (image op variants identical console vs gfx1100 in 27 hot shaders); scratch only in 39f0e9ae; DX9 multiply operands blocked by runtime loads (rawBufferLoad 1330/1789 tested), widening bounded() ~8% only"
+    "translation_checks": "texture paths faithful (image op variants identical console vs gfx1100 in 27 hot shaders); scratch only in 39f0e9ae; DX9 multiply operands blocked by runtime loads (rawBufferLoad 1330/1789 tested), widening bounded() ~8% only",
+    "plan110": {
+      "exe": "r6-m32-exits (r6m 213ae67, tree be095ea6, 274D44A6)",
+      "n121_control": "21.97 FPS; card_steps per frame: 16 submissions looked at, 15 with nothing of theirs blocked, 0.6-0.7 with nothing to take (a title Step::Copy under in-flight writes), 0 taken, 0 refused; 0.6-0.7 submissions/frame then waited for flights 4.6-8.5 ms/frame (7-12 ms each)",
+      "n122_LEILA_FORWARD_PLACED=1": "21.63 FPS; flight waits 0.0 ms, submitting thread 35.9 -> 17.1 ms/frame in submissions (card copies 17.4 -> 2.1, waits 5.3 -> 0.1), no device loss; card idle behind our thread 2.34 -> 2.73 ms, between-call gaps 3.5 -> 4.1 ms",
+      "result": "the submitting thread's flight waits do not starve the card: removing them leaves card idle and FPS unchanged. card_idle_behind is queue-empty time while our thread prepares the next submission; the card runs dry where the title's next submission arrives after the card finished (title-side fence waits), costing one preparation latency each (~2.5 ms/frame in all)."
+    }
   }
 }
