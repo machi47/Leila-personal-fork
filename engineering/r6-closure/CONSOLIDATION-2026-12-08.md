@@ -279,3 +279,39 @@ that the title's timing lists also set heaps and signatures, and appended none. 
 46.5/46.4 ms, queue idle 2.34/2.63 vs 2.87/2.89 ms); 107 lists a frame appended. An efficiency gain (same work, fewer
 host list boundaries), no quality change. Submissions are already joined in game (`LEILA_JOIN_PARTS=8`, launcher
 default: 23.4 of 38.4 submissions a frame joined to the one before), so replay's `--one-submit` is largely taken.
+
+## 13. The submitting thread's "copies in the card's memory" is back-pressure (2026-12-09, r6m e3583e1, 889507c, 0288b81)
+
+**Split.** Averaged over the gameplay window (170-240 s) of n079/n081/n084 (r6-m21), the submitting thread spends
+~34 ms a frame in its submissions: write watch 3.6, list steps 5.2 (8,600 refreshes, 7,600 known to copy nothing),
+**copies in the card's memory 13.6**, sending 4.1, waiting for flights 5.1, submission lock 1.2. Before thin-list
+folding (m12-m19 controls) the same item was 2-4 ms and the thread's total 14-18 ms; with folding (n069/n072 onward)
+11-12 ms.
+
+**Where it goes (diagnostics profiles n086, n087; `LEILA_PROFILE_THREADS=leila` samples all 35 threads of ours,
+`unnamed` the driver's and runtime's nameless threads, r6m e3583e1).** 87 % of `card_record` is inside the driver's
+`ExecuteCommandLists` of the card-copies list, waiting (`amdxc64` → contended critical section / condition variable);
+the submitting thread waits so 15.8-17.2 % of its samples. No thread of ours holds the driver long (list workers 2.7 %
+in the driver, late-wait 1.9 %, relay 0.9 %, resident-ahead 8.5 % mostly buffer creation); the driver's one worker
+thread is idle in `WaitForMultipleObjects`; the title's threads are never in the driver. The pacing thread
+(`leila-pace`, held presents) is in Present 18.4 % of its samples, the submitting thread 15.6 % asleep in Anti-Lag's
+timed loop.
+
+**Anti-Lag taken over (r6m 889507c): neutral.** AMD's Anti-Lag 2 SDK initialisation
+(`AmdExtD3DCreateInterface(device, IID 44085fbe-e839-40c5-bf38-0ebc5ab4d0a6)`, `UpdateAntiLagState(APIData_v1
+eMode=2)`) is accepted by the driver. Native ABBA n088-n091 (r6-m22-antilag, tree ea015f19), off vs driver:
+21.93/21.77 vs 21.85/21.89 FPS, frame 45.6/45.9 vs 45.8/45.7 ms, card lists 39.9 ms in all four. The card-copies wait
+moved between runs (11.0, 11.1, 8.2, 5.9 ms) and the title's time in Present the other way (9.9 → 23.0 ms): the wait
+is the card's back-pressure showing up wherever a thread meets it. Kept opt-in (`LEILA_ANTI_LAG=off|on`, r6m 0288b81).
+
+**Consequence.** The submitting thread's 34 ms is not a critical path at native: it waits on a busy card. What the
+card does not spend on the title's lists is ~2.3-2.6 ms a frame with nothing queued (`card_idle_ms`) plus gaps
+between queued lists; the frame is the card's ~39.9 ms of title lists. Production profile request n085 wrote nothing:
+the sampler is in diagnostics builds only (`run.rs` `diagnostics()`).
+
+**Translation, added instructions summed over the 27 audited hot compute programs (audit2, unweighted).** Console
+53,726 vector instructions against 148,849 on the PC (×2.77). `CS_ScreenProbes_ActivateRays` (39f0e9ae) alone holds
+39,146 `v_mov`, 8,526 `v_swap`, 4,347/1,646 `v_readlane`/`v_writelane`, 4,658 `v_cmpx_ne` and 9,893 scratch
+accesses: an indexed array the AMD compiler keeps in scratch with waterfall loops (0.57 ms metered). Elsewhere the
+excess is the DX9 multiply's mul/min/cmp/cndmask. The 546 `v_mul_dx9_zero_f32` that `d9978c76` seemed to show are
+the console's own code decoded as gfx11 (that program has no DXIL dump); the driver never emits it from our DXIL.
