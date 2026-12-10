@@ -105,8 +105,8 @@
     "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
-  "current_milestone": "M11 closed neutral (mirror windows share nothing: 0 aliases in n094/n095/n098/n099; 0 bytes re-taken via take_landed in n101). Next: Part B landing on demand, after measuring current first-touch consumers.",
-  "next_action": "Run LEILA_LAND_READS=1 native session (production build r6-m26-retake) and map first-touch call sites (leila.exe offsets) to functions; build landing on demand for the pages whose only consumers are our own refresh paths. Ceiling n077: 46.11 -> 44.36 ms.",
+  "current_milestone": "M12: translated-shader vector-instruction inflation by idiom (engineering/r6-closure/M12-TRANSLATION-SELECTS.md). Memory-model items (M11 neutral; landing ceiling 1.75 ms) parked behind it.",
+  "next_action": "Offline loop (emit_one -> dxc -dumpbin -> RGA gfx1100): attack mask-as-data selects (2,135 in 8 hot shaders, ~4 VALU per use) by finding why structure.rs masks fall back to data, then buffer bounds checks (2,868); validate with existing translator tests and oracle, then native ABBA.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
