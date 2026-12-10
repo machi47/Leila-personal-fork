@@ -697,7 +697,8 @@
     "runs": "n121 (r6-m32-exits), n124 (r6-m33-empty, r6m e4573f9)",
     "pattern": "frames alternate strictly (card-time autocorrelation lag1 -0.87, lag2 +0.94): heavy rows card 55.6 ms / 163 lists / frame 57.3; light rows card 23.9 ms / 71 lists / frame 34.2. All queue-empty time is in light rows (4.9 ms each): the heavy frame's submissions are prepared while the card runs the light frame",
     "card_empty_by_prep_phase_n124": "1.84-2.93 ms a frame while our thread prepares: lists' steps 1.0-1.85, write watch 0.37-0.50, card copies 0.38-0.52; none while sending. queue gap window: submit_work 39-62 of 61-65 ms observed empty per report",
-    "next": "plan113: LEILA_STARVE_CUT=4 (r6m 5280162) cuts a submission met by an idle card after 4 lists"
+    "next": "plan113: LEILA_STARVE_CUT=4 (r6m 5280162) cuts a submission met by an idle card after 4 lists",
+    "resolution": "frames.csv card_lists_ms by row, gameplay window: p131 (1440p) heavy 33.1 / light 20.0 ms (diff 13.1, lag1 -0.47); n002 (native) 41.6 / 28.6 (diff 13.0, lag1 -0.51); n124 (native, current lists) 52.7 / 25.2 (diff 27.5, lag1 -0.84). The every-other-frame excess does not grow with pixels in the older builds: a resolution-independent block of card work. The n006 program meter has no per-frame split (fractional dispatch rates are noise), so what makes the heavy frame is still unnamed; next run needs program counts split by heavy/light frame."
   },
   "measurement_blocker_20261210": {
     "what": "Claude Code stops background shells when the system runs critically low on memory while the session is idle; it stopped plan113 during n127 and forbids restarting without the owner's request",
