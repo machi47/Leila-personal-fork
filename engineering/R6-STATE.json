@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-09 (evening)",
+ "updated": "2026-12-09 (late evening)",
  "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
  "development_source": {
   "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -10,7 +10,7 @@
   "base_description": "106-patch integrated R5 head (fork engine/patches 0001-0106)",
   "head": "r6-dev 5c38309: FG commits ported + FSR UI layer (RegisterUiResource) + debug checker",
   "m1_branch": "r6-m1 (D:/Dev/leila-r6m): ... ae32613 offline translation env+isa_dump; a7f0e26 emit_one example; ce01714 raw-view constants default + movrel waterfall lanes; then KEYED length fix (tree 525c1fc6). Builds: D:/Dev/leila-out/r6-m1c (tree 525c1fc6), r6-m1c-diag (same tree, --features diagnostics for LEILA_CAPTURE PNGs).",
-  "r6m_head": "r6-m1 D:/Dev/leila-r6m baf177a (e49352a defragmenter fix; 981c083 shared_run; 6b12977 M10 part A exact-run sharing, LEILA_PHYS_IDENTITY=1 off by default; baf177a alias census line). Builds: D:/Dev/leila-out/r6-m21-physid (tree 052e2cea), r6-m21b-physid."
+  "r6m_head": "r6-m1 D:/Dev/leila-r6m 0288b81 (e3583e1 sampler 'unnamed' threads; 889507c Anti-Lag takeover, 0288b81 opt-in LEILA_ANTI_LAG=off|on). Builds: r6-m22-antilag (tree ea015f19, prod), r6-m21c-diag (tree ddb96722, diagnostics + sampler)."
  },
  "regression_control": {
   "branch": "r6-base84",
@@ -83,14 +83,16 @@
   },
   "2026-12-08 resident decoded stream: exact (199,562 verified hits, 0 mismatches), removes 15.4 GB of read+decode per 200 s, FPS neutral (26.69 on vs 27.54 off vs 26.78 control) -> streaming decode is not the frame limiter; earlier streaming/frame-time correlation was scene-driven. Keep code, make opt-in (12 GB RAM for no FPS gain) unless a pop-in/latency benefit is measured.",
   "2026-12-08 precise barrier access scopes: FPS neutral (26.69 vs 26.79 with LEILA_PRECISE_ACCESS=0); consistent with barrier-drop ceiling (25.99). Cut D closed for FPS.",
-  "2026-12-09: M10 part A exact registered-buffer sharing (r6m 6b12977): no eligible pairs in this title (n080/n081); window placement dose neutral (n084)."
+  "2026-12-09: M10 part A exact registered-buffer sharing (r6m 6b12977): no eligible pairs in this title (n080/n081); window placement dose neutral (n084).",
+  "2026-12-09: Radeon Anti-Lag takeover via Anti-Lag 2 SDK (r6m 889507c): neutral (n088-n091); the submit thread's 'card copies' wait is driver back-pressure from a busy card.",
+  "2026-12-09: DX9 multiply via driver pipeline blobs: the D3D12 pipeline library holds ~55 B a pipeline (keys only, no ELF); the code lives in AMD's DxCache (owner permission needed). Not pursued."
  ],
  "unresolved": [
   "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
   "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
  ],
- "current_milestone": "M10 part A measured: exact registered-buffer sharing covers nothing in this title (aliases are reached through 4 MB windows); window and texture placement are not card-time levers (n084, CONSOLIDATION §9). Native frame 45-46 ms = card lists ~39.8 ms + ~5 ms not card-busy.",
- "next_action": "Close the ~5 ms a frame the card is not busy at native (submit thread late at frame start; prep 13-23 ms/frame serial): prepare title submissions ahead of their turn with ordered publication (review r6-memory-plan WS3 'shorten submission serialization'), then window coverage for physical identity (WS1 proper: per-view bindings over one backing) and cached-RAM CPU bookkeeping for mapped windows (WS2: copy-back ~0.4 GB/s from GPU_UPLOAD). Card-side: translation ALU bloat bound ~9-10 ms (translation-audit-n006: VALU x2.09; ActivateRays x6.7 with spills).",
+ "current_milestone": "M11: window-level physical identity (review WS1 proper): windows over the same physical pages share one card backing, so GPU writes through one title view need no landing and re-upload for another. Ceiling: landing off entirely 46.11 -> 44.36 ms (n077), 78% of landed pages are alias re-uploads.",
+ "next_action": "M11 design from the existing pagebuf (paged windows, reserved buffers with 64 KB tiles on shared heaps) and the M1 review (dev/r6-session-repair engineering/r6-session-audit/m1-candidate-memory-review.md): generation-qualified physical identity, one heap tile per physical 64 KB page, window tiles mapped to it (UpdateTileMappings), alias-owner barriers/cross-queue order, landing skipped for pages whose every live view is card-backed by the same tile. Measure with the n081 census (windows over aliased pages) and native ABBA.",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -325,6 +327,12 @@
    "n082 window reads": "PC exact 0.9-5 MB/frame, wide <=342 MB; card exact ~100 MB",
    "n083 all windows in PC": "device removed while loading",
    "n084 BAR windows 2048 MB": "21.78 FPS, card lists 39.96 (neutral)"
+  },
+  "2026-12-09 submit thread / Anti-Lag": {
+   "n085 r6-m21b prod (profile asked, none written: sampler is diagnostics-only)": "22.20 FPS, 45.0 ms, card lists 39.4",
+   "n086/n087 r6-m21c-diag profiles": "submit thread 15.8-17.2% waiting on a driver lock in ExecuteCommandLists (card-copies list); no thread of ours holds the driver; leila-pace 18.4% in Present",
+   "n088/n091 Anti-Lag taken over, off": "21.93/21.77 FPS, card lists 39.9",
+   "n089/n090 Anti-Lag driver": "21.85/21.89 FPS, card lists 39.9 -> neutral; the wait is back-pressure"
   }
  },
  "critical_path_finding": {
