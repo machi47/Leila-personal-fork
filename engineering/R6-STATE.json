@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-09 (late evening)",
+  "updated": "2026-12-10",
   "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
   "development_source": {
     "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -153,9 +153,12 @@
   ],
   "unresolved": [
     "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
-    "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
+    {
+      "historical": "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms",
+      "answered_by": "native_wall_20261209 + submit_thread_present_20261209 + Anti-Lag ABBA n088-n091: the card is the wall (busy ~39-40 ms of a ~45.5 ms frame); the title's time in Present and the submit thread's 'card copies' interval are waits (Anti-Lag sleep, driver back-pressure inside ExecuteCommandLists), not recoverable frame time. Do not add the submit thread's totals as savings."
+    }
   ],
-  "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
+  "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
   "next_action": "Run plan114 (D:/Dev/leila-out/plan114.txt, r6-m35-parkidle) once the owner allows runs: n129/n132 LEILA_PARKED_IDLE=0 vs n130 default (compare sys_avail_phys_mb minimum, parked MB in the park line, the new 'let go while the PC is short of memory' line, tex_remade, FPS) and n131 = the missing starve-cut B0. Then the resolution-independent card time (~21-25 ms; G-buffer geometry 9.5-11.5 ms).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
@@ -421,7 +424,10 @@
     "guard_liveness": "LEILA_GUARD_LIVENESS=1 (keep_old free_writes) offline: bloat unchanged 1.897, spill 5.8->5.6 KB: guarded-write old values are not the VGPR source",
     "m1_review": "dev/r6-session-repair engineering/r6-session-audit/m1-candidate-memory-review.md: blocking defects in M1 accepted; required for re-enable: alias activation/owner tracking per physical tile, exact-delta mirroring under sibling locks with CPU version checks, generation-qualified section keys, chunk admission + physical byte accounting"
   },
-  "best_rendered_fps": "~26.8 canonical (r6-m1d, M1 off); 27.4 with unsafe M1",
+  "best_rendered_fps": {
+    "native_3840x2160": "22.86 (n002, r6-m7-prod); 21.9-22.3 in every native run since (n079-n127); the acceptance bench",
+    "historical_1440p_to_4k_fsr": "~26.8 canonical (r6-m1d, M1 off), 27.4 with unsafe M1: FSR Quality upscaling, does not count toward the target"
+  },
   "development_source_latest": {
     "worktree": "D:/Dev/leila-r6m",
     "commit": "b50d3bf",
@@ -712,5 +718,41 @@
     "what": "second idle-sweep pass: parked (PC-memory) texture copies unused for max(host idle, 10 s) are let go while residency reports the PC short of memory, whatever the card rule; LEILA_PARKED_IDLE=0 = old behaviour",
     "tests": "3 unit tests pass (policy + park room)",
     "status": "built, not measured (runs need the owner's OK under the memory-pressure rule)"
+  },
+  "status_20261210": {
+    "vocabulary": "implemented = code committed; activated = the native workload actually takes the path (counted in the run); correctness-qualified = focused test + no new failures; neutral = activated and measured within noise; inactive = built but the workload does not reach it (NOT a measured neutral); failed diagnostic = non-equivalent experiment that crashed or ended early (not a performance result)",
+    "card_is_the_wall": "native: card busy ~39-40 ms of ~45.5 ms; busy list time includes compatibility-generated work (copies, our passes ~0.5 ms, translation bloat bounded ~9-10 ms) and is not by itself irreducible title work; instruction counts or byte bounds are not frame-time savings until measured",
+    "cpu_vs_waits": "submit thread: CPU exclusive work (lists' steps, write watch) vs driver waits (ExecuteCommandLists back-pressure) vs Anti-Lag sleep are separate; forward-placed (n122) halved the thread's time with no FPS change",
+    "activated_and_kept": [
+      "relay copy-queue fetch (+8 %)",
+      "raw constant-buffer views",
+      "movrel waterfall lowering",
+      "alias share (R9G9B9E5 casting, +4.5 %)",
+      "mesh output counts (exact; neutral)",
+      "defragmenter runs (correctness)",
+      "shader cache key fix (25f5210)"
+    ],
+    "neutral_activated": [
+      "Anti-Lag takeover (n088-n091, opt-in; reopen only for a distinct mechanism)",
+      "LEILA_ONE_CALL (n119/n120)",
+      "LEILA_FORWARD_PLACED (n122)",
+      "i1 select logic (n107-n110)",
+      "starve cut (n126; B0 arm unmeasured)",
+      "texture park move/dose (n029-n034)",
+      "barrier removal ceiling (plan74/76)"
+    ],
+    "inactive_not_neutral": [
+      "M10 part A exact registered-buffer sharing (n080/n081: 2 shares)",
+      "M11 mirror-window sharing (n093-n100: 0 aliases; n101: 0 bytes taken again)"
+    ],
+    "failed_diagnostics": [
+      "n083 LEILA_WINDOWS_BAR_MB=0 + LEILA_CARD_WINDOWS_MB=0: device lost while loading; unsupported configuration, now refused at startup (issue #6)",
+      "n116/n117 first ONE_CALL form: device lost (one barrier list reused within a call), fixed in 9698080"
+    ],
+    "placement_scope": "only the tested placement policies (n082-n084 window caps, n029-n034 texture park) showed no gain; the CPU-read/backing-policy question (issue #5) is open: one bounded run with LEILA_WINDOWS_BAR_MB=0 and LEILA_CARD_WINDOWS_MB=6656 (4096 mapped + 2560 ordinary defaults at a 19 GB budget)",
+    "test_attribution": "the same two leila-gpu tests fail alone on base 981c083 and candidates; three more fail only in the full parallel run; their relation to later changes is unresolved without a comparable base run",
+    "open_correctness": "issue #3 alias lifetime gap: blocks promotion of sharing; sharing is off by default and inactive in this title",
+    "measured_now": "plan115 (r6-m36-split): LEILA_PARKED_IDLE A/B + heavy/light frame-class report",
+    "export": "engine/candidates/r6-m36-1328686 (71 patches) + engineering/r6-closure/data/run_receipts_n079_n127.md"
   }
 }
