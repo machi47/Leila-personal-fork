@@ -250,3 +250,13 @@ bus time; the wide bound would be 37-56 ms, so the truth decides whether window 
 Dose test next (n083): every window in the PC's memory (LEILA_WINDOWS_BAR_MB=0, LEILA_CARD_WINDOWS_MB=0).
 Also: copy-back runs on the relay at ~0.4 GB/s (1.6 MB in 4.1 ms a frame), consistent with CPU reads of mapped
 (GPU_UPLOAD) windows: review workstream 2.
+
+#### n083/n084 window placement dose (r6-m21b, native, same save)
+- n083, every window in the PC's memory (LEILA_WINDOWS_BAR_MB=0, LEILA_CARD_WINDOWS_MB=0): device removed while
+  loading (a 2.9 s submission, no page fault): not a usable configuration.
+- n084, mapped-window cap halved (LEILA_WINDOWS_BAR_MB=2048): 21.78 FPS, card lists 39.96 ms (n082 39.70); PC-side
+  window reads wide 312-377 MB a frame (n082 256-342), exact 3.9-8.8 MB (n082 0.9-5.0). The ~50 MB a frame more of
+  wide-bound bus reads would be ~8 ms if real; the card moved 0.26 ms. The wide bound is far above the truth; window
+  placement, like texture placement (CONSOLIDATION §9), is not the card-time lever in steady play.
+Conclusion for the memory model at native: its costs are CPU-side and in the card's idle (~2-3 ms) and landing; the
+card's own ~39.8 ms is not set by where windows or textures live.
