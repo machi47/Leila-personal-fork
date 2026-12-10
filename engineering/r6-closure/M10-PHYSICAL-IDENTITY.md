@@ -260,3 +260,24 @@ Also: copy-back runs on the relay at ~0.4 GB/s (1.6 MB in 4.1 ms a frame), consi
   placement, like texture placement (CONSOLIDATION §9), is not the card-time lever in steady play.
 Conclusion for the memory model at native: its costs are CPU-side and in the card's idle (~2-3 ms) and landing; the
 card's own ~39.8 ms is not set by where windows or textures live.
+
+### Alias map (n092, r6m f40617c, `LEILA_ALIAS_MAP=1`, frame 7151, native gameplay)
+
+Two sections hold every byte seen through more than one title address; no partial overlaps, no ring mapped twice
+(no aliased pair adjacent in the title's addresses). Pair loop capped at 4,096 views a section, so counts are lower
+bounds.
+
+- Section 0xde0 (generation 1): 90,173 views of 64 KiB. Each physical page is mapped in four regions at the same
+  relative place (`0x11af2d0000`, `0x12273e0000`, `0x1262170000`, `0x1264620000` → offset 0; +0x10000 → 0x10000).
+  ≥ 436 MB shared, all "same range".
+- Section 0x10a8 (generation 3): one 6.1 GB linear view (`0xf8f000000 +0x185c00000` at 0) and two page-mapped regions
+  `0x540000000` and `0xb40000000` that map the same scattered pages in the same order (`0x540000000` and
+  `0xb40000000` → 0x2a680000, `0x540010000` → 0x2a6e0000, `0x540200000` → 0x2a6f0000 …). ≥ 343 MB shared.
+
+Consequence for M11: a 4 MiB window in one region and the window at the same relative place in a mirror region cover
+the same list of physical pages, contiguous or not. Exact sharing generalizes from "one physical run" (Part A, which
+found no pairs: aliases are reached through windows) to "the same page list": the mirror window becomes a view of the
+canonical window (one resource, no alias barriers; the review's narrower class), with Part A's alias translation,
+write-watch fan-out, line.written expansion, unmap drain and detach. Window lengths are multiples of 4 MiB set by
+the asks, so a mirror can also be a prefix/suffix of its canonical window: alias slots need (base, length, offset).
+Sharing removes mirror re-uploads and duplicate card copies; landing itself goes only with landing on demand (Part B).
