@@ -22,3 +22,15 @@ guard selects, direct cube sampling (the cube math indexes a 2D array).
 
 Offline loop available without game sessions: `emit_one` → dxc `-dumpbin` → RGA (`D:\Dev\tools\rdts\...\rga.exe`,
 gfx1100) → VALU count per shader.
+
+## Correction and sizing (same evening)
+
+- The "mask-as-data" class is mostly not lane masks: e.g. `(x & 0x3c000000) >> 26` decoded from a console buffer
+  descriptor read from memory, selecting a buffer offset. Together with the bounds checks it is the buffer-descriptor
+  emulation: per access a per-lane compare + select (the floor for address-indexed shared raw views), descriptor
+  decode mostly wave-uniform (scalar unit).
+- Async compute sized (n105, `LEILA_CARD_TIMES=1`, native): title's lists sent to its compute queues 2.35 ms of card
+  time a frame (12 lists), its direct queue 37.6 ms (104 lists); card busy 40.6 ms of a 45.9 ms frame.
+  `LEILA_ASYNC_QUEUE=plan` (n104): 9.0 compute-queue submissions a frame, 1.9 without a wait; 11.1 cross-queue
+  waits (6.0 for texture states moved on the direct queue first, 2.6 for memory values written by the other
+  queue's flights, 2.5 for our copies in card memory). Overlap ceiling 2.35 ms.

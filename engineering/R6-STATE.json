@@ -347,7 +347,9 @@
       "n086/n087 r6-m21c-diag profiles": "submit thread 15.8-17.2% waiting on a driver lock in ExecuteCommandLists (card-copies list); no thread of ours holds the driver; leila-pace 18.4% in Present",
       "n088/n091 Anti-Lag taken over, off": "21.93/21.77 FPS, card lists 39.9",
       "n089/n090 Anti-Lag driver": "21.85/21.89 FPS, card lists 39.9 -> neutral; the wait is back-pressure"
-    }
+    },
+    "n104": "LEILA_ASYNC_QUEUE=plan: 9.0 title compute-queue submissions/frame, 1.9 without wait, 11.1 cross-queue waits",
+    "n105": "LEILA_CARD_TIMES=1 native: compute-queue lists 2.35 ms/frame (12), direct 37.6 ms (104), busy 40.6 of 45.9 ms"
   },
   "critical_path_finding": {
     "what": "relay fetch (GPU->CPU readback of landed ranges) is recorded on the MAIN direct queue after line().target when LEILA_RELAY_COPY=0 (forced by launcher/bench on AMD, reason unrecorded); it completes only after all newer title work, while the sender blocks at 256 lists in the air -> GPU drains and idles (RGP 49% idle)",
