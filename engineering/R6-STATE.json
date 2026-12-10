@@ -105,8 +105,8 @@
     "Early cutscene skip GPU hang (compute Dispatch never finishes) on installed build",
     "Which wait on the title thread dominates: prep 13 ms + submit_before_prep 11 ms + present 7.7 ms"
   ],
-  "current_milestone": "M13: concurrency on the card from per-dispatch read/write sets (single-group kernel 8bb272e7 beside lists 7-10; title compute-queue lists on a host compute queue). M12 ALU idioms not pursued (ALU removal measured neutral: hot passes texture/memory bound).",
-  "next_action": "Implement per-dispatch resource read/write sets at record time (descriptor table base from root constants, heap index = table address/32, views -> resources+ranges; dynamic indices -> whole heap conservatively); first consumer: run 8bb272e7's dispatch region on a host compute queue (D3D12_COMMAND_LIST_TYPE_COMPUTE allocator/list pool, fence signal after it, fence wait before the first later list whose set intersects its writes), falling back to the direct queue on any unknown. Validate picture identity (n006-style capture compare) and ABBA native.",
+  "current_milestone": "M12: exact translator idioms (translation bloat bounds ~9-10 ms native card time, sensitivity ~0.55 per instruction share; DX9 multiply closed). Barrier removal measured not a lever at native (plan74/76).",
+  "next_action": "Offline RGA loop on the 28 hot programs: remove boolean round trips through VGPRs (select i1 -> i32 -1/0 then icmp ne 0, through phis) by keeping console lane-mask/VCC values as i1 in DXIL where every use is boolean; then descriptor-field decodes and buffer bounds checks. Accept a change only with identical results by construction and fewer gfx1100 VALU; then native ABBA.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"

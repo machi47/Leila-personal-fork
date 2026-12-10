@@ -35,15 +35,16 @@ gfx1100) → VALU count per shader.
   waits (6.0 for texture states moved on the direct queue first, 2.6 for memory values written by the other
   queue's flights, 2.5 for our copies in card memory). Overlap ceiling 2.35 ms.
 
-## Direction after rechecking the record (2026-12-09 late)
+## Direction after rechecking the record (2026-12-09 late, corrected)
 
-- Already measured (CONTEXT-PACK-DEPENDENCIES-AND-PASSES §2): the hot passes are memory/texture bound and removing
-  translation ALU overhead was **neutral**. The M12 select idioms (DX9 test, descriptor emulation, cube math) are ALU;
-  grinding them is not a frame-time lever. Not pursued.
-- Card is ~97 % busy (n105); CPU-side and memory-model items now act only on 1.7 ms idle.
-- Sampler translation maps the console anisotropy ratio faithfully; the console-only tuning fields (aniso threshold/
-  bias, perf_mip/perf_z) have no D3D12 form. Lowering anisotropy would cut quality below the title's: rejected.
-- Remaining card-side levers are concurrency: single-group kernel 8bb272e7 (~1.4 ms, 83 of 84 CUs idle, list 6 of
-  submission 4), title compute-queue lists (2.35 ms), global-UAV-barrier serialization (≤1.7 ms at 1440p). All need
-  per-dispatch read/write sets from descriptor contents (§3 of the context pack: table byte address / 32 = heap
-  index) and a host compute queue with fences.
+- CONSOLIDATION §10 (plan73): at native the card is the wall and ALU bloat is a lever. `LEILA_CEILING=legacy` cut card
+  time 2.9 ms (-7.3 %) for ~13 % fewer instructions (sensitivity ~0.55); all translation bloat (x1.85 time-weighted)
+  bounds at ~9-10 ms of native card time: the largest class of our own cost. The DX9 multiply itself is closed (no
+  exact DXIL form); the other select classes above are exact targets.
+- Barriers at native (§10, plan74/76): dropping ~900 global UAV waits a frame did not reduce card time. Per-dispatch
+  read/write sets for barrier removal are therefore not pursued; the single-group kernel overlap (~1.4 ms) is the only
+  remaining consumer and waits behind the translator work.
+- First exact target: booleans kept in VGPRs and compared again (v_cndmask 0,-1 + v_cmp_ne 0: 8-11 % of VALU in
+  922e1d0e/5cf00dc3), then descriptor-field decodes and bounds checks, judged by RGA gfx1100 instruction counts on the
+  hot set before any game run.
+- Sampler: anisotropy is mapped faithfully; lowering it is a quality cut, rejected.
