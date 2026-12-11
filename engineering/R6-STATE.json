@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Make native capture n164 replayable (device removed inside make_descriptors; log heap id/count/kind/versions and check the device after each heap's views and each shader-visible version, with --debug-layer); then port replay --differ (leila-r6rec-mv 2b066f1..) to r6m and run it on n164 with only7b-rtOld40 vs recorded to check 7b2c3c1d with real data. Do not re-run plan129 (memory-pressure stop) unless the user allows it.",
+  "next_action": "Game runs are paused since the memory-pressure stop of plan129 until the user allows them. Offline next: implement uniform branch conditions (waveReadLaneFirst on Bool formulas over Uniform atoms) as a real lowering path, RGA the 29 hot CS for regressions, then batch it with the plan129 native capture (LEILA_PAGE_BUFFERS=0, r6-m47-diag) into the next allowed run.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1024,7 +1024,16 @@
     "translation": "DXIL reducible, 1620 blocks, 11 single-exit natural loops, joins with 222/217/179 predecessors (a decision tree whose leaves jump to shared exits)",
     "driver": "gfx1100 ISA 80698 instructions: 256 VGPRs, 1216 B scratch (4784 scratch loads), 12483 readfirstlane, 4754 s_cmp_eq/s_cbranch_scc1 chains over a state number held in a VGPR (values 1..0xa7), 4332 v_swap, 2507 v_readlane: the driver lowers the unstructured joins as a state machine; no other hot CS shows the pattern (cmp-chain <= 50)",
     "next": "emit structured control flow for multi-exit decision regions (one exit selector per region) and check RGA; bounded by ~0.4 ms",
-    "unstructured_crossings": "forward edges leaving a branch region before its post-dominator (scratchpad crossing.py over DXIL): 39f0e9ae 7299 over 1257 branches; 5cf00dc3 48/145; 922e1d0e 2/405; 8bbcbda6 3/79; f0c91b4d 4/160 -> 39f0e9ae is the only heavily unstructured hot shader; a structurization pass is scoped to it first"
+    "unstructured_crossings": "forward edges leaving a branch region before its post-dominator (scratchpad crossing.py over DXIL): 39f0e9ae 7299 over 1257 branches; 5cf00dc3 48/145; 922e1d0e 2/405; 8bbcbda6 3/79; f0c91b4d 4/160 -> 39f0e9ae is the only heavily unstructured hot shader; a structurization pass is scoped to it first",
+    "console_control_flow": "39f0e9ae console program: 74594 instructions; branches almost all scalar-uniform (scc1 4136, scc0 1665, vccz 2521, vccnz 1665, s_branch 1899, 1377 far jumps s_getpc/s_setpc resolved by gfx10/mod.rs), only 10 execz and 9 saveexec",
+    "uniformity": "DXIL (rdna15): 1046 of 1257 conditional branches have conditions built only from uniform sources (wave intrinsics, cbuffer, readfirstlane chains; optimistic through phis); the lowering hands them to SC as plain i1 values (Atom::Uniform -> icmp/i1)",
+    "uniform_branch_probe": {
+      "method": "probe (not committed): exit() wraps single Atom::Uniform branch conditions in waveReadLaneFirst (select 1/0 -> readfirstlane -> icmp ne 0); RGA gfx1100 with audit2 root signature",
+      "off": "VALU 30680, readfirstlane 13841, v_swap 4975, v_readlane 2424, scratch ops 4635, VGPR 256, SGPR 98",
+      "on": "VALU 30798, readfirstlane 17842, v_swap 1928, v_readlane 547, scratch ops 3603, VGPR 256, SGPR 104",
+      "reading": "SC drops most lane shuffles and a fifth of the scratch traffic when told the branches are uniform, but adds readfirstlanes; static counts cannot rank it: needs an in-game A/B (exact: console branches are uniform by construction)",
+      "next": "implement as a real path (uniform conditions of any Bool formula over Uniform atoms), batch into the next measured run"
+    }
   },
   "movrel_validation_replay_20261210": {
     "goal": "picture equality of the n164 native frame with 7b2c3c1d old (rtOld40) vs new (movrel window) translation",
