@@ -1039,7 +1039,8 @@
       "validation": "28 hot compute shaders translated with 15 and 47: dxv passes all 28; 26 change. leila-shader lib tests (r6m 4375aa0, D:/Dev/leila-out/ub-tests.log): 590 passed, 9 failed, the same 9 that fail on the base (test-base9.log); the tests that run with rdna::ALL (now including bit 32, hardware + WARP) pass",
       "rga_27_of_28": "neutral to slightly worse: VALU +1..+59 on most; 8cb27ccf VALU 1864->1991, v_swap 0->23, VGPR 84->72; 2dc364df VGPR 72->67; c89f7bd3 VGPR 70->66. No scratch anywhere in these 27",
       "missing": "39f0e9ae under the full path: the RGA batch was stopped by Claude Code for low system memory (it ran all 28 compiles at once). The single-atom probe on 39f0e9ae: v_swap 4975->1928, scratch 4635->3603, readfirstlane 13841->17842",
-      "reading": "the gain is specific to the unstructured ray loop; elsewhere SC already treats these branches well. An in-game A/B is the only judge; if 39f0e9ae gains and others lose, the per-pipeline choice must come from measurement, not a rule"
+      "reading": "the gain is specific to the unstructured ray loop; elsewhere SC already treats these branches well. An in-game A/B is the only judge; if 39f0e9ae gains and others lose, the per-pipeline choice must come from measurement, not a rule",
+      "wave_guard": "r6m commit after 4375aa0: applies only when every host wave lies inside one console wave (console wave64, or host WaveSize fixed at 32). 4375aa0 alone was inexact for console wave32 programs without a declared wave size if the driver chose wave64 (two console waves in one host wave). Of 28 hot CS, 10 are now excluded (117143a2 2dc364df 34fb51b8 776d835d 8bbcbda6 8cb27ccf 940c2635 c7feccae cb6adcc6 d9978c76); 18 translate as before; dxv 28/28; lib tests 590 passed, the same 9 base failures"
     }
   },
   "movrel_validation_replay_20261210": {
