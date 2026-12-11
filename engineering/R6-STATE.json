@@ -253,6 +253,12 @@
       "name": "per-block-heap-handles",
       "source": "r6m 547f72f (reverted in 2785ad3)",
       "result": "re-making annotateHandle(createHandleFromHeap) in each using block (39f0e9ae: 126 -> 457 handle calls in DXIL) gives byte-identical gfx1100 ISA on 8 hot CS: the AMD compiler re-merges handles; descriptor placement in DXIL cannot relieve 39f0e9ae (256 VGPRs, 5107 scratch ops, 102 SGPRs vs console 49 VGPRs)"
+    },
+    {
+      "id": "cube-major-axis-lowering",
+      "date": "2026-12-10",
+      "method": "lower all four cube ops from the major-axis value t and t<0, conditions as i1 xor/or/and (RGA)",
+      "result": "worse: 5cf00dc3 +386 VALU, 0a5ecfee +303: AMD SC keeps and-of-compares as SALU masks but materializes i1 xor/or/not in VGPRs (v_or/v_not on 0/-1 + v_cmp_ne back to a mask, +4 per group); the existing compare+select lowering is near the SC optimum, the cube bound is not reachable without hardware cube ops. Reverted; the exactness test kept."
     }
   ],
   "unresolved": [
@@ -1034,5 +1040,11 @@
       "null_control": "list-level A/B (whole lists 167/456) showed 1-6 differing pieces in title buffers #45735/#45770 for both B=window and B=identical baseline: run-to-run nondeterminism of other commands in those lists, removed by per-command isolation",
       "verdict": "correctness-qualified: hardware+WARP focused test, exact on every observable write in f111; 7b2c3c1d itself not exercised with data by f111 -> confirm on a native capture (n164 replay fix)"
     }
+  },
+  "cube_ops_20261210": {
+    "finding": "5cf00dc3 (GenerateShadowMasks) and 0a5ecfee carry 200 and 168 console cube ops (50/42 groups of cubeid+sc+tc+ma on one vector), feeding the title own face/uv math and image_sample_c_lz on a 2D array (no cube sampling to shortcut); they are the only two of the 29 hot CS with cube ops",
+    "bound": "RGA gfx1100, cube ops made free (probe, not kept): 5cf00dc3 8203 -> 6732 VALU (-1471, 18 %), 0a5ecfee 7300 -> 6129 (-1171, 16 %, VGPR 161 -> 144); the remaining non-legacy bloat of 5cf00dc3 is cube emulation (~29 VALU per group of 4)",
+    "console_vs_pc_5cf00dc3": "VALU 4320 -> 8878: DX9 multiplies ~2400, cube ~1470, i1 booleans ~400 (221 cndmask 0,-1 + 177 cmp_ne), guard selects 61",
+    "test": "r6m cube_face_operations_match_the_console_definition (1728 triples x 4 ops, hardware + WARP, exact bits) passes on the existing lowering"
   }
 }
