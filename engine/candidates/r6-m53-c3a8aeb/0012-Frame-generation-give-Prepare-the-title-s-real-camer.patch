@@ -1,0 +1,104 @@
+From 3cb9923b5b759b6da02beeb046852fe82a88e068 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 18:17:06 -0700
+Subject: [PATCH 012/100] Frame generation: give Prepare the title's real
+ camera; whole generation rectangle
+
+AMD's PrepareV2 requires a valid camera position and orientation. Leila
+reads GTA VI's camera from its velocity pass (shaders 4adcfeaa24ae6450 +
+9ab96b7a002d6ac8) but only when FSR 4's ML generator is active; with AMD's
+standard generator Prepare always got a static camera at the origin, which
+contradicts the motion vectors on every camera move (doubled objects,
+'rubberbanding', titles jumping on pans). Record and match the camera
+whenever FSR frame generation runs.
+
+The FG API does not support a generation rectangle smaller than the
+upscaler output: keep it whole; the letterbox stays handled as interface
+through the HUD-less fill.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/draw.rs           | 2 +-
+ crates/leila-gpu/src/host.rs           | 4 ++--
+ crates/leila-gpu/src/streamline/fsr.rs | 9 ++++++++-
+ 3 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 56d7ed9..8f6e650 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -5571,7 +5571,7 @@ impl State {
+     }
+ 
+     fn record_framegen_camera(&self, list: &HostList) {
+-        if !crate::streamline::fsr::ml_active() {
++        if !crate::streamline::fsr::camera_wanted() {
+             return;
+         }
+         let Some(pipeline) = crate::pipeline::host_pipeline(self.pipeline as This) else { return };
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index c25d520..37eb2b8 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -8920,7 +8920,7 @@ impl Host {
+             for id in run.take_host_upscales() { crate::streamline::host_upscale_submitted(id); }
+             let before_upscale = crate::streamline::submitted_input_id();
+             let id = run.take_upscale();
+-            if crate::streamline::fsr::ml_active() {
++            if crate::streamline::fsr::camera_wanted() {
+                 let camera = std::mem::take(&mut run.deferred().framegen_camera);
+                 crate::streamline::submitted(id, Some(camera));
+             } else if id != 0 {
+@@ -11670,7 +11670,7 @@ impl HostList {
+     }
+ 
+     pub(crate) fn mark_upscale(&self, id: u64) {
+-        if crate::streamline::fsr::ml_active() {
++        if crate::streamline::fsr::camera_wanted() {
+             self.record_framegen_camera(|camera| camera.mark_upscale());
+         }
+         crate::streamline::discard_pending(self.upscale.swap(id, Ordering::Relaxed));
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index ca6a6e8..51643aa 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -773,6 +773,10 @@ fn fallback(live: &mut Live, reason: Option<&'static str>, frame: u64, input: Op
+     live.fallback_reason = reason;
+ }
+ 
++/// The title's camera (from its velocity pass) is wanted whenever FSR frame generation runs:
++/// Prepare requires a valid camera position and orientation, not only FSR 4's generator.
++pub(crate) fn camera_wanted() -> bool { ml_active() || noting() && super::framegen_wanted() != 0 }
++
+ pub(super) fn take_hudless(captures: &mut Vec<super::Copied>, shown: Option<usize>, consumed: u64) -> Option<super::Copied> {
+     ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id))
+ }
+@@ -929,7 +933,7 @@ pub(crate) fn before_present(
+         frame_generation_enabled: eligible, allow_async_workloads: eligible && async_requested(),
+         hudless_color: match (color, eligible) { (Some((texture, state)), true) => Resource::texture(texture, *state), _ => Resource::NONE },
+         flags: debug, only_present_generated: false,
+-        generation_rect: { let (top, bottom) = live.bars.band().or(live.letterbox.band(size[1])).unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
++        generation_rect: { let (top, bottom) = live.bars.band().unwrap_or((0, size[1])); Rect { left: 0, top: top as i32, width: size[0] as i32, height: (bottom-top) as i32 } },
+         frame_id,
+     };
+     // The SDK contract configures this frame before PrepareV2. In particular,
+@@ -948,6 +952,8 @@ pub(crate) fn before_present(
+         let raw = *RAW_PLANES.get_or_init(|| std::env::var("LEILA_FG_PLANES_RAW").is_ok_and(|v| v.trim() == "1"));
+         let camera = if raw { inputs.camera } else { inputs.camera.planes_in_order() };
+         static SAID: AtomicU64 = AtomicU64::new(0);
++        static MATCHED: AtomicU64 = AtomicU64::new(0);
++        if inputs.pose.is_some() { MATCHED.fetch_add(1, Relaxed); }
+         if SAID.fetch_add(1, Relaxed) % 600 == 0 {
+             let (dd, md) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
+             tracing::info!(
+@@ -955,6 +961,7 @@ pub(crate) fn before_present(
+                 fov_y = camera.fov_y, jitter = ?camera.jitter, motion_scale = ?camera.motion_scale, render = ?camera.render,
+                 output = ?camera.output, flags = format_args!("{:#x}", camera.flags), frame_ms = inputs.frame_ms,
+                 depth = ?(dd.Width, dd.Height, dd.Format.0), motion = ?(md.Width, md.Height, md.Format.0),
++                matched = inputs.pose.is_some(), matched_share = MATCHED.load(Relaxed) as f32 / SAID.load(Relaxed).max(1) as f32,
+                 "FSR frame generation camera (title values and those given to Prepare)"
+             );
+         }
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,99 @@
+From c3a8aebdccdbb94e6bceae1cdd9b0e5a251952c3 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 09:14:07 -0700
+Subject: [PATCH 100/100] Shader translation: a thread's own array is not a
+ constant table
+
+The movrel window (9541d3b) is a private global whose undefined initialiser
+is only DXIL's spelling for one. The optimiser took any initialised global
+for a constant table: loads through it were classed pure, merged across the
+stores between them, hoisted out of loops and traced to the initialiser, so
+every write through the window was lost. CS_ShadowTileBalanceRTCost
+(7b2c3c1d) then read zero tile masks, which is the 16-pixel blocks of wrong
+shadowing seen since n164 and the shadow-mask pass's 1.7 -> 0.3 ms "gain".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/bitcode/opt.rs | 52 ++++++++++++++++++++-
+ 1 file changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index 3ae890a..8d09e65 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -1434,7 +1434,9 @@ impl Module {
+             match v {
+                 V::Global(g) => {
+                     let global = &self.globals[g as usize];
+-                    let root = if global.init.is_some() {
++                    // An initialiser makes a constant table, except on a thread's own array (its undefined
++                    // initialiser is only DXIL's form for one): that is written by the program.
++                    let root = if global.init.is_some() && !global.private {
+                         PtrRoot::ConstGlobal(g)
+                     } else if escaped.get(g as usize).copied().unwrap_or(true) {
+                         PtrRoot::Unknown
+@@ -1587,7 +1589,9 @@ impl Module {
+                 let mut cur = *p;
+                 for _ in 0..=self.insts.len() {
+                     match cur {
+-                        V::Global(g) if self.globals[g as usize].init.is_some() => {
++                        V::Global(g)
++                            if self.globals[g as usize].init.is_some() && !self.globals[g as usize].private =>
++                        {
+                             return Effect::Pure;
+                         }
+                         V::Inst(g) => match &self.insts[g as usize].op {
+@@ -5108,6 +5112,50 @@ mod tests {
+         m.write();
+     }
+ 
++    #[test]
++    fn loads_of_a_private_array_stay_after_its_stores() {
++        // The movrel window (r6m 9541d3b) is a thread's own array with an undefined initialiser. Its loads were
++        // classed as loads of a constant table: merged with earlier loads of the same element across the stores
++        // between them, and hoisted out of loops, so every write through it was lost (7b2c3c1d's tile masks).
++        let mut k = kit();
++        let i32t = k.m.int(32);
++        let arr = k.m.array(4, i32t);
++        let a = k.m.private_global("window", arr);
++        let fty = k.m.func_ty(i32t, vec![i32t, i32t]);
++        let inp = k.m.function("dx.op.loadInput.i32", fty, Some(Attr::ReadNone), false);
++        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
++        let n = k.m.call(k.b, inp, vec![k0, k0]);
++        let first = k.m.element(k.b, a, k0);
++        k.m.store(k.b, first, k0);
++        let before = k.m.load(k.b, first);
++        let enter = k.m.cmp(k.b, pred::IUGT, n, k0);
++        let (head, exit) = (k.m.new_block(), k.m.new_block());
++        k.m.terminate(k.b, Term::CondBr(enter, head, exit));
++        let idx = k.m.phi(head, i32t);
++        let slot = k.m.element(head, a, idx);
++        k.m.store(head, slot, n);
++        let again = k.m.element(head, a, k0);
++        let reload = k.m.load(head, again);
++        let next = k.m.bin(head, Bin::Add, idx, k1);
++        let more = k.m.cmp(head, pred::IULT, next, n);
++        k.m.terminate(head, Term::CondBr(more, head, exit));
++        k.m.set_phi(idx, vec![(k0, k.b), (next, head)]);
++        let out = k.m.phi(exit, i32t);
++        k.m.set_phi(out, vec![(before, k.b), (reload, head)]);
++        k.m.call(exit, k.writes, vec![k0, out]);
++        k.m.terminate(exit, Term::Ret);
++        let mut m = k.m;
++        m.optimise(DEFAULT);
++        let Op::Phi(inc) = &m.insts[match out { V::Inst(i) => i as usize, _ => unreachable!() }].op else {
++            panic!("the exit phi is gone")
++        };
++        let from_loop = inc.iter().find(|x| x.1 == head).expect("the loop still reaches the exit").0;
++        let V::Inst(r) = from_loop else { panic!("the loop's value became {from_loop:?}") };
++        assert!(matches!(m.insts[r as usize].op, Op::Load(_)), "the loop's value is a load after the store");
++        assert!(m.blocks[head].body.contains(&r), "the load after the store stays in the loop");
++        assert_ne!(from_loop, before, "the load after the store is not the load before it");
++    }
++
+     #[test]
+     fn licm_hoists_pure_invariants_splits_cond_entry_and_respects_traps() {
+         let build = || {
+-- 
+2.49.0.windows.1
+

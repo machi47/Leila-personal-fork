@@ -1,0 +1,49 @@
+From 1cc5c75925903950c62fb9113f6a689e6f82aed8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 18:35:46 -0700
+Subject: [PATCH 083/100] Shader translation: wave-speculated DX9 multiplies
+ are opt-in (LEILA_RDNA_FLOAT=31)
+
+In game at native 3840x2160 (r6-m41-lw, plan125/plan126) the pass costs
+card time: card lists 40.21 ms with it vs 39.45/39.28 without; metered
++2.2 ms a frame. Compute is a wash (-0.04 ms over 37 pipelines): those
+that keep their occupancy gain (2dc364df -0.10, 03c01507 -0.09, 34fb51b8
+-0.07), those that lose a wave per SIMD lose more (8bbcbda6 +0.16,
+776d835d +0.11, 922e1d0e +0.08). Draws +1.07 ms, mostly the tiled-lighting
+pixel shaders (sheen +0.17, clearcoat +0.10).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/mod.rs | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index bb98ccd..f8bd678 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -293,7 +293,7 @@ pub fn rdna_float() -> u32 {
+     static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+     *BITS.get_or_init(|| {
+         let value = std::env::var("LEILA_RDNA_FLOAT").ok();
+-        parse_set(value.as_deref(), rdna::ALL, rdna::ALL)
++        parse_set(value.as_deref(), rdna::DEFAULT, rdna::ALL)
+     })
+ }
+ 
+@@ -302,9 +302,12 @@ pub mod rdna {
+     pub const LEGACY: u32 = 2;
+     pub const MED3: u32 = 4;
+     pub const FRACT: u32 = 8;
+-    /// Wave-speculated DX9 multiplies ([`super::bitcode::legacy_wave`]).
++    /// Wave-speculated DX9 multiplies ([`super::bitcode::legacy_wave`]). Opt-in (`LEILA_RDNA_FLOAT=31`): in game at
++    /// native 4K (plan125/126) it costs card time. Compute pipelines that keep their occupancy gain, but those that
++    /// lose a wave per SIMD and the tiled-lighting pixel shaders lose more.
+     pub const LEGACY_WAVE: u32 = 16;
+     pub const ALL: u32 = 31;
++    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE;
+ }
+ 
+ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
+-- 
+2.49.0.windows.1
+

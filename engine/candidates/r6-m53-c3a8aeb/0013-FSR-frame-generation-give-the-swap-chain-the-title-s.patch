@@ -1,0 +1,539 @@
+From 5c3830918b353a427169dc63daf14690fb6c5fee Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 18:55:17 -0700
+Subject: [PATCH 013/100] FSR frame generation: give the swap chain the title's
+ interface as its own premultiplied layer; AMD debug checker
+
+The title composites its interface with ONE/INV_SRC_ALPHA (premultiplied). Its composite draw is
+replayed into a cleared target in Leila's per-frame snapshot slot; at present the back buffer gets
+the HUD-less colour and the interface is registered with the FidelityFX swap chain
+(RegisterUiResource, premultiplied, double buffered), which composites it over real and generated
+frames. Frames where another draw follows the composite, or the composite did not run, keep the
+previous path. LEILA_FG_UI_LAYER=0 turns it off; LEILA_FG_DEBUG_CHECK=1 enables
+FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING with its messages logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/draw.rs           |  49 +++++++--
+ crates/leila-gpu/src/host.rs           |  12 ++-
+ crates/leila-gpu/src/pipeline/host.rs  |   9 ++
+ crates/leila-gpu/src/streamline.rs     |  77 ++++++++++++--
+ crates/leila-gpu/src/streamline/fsr.rs | 142 +++++++++++++++++++++++--
+ 5 files changed, 259 insertions(+), 30 deletions(-)
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 8f6e650..90a5f54 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -5598,9 +5598,11 @@ impl State {
+         self.window = None;
+         #[cfg(feature = "diagnostics")]
+         self.trace("draw", vertices, first);
+-        if crate::streamline::hudless_wanted() {
+-            self.before_shown_target(list, vertices == 3 && instances == 1);
+-        }
++        let ui_layer = if crate::streamline::hudless_wanted() {
++            self.before_shown_target(list, vertices == 3 && instances == 1)
++        } else {
++            None
++        };
+         let ready = self.prepare(list, false);
+         let rects = self.topology == RECTANGLES && !self.completes_rects();
+         let expanded = if rects {
+@@ -5627,6 +5629,9 @@ impl State {
+                 list.list
+                     .DrawInstanced(count, instances, from, first_instance)
+             };
++            if let Some(ui) = &ui_layer {
++                self.replay_into_ui_layer(list, ui, count, instances, from, first_instance);
++            }
+             if frontend.is_some() {
+                 viewports(list, &self.viewports);
+             }
+@@ -5637,6 +5642,9 @@ impl State {
+             self.finish_depth_writes(list);
+             DRAWN.fetch_add(1, Ordering::Relaxed);
+         }
++        if !ran && ui_layer.is_some() {
++            crate::streamline::spoil_ui_layer(list.hudless());
++        }
+         if !ran {
+             list.taint_queries();
+             not_run(self.pipeline as This);
+@@ -5645,20 +5653,39 @@ impl State {
+         }
+     }
+ 
+-    fn before_shown_target(&self, list: &HostList, triangle: bool) {
++    fn before_shown_target(&self, list: &HostList, triangle: bool) -> Option<ID3D12Resource> {
+         if self.depth != 0 {
+-            return;
++            return None;
+         }
+         let &[target] = self.targets.as_slice() else {
+-            return;
+-        };
+-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+-            return;
++            return None;
+         };
++        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+         if p.compute || p.mesh {
++            return None;
++        }
++        let ui = crate::streamline::before_target_draw(list, target as This, p, triangle)?;
++        // The UI layer is made in the presented texture's own format: the composite's view must not reinterpret it.
++        let view = self.host_targets.as_ref().and_then(|t| t.colour.first()).and_then(|(_, desc)| *desc);
++        let own = unsafe { ui.GetDesc() }.Format;
++        view.is_none_or(|d| d.Format == own && d.ViewDimension == D3D12_RTV_DIMENSION_TEXTURE2D).then_some(ui)
++    }
++
++    /// Draw the title's interface composite once more, alone, into a target cleared to zero: its
++    /// premultiplied blend leaves the interface's colour and coverage (FSR's UI layer). The title's
++    /// own draw is untouched; its targets are bound again afterwards.
++    fn replay_into_ui_layer(&self, list: &HostList, ui: &ID3D12Resource, count: u32, instances: u32, from: u32, first_instance: u32) {
++        let (Some(host), Some(bound)) = (crate::host::host(), self.host_targets.as_ref()) else {
+             return;
++        };
++        let rtv = host.rtv(Some(ui), None);
++        unsafe {
++            list.list.ClearRenderTargetView(rtv, &[0.0; 4], None);
++            list.list.OMSetRenderTargets(1, Some(&rtv), false, None);
++            list.list.DrawInstanced(count, instances, from, first_instance);
+         }
+-        crate::streamline::before_target_draw(list, target as This, p, triangle);
++        list.keep(ui);
++        bound.restore(list, host);
+     }
+ 
+     fn completes_rects(&self) -> bool {
+@@ -5770,7 +5797,7 @@ impl State {
+         #[cfg(feature = "diagnostics")]
+         self.trace("indexed", indices, first);
+         if crate::streamline::hudless_wanted() {
+-            self.before_shown_target(list, false);
++            let _ = self.before_shown_target(list, false);
+         }
+         let lost = self.topology == RECTANGLES && !self.completes_rects();
+         if lost {
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 37eb2b8..97e8f42 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -15716,7 +15716,17 @@ impl Host {
+                     D3D12_RESOURCE_STATE_COPY_DEST,
+                 ));
+                 crate::barstat::rb(list, &pre);
+-                { let _m = crate::marks::copy(list, "ours: present placed"); list.CopyResource(&back, texture); }
++                // With the title's interface going to the FSR swap chain as its own layer, the back
++                // buffer shows the HUD-less colour and the swap chain composites the interface over it.
++                if let Some(scene) = crate::streamline::fsr::scene_for_present(texture, video) {
++                    crate::barstat::rb(list, &[transition(&scene, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++                    { let _m = crate::marks::copy(list, "ours: present placed (HUD-less, interface as FSR layer)"); list.CopyResource(&back, &scene); }
++                    crate::barstat::rb(list, &[transition(&scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
++                    copy.keep(&scene);
++                } else {
++                    let _m = crate::marks::copy(list, "ours: present placed");
++                    list.CopyResource(&back, texture);
++                }
+             }
+             #[cfg(feature = "diagnostics")]
+             let capture = read_now
+diff --git a/crates/leila-gpu/src/pipeline/host.rs b/crates/leila-gpu/src/pipeline/host.rs
+index 0d64e98..e804f26 100644
+--- a/crates/leila-gpu/src/pipeline/host.rs
++++ b/crates/leila-gpu/src/pipeline/host.rs
+@@ -443,6 +443,8 @@ pub(crate) struct HostPipeline {
+     pub(crate) inputs: Vec<Input>,
+     pub(crate) rects: bool,
+     pub(crate) name: String,
++    /// First render target's blend: [enable, src, dst, op, src alpha, dst alpha, op alpha, write mask].
++    pub(crate) blend0: [u32; 8],
+     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+     pub(crate) state: String,
+ }
+@@ -687,6 +689,7 @@ impl HostPipeline {
+                 slots: 0,
+                 inputs: Vec::new(),
+                 rects: false,
++                blend0: [0; 8],
+                 state: String::new(),
+             });
+         }
+@@ -775,6 +778,7 @@ impl HostPipeline {
+                 slots: 0,
+                 inputs: Vec::new(),
+                 rects: false,
++                blend0: [0; 8],
+                 state: String::new(),
+             });
+         }
+@@ -889,6 +893,11 @@ impl HostPipeline {
+             slots: g.slots(),
+             inputs: g.elements(),
+             rects: rect_gs.is_some(),
++            blend0: {
++                let b = &g.blend.RenderTarget[0];
++                [b.BlendEnable.0 as u32, b.SrcBlend.0 as u32, b.DestBlend.0 as u32, b.BlendOp.0 as u32,
++                    b.SrcBlendAlpha.0 as u32, b.DestBlendAlpha.0 as u32, b.BlendOpAlpha.0 as u32, u32::from(b.RenderTargetWriteMask)]
++            },
+             state: {
+                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
+                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index 1c43691..69fdb72 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2102,6 +2102,8 @@ struct Copied {
+     texture: ID3D12Resource,
+     input_id: u64,
+     owner: Option<Arc<HudlessSnapshot>>,
++    /// The title's interface composite was also drawn into `owner`'s UI layer for this capture.
++    ui: bool,
+ }
+ 
+ unsafe impl Send for Copied {}
+@@ -2123,6 +2125,38 @@ static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
+ pub(crate) struct HudlessSnapshot {
+     description: D3D12_RESOURCE_DESC,
+     texture: ID3D12Resource,
++    /// The title's interface alone (premultiplied colour and coverage), drawn by replaying its
++    /// interface composite into a cleared target; kept in RENDER_TARGET. Made on first use.
++    ui: std::sync::OnceLock<Option<ID3D12Resource>>,
++}
++
++impl HudlessSnapshot {
++    pub(crate) fn ui_layer(&self) -> Option<&ID3D12Resource> {
++        self.ui.get_or_init(|| {
++            let device = &crate::host::host()?.device;
++            let made = texture(device, [self.description.Width as u32, self.description.Height], self.description.Format,
++                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32).ok()?;
++            crate::host::name(&made, || "the title's interface alone (FSR UI layer)".into());
++            Some(made)
++        }).as_ref()
++    }
++}
++
++/// The title's interface given to FSR as its own layer (premultiplied colour and alpha) instead of
++/// being inferred from the difference to the HUD-less colour: FSR composites it unchanged over real
++/// and generated frames, so titles and HUD are never warped. LEILA_FG_UI_LAYER=0 turns it off.
++pub(crate) fn ui_layer_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_FG_UI_LAYER").map_or(true, |v| v.trim() != "0"))
++}
++
++/// The composite blends premultiplied: colour ONE / INV_SRC_ALPHA, alpha from ONE, all channels written.
++/// Replayed into a target cleared to zero it then leaves exactly the interface's colour and coverage.
++fn premultiplied_over(b: &[u32; 8]) -> bool {
++    const ONE: u32 = 2;
++    const INV_SRC_ALPHA: u32 = 6;
++    const ADD: u32 = 1;
++    b[0] == 1 && b[1] == ONE && b[2] == INV_SRC_ALPHA && b[3] == ADD && b[4] == ONE && b[6] == ADD && b[7] & 0xf == 0xf
+ }
+ 
+ unsafe impl Send for HudlessSnapshot {}
+@@ -2147,7 +2181,7 @@ fn fsr_hudless_texture(target: &ID3D12Resource) -> Option<Arc<HudlessSnapshot>>
+     }
+     let device = &crate::host::host()?.device;
+     let copy = texture(device, [description.Width as u32, description.Height], description.Format, D3D12_RESOURCE_FLAG_NONE, COPY_DEST).ok()?;
+-    let slot = Arc::new(HudlessSnapshot { description, texture: copy });
++    let slot = Arc::new(HudlessSnapshot { description, texture: copy, ui: std::sync::OnceLock::new() });
+     pool.push(slot.clone());
+     Some(slot)
+ }
+@@ -2160,6 +2194,22 @@ const HUD_COMPOSITES: usize = 3;
+ const HUD_AGAIN: usize = 4;
+ const HUD_OTHERS: usize = 5;
+ 
++/// Something else drew into the presented texture after the interface composite was captured in
++/// this list: the HUD-less colour plus the UI layer would no longer reproduce the title's image,
++/// so that capture is presented as before (title image, no UI layer).
++pub(crate) fn spoil_ui_layer(id: u64) {
++    if id == 0 {
++        return;
++    }
++    if let Some(c) = lock(&HUD_PENDING).iter_mut().find(|c| c.id == id && c.ui) {
++        c.ui = false;
++        UI_SPOILED.fetch_add(1, Relaxed);
++        once!(warn, "FSR UI layer: a draw followed the interface composite into the presented texture; that frame keeps the title's image");
++    }
++}
++
++pub(crate) static UI_SPOILED: AtomicU64 = AtomicU64::new(0);
++
+ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+     mutex.lock().unwrap_or_else(|e| e.into_inner())
+ }
+@@ -2169,15 +2219,16 @@ pub(crate) fn before_target_draw(
+     target: crate::object::This,
+     pipeline: &crate::pipeline::host::HostPipeline,
+     triangle: bool,
+-) {
+-    let Some(texture) = crate::resource::host_resource(target) else { return };
++) -> Option<ID3D12Resource> {
++    let Some(texture) = crate::resource::host_resource(target) else { return None };
+     let shown = texture.as_raw() as usize;
+     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
+-        return;
++        return None;
+     }
+     let composite = triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
+     if !composite {
+         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Relaxed);
++        spoil_ui_layer(list.hudless());
+         static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+         let key = std::ptr::from_ref(pipeline) as usize;
+         let mut seen = lock(&SEEN);
+@@ -2191,21 +2242,22 @@ pub(crate) fn before_target_draw(
+                 "DLSS Frame Generation: this pipeline draws into the texture the title presents (the scene's composite does; an interface drawn here before the interface composite would be in the colour without the interface)"
+             );
+         }
+-        return;
++        return None;
+     }
+     HUD_COUNTS[HUD_COMPOSITES].fetch_add(1, Relaxed);
+     if list.hudless() != 0 {
+         HUD_COUNTS[HUD_AGAIN].fetch_add(1, Relaxed);
+-        return;
++        spoil_ui_layer(list.hudless());
++        return None;
+     }
+     let began = std::time::Instant::now();
+     let id = HUD_NEXT_ID.fetch_add(1, Relaxed) + 1;
+     if !list.layer_may_read(target, crate::alias_rt::Site::HudCopy) {
+-        return;
++        return None;
+     }
+     let owner = fsr::noting().then(|| fsr_hudless_texture(texture)).flatten();
+     let copy = if fsr::noting() { owner.as_ref().map(|slot| slot.texture.clone()) } else { hudless_texture(texture, id) };
+-    let Some(copy) = copy else { return };
++    let Some(copy) = copy else { return None };
+     const COPY_SOURCE: u32 = 0x800;
+     crate::alias_rt::layer(crate::alias_rt::Site::HudCopy, || crate::list::ensure_state(list, target, COPY_SOURCE));
+     unsafe { list.list.CopyResource(&copy, texture) };
+@@ -2214,7 +2266,11 @@ pub(crate) fn before_target_draw(
+     if let Some(owner) = &owner { list.keep_fg_color(owner.clone()); }
+     let mut pending = lock(&HUD_PENDING);
+     pending.retain(|c| id.saturating_sub(c.id) < 16);
+-    pending.push(Copied { id, target: shown, texture: copy, input_id: list.recorded_upscale(), owner });
++    let ui_layer = owner.as_ref().filter(|_| {
++        ui_layer_on() && fsr::live_swap_chain() && !crate::host::hdr_active() && premultiplied_over(&pipeline.blend0)
++    }).and_then(|slot| slot.ui_layer().cloned());
++    if let Some(ui) = &ui_layer { list.keep(ui); }
++    pending.push(Copied { id, target: shown, texture: copy, input_id: list.recorded_upscale(), owner, ui: ui_layer.is_some() });
+     drop(pending);
+     list.mark_hudless(id);
+     HUD_COUNTS[HUD_COPIES].fetch_add(1, Relaxed);
+@@ -2229,6 +2285,7 @@ pub(crate) fn before_target_draw(
+         state = %pipeline.state,
+         "DLSS Frame Generation: the colour without the interface is copied in front of the title's interface composite (first time)"
+     );
++    ui_layer
+ }
+ 
+ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
+@@ -2954,7 +3011,7 @@ fn check_run(output: [u32; 2], device: bool, present: bool) -> Vec<String> {
+                 pose: None,
+             });
+             if let Some(copy) = &copy {
+-                lock(&HUD_SUBMITTED).push(Copied { id: frame, target: base.as_raw() as usize, texture: copy.clone(), input_id: 0, owner: None });
++                lock(&HUD_SUBMITTED).push(Copied { id: frame, target: base.as_raw() as usize, texture: copy.clone(), input_id: 0, owner: None, ui: false });
+             }
+             host.present_planes(&base, 0, None, frame, false);
+             std::thread::sleep(std::time::Duration::from_millis(16));
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index 51643aa..dc4b219 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -28,6 +28,64 @@ const CONFIGURE_FRAMEGENERATION: u64 = 0x0002_0002;
+ const DISPATCH_PREPARE_V2: u64 = 0x0002_000c;
+ const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000e;
+ const CREATE_FRAMEGENERATION_HUDLESS: u64 = 0x0002_0009;
++const CONFIGURE_SWAPCHAIN_REGISTER_UI_DX12: u64 = 0x0003_0002;
++const UI_COMPOSITION_PREMULTIPLIED: u32 = 1 << 0;
++const UI_COMPOSITION_DOUBLE_BUFFERED: u32 = 1 << 1;
++
++/// ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12: the swap chain composites this
++/// resource over every frame it presents (real and generated) at the next Present, then forgets it.
++#[repr(C)]
++struct RegisterUi {
++    header: Header,
++    ui: Resource,
++    flags: u32,
++}
++
++/// Inputs and HUD-less capture matched for the coming present, before the presented texture is
++/// copied to the back buffer (the back buffer then shows the HUD-less colour when the title's
++/// interface goes to the swap chain as its own layer).
++struct Matched {
++    base: usize,
++    fresh: Option<super::Inputs>,
++    captured: Option<super::Copied>,
++    ui: Option<(ID3D12Resource, Arc<super::HudlessSnapshot>)>,
++}
++
++thread_local! {
++    static MATCHED: std::cell::RefCell<Option<Matched>> = const { std::cell::RefCell::new(None) };
++}
++
++static UI_REGISTERED: AtomicBool = AtomicBool::new(false);
++static UI_PRESENTS: AtomicU64 = AtomicU64::new(0);
++static UI_FAILED: AtomicU64 = AtomicU64::new(0);
++
++fn framegen_present_wanted(video: bool) -> (bool, bool) {
++    let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
++    (line, super::framegen_wanted() != 0 && line && !video && !crate::frame::pause_idle_active())
++}
++
++fn match_inputs(base: &ID3D12Resource, two_planes: bool, video: bool) -> (Option<super::Inputs>, Option<super::Copied>) {
++    let wanted = framegen_present_wanted(video).1;
++    let fresh = wanted.then(super::fresh_inputs).flatten();
++    if fresh.is_none() { super::expire_consumed_hudless(); }
++    let captured = if !two_planes && super::hudless_wanted() {
++        fresh.as_ref().and_then(|input| super::fsr_hudless_for(base, input.id))
++    } else { None };
++    (fresh, captured)
++}
++
++/// Before the presented texture is copied into the back buffer: when this frame's capture carries
++/// the title's interface as a separate layer, returns the HUD-less colour to copy instead; the swap
++/// chain then composites the interface over it exactly as the title's premultiplied composite did.
++pub(crate) fn scene_for_present(base: &ID3D12Resource, video: bool) -> Option<ID3D12Resource> {
++    if !SWAP_CHAIN.load(Acquire) || FFX.get().is_none() || !super::ui_layer_on() { return None; }
++    let (fresh, captured) = match_inputs(base, false, video);
++    let ui = captured.as_ref().filter(|c| c.ui && [c.texture.as_raw()] != [base.as_raw()])
++        .and_then(|c| c.owner.clone()).and_then(|owner| Some((owner.ui_layer()?.clone(), owner)));
++    let scene = ui.as_ref().and(captured.as_ref()).map(|c| c.texture.clone());
++    MATCHED.with_borrow_mut(|m| *m = Some(Matched { base: base.as_raw() as usize, fresh, captured, ui }));
++    scene
++}
+ const CREATE_SWAPCHAIN_FOR_HWND_DX12: u64 = 0x0003_0006;
+ const CREATE_SWAPCHAIN_VERSION_DX12: u64 = 0x0003_000b;
+ const DISPATCH_WAIT_FOR_PRESENTS_DX12: u64 = 0x0003_0007;
+@@ -40,6 +98,38 @@ const FG_MV_JITTER_CANCELLATION: u32 = 1 << 2;
+ const FG_DEPTH_INVERTED: u32 = 1 << 3;
+ const FG_DEPTH_INFINITE: u32 = 1 << 4;
+ const FG_HIGH_DYNAMIC_RANGE: u32 = 1 << 5;
++const FG_DEBUG_CHECKING: u32 = 1 << 6;
++const CONFIGURE_GLOBAL_DEBUG: u64 = 7;
++const CONFIGURE_GLOBAL_DEBUG1: u64 = 1;
++const DEBUG_LEVEL_VERBOSE: u32 = u32::MAX;
++
++/// AMD's runtime validation of the inputs Leila gives frame generation (FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING),
++/// its messages logged once each. LEILA_FG_DEBUG_CHECK=1.
++fn debug_checking() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_FG_DEBUG_CHECK").is_ok_and(|v| v.trim() == "1"))
++}
++
++#[repr(C)]
++struct GlobalDebug {
++    header: Header,
++    message: unsafe extern "C" fn(kind: u32, message: *const u16),
++    level: u32,
++}
++
++unsafe extern "C" fn checker_message(kind: u32, message: *const u16) {
++    if message.is_null() {
++        return;
++    }
++    let len = (0..4096).take_while(|&i| unsafe { *message.add(i) } != 0).count();
++    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(message, len) });
++    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    if seen.len() < 200 && !seen.contains(&text) {
++        tracing::warn!(kind = if kind == 0 { "error" } else { "warning" }, "FidelityFX frame generation debug checker: {text}");
++        seen.push(text);
++    }
++}
+ const FG_DRAW_DEBUG_TEAR_LINES: u32 = 1 << 0;
+ const FG_DRAW_DEBUG_PACING_LINES: u32 = 1 << 4;
+ const FG_DRAW_DEBUG_RESET_INDICATORS: u32 = 1 << 1;
+@@ -795,17 +885,16 @@ pub(crate) fn before_present(
+ ) -> bool {
+     if !SWAP_CHAIN.load(Acquire) { return true; }
+     let Some(ffx) = FFX.get() else { return true };
+-    let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
+-    let wanted = super::framegen_wanted() != 0 && line && !video && !crate::frame::pause_idle_active();
+-    let mut fresh = wanted.then(super::fresh_inputs).flatten();
+-    if fresh.is_none() { super::expire_consumed_hudless(); }
++    let (line, wanted) = framegen_present_wanted(video);
++    let matched = MATCHED.with_borrow_mut(Option::take).filter(|m| m.base == base.0.as_raw() as usize);
++    let (ui_layer, (mut fresh, captured)) = match matched {
++        Some(m) => (m.ui, (m.fresh, m.captured)),
++        None => (None, match_inputs(base.0, two_planes, video)),
++    };
+     let input_id = fresh.as_ref().map(|input| input.id);
+     let mut reason = if video { Some("movie") } else if !line { Some("submission_line_unavailable") }
+         else if crate::frame::pause_idle_active() { Some("paused") }
+         else if !wanted { Some("disabled") } else if fresh.is_none() { Some(super::upscale_refusal_reason().unwrap_or("missing_or_repeated_input")) } else { None };
+-    let captured = if !two_planes && super::hudless_wanted() {
+-        fresh.as_ref().and_then(|input| super::fsr_hudless_for(base.0, input.id))
+-    } else { None };
+     let mut hudless = if two_planes { Some((base.0.clone(), base.1)) }
+         else { captured.as_ref().map(|copy| (copy.texture.clone(), D3D12_RESOURCE_STATE_COPY_DEST.0 as u32)) };
+     hudless = hudless.filter(|(texture, _)| {
+@@ -832,8 +921,35 @@ pub(crate) fn before_present(
+     let _api = api();
+     let mut guard = live();
+     let Some(live) = guard.as_mut() else { return true };
+-    if live.swap_chain != swap_chain.as_raw() { return true; }
++    if live.swap_chain != swap_chain.as_raw() {
++        if ui_layer.is_some() { UI_FAILED.fetch_add(1, Relaxed); }
++        return true;
++    }
+     if transition && !retire(ffx, live) { return false; }
++    // The interface for this Present (or none): registered every frame, since the swap chain
++    // consumes the registration at Present and would otherwise composite a stale copy.
++    if ui_layer.is_some() || UI_REGISTERED.load(Relaxed) {
++        let register = RegisterUi {
++            header: Header::new(CONFIGURE_SWAPCHAIN_REGISTER_UI_DX12),
++            ui: ui_layer.as_ref().map_or(Resource::NONE, |(ui, _)| Resource::texture(ui, D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32)),
++            flags: if ui_layer.is_some() { UI_COMPOSITION_PREMULTIPLIED | UI_COMPOSITION_DOUBLE_BUFFERED } else { 0 },
++        };
++        let code = unsafe { (ffx.configure)(&mut *live.swap_chain_context, &register.header) };
++        if code == OK {
++            UI_REGISTERED.store(ui_layer.is_some(), Relaxed);
++        } else {
++            UI_FAILED.fetch_add(1, Relaxed);
++            once!(warn, code, "FidelityFX: registering the title's interface layer failed");
++        }
++        if let Some((ui, owner)) = &ui_layer {
++            host_list.keep(ui);
++            host_list.keep_fg_color(owner.clone());
++            if UI_PRESENTS.fetch_add(1, Relaxed) % 600 == 0 {
++                tracing::info!(presents = UI_PRESENTS.load(Relaxed), failed = UI_FAILED.load(Relaxed),
++                    spoiled = super::UI_SPOILED.load(Relaxed), "FSR UI layer: the title's interface composited by the swap chain over real and generated frames");
++            }
++        }
++    }
+     LAST_VIDEO.store(video, Relaxed);
+     if video != was_video {
+         tracing::info!(video, host_frame, provider_frame = live.frame_id, "FidelityFX movie-present state changed");
+@@ -1140,6 +1256,13 @@ fn create_context(
+         tracing::info!("FSR 4 frame generation: FidelityFX confirmed generator provider 4.0.2");
+     }
+     provider_identity(ffx, &mut context, "frame_generation");
++    if debug_checking() {
++        let taken = [CONFIGURE_GLOBAL_DEBUG, CONFIGURE_GLOBAL_DEBUG1].into_iter().find(|&kind| {
++            let debug = GlobalDebug { header: Header::new(kind), message: checker_message, level: DEBUG_LEVEL_VERBOSE };
++            unsafe { (ffx.configure)(&mut *context, &debug.header) == OK }
++        });
++        tracing::info!(?taken, "FidelityFX frame generation debug checker on");
++    }
+     Some(context)
+ }
+ 
+@@ -1164,6 +1287,9 @@ fn create_flags(camera: &plan::Camera, format: DXGI_FORMAT) -> u32 {
+     if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+         flags |= FG_HIGH_DYNAMIC_RANGE;
+     }
++    if debug_checking() {
++        flags |= FG_DEBUG_CHECKING;
++    }
+     flags
+ }
+ 
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,105 @@
+From 9a0cb2b12055576fdb10d0d6cd3842d8d079aa38 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 12:26:30 -0700
+Subject: [PATCH 074/100] Samplers: census of the title's mip biases;
+ LEILA_SAMPLER_BIAS_ADD lifts negative biases toward 0
+
+At native 3840x2160 internal any bias left over from the title's 720p/1080p upscale makes every
+textured sample read finer mips than the output needs. The first 4M console samplers made are
+counted by (bias, anisotropy) and reported at 1k/16k/256k/4M. LEILA_SAMPLER_BIAS_ADD=<mips> adds
+to negative biases only, never past 0. Default unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/sampler.rs | 59 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 58 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/sampler.rs b/crates/leila-gpu/src/sampler.rs
+index 104221e..fd2ef27 100644
+--- a/crates/leila-gpu/src/sampler.rs
++++ b/crates/leila-gpu/src/sampler.rs
+@@ -46,7 +46,7 @@ impl Fields {
+             MipLODBias: if self.bias.is_nan() {
+                 0.0
+             } else {
+-                self.bias
++                lifted_bias(self.bias, bias_add())
+                     .clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
+             },
+             MaxAnisotropy: if aniso {
+@@ -128,8 +128,57 @@ fn finite_lod(value: f32, fallback: f32) -> f32 {
+     }
+ }
+ 
++/// LEILA_SAMPLER_BIAS_ADD=<mips>: added to the title's negative mip biases (sharpening meant for an
++/// upscale), never past 0; positive and zero biases are kept. Off (0) by default.
++fn bias_add() -> f32 {
++    static ADD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
++    *ADD.get_or_init(|| {
++        let add = std::env::var("LEILA_SAMPLER_BIAS_ADD")
++            .ok()
++            .and_then(|v| v.trim().parse::<f32>().ok())
++            .filter(|v| v.is_finite() && *v > 0.0)
++            .unwrap_or(0.0);
++        if add > 0.0 {
++            tracing::warn!(add, "LEILA_SAMPLER_BIAS_ADD: the title's negative mip biases are raised toward 0");
++        }
++        add
++    })
++}
++
++fn lifted_bias(bias: f32, add: f32) -> f32 {
++    if bias < 0.0 && add > 0.0 { (bias + add).min(0.0) } else { bias }
++}
++
++/// How many of the title's samplers were made with each (mip bias, anisotropy, filter kind), reported at
++/// 1k, 16k, 256k and 4M samplers made.
++fn note_sampler(bias: f32, anisotropy: u32, aniso: bool) {
++    use std::collections::BTreeMap;
++    use std::sync::Mutex;
++    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++    static MADE: AtomicU64 = AtomicU64::new(0);
++    static SEEN: Mutex<BTreeMap<(i32, u32, bool), u64>> = Mutex::new(BTreeMap::new());
++    let made = MADE.fetch_add(1, Relaxed) + 1;
++    if made > 1 << 22 {
++        return;
++    }
++    let key = ((bias * 256.0).round() as i32, anisotropy, aniso);
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    *seen.entry(key).or_default() += 1;
++    if made.is_power_of_two() && made.trailing_zeros() % 4 == 2 && made >= 1024 {
++        let mut by: Vec<_> = seen.iter().map(|(&(b, a, an), &n)| (n, b as f32 / 256.0, a, an)).collect();
++        by.sort_by(|x, y| y.0.cmp(&x.0));
++        let text: Vec<String> = by
++            .iter()
++            .take(16)
++            .map(|&(n, b, a, an)| format!("{n} bias {b:+.2}{}", if an { format!(" aniso x{a}") } else { String::new() }))
++            .collect();
++        tracing::info!("the title's samplers by mip bias, {made} made: {}", text.join(", "));
++    }
++}
++
+ pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER_DESC {
+     let f = |i: usize| f32::from_bits(words[i]);
++    note_sampler(f(11), words[13], words[1] >= 2 || words[2] >= 2);
+     Fields {
+         mag: words[1],
+         min: words[2],
+@@ -150,6 +199,14 @@ pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn negative_biases_are_lifted_toward_zero_only() {
++        assert_eq!(lifted_bias(-2.0, 1.0), -1.0);
++        assert_eq!(lifted_bias(-0.5, 1.0), 0.0);
++        assert_eq!(lifted_bias(0.5, 1.0), 0.5);
++        assert_eq!(lifted_bias(-1.5, 0.0), -1.5);
++    }
++
+     #[test]
+     fn console_descriptions_decode() {
+         let mut w = [0u32; 27];
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,49 @@
+From ae1e1be1f43349d021c880689311ca5b2430860a Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 04:35:33 -0700
+Subject: [PATCH 040/100] Diagnostics: drop the barriers ceiling item; it never
+ engaged
+
+Narrow barrier groups are off by default (LEILA_NARROW_BARRIERS unset), so the title's groups never reach
+replay_narrow_barrier_groups and LEILA_CEILING=barriers (like c100 on 2026-12-08) dropped nothing: the 914 UAV
+waits a frame from the title's groups were unchanged (n042). LEILA_BARRIER_TEST=groups|both is the switch that
+drops them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/list.rs           | 2 +-
+ crates/leila-shader/src/emit/shader.rs | 5 +++--
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/list.rs b/crates/leila-gpu/src/list.rs
+index c6a5754..4c9219a 100644
+--- a/crates/leila-gpu/src/list.rs
++++ b/crates/leila-gpu/src/list.rs
+@@ -3398,7 +3398,7 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
+     use windows::Win32::Graphics::Direct3D12::*;
+     use windows::core::Interface;
+     with_state(this, |_, state| state.synced());
+-    if count == 0 || items.is_null() || leila_shader::emit::ceiling("barriers") {
++    if count == 0 || items.is_null() {
+         return;
+     }
+     let Some(list) = host_list(this) else {
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index aa644c0..a367941 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -167,8 +167,9 @@ thread_local! {
+ }
+ 
+ /// Diagnostics builds only, never a production path: `LEILA_CEILING=item,item` removes a whole cost class to bound
+-/// the opportunity; the results are not the title's. Items: `legacy` (a plain multiply for `v_mul_legacy_f32`), `barriers` (the title's
+-/// narrow barrier groups dropped).
++/// the opportunity; the results are not the title's. Items: `legacy` (a plain multiply for `v_mul_legacy_f32`). To drop the title's
++/// barriers use `LEILA_BARRIER_TEST=groups|both` (copystat): narrow groups are off by default, so a
++/// ceiling in `replay_narrow_barrier_groups` drops nothing.
+ pub fn ceiling(item: &str) -> bool {
+     if !cfg!(feature = "diagnostics") {
+         return false;
+-- 
+2.49.0.windows.1
+

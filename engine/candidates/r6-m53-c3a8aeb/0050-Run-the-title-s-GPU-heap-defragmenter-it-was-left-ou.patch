@@ -1,0 +1,155 @@
+From e49352a10f04f4ca9ef26cc67aa5239ddb58edf5 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 12:59:11 -0700
+Subject: [PATCH 050/100] Run the title's GPU heap defragmenter: it was left
+ out by default and broke character meshes
+
+CS_DefragHeap_ComputeRelocations (02384a60fda6f2d0) computes the relocations of the title's GPU heap; the title uses
+them, so with the dispatch dropped (play default LEILA_LEAVE_OUT, inherited) moved character data is read stale:
+part of a face stretching out and a character's facial and arm hair missing in the opening cutscenes (2026-12-09).
+Every play session dropped exactly this dispatch ("a dispatch without a host pipeline dropped").
+
+Verified: native bench save load with it running (n078, r6-m20-early-prod), 1,033 dispatches in 50 s, no device
+removal, faces correct on screen with every other default unchanged. Its translation is pinned to 64-lane waves
+(WaveSize=64), the console's width, so its lane operations are exact on this card.
+
+The play default and the ultra preset leave out only the heat haze (731a39171b568298); the menu row covers only it;
+the pipeline builder never leaves the defragmenter out, so a settings file that still names it cannot bring the
+breakage back, and saving drops it from the file.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/play.rs                      |  4 ++--
+ crates/leila-gpu/src/host/menu.rs           | 10 +++++-----
+ crates/leila-gpu/src/host/menu/ownership.rs | 20 ++++++++++++--------
+ crates/leila-gpu/src/pipeline/make.rs       |  2 ++
+ 4 files changed, 21 insertions(+), 15 deletions(-)
+
+diff --git a/apps/leila/src/play.rs b/apps/leila/src/play.rs
+index 4eab9f0..910d3b9 100644
+--- a/apps/leila/src/play.rs
++++ b/apps/leila/src/play.rs
+@@ -62,7 +62,7 @@ const SETTINGS: &[(&str, &str)] = &[
+     ("LEILA_BVH_MISS", "1"),
+     ("LEILA_NAN_SCRUB", "1"),
+     ("LEILA_EARLY_DEPTH", "1"),
+-    ("LEILA_LEAVE_OUT", "02384a60fda6f2d0,731a39171b568298"),
++    ("LEILA_LEAVE_OUT", "731a39171b568298"),
+     ("LEILA_PIPELINE_BOOK", "1"),
+     ("LEILA_SLOT_EVICT", "1"),
+     ("LEILA_SAMPLED_MARKS", "0"),
+@@ -524,7 +524,7 @@ const ULTRA_OFF: &[&str] = &[
+     "LEILA_SHADOW_LIFT",
+ ];
+ const ULTRA_MEMORY: &[(&str, &str)] = &[("LEILA_VRAM_BUDGET_MB", "6144"), ("LEILA_MEMORY_CARD_MB", "1536")];
+-const ULTRA_LEAVE_OUT: &str = "02384a60fda6f2d0,731a39171b568298";
++const ULTRA_LEAVE_OUT: &str = "731a39171b568298";
+ 
+ const SAFE_START_LEAVES_OUT: &[&str] = &[
+     "LEILA_MENU_RES",
+diff --git a/crates/leila-gpu/src/host/menu.rs b/crates/leila-gpu/src/host/menu.rs
+index ef0c612..50e406f 100644
+--- a/crates/leila-gpu/src/host/menu.rs
++++ b/crates/leila-gpu/src/host/menu.rs
+@@ -385,7 +385,7 @@ const ITEMS: &[Item] = &[
+     Item { var: "LEILA_AMBIENT_AIR", label: "FOG CAP", values: &[("0.5", "0.5"), ("0.6", "0.6"), ("0.75", "0.75"), ("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
+     Item { var: RT, label: "RAY TRACING", values: &[("off", "OFF"), ("software", "SOFTWARE"), ("hardware", "HARDWARE (EXPERIMENTAL)")], live: false },
+     Item { var: "LEILA_WATER_LIGHT", label: "WATER LIGHT", values: UNSET_ON, live: false },
+-    Item { var: "LEILA_LEAVE_OUT", label: "FACE RELOCATION AND HEAT HAZE", values: &[("02384a60fda6f2d0,731a39171b568298", "LEFT OUT"), ("", "RUN (SLOWER, SMEARS)")], live: false },
++    Item { var: "LEILA_LEAVE_OUT", label: "HEAT HAZE", values: &[("731a39171b568298", "LEFT OUT"), ("", "RUN (SLOWER, SMEARS)")], live: false },
+     Item { var: "LEILA_EARLY_DEPTH", label: "EARLY DEPTH TEST", values: ON_UNSET, live: false },
+     Item { var: "LEILA_WC_NO_BACK", label: "SKIP BIG COPY-BACKS", values: ON_UNSET, live: false },
+     Item { var: "LEILA_INPLACE_VIEW", label: "CARD READS GAME MEMORY", values: &[("", "OFF (COPIES)"), ("1", "PART"), ("2", "PART AND BUFFERS")], live: false },
+@@ -663,9 +663,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
+             "",
+         ],
+         "LEILA_LEAVE_OUT" => [
+-            "LEFT OUT: TWO STEPS OF THE GAME ARE SKIPPED, THE FACE",
+-            "RELOCATION AND THE HEAT HAZE. FASTER, AND THEY BROKE THE",
+-            "PICTURE ON SOME CARDS. RUN: THE GAME DOES BOTH.",
++            "LEFT OUT: THE GAME'S HEAT HAZE IS SKIPPED. FASTER, AND IT",
++            "BROKE THE PICTURE ON SOME CARDS. RUN: THE GAME DRAWS IT.",
++            "",
+         ],
+         "LEILA_EARLY_DEPTH" => [
+             "ON: PIXELS HIDDEN BEHIND OTHERS ARE DROPPED BEFORE THEY",
+@@ -2881,7 +2881,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn shader_row_changes_only_its_two_hashes_in_the_latest_settings_file() {
++    fn shader_row_changes_only_its_hash_and_drops_the_defragmenter_in_the_latest_settings_file() {
+         let dir = tempfile::tempdir().unwrap();
+         let file = dir.path().join("leila-settings.txt");
+         let mut menu = settings_test_menu();
+diff --git a/crates/leila-gpu/src/host/menu/ownership.rs b/crates/leila-gpu/src/host/menu/ownership.rs
+index 881a09d..76c53b3 100644
+--- a/crates/leila-gpu/src/host/menu/ownership.rs
++++ b/crates/leila-gpu/src/host/menu/ownership.rs
+@@ -1,6 +1,10 @@
+-//! The lighting row owns two shader exclusions, not the user's entire list.
++//! The lighting row owns one shader exclusion (the heat haze), not the user's entire list.
+ pub(super) const LEAVE_OUT: &str = "LEILA_LEAVE_OUT";
+-pub(super) const OWNED_SHADERS: [&str; 2] = ["02384a60fda6f2d0", "731a39171b568298"];
++pub(super) const OWNED_SHADERS: [&str; 1] = ["731a39171b568298"];
++/// The title's GPU heap defragmenter (CS_DefragHeap_ComputeRelocations) once shared this row. It must run: the title
++/// uses the relocations it computes, and without them moved character data is read stale (2026-12-09: a face
++/// stretching out, a character's facial and arm hair missing). A settings file that still names it loses it on save.
++pub(crate) const RETIRED: &str = "02384a60fda6f2d0";
+ 
+ fn hashes(value: &str) -> impl Iterator<Item = &str> {
+     value.split(',').map(str::trim).filter(|part| !part.is_empty())
+@@ -9,9 +13,8 @@ fn hashes(value: &str) -> impl Iterator<Item = &str> {
+ pub(super) fn owned_index(value: &str) -> Option<usize> {
+     let included = OWNED_SHADERS.map(|owned| hashes(value).any(|hash| hash.eq_ignore_ascii_case(owned)));
+     match included {
+-        [true, true] => Some(0),
+-        [false, false] => Some(1),
+-        _ => None,
++        [true] => Some(0),
++        [false] => Some(1),
+     }
+ }
+ 
+@@ -20,6 +23,7 @@ pub(super) fn owned_index(value: &str) -> Option<usize> {
+ pub(super) fn merge_owned(latest: &str, asked: &str) -> String {
+     let mut kept: Vec<&str> = hashes(latest)
+         .filter(|hash| !OWNED_SHADERS.iter().any(|owned| hash.eq_ignore_ascii_case(owned)))
++        .filter(|hash| !hash.eq_ignore_ascii_case(RETIRED))
+         .collect();
+     for owned in OWNED_SHADERS {
+         if hashes(asked).any(|hash| hash.eq_ignore_ascii_case(owned)) {
+@@ -48,14 +52,14 @@ mod tests {
+         let menu_opened = "deadbeef01234567,02384a60fda6f2d0,731a39171b568298";
+         let external_edit = "c0ffee0123456789,02384a60fda6f2d0";
+         let saved = merge_owned(external_edit, menu_opened);
+-        assert_eq!(saved, "c0ffee0123456789,02384a60fda6f2d0,731a39171b568298");
++        assert_eq!(saved, "c0ffee0123456789,731a39171b568298");
+         assert!(!saved.contains("deadbeef"));
+     }
+ 
+     #[test]
+-    fn custom_hashes_are_not_a_third_menu_choice_and_partial_owned_choices_stay_custom() {
++    fn custom_hashes_are_not_a_third_menu_choice_and_the_defragmenter_is_not_owned() {
+         assert_eq!(owned_index("c0ffee0123456789"), Some(1));
+         assert_eq!(owned_index("02384A60FDA6F2D0, 731A39171B568298,c0ffee0123456789"), Some(0));
+-        assert_eq!(owned_index("02384a60fda6f2d0,c0ffee0123456789"), None);
++        assert_eq!(owned_index("02384a60fda6f2d0,c0ffee0123456789"), Some(1));
+     }
+ }
+diff --git a/crates/leila-gpu/src/pipeline/make.rs b/crates/leila-gpu/src/pipeline/make.rs
+index e356a7e..9bcd8e2 100644
+--- a/crates/leila-gpu/src/pipeline/make.rs
++++ b/crates/leila-gpu/src/pipeline/make.rs
+@@ -181,6 +181,8 @@ fn leave_out() -> &'static [String] {
+             .split(',')
+             .map(|h| h.trim().to_ascii_lowercase())
+             .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
++            // The title's GPU heap defragmenter always runs: dropping it leaves moved character data stale.
++            .filter(|h| h != "02384a60fda6f2d0")
+             .collect()
+     })
+ }
+-- 
+2.49.0.windows.1
+

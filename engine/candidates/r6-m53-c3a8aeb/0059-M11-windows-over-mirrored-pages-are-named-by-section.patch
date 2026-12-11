@@ -1,0 +1,261 @@
+From dbce8f866c64553d7106bc54e9b1483e94906489 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 20:30:11 -0700
+Subject: [PATCH 059/100] M11: windows over mirrored pages are named by section
+ offsets; unregistered mirrors found through the first page's views
+
+n094/n095 shared nothing (183-190 canonical, 0 aliases): the mirror regions of
+one section sit at different phases of the title's 4 MiB grid, so no two
+mirror windows showed the same page list, and windows made before their
+pages had a second view were never registered. In aliased linear regions the
+window grid is now laid on the section's offsets (checked as one live run at
+the making; lookups compute the name from one view), and a new window looks
+for an existing mirror window through the other views of its first page.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/inplace.rs | 58 ++++++++++++++++++++++++
+ crates/leila-gpu/src/shadow.rs  | 80 ++++++++++++++++++++++++++-------
+ 2 files changed, 122 insertions(+), 16 deletions(-)
+
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index 420b92e..6fa7c58 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -1121,6 +1121,39 @@ fn page_key_in(v: &Views, at: usize, end: usize) -> Option<PageKey> {
+     key
+ }
+ 
++/// A window's name laid on the section's offsets (M11): for `[address, end)` in a view of a page that a second view
++/// shows too, `[address - phase, …)` rounded up to the grid, `phase` being the place of `address` in its grid cell of
++/// the section's offsets. Every linear view of that cell gives the same pages. `whole` checks the name is one run of
++/// the live section generation.
++pub(crate) fn physical_name(address: usize, end: usize, grid: usize, whole: bool) -> Option<(usize, usize)> {
++    if end <= address
++        || PAGES_TWICE.load(Ordering::Acquire) == 0
++        || end <= VIEWS_MIN.load(Ordering::Acquire)
++        || address >= VIEWS_MAX.load(Ordering::Acquire)
++    {
++        return None;
++    }
++    let v = views();
++    let (&base, &(bytes, section, offset)) = v.views.range(..=address).next_back().filter(|(b, view)| *b + view.0 > address)?;
++    let _ = bytes;
++    let physical = v.physical_at(base, section);
++    let current = v.section_identity(section);
++    if current.generation == 0 || physical != current.physical() {
++        return None;
++    }
++    let off = offset + (address - base) as u64;
++    if v.pages.get(physical, off - off % K64 as u64).len() < 2 {
++        return None;
++    }
++    let phase = (off % grid as u64) as usize;
++    let start = address.checked_sub(phase)?;
++    let len = (phase + (end - address)).next_multiple_of(grid);
++    if whole && current_cover(&v, start, len) != Some((section, off - phase as u64)) {
++        return None;
++    }
++    Some((start, len))
++}
++
+ pub(crate) fn cover_layout(at: usize, len: usize) -> String {
+     let v = views();
+     let end = at + len;
+@@ -1984,6 +2017,31 @@ pub(crate) mod tests {
+         assert_eq!(pair_of(0, 100, 100, 10), None);
+     }
+ 
++    #[test]
++    fn mirrors_at_other_phases_of_the_title_grid_get_one_physical_name() {
++        let _one = crate::watch::one_view_test();
++        const SECTION: usize = 0x5a5c_0000_0000;
++        const A: usize = 0x6c5c_0000_0000;
++        const B: usize = 0x6c5d_0000_0000 + 3 * K64;
++        let grid = 4 * K64;
++        title_memory_section(SECTION, (16 * K64) as u64, false);
++        for i in 0..12 {
++            title_memory_view(A + i * K64, K64, SECTION, (i * K64) as u64);
++            title_memory_view(B + i * K64, K64, SECTION, (i * K64) as u64);
++        }
++        assert_eq!(physical_name(A + 5 * K64 + 8, A + 5 * K64 + 16, grid, true), Some((A + 4 * K64, grid)));
++        assert_eq!(physical_name(B + 5 * K64 + 8, B + 5 * K64 + 16, grid, true), Some((B + 4 * K64, grid)));
++        assert_eq!(page_key(A + 4 * K64, grid), page_key(B + 4 * K64, grid));
++        assert!(page_key(B + 4 * K64, grid).is_some());
++        assert_eq!(physical_name(B + 7 * K64, B + 9 * K64, grid, true), Some((B + 4 * K64, 2 * grid)), "across a cell");
++        assert_eq!(physical_name(B + 9 * K64, B + 13 * K64, grid, true), None, "past the views");
++        assert_eq!(physical_name(B + 9 * K64, B + 13 * K64, grid, false), Some((B + 8 * K64, 2 * grid)), "lookups skip the check");
++        views_gone(A, 12 * K64);
++        assert_eq!(physical_name(B + 5 * K64, B + 5 * K64 + 1, grid, true), None, "one view: the title's grid");
++        views_gone(B, 12 * K64);
++        title_memory_section_gone(SECTION);
++    }
++
+     #[test]
+     fn mirror_regions_of_scattered_pages_have_equal_page_keys() {
+         let _one = crate::watch::one_view_test();
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index a67ab89..f0f7fd0 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -9487,7 +9487,7 @@ pub(crate) fn share_report() {
+         return;
+     }
+     if window_share() {
+-        let w: [u64; 6] = std::array::from_fn(|i| WINDOW_SHARE_COUNTS[i].load(Ordering::Relaxed));
++        let w: [u64; 7] = std::array::from_fn(|i| WINDOW_SHARE_COUNTS[i].load(Ordering::Relaxed));
+         tracing::info!(
+             canonical = w[0],
+             aliases = w[1],
+@@ -9495,6 +9495,7 @@ pub(crate) fn share_report() {
+             pages_changed = w[3],
+             alias_lookups = w[4],
+             detached = w[5],
++            named_physically = w[6],
+             alias_windows_now = ALIAS_WINDOWS_N.load(Ordering::Relaxed),
+             "mirror windows (LEILA_WINDOW_SHARE)"
+         );
+@@ -9533,7 +9534,16 @@ static ALIAS_WINDOWS: std::sync::RwLock<BTreeMap<(u64, u64), std::sync::Weak<Sha
+ static ALIAS_WINDOWS_N: AtomicUsize = AtomicUsize::new(0);
+ /// Canonical windows registered, alias windows made, refused (alias slots full), pages no longer equal at the claim,
+ /// alias lookups served, alias windows detached.
+-static WINDOW_SHARE_COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
++/// Last: windows named by the section's offsets rather than the title's grid.
++static WINDOW_SHARE_COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++
++/// A loose window's name in title memory seen through several addresses (M11): the window grid laid on the section's
++/// offsets, so every view of a physical grid cell names the same pages (mirror regions sit at different phases of the
++/// title's grid). `whole` checks the name is one run of the section, at the window's making.
++fn physical_name(address: u64, end: u64, whole: bool) -> Option<(u64, u64)> {
++    let (at, n) = crate::inplace::physical_name(address as usize, end as usize, window() as usize, whole)?;
++    Some((at as u64, n as u64))
++}
+ 
+ fn alias_window(start: u64, len: u64) -> Option<Arc<Shadow>> {
+     if ALIAS_WINDOWS_N.load(Ordering::Acquire) == 0 {
+@@ -9570,15 +9580,32 @@ fn window_register(shadow: &Arc<Shadow>) {
+ /// The live window showing the same physical pages as `[start, start + len)`, now serving it as an alias. Both ranges
+ /// are checked again under the registry lock, which the view table's retirement takes after it changes: a view gone
+ /// before the claim fails the check, one gone after it finds the claim and detaches it.
+-fn window_shared(start: u64, len: u64) -> Option<Arc<Shadow>> {
++fn window_shared(start: u64, len: u64, loose: &BTreeMap<(u64, u64), Arc<Shadow>>) -> Option<Arc<Shadow>> {
+     let key = crate::inplace::page_key(start as usize, len as usize)?;
+     let mut guard = shared_runs();
+-    let runs = guard.as_mut()?;
+-    let weak = runs.by_pages.get(&key)?.clone();
+-    let Some(shadow) = weak.upgrade() else {
+-        runs.by_pages.remove(&key);
+-        return None;
++    let runs = guard.get_or_insert_with(SharedRuns::default);
++    let live = runs.by_pages.get(&key).and_then(std::sync::Weak::upgrade);
++    let shadow = match live {
++        Some(shadow) => shadow,
++        None => {
++            // A window made before its pages had a second view was not registered: find it through the other views
++            // of the first page.
++            let mirror = crate::inplace::pages_of(start as usize).into_iter().find_map(|other| {
++                let other = other as u64;
++                let found = loose.get(&(other, len)).filter(|s| other != start && s.window && s.place.is_none())?;
++                (crate::inplace::page_key(other as usize, len as usize).as_ref() == Some(&key)).then(|| found.clone())
++            });
++            let Some(mirror) = mirror else {
++                runs.by_pages.remove(&key);
++                return None;
++            };
++            runs.by_pages.insert(key.clone(), Arc::downgrade(&mirror));
++            runs.by_view.insert(mirror.start, (mirror.len, Arc::downgrade(&mirror)));
++            WINDOW_SHARE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
++            mirror
++        }
+     };
++    let weak = Arc::downgrade(&shadow);
+     if shadow.start == start || shadow.len != len || !shadow.window || shadow.orphaned.load(Ordering::Acquire) {
+         return None;
+     }
+@@ -10524,6 +10551,12 @@ pub(crate) fn heap_used(shadow: &Shadow) {
+ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Shadow>> {
+     let (cell, _) = window_of(address, end, WINDOW);
+     let named = named_window(address, end, unsized_ask, window(), reach());
++    let want_end = if unsized_ask { named.0.saturating_add(named.1) } else { end };
++    let physical = if window_share() && !grow() && !tails() && !fine() {
++        physical_name(address, want_end, false).filter(|&name| name != named)
++    } else {
++        None
++    };
+     let note = |shadow: &Shadow| {
+         let at = shadow.canon(address as usize) as u64;
+         let (address, end) = (at, at + (end - address));
+@@ -10553,12 +10586,12 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
+     }
+     if !(unsized_ask && tails()) && !(any && fine() && !unsized_ask) {
+         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+-        if let Some(shadow) = map.get(&named) {
++        if let Some(shadow) = physical.and_then(|name| map.get(&name)).or_else(|| map.get(&named)) {
+             note(shadow);
+             return Some(shadow.clone());
+         }
+         drop(map);
+-        if let Some(shadow) = alias_window(named.0, named.1) {
++        if let Some(shadow) = physical.and_then(|(at, n)| alias_window(at, n)).or_else(|| alias_window(named.0, named.1)) {
+             note(&shadow);
+             return Some(shadow);
+         }
+@@ -10586,8 +10619,19 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
+         note(shadow);
+         return Some(shadow.clone());
+     }
++    let (start, len) = match physical.and_then(|_| physical_name(address, want_end, true)) {
++        Some(name) if (start, len) == named => {
++            if let Some(shadow) = map.get(&name) {
++                note(shadow);
++                return Some(shadow.clone());
++            }
++            WINDOW_SHARE_COUNTS[6].fetch_add(1, Ordering::Relaxed);
++            name
++        }
++        _ => (start, len),
++    };
+     if window_share()
+-        && let Some(shadow) = alias_window(start, len).or_else(|| window_shared(start, len))
++        && let Some(shadow) = alias_window(start, len).or_else(|| window_shared(start, len, &map))
+     {
+         note(&shadow);
+         return Some(shadow);
+@@ -12507,9 +12551,13 @@ mod physical_identity_tests {
+         }
+         let mut side = vec![0u8; len];
+         let own = Shadow::unbacked_as(A as u64, side.as_mut_ptr(), len as u64, true, true);
++        let none = std::collections::BTreeMap::new();
++        assert!(window_shared(B as u64, len as u64, &none).is_none(), "an unregistered window no lookup reaches");
++        let mut loose = std::collections::BTreeMap::new();
++        loose.insert((A as u64, len as u64), own.clone());
++        assert!(window_shared(B as u64, 2 * K64 as u64, &loose).is_none(), "another length is other pages");
++        let shared = window_shared(B as u64, len as u64, &loose).expect("the mirror finds the window through its first page");
+         window_register(&own);
+-        assert!(window_shared(B as u64, 2 * K64 as u64).is_none(), "another length is other pages");
+-        let shared = window_shared(B as u64, len as u64).expect("the mirror finds the window");
+         assert!(Arc::ptr_eq(&shared, &own));
+         assert!(Arc::ptr_eq(&alias_window(B as u64, len as u64).unwrap(), &own));
+         assert_eq!(own.canon(B + 0x1234), A + 0x1234);
+@@ -12521,15 +12569,15 @@ mod physical_identity_tests {
+         // A page of the mirror remapped: the mirror detaches until it shows the same pages again.
+         crate::inplace::views_gone(B + 2 * K64, K64);
+         assert!(alias_window(B as u64, len as u64).is_none());
+-        assert!(window_shared(B as u64, len as u64).is_none(), "the mirror shows other pages now");
++        assert!(window_shared(B as u64, len as u64, &none).is_none(), "the mirror shows other pages now");
+         title_memory_view(B + 2 * K64, K64, SECTION, K64 as u64);
+-        let again = window_shared(B as u64, len as u64).expect("mapped back: shares again");
++        let again = window_shared(B as u64, len as u64, &none).expect("mapped back: shares again");
+         assert!(Arc::ptr_eq(&again, &own));
+ 
+         // The window's own view gone: its mirrors detach and its pages are retired.
+         crate::inplace::views_gone(A, len);
+         assert!(alias_window(B as u64, len as u64).is_none());
+-        assert!(window_shared(B as u64, len as u64).is_none(), "retired");
++        assert!(window_shared(B as u64, len as u64, &none).is_none(), "retired");
+         assert_eq!(own.canon(B + 3), A + 3, "work already holding the window still translates");
+         assert!(super::WINDOW_SHARE_COUNTS[5].load(Ordering::Relaxed) >= 2);
+         crate::inplace::views_gone(B, len);
+-- 
+2.49.0.windows.1
+

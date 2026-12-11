@@ -1,0 +1,167 @@
+From 5ccfb6f364786983e8c6cfed10ebd0aa8f842028 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 06:50:06 -0700
+Subject: [PATCH 094/100] Pool growth: recheck capacity after an out-of-lock
+ block allocation
+
+Concurrent misses each made and published a block, pinning several
+64 MiB blocks with small live pieces. Ordinary (non-ahead) growth now
+cuts again under the reacquired lock and releases the unneeded block
+after the lock is let go. Two regressions: racing growth reuses the
+published capacity (8 and 16 workers), and the redundant block is
+released outside the pool lock.
+
+Patch supplied in the fork's engineering/r6-intervention-20261211.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/pool.rs | 112 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 111 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/pool.rs b/crates/leila-gpu/src/pool.rs
+index 844f521..8f8ab96 100644
+--- a/crates/leila-gpu/src/pool.rs
++++ b/crates/leila-gpu/src/pool.rs
+@@ -1206,6 +1206,9 @@ fn take_from_with_growth<B: Clone + 'static>(
+     mut make: impl FnMut() -> BlockGrowth<B>,
+ ) -> Option<(Piece, B, bool)> {
+     let first = ripe();
++    // A competing allocator may publish usable space while we create a block.
++    // Keep an unnecessary new block alive until after the pool lock is released.
++    let mut redundant_growth = None;
+     let mut retired = Vec::new();
+     let mut p = lock(pool);
+     let (i, start) = match p.cut(len, align, now(), first, &mut retired)? {
+@@ -1227,7 +1230,21 @@ fn take_from_with_growth<B: Clone + 'static>(
+                     return None;
+                 }
+             };
+-            p.add_and_cut(memory, size, mark, len, align)?
++            // Host staging/buffer pools have no ahead-of-submission readiness
++            // contract. Another thread may have grown one while make() ran
++            // without the lock; use its available space before publishing ours.
++            // Keep ahead-of-submission readiness and admission behavior intact.
++            let found = if first.ahead == 0 {
++                p.cut(len, align, now(), first, &mut retired).flatten()
++            } else {
++                None
++            };
++            if let Some(found) = found {
++                redundant_growth = Some(memory);
++                found
++            } else {
++                p.add_and_cut(memory, size, mark, len, align)?
++            }
+         }
+     };
+     let ahead = p.short_ahead(now(), first);
+@@ -1237,6 +1254,7 @@ fn take_from_with_growth<B: Clone + 'static>(
+     let taken = p.taken(i, start, len, first);
+     drop(p);
+     drop(retired);
++    drop(redundant_growth);
+     if ahead {
+         struct Making<B: Clone + 'static>(&'static Mutex<Pool<B>>);
+         impl<B: Clone + 'static> Drop for Making<B> {
+@@ -3017,6 +3035,98 @@ mod tests {
+         assert!(!reused);
+     }
+ 
++    #[test]
++    fn racing_host_growth_reuses_capacity_published_by_another_thread() {
++        use std::sync::Barrier;
++        static BUDGET: AtomicUsize = AtomicUsize::new(0);
++
++        // Force every worker to miss before any worker publishes its new block.
++        // Eight 8-MiB pieces fit one block; sixteen require two, not sixteen.
++        for workers in [8usize, 16] {
++            let pool: &'static Mutex<Pool<usize>> =
++                Box::leak(Box::new(Mutex::new(Pool::with_budget(0, &BUDGET))));
++            let barrier = Barrier::new(workers);
++            let results = std::thread::scope(|scope| {
++                let mut threads = Vec::new();
++                for worker in 0..workers {
++                    let barrier = &barrier;
++                    threads.push(scope.spawn(move || {
++                        take_from_with_growth(pool, BLOCK / 8, 512, || Ripe::ALL, || {
++                            barrier.wait();
++                            BlockGrowth::Attempted(Some((worker, BLOCK)))
++                        }).unwrap()
++                    }));
++                }
++                threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Vec<_>>()
++            });
++
++            let mut p = lock(pool);
++            assert_eq!(p.blocks(), workers / 8, "racing misses must not pin a block each");
++            assert_eq!(p.census().bytes, workers as u64 * (BLOCK / 8));
++            assert_eq!(p.free_bytes, 0);
++            let mut ranges = BTreeMap::<usize, Vec<(u64, u64)>>::new();
++            for &(piece, memory, _) in &results {
++                let block = p.blocks[piece.block].as_ref().unwrap();
++                assert_eq!(memory, block.memory);
++                assert_eq!(piece.start % 512, 0);
++                assert!(piece.start + piece.len <= block.size);
++                ranges.entry(piece.block).or_default().push((piece.start, piece.start + piece.len));
++            }
++            for spans in ranges.values_mut() {
++                spans.sort_unstable();
++                assert!(spans.windows(2).all(|pair| pair[0].1 <= pair[1].0));
++            }
++            for &(piece, _, _) in &results {
++                p.give(piece, 0);
++            }
++            assert!(p.reclaim(REST - 1, 0, true).is_empty(), "retirement delay must be preserved");
++            assert_eq!(p.blocks(), workers / 8);
++            let retired = p.reclaim(REST, 0, true);
++            assert_eq!(p.blocks(), 0);
++            assert_eq!(p.free_bytes, 0);
++            drop(p);
++            drop(retired);
++        }
++    }
++
++    #[test]
++    fn redundant_host_growth_is_released_outside_the_pool_lock() {
++        use std::sync::Arc;
++        struct Probe;
++        static BUDGET: AtomicUsize = AtomicUsize::new(0);
++        static POOL: Mutex<Pool<Arc<Probe>>> = Mutex::new(Pool::with_budget(0, &BUDGET));
++        static DROPPED: AtomicUsize = AtomicUsize::new(0);
++        impl Drop for Probe {
++            fn drop(&mut self) {
++                assert!(POOL.try_lock().is_ok(), "driver resources must be released outside the pool lock");
++                DROPPED.fetch_add(1, Ordering::Relaxed);
++            }
++        }
++
++        let mut first = None;
++        let (second_piece, second_memory, _) =
++            take_from_with_growth(&POOL, 512, 512, || Ripe::ALL, || {
++                // Simulate a competing allocator completing while the outer make runs.
++                first = Some(take_from(&POOL, 512, 512, || Ripe::ALL, || Some(Arc::new(Probe))).unwrap());
++                BlockGrowth::Attempted(Some((Arc::new(Probe), BLOCK)))
++            }).unwrap();
++        let (first_piece, first_memory, _) = first.unwrap();
++        assert_eq!(first_piece.block, second_piece.block);
++        assert_eq!(second_piece.start, first_piece.start + first_piece.len);
++        assert!(Arc::ptr_eq(&first_memory, &second_memory));
++        assert_eq!(DROPPED.load(Ordering::Relaxed), 1, "unused growth must already be released");
++        drop(first_memory);
++        drop(second_memory);
++        let retired = {
++            let mut p = lock(&POOL);
++            p.give(first_piece, 0);
++            p.give(second_piece, 0);
++            p.reclaim(REST, 0, true)
++        };
++        drop(retired);
++        assert_eq!(DROPPED.load(Ordering::Relaxed), 2);
++    }
++
+     #[test]
+     fn blocks_are_made_with_the_pool_let_go() {
+         static POOL: Mutex<Pool<u64>> = Mutex::new(Pool::new(SPARE_KEPT));
+-- 
+2.49.0.windows.1
+

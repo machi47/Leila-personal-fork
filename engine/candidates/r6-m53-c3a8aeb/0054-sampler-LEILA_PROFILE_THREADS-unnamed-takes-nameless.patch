@@ -1,0 +1,54 @@
+From e3583e11173d4609ba0b032a199c75fc7394fd54 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 18:13:08 -0700
+Subject: [PATCH 054/100] sampler: LEILA_PROFILE_THREADS=unnamed takes nameless
+ threads the title did not start (driver, runtime workers)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-loader/src/sampler.rs | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-loader/src/sampler.rs b/crates/leila-loader/src/sampler.rs
+index c088eaf..44a570d 100644
+--- a/crates/leila-loader/src/sampler.rs
++++ b/crates/leila-loader/src/sampler.rs
+@@ -52,11 +52,16 @@ fn group_of(name: &str) -> String {
+     if stem.is_empty() { "unnamed".to_owned() } else { stem.to_owned() }
+ }
+ 
++/// `unnamed` among the prefixes takes threads with no name that the title did not start: the driver's, the D3D12
++/// runtime's and the system's workers, which can hold locks our threads wait on inside the driver.
+ fn wanted(name: &str, title_thread: bool, asked: &Asked) -> Option<String> {
+     if asked.title && (title_thread || name.starts_with("title-main")) {
+         return Some("title".to_owned());
+     }
+-    asked.prefixes.iter().any(|p| name.starts_with(p.as_str())).then(|| group_of(name))
++    if name.is_empty() {
++        return (!title_thread && asked.prefixes.iter().any(|p| p == "unnamed")).then(|| "unnamed".to_owned());
++    }
++    asked.prefixes.iter().any(|p| p != "unnamed" && name.starts_with(p.as_str())).then(|| group_of(name))
+ }
+ 
+ fn file_safe(group: &str) -> String {
+@@ -722,6 +727,17 @@ mod tests {
+         assert_eq!(asked(Some("x"), None).prefixes.len(), 3);
+     }
+ 
++    #[test]
++    fn unnamed_threads_only_when_asked_and_never_the_titles() {
++        let plain = asked(None, Some("leila-submit"));
++        let with = asked(None, Some("leila-submit,unnamed"));
++        assert_eq!(wanted("", false, &plain), None);
++        assert_eq!(wanted("", false, &with).as_deref(), Some("unnamed"));
++        assert_eq!(wanted("", true, &with), None);
++        assert_eq!(wanted("unnamed-ish", false, &with), None);
++        assert_eq!(wanted("leila-submit", false, &with).as_deref(), Some("leila-submit"));
++    }
++
+     #[test]
+     fn groups_drop_the_trailing_number() {
+         assert_eq!(group_of("leila-list-3"), "leila-list");
+-- 
+2.49.0.windows.1
+

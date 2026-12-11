@@ -1,0 +1,68 @@
+From 01b0b6b0b11ee55a3a50b55ec73f96f9b6eae48f Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 08:37:54 -0700
+Subject: [PATCH 098/100] shader: uniform branch conditions only for single
+ scalar values
+
+With bit 32 (LEILA_RDNA_FLOAT=47) marking whole formulas over several scalar
+values uniform, the driver could not build ActivateRays (39f0e9ae; RGA gfx1100
+"failed to extract pipeline binary"). Only a branch on one scalar value (or
+its negation) is now marked.
+
+RGA gfx1100, the 28 hot compute shaders translated as the runtime does
+(emit_one with the replay switches reproduces n171's retranslation 28/28),
+root signatures from n171: 16 change, all 16 build. 39f0e9ae: v_swap
+4975 -> 1474, scratch loads 4319 -> 3112, scratch stores 316 -> 344, VALU
+30680 -> 31697, readfirstlane 13841 -> 18077, SGPR 98 -> 104, scratch
+1232 -> 1392 bytes. The other 15: VGPR within +1/-4, VALU within +58.
+dxv 28/28. leila-shader lib tests: 590 passed, the same 9 failures as base.
+Still opt-in until an in-game A/B.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/lower.rs | 28 +++++++++++----------------
+ 1 file changed, 11 insertions(+), 17 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index b3c3d7b..4ecacd0 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -4009,24 +4009,18 @@ impl<'a> Lower<'a> {
+         }
+     }
+ 
+-    /// Whether a lane formula is made only of scalar-register values (and constants): the same in every lane of
+-    /// the host wave, as the console's scalar branch it comes from.
++    /// Whether a lane formula is one scalar-register value (or its negation): the same in every lane of the host
++    /// wave, as the console's scalar branch it comes from. Formulas over several such values are left alone: with
++    /// them all marked uniform, the driver's compiler failed to build ActivateRays (39f0e9ae, RGA gfx1100 "failed
++    /// to extract pipeline binary"), while single values built and cut its register swaps 4975 -> 1928 and its
++    /// scratch 4635 -> 3603.
+     fn uniform_formula(&self, when: Bool) -> bool {
+-        let mut seen = HashSet::new();
+-        let mut todo = vec![when];
+-        while let Some(b) = todo.pop() {
+-            if !seen.insert(b) {
+-                continue;
+-            }
+-            let Some((atom, hi, lo)) = self.x.st.bools.node(b) else {
+-                continue;
+-            };
+-            if !matches!(atom, Atom::Uniform(_) | Atom::Constant(_)) || seen.len() > 4096 {
+-                return false;
+-            }
+-            todo.extend([hi, lo]);
+-        }
+-        true
++        let Some((atom, hi, lo)) = self.x.st.bools.node(when) else {
++            return false;
++        };
++        matches!(atom, Atom::Uniform(_))
++            && self.x.st.bools.node(hi).is_none()
++            && self.x.st.bools.node(lo).is_none()
+     }
+ 
+     /// Whether every host wave lies inside one console wave: a console wave of 64, or host waves fixed at 32. A
+-- 
+2.49.0.windows.1
+

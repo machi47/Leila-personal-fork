@@ -1,0 +1,39 @@
+From b864a9c1587eb0a9a218a8459d6b9bdbd66deaf2 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 12:41:16 -0700
+Subject: [PATCH 075/100] Samplers: report the mip-bias census from 16 samplers
+ made (the title makes fewer than 1024)
+
+plan119 (r6-m38-bias, native): LEILA_SAMPLER_BIAS_ADD=16 left FPS and card time unchanged
+(n140 22.20 FPS card 39.11 ms; n141 22.12, 39.33), and no census line printed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/sampler.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/sampler.rs b/crates/leila-gpu/src/sampler.rs
+index fd2ef27..0cae3ed 100644
+--- a/crates/leila-gpu/src/sampler.rs
++++ b/crates/leila-gpu/src/sampler.rs
+@@ -150,7 +150,7 @@ fn lifted_bias(bias: f32, add: f32) -> f32 {
+ }
+ 
+ /// How many of the title's samplers were made with each (mip bias, anisotropy, filter kind), reported at
+-/// 1k, 16k, 256k and 4M samplers made.
++/// 16, 64, 256, ... 4M samplers made.
+ fn note_sampler(bias: f32, anisotropy: u32, aniso: bool) {
+     use std::collections::BTreeMap;
+     use std::sync::Mutex;
+@@ -164,7 +164,7 @@ fn note_sampler(bias: f32, anisotropy: u32, aniso: bool) {
+     let key = ((bias * 256.0).round() as i32, anisotropy, aniso);
+     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+     *seen.entry(key).or_default() += 1;
+-    if made.is_power_of_two() && made.trailing_zeros() % 4 == 2 && made >= 1024 {
++    if made.is_power_of_two() && made.trailing_zeros() % 2 == 0 && made >= 16 {
+         let mut by: Vec<_> = seen.iter().map(|(&(b, a, an), &n)| (n, b as f32 / 256.0, a, an)).collect();
+         by.sort_by(|x, y| y.0.cmp(&x.0));
+         let text: Vec<String> = by
+-- 
+2.49.0.windows.1
+

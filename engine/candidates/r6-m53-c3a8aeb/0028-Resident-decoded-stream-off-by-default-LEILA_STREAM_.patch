@@ -1,0 +1,38 @@
+From 5a9f267e5b948a6ac4c784ffd13940c56df973f9 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 15:01:07 -0700
+Subject: [PATCH 028/100] Resident decoded stream off by default
+ (LEILA_STREAM_RESIDENT_MB=0): FPS-neutral, its 12 GB pushed bench runs into
+ system memory pressure
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-hle/src/modules/dstorage/resident.rs | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-hle/src/modules/dstorage/resident.rs b/crates/leila-hle/src/modules/dstorage/resident.rs
+index 6eb6048..83923ca 100644
+--- a/crates/leila-hle/src/modules/dstorage/resident.rs
++++ b/crates/leila-hle/src/modules/dstorage/resident.rs
+@@ -5,7 +5,8 @@
+ //! The archives are read-only, so the decoded result of (file, offset, sizes, codec) never changes; this host has
+ //! several times the console's memory. A hit writes the same bytes the decoder would have produced through the
+ //! same destination path, skipping the file read, zlib inflate and BCPack decode. Misses decode as before and
+-//! keep a copy. Bounded by `LEILA_STREAM_RESIDENT_MB` (default 12288; 0 disables), least recently used first.
++//! keep a copy. Bounded by `LEILA_STREAM_RESIDENT_MB` (default 0: off; measured FPS-neutral in gameplay for 12 GB of RAM, which
++//! pushed the machine into memory pressure), least recently used first.
+ 
+ use std::collections::{BTreeMap, HashMap};
+ use std::hash::{Hash, Hasher};
+@@ -17,7 +18,7 @@ const SHARDS: usize = 16;
+ pub(super) fn budget() -> u64 {
+     static MB: OnceLock<u64> = OnceLock::new();
+     *MB.get_or_init(|| {
+-        let mb = std::env::var("LEILA_STREAM_RESIDENT_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(12_288u64);
++        let mb = std::env::var("LEILA_STREAM_RESIDENT_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0u64);
+         tracing::info!(mb, "dstorage: resident decoded stream budget (LEILA_STREAM_RESIDENT_MB; 0: off)");
+         mb
+     }) << 20
+-- 
+2.49.0.windows.1
+

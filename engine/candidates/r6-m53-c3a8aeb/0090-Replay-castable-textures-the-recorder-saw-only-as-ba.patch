@@ -1,0 +1,50 @@
+From f978407bfc1909514139c11e753334f16b439fd0 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 21:55:09 -0700
+Subject: [PATCH 090/100] Replay: castable textures the recorder saw only as
+ back buffers are made committed with their casts
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/play.rs | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 1860c93..0335642 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -920,12 +920,29 @@ impl Player {
+                             &mut made,
+                         )
+                     }
+-                    Place::BackBuffer {} => Err(windows::core::Error::empty()),
++                    // Resources the recorder did not see made (it does not hook CreateCommittedResource3, which our
++                    // runtime makes its castable textures with) are recorded as back buffers: made committed on the card.
++                    Place::BackBuffer {} => {
++                        let p = D3D12_HEAP_PROPERTIES {
++                            Type: D3D12_HEAP_TYPE_DEFAULT,
++                            ..Default::default()
++                        };
++                        d10.CreateCommittedResource3::<Option<&ID3D12ProtectedResourceSession>, ID3D12Resource>(
++                            &p,
++                            D3D12_HEAP_FLAG_NONE,
++                            &d1,
++                            D3D12_BARRIER_LAYOUT_COMMON,
++                            None,
++                            None,
++                            Some(&castable),
++                            &mut made,
++                        )
++                    }
+                 }
+             });
+             let cast_ok = matches!(cast_result, Some(Ok(()))) && made.is_some();
+             if let Some(Err(e)) = &cast_result {
+-                tracing::warn!(id = r.id, error = %e, ?castable, "replay: castable texture not made; made without the casts");
++                tracing::warn!(id = r.id, error = %e, ?castable, place = ?r.place, "replay: castable texture not made; made without the casts");
+             }
+             let result = if cast_ok { Ok(()) } else { unsafe {
+                 match &r.place {
+-- 
+2.49.0.windows.1
+
