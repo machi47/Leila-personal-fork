@@ -1044,7 +1044,14 @@
       "wave_guard": "r6m commit after 4375aa0: applies only when every host wave lies inside one console wave (console wave64, or host WaveSize fixed at 32). 4375aa0 alone was inexact for console wave32 programs without a declared wave size if the driver chose wave64 (two console waves in one host wave). Of 28 hot CS, 10 are now excluded (117143a2 2dc364df 34fb51b8 776d835d 8bbcbda6 8cb27ccf 940c2635 c7feccae cb6adcc6 d9978c76); 18 translate as before; dxv 28/28; lib tests 590 passed, the same 9 base failures",
       "build": "r6-m48-ub (r6m 14e1af0, tree ecd050d2, production): 4F32684F2DB5B7D803D513EE9AB0D156B4EA43B31B6389F6DE81D9013F1BFDA7",
       "plan": "D:/Dev/leila-out/plan130.txt: warm both caches, ABBA n166-n169 (LEILA_RDNA_FLOAT 15 vs 47, same exe, separate caches), n170 B meter, then n171 native capture with LEILA_PAGE_BUFFERS=0 on r6-m47-diag (the stopped plan129 row)",
-      "rga_39f_full_path": "RGA gfx1100 on 39f0e9ae translated with bit 32 (guarded build): \"Error: failed to extract pipeline binary\" (the single-atom probe compiled); the full formula path breaks the driver compile of this shader: do not enable bit 32 as is"
+      "rga_39f_full_path": "RGA gfx1100 on 39f0e9ae translated with bit 32 (guarded build): \"Error: failed to extract pipeline binary\" (the single-atom probe compiled); the full formula path breaks the driver compile of this shader: do not enable bit 32 as is",
+      "single_atom_20261211": {
+        "commit": "r6m 01b0b6b: uniform_formula accepts only a BDD root on one Uniform atom with terminal children (one scalar value or its negation)",
+        "method": "emit_one (leila-shader example, r6m 01b0b6b) with the replay retranslation switches reproduces n171's r6-m49-diag retranslation 28/28 byte-identical; RGA gfx1100 with root signatures dumped from n171 (replay --dump), serial. The 20261210 audit2 rs.bin no longer matches (current shaders bind t252 space1).",
+        "result": "16 of 28 hot CS change; 32/32 RGA builds succeed (the full-formula path failed on 39f0e9ae). 39f0e9ae: v_swap 4975->1474, scratch_load 4319->3112, scratch_store 316->344, VALU 30680->31697, readfirstlane 13841->18077, SGPR 98->104, VGPR 256->256, scratch 1232->1392 B, static instructions 80906->92312. Others: 0a5ecfee VGPR 161->162 VALU +31; c89f7bd3 VGPR 70->66; fd465200 SGPR 84->88; rest within VALU +58, unchanged registers. dxv 28/28. leila-shader lib tests 590 passed, the same 9 base failures (D:/Dev/leila-out/ub3-tests.log).",
+        "build": "r6-m52-ub1 (production, r6m 01b0b6b, tree 41ff6ecf, includes pool fix 5ccfb6f): 887599E813C0CA8BC3D31A7F115D9F629FE80829D431FE6E1FB603F3D47037E1",
+        "plan": "D:/Dev/leila-out/plan134.txt: warm m52@15, m52@47, m48@15; ABBA n174 15 / n175 47 / n176 47 / n177 15 on r6-m52-ub1; n178 r6-m48-ub@15 (no pool fix) as the same-config allocator control. Runs only after the n173 movrel verdict (owner order) and the owner's go-ahead after the reaper stop."
+      }
     },
     "readfirstlane_profile": "39f0e9ae gfx1100 (rdna 15): 13841 v_readfirstlane of 80906 instructions, in runs at block boundaries (3394 runs start after s_branch, 2511 end before one), SGPRs 98 of 106: scalar-register pressure, uniform values parked in VGPRs and moved back; specific to this 0.57 ms shader, bound ~0.3 ms"
   },
@@ -1121,7 +1128,8 @@
       "change": "Capture files flushed to disk every 512 MB written (dirty cache was the likely main consumer); readback mirrors of write-combined buffers only made while LEILA_RECORD_FREE_FLOOR_MB (default 8192) stays available beyond them, else omitted with that reason.",
       "tests": "leila-gpu replay:: 62 passed, 0 failed (LTO off)",
       "build": "r6-m51-diag sha256 2C760ACB690B29C61EF58784CE09807E6E958D8D7EE9519AB1955EFEA1963DFA",
-      "next_action": "On the owner's go-ahead: series_guarded.ps1 -Plan D:/Dev/leila-out/plan133.txt (n173 capture only, cache-m49d already warm, recorder floor 12 GB), then accept_n171.ps1 -Rec D:/Dev/leila-bench/rec/n173/capture-1 with --shaders-b n164-only12-rt40 (translations are capture-independent)."
-    }
+      "next_action": "On the owner's go-ahead (reaper stop of n172): series_guarded.ps1 -Plan D:/Dev/leila-out/plan133.txt (n173 capture only, cache-m49d warm, recorder floor 12 GB); then accept_n171.ps1 -Rec D:/Dev/leila-bench/rec/n173/capture-1 -BDir D:/Dev/leila-bench/replay/n164-only12-rt40; then plan134 (uniform-branch ABBA + allocator control)."
+    },
+    "capture_unseen_7": "The 7 resources still unseen in n171 (ids 690 1088 1272 1336 1350 1364 1379) are unnamed 3840x2160 R8G8B8A8_UNORM textures: swap-chain sized presentation targets; not inputs of the target."
   }
 }
