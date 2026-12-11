@@ -1086,7 +1086,8 @@
       "commit": "r6m 5ccfb6f (pool-growth-recheck.patch applied unchanged to blob 844f5212)",
       "tests": "leila-gpu pool::tests: 60 passed, 0 failed, 3 ignored, incl. racing_host_growth_reuses_capacity_published_by_another_thread and redundant_host_growth_is_released_outside_the_pool_lock (D:/Dev/leila-out/pool-tests.log)",
       "builds": "in r6-m49-diag (tree a3d1000c, CA7831F737A3805356DA659F19C74FB3B57DE0B83E2D071132113C4D8C4CE0AD)",
-      "native_effect": "not yet measured: staging-pool block report to be read from the next native run"
+      "native_effect": "not yet measured: staging-pool block report to be read from the next native run",
+      "measured": "upload/tex-staging at exit: 1728 MB (27 blocks) in both r6-m49-diag runs (m49d-warm, n171) vs 1792 MB (28) in n152 and n162 without the fix: one 64 MB block less. Not a same-build A/B (diag build, page buffers off)."
     },
     "capture_repair": {
       "commit": "r6m 4c6da09",
@@ -1101,8 +1102,19 @@
       "n164_check": "r6-m49-diag replay n164 --shaders n164-rt47 --shaders-b n164-only12-rt40 --differ-target 7b2c3c1d: exit 1, \"INCONCLUSIVE: it wrote no compared piece\" (1 command, list 121 command 556); D:/Dev/leila-bench/replay/accept-n164-7b2c.txt"
     },
     "native_capture": {
-      "plan": "D:/Dev/leila-out/plan131.txt via series_guarded.ps1 (free-RAM floor 4 GB stops only the bench leila.exe): m49d-warm on cache-m49d, then n171 LEILA_PAGE_BUFFERS=0 LEILA_RECORD_AT=150, r6-m49-diag",
-      "status": "running"
+      "plan": "D:/Dev/leila-out/plan131.txt via series_guarded.ps1: m49d-warm, then n171 (LEILA_PAGE_BUFFERS=0, LEILA_RECORD_AT=150), r6-m49-diag",
+      "status": "done; lowest free RAM 15.5 GB, watchdog not triggered; capture D:/Dev/leila-bench/rec/n171/capture-1 (7.5 GB, local only)",
+      "coverage": "5386 omissions: 5226 CPU snapshots omitted by the recorder CPU budget (15.5 GiB required: title memory Cached 761 / 4822 MB, title memory mapped on the card 448 / 2744 MB, texture staging 27 / 1728 MB, submission bytes 10 / 456 MB, rest placed scratch); 77 textures (2906 MB) and 16 buffers (617 MB) over the 8 GiB payload budget; 60 CPU deltas (12 MB); 7 unseen creations (221.5 MB, 7 x 3840x2160x4: swap-chain sized). No Committed3 resource is unseen any more.",
+      "retranslation": "1313 of 1313 shaders, r6-m49-diag and r6-m40-aq-diag. The two translators produce identical DXIL for every n171 shader; the 12 changed shaders of n164 (n164-only12-rt40) are byte-identical to their n171 translations, 1218 shaders shared by n164 and n171 translate identically, so n164-only12-rt40 is the valid B set for n171.",
+      "acceptance": "r6-m49-diag replay n171/capture-1 --shaders n171-new --shaders-b n164-only12-rt40 --differ-target 7b2c3c1d: exit 1. 15 pipelines substituted; target used by 1 pipeline (311), made differently; 1884 written resources (5462 MB, 2586 parts) compared; list 124 command 544 Dispatch [30,23,1]: 0 pieces changed, 0 vary -> INCONCLUSIVE (it wrote no compared piece). D:/Dev/leila-bench/replay/accept-n171-7b2c.txt",
+      "remaining_defect": "Exact cause: CS_ShadowTileBalanceRTCost (DXIL) exits per thread unless the tile lies inside viewport bounds read as floats at bytes 68..80 of a ByteAddressBuffer at heap slot ((cb0[1].y+128)>>5)|2097152, a title-memory view. Its only outputs are a RWTexture2D at slot (cb0[1].y+736)>>5 (1388976 for this dispatch) and a RWTypedBuffer at slot (cb0[1].x+1920)>>5 (329980). n171 has no title-memory contents (CPU budget omissions above), so in replay the bounds are 0 and every thread exits before writing."
+    },
+    "recorder_cpu_fix": {
+      "commit": "r6m f41b826 (tree 201e2603)",
+      "change": "Recorder keeps a 64-bit blake3 hash per 4 KiB page of each buffer the CPU sees instead of a full kept copy; a changed hash is a delta, written from the bytes hashed. Cached buffers cost 8 B/page against the CPU budget; write-combined ones still need their readback mirror. Ceilings raised: LEILA_RECORD_CPU_BYTES to 16 GiB, LEILA_RECORD_MAX_BYTES to 48 GiB. --differ-target's second pass also maps and fills omitted CPU-visible buffers.",
+      "tests": "leila-gpu replay:: 62 passed, 0 failed (changes_are_found_by_page rewritten for hashes); lib tests linked with LTO off (rustc 1.98.1 fat-LTO crash)",
+      "build": "r6-m50-diag sha256 992F1AD11B188A986898FF40326D2D7EAE2F930CE68A3FEA7988C7D73B314A0C",
+      "next_capture": "plan132: m50d-warm, then n172 with LEILA_RECORD_MAX_BYTES=24 GiB, LEILA_RECORD_CPU_BYTES=8 GiB (running)"
     }
   }
 }
