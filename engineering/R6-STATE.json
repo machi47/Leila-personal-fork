@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Paused: Claude Code stopped the plan129 capture and later the RGA batch for low system memory; restart either only when the user allows it. When allowed: RGA 39f0e9ae alone with LEILA_RDNA_FLOAT=47 (run RGA compiles a few at a time, never all at once), then batch an in-game A/B of 15 vs 47 with the plan129 native capture (LEILA_PAGE_BUFFERS=0, r6-m47-diag or a rebuild with bit 32).",
+  "next_action": "Paused until the user allows runs: Claude Code stopped plan129 and the RGA batch for low system memory. When allowed: RGA 39f0e9ae alone with LEILA_RDNA_FLOAT=47 (compiles one at a time), then run D:/Dev/leila-out/plan130.txt (uniform-branch ABBA on r6-m48-ub + the page-buffers-off native capture n171), then replay --differ on n171 for 7b2c3c1d (rt47 vs only12-rt40 retranslations).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1040,8 +1040,11 @@
       "rga_27_of_28": "neutral to slightly worse: VALU +1..+59 on most; 8cb27ccf VALU 1864->1991, v_swap 0->23, VGPR 84->72; 2dc364df VGPR 72->67; c89f7bd3 VGPR 70->66. No scratch anywhere in these 27",
       "missing": "39f0e9ae under the full path: the RGA batch was stopped by Claude Code for low system memory (it ran all 28 compiles at once). The single-atom probe on 39f0e9ae: v_swap 4975->1928, scratch 4635->3603, readfirstlane 13841->17842",
       "reading": "the gain is specific to the unstructured ray loop; elsewhere SC already treats these branches well. An in-game A/B is the only judge; if 39f0e9ae gains and others lose, the per-pipeline choice must come from measurement, not a rule",
-      "wave_guard": "r6m commit after 4375aa0: applies only when every host wave lies inside one console wave (console wave64, or host WaveSize fixed at 32). 4375aa0 alone was inexact for console wave32 programs without a declared wave size if the driver chose wave64 (two console waves in one host wave). Of 28 hot CS, 10 are now excluded (117143a2 2dc364df 34fb51b8 776d835d 8bbcbda6 8cb27ccf 940c2635 c7feccae cb6adcc6 d9978c76); 18 translate as before; dxv 28/28; lib tests 590 passed, the same 9 base failures"
-    }
+      "wave_guard": "r6m commit after 4375aa0: applies only when every host wave lies inside one console wave (console wave64, or host WaveSize fixed at 32). 4375aa0 alone was inexact for console wave32 programs without a declared wave size if the driver chose wave64 (two console waves in one host wave). Of 28 hot CS, 10 are now excluded (117143a2 2dc364df 34fb51b8 776d835d 8bbcbda6 8cb27ccf 940c2635 c7feccae cb6adcc6 d9978c76); 18 translate as before; dxv 28/28; lib tests 590 passed, the same 9 base failures",
+      "build": "r6-m48-ub (r6m 14e1af0, tree ecd050d2, production): 4F32684F2DB5B7D803D513EE9AB0D156B4EA43B31B6389F6DE81D9013F1BFDA7",
+      "plan": "D:/Dev/leila-out/plan130.txt: warm both caches, ABBA n166-n169 (LEILA_RDNA_FLOAT 15 vs 47, same exe, separate caches), n170 B meter, then n171 native capture with LEILA_PAGE_BUFFERS=0 on r6-m47-diag (the stopped plan129 row)"
+    },
+    "readfirstlane_profile": "39f0e9ae gfx1100 (rdna 15): 13841 v_readfirstlane of 80906 instructions, in runs at block boundaries (3394 runs start after s_branch, 2511 end before one), SGPRs 98 of 106: scalar-register pressure, uniform values parked in VGPRs and moved back; specific to this 0.57 ms shader, bound ~0.3 ms"
   },
   "movrel_validation_replay_20261210": {
     "goal": "picture equality of the n164 native frame with 7b2c3c1d old (rtOld40) vs new (movrel window) translation",
