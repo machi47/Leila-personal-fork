@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-10",
+  "updated": "2026-12-11",
   "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
   "development_source": {
     "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -34,7 +34,7 @@
       "copyback_ms": 34.6,
       "copyback_mb": 1.03,
       "prep_ms": 12.9,
-      "submit_before_prep_ms": 11.0,
+      "submit_before_prep_ms": 11,
       "title_in_present_ms": 7.7,
       "draws": 4150,
       "dispatches": 1780
@@ -53,7 +53,7 @@
       "waited_card_ms": 23.1,
       "copyback_ms": 32.7,
       "copyback_mb": 1.04,
-      "prep_ms": 13.0,
+      "prep_ms": 13,
       "submit_before_prep_ms": 10.5,
       "title_in_present_ms": 8.5,
       "draws": 4161,
@@ -268,8 +268,8 @@
       "answered_by": "native_wall_20261209 + submit_thread_present_20261209 + Anti-Lag ABBA n088-n091: the card is the wall (busy ~39-40 ms of a ~45.5 ms frame); the title's time in Present and the submit thread's 'card copies' interval are waits (Anti-Lag sleep, driver back-pressure inside ExecuteCommandLists), not recoverable frame time. Do not add the submit thread's totals as savings."
     }
   ],
-  "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Paused until the user allows runs: Claude Code stopped plan129 and the RGA batch for low system memory. When allowed: RGA 39f0e9ae alone with LEILA_RDNA_FLOAT=47 (compiles one at a time), then run D:/Dev/leila-out/plan130.txt (uniform-branch ABBA on r6-m48-ub + the page-buffers-off native capture n171), then replay --differ on n171 for 7b2c3c1d (rt47 vs only12-rt40 retranslations).",
+  "current_milestone": "Qualify the plan127 native-4K movrel candidate (+1.37 FPS reported) with a faithful, exercised same-input comparison of 7b2c3c1d, and correct staging-pool concurrent growth. Heavy/light frame attribution is closed; uniform-branch micro-optimization follows the unresolved measured gain.",
+  "next_action": "Reconcile current local jobs and the owner's December 11 'continue' authorization. Before further uniform-branch ABBA work, complete a faithful native movrel correctness comparison: repair/verify CreateCommittedResource3 creation and initial-content coverage as well as page-buffer capture coverage, then compare an actually exercised 7b2c3c1d from identical inputs. Do not accept n164's poor-fidelity/zero-output replay. Review and apply the isolated staging-pool growth-race fix with its focused test. Run RGA jobs serially; honor any new supervisor stop.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -404,7 +404,7 @@
     "r68-m1-rcopy-air": {
       "sets": "LEILA_RELAY_COPY=1;LEILA_LATE_WAIT_LISTS=1024",
       "title_fps": 21.8,
-      "p95": 62.0,
+      "p95": 62,
       "waited_card_ms": 0.57
     },
     "r69-m1-capture": {
@@ -481,7 +481,7 @@
       },
       "m106_resident_off": {
         "fps": 27.54,
-        "p95": 45.0,
+        "p95": 45,
         "p99": 50.7
       },
       "m107_precise_off": {
@@ -686,7 +686,7 @@
     "cutscene_100_125s_card_ms": {
       "control": [
         32.8,
-        33.0
+        33
       ],
       "both": [
         34.8,
@@ -889,7 +889,8 @@
       "i1 selects",
       "mesh output path"
     ],
-    "conclusion": "no measured or bounded lever set reaches 16.7 ms at native 4K with the title's work unchanged; reaching it needs the title's own per-frame work reduced, which no exact compatibility change found so far does"
+    "conclusion": "no measured or bounded lever set reaches 16.7 ms at native 4K with the title's work unchanged; reaching it needs the title's own per-frame work reduced, which no exact compatibility change found so far does",
+    "interpretation_20261211": "The arithmetic is an extrapolation of investigated compatibility costs, not an exhaustive or rigorous architectural/hardware upper bound. It must not be used as a reason to stop the active native-4K goal."
   },
   "upscaler_cost_20261210": {
     "source": "r6m 7d6b4ec (LEILA_FFX_UPSCALER_VERSION; versions logged), build r6-m37-ffx (tree 5431c8f7, exe 4F92A5A1)",
@@ -950,7 +951,7 @@
     "targets": "RGP n015 targets table: compression ON for the main 3840x2160 colour/depth targets: no DCC/HTILE loss"
   },
   "legacy_wave_specialization": {
-    "status": "implemented r6m b293ccb (tree 08931d5, build r6-m41-lw); in-game ABBA plan125 (n153-n156) running",
+    "status": "Implemented and measured net negative in plan125/126; retained opt-in, default off via r6m 1cc5c75. See in_game_20261210 for results.",
     "supersedes": "the root-bounds design (single waveAllTrue check per block on bounded roots): the title interleaves loads and rsqrt, so one split per block covered only 3-31% of sites",
     "mechanism": [
       "lower.rs legacy_mul tags the RDNA select (Tag::Legacy); bitcode/legacy_wave.rs runs after optimise() when LEGACY and LEGACY_WAVE (rdna bit 16, default on) are set",
@@ -1066,5 +1067,19 @@
     "bound": "RGA gfx1100, cube ops made free (probe, not kept): 5cf00dc3 8203 -> 6732 VALU (-1471, 18 %), 0a5ecfee 7300 -> 6129 (-1171, 16 %, VGPR 161 -> 144); the remaining non-legacy bloat of 5cf00dc3 is cube emulation (~29 VALU per group of 4)",
     "console_vs_pc_5cf00dc3": "VALU 4320 -> 8878: DX9 multiplies ~2400, cube ~1470, i1 booleans ~400 (221 cndmask 0,-1 + 177 cmp_ne), guard selects 61",
     "test": "r6m cube_face_operations_match_the_console_definition (1728 triples x 4 ops, hardware + WARP, exact bits) passes on the existing lowering"
+  },
+  "execution_intervention_20261211": {
+    "source": "engineering/R6-PASSIVE-STEERING.md, Active execution correction — 2026-12-11",
+    "reviewed_fork_head": "7d83d1f7f2ac4bc2b1559936d4300a8a68db13e2",
+    "owner_resume_evidence": "Pasted text(20261211-133132).txt: owner 'continue' follows the plan129/RGA low-memory stop request; session says it takes this as go-ahead and starts serial RGA. The duplicated later blocked recap is not evidence of a new stop.",
+    "authorization_scope": "Only the previously stopped jobs and already authorized project work. Preserve all new runtime/supervisor restrictions; no permanent auto-restart or memory-guard bypass.",
+    "priority": [
+      "qualify measured native movrel result",
+      "repair staging-pool concurrent growth and measure activation",
+      "then smaller uniform-branch experiments"
+    ],
+    "capture_defect": "Recorder::resource labels unseen creations BackBuffer and snapshot skips BackBuffer initial contents. CreateCommittedResource3 is unhooked; recreating inferred castable formats does not recover missing input bytes.",
+    "allocator_defect": "Ordinary take_from_with_growth publishes out-of-lock allocation without a second cut under the reacquired lock; concurrent misses can publish redundant blocks. Existing fullest-first packing and empty-block reclamation do not prevent this race.",
+    "bounds": "No new FPS or RAM-reduction claim. Current 38 FPS estimate is not a proven hardware ceiling."
   }
 }
