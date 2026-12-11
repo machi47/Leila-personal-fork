@@ -1114,7 +1114,14 @@
       "change": "Recorder keeps a 64-bit blake3 hash per 4 KiB page of each buffer the CPU sees instead of a full kept copy; a changed hash is a delta, written from the bytes hashed. Cached buffers cost 8 B/page against the CPU budget; write-combined ones still need their readback mirror. Ceilings raised: LEILA_RECORD_CPU_BYTES to 16 GiB, LEILA_RECORD_MAX_BYTES to 48 GiB. --differ-target's second pass also maps and fills omitted CPU-visible buffers.",
       "tests": "leila-gpu replay:: 62 passed, 0 failed (changes_are_found_by_page rewritten for hashes); lib tests linked with LTO off (rustc 1.98.1 fat-LTO crash)",
       "build": "r6-m50-diag sha256 992F1AD11B188A986898FF40326D2D7EAE2F930CE68A3FEA7988C7D73B314A0C",
-      "next_capture": "plan132: m50d-warm, then n172 with LEILA_RECORD_MAX_BYTES=24 GiB, LEILA_RECORD_CPU_BYTES=8 GiB (running)"
+      "next_capture": "plan132 (r6-m50-diag): m50d-warm completed; n172 stopped by Claude Code's low-memory reaper about 4 s into the capture (free RAM 26 -> 21.4 GB in 10 s; contents.bin 10.5 GB written, deltas.bin empty, no frame.bin; the game process was ended with it). Not restarted, per the reaper's instruction."
+    },
+    "recorder_memory_bounds": {
+      "commit": "r6m d1fcc95 (tree b39d6cdf)",
+      "change": "Capture files flushed to disk every 512 MB written (dirty cache was the likely main consumer); readback mirrors of write-combined buffers only made while LEILA_RECORD_FREE_FLOOR_MB (default 8192) stays available beyond them, else omitted with that reason.",
+      "tests": "leila-gpu replay:: 62 passed, 0 failed (LTO off)",
+      "build": "r6-m51-diag sha256 2C760ACB690B29C61EF58784CE09807E6E958D8D7EE9519AB1955EFEA1963DFA",
+      "next_action": "On the owner's go-ahead: series_guarded.ps1 -Plan D:/Dev/leila-out/plan133.txt (n173 capture only, cache-m49d already warm, recorder floor 12 GB), then accept_n171.ps1 -Rec D:/Dev/leila-bench/rec/n173/capture-1 with --shaders-b n164-only12-rt40 (translations are capture-independent)."
     }
   }
 }
