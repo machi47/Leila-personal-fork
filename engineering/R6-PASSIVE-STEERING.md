@@ -2,6 +2,8 @@
 
 **Owner direction, 2026-12-08.** Applies continuously to the active R6 goal on `dev/r6-critical-path` and associated local engine worktrees. This is an adversarial decision filter, not a separate assignment. Read it at substantive checkpoints and after context loss. Do not restart the architecture survey or stop the current productive implementation merely to ingest this note.
 
+**Checkpoint discovery update, December 11:** Read the latest fork `CLAUDE.md` along with this document. At the existing checkpoints, review newly created and updated issues, including new comments on previously read issues, using the last checked timestamp/comment IDs to avoid rereading unchanged history. Record substantive acknowledgments in the existing checkpoint. Distinct new implementation tasks receive separate issues; issue #1 links them. An already implemented request does not need a duplicate issue.
+
 ## Active execution correction — 2026-12-11
 
 The owner has repeatedly requested intervention and substantial implementation. The active objective is **60 genuinely rendered FPS at native 3840×2160 internal resolution, with the required picture quality preserved**. Upscaling and frame generation do not satisfy it. Existing RT/other visual omissions remain open limitations.
