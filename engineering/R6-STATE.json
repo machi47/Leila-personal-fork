@@ -268,8 +268,8 @@
       "answered_by": "native_wall_20261209 + submit_thread_present_20261209 + Anti-Lag ABBA n088-n091: the card is the wall (busy ~39-40 ms of a ~45.5 ms frame); the title's time in Present and the submit thread's 'card copies' interval are waits (Anti-Lag sleep, driver back-pressure inside ExecuteCommandLists), not recoverable frame time. Do not add the submit thread's totals as savings."
     }
   ],
-  "current_milestone": "Qualify the plan127 native-4K movrel candidate (+1.37 FPS reported) with a faithful, exercised same-input comparison of 7b2c3c1d, and correct staging-pool concurrent growth. Heavy/light frame attribution is closed; uniform-branch micro-optimization follows the unresolved measured gain.",
-  "next_action": "Implement whole-program DX9-multiply speculation for pixel shaders whose side effects all sit in one exit block (5 of 6 sampled TL_PS translations): clone the body; the fast clone multiplies plainly and ORs fcmp uno over pairs of products into a per-block flag (phis); at the exit WaveActiveAnyTrue(flag) branches to the exact clone; outputs merge by phis in a new exit. GPU test with zeros/inf/NaN (reuse legacy_wave's), RGA on TL_PS hashes, then build, warm with screenshots, ABBA.",
+  "current_milestone": "Select and implement a material native-4K critical-path improvement. First resolve issue #9's explicitly untested GPU page-placement path using the existing mode-4 cache; do not treat its benefit as established. The allocator/movrel-qualification milestone is complete.",
+  "next_action": "At the next safe checkpoint preserve in-flight work, read issue #9, and qualify the existing mode-4 GPU-local page cache on the current native workload: identify expensive consumers of direct windows using existing evidence, verify actual local admission and coherence, then make one matched native comparison. If inactive, distinguish missing candidates from a correct or defective residency gate before changing policy. Do not build another cache or launch a cap sweep. Use the result to choose one substantial mechanism or a small explicit combination of nonoverlapping savings toward approximately 8.42 ms less whole-frame time (+5 FPS from 22). Selected-pixel DX9 speculation remains secondary unless its additional affected-time mechanism is demonstrated; preserve any already-running result.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -657,7 +657,8 @@
     ],
     "result": "every v_mul_legacy_f32 as a plain multiply: card time -2.9 ms (39.73 -> 36.82, -7.3%), frame 46.1 -> 44.5 ms. The card is partly ALU-bound at native; c98 (neutral) was measured while the 1440p frame was not card-bound. Instructions removed ~13% -> card time 7.3%: sensitivity ~0.55, so all translation bloat (x1.85 time-weighted) bounds at roughly 9-10 ms of card time at native.",
     "replay_caveat": "replay --retranslate did not apply the launcher defaults (play.rs DEFAULTS: early depth, NaN scrub, TABLE_SAME, CBV_ALIGN ...), so its translations differed from the game's and 818/905 f111 pipelines refused them (t252 space1 strides table); fixed in r6m (replay applies play::apply_defaults before translating; first refusal reason reported)",
-    "wave": "the driver already compiles translated compute without WaveSize as wave64 (RGA: UC_VERSION_W64_BIT); wave width is not a lever"
+    "wave": "the driver already compiles translated compute without WaveSize as wave64 (RGA: UC_VERSION_W64_BIT); wave width is not a lever",
+    "interpretation_20261211": "The measured global plain-multiply result is a useful scale reference. Extrapolating its static-instruction ratio to all translation does not establish a rigorous 9-10 ms limit, nor demonstrated whole-frame savings of that amount."
   },
   "native_idle_20261209": {
     "rgp_n015_gaps": "main queue idle 39.9 of 247.5 ms (~7.4 ms/frame): 13 gaps >=1 ms (28.4 ms, ~2.2 ms each, ~2.4/frame) and 243 short gaps (11.6 ms, median 11 us). The command buffer ending each long gap was submitted 1.6-2.9 ms before it started; the constant 1.6 ms floor is probably a calibration offset (scratchpad rgp_gaps.py), so some long gaps are late submissions and some are GPU-side waits of 0.6-1.4 ms",
@@ -890,7 +891,7 @@
       "mesh output path"
     ],
     "conclusion": "no measured or bounded lever set reaches 16.7 ms at native 4K with the title's work unchanged; reaching it needs the title's own per-frame work reduced, which no exact compatibility change found so far does",
-    "interpretation_20261211": "The arithmetic is an extrapolation of investigated compatibility costs, not an exhaustive or rigorous architectural/hardware upper bound. It must not be used as a reason to stop the active native-4K goal."
+    "interpretation_20261211": "This is an extrapolation of investigated compatibility costs, not an exhaustive architectural/hardware upper bound. The listed closed_systemic_levers are historical claims with limited scope: prior placement tests did not move page-buffer tiles local; no-barrier gameplay runs failed before the measured window; static ISA ratios do not measure all translation cost. Do not use the approximately 38 FPS estimate to stop the native-4K goal. See issue #9."
   },
   "upscaler_cost_20261210": {
     "source": "r6m 7d6b4ec (LEILA_FFX_UPSCALER_VERSION; versions logged), build r6-m37-ffx (tree 5431c8f7, exe 4F92A5A1)",
@@ -1136,7 +1137,7 @@
       "root_cause": "Optimiser (emit/bitcode/opt.rs class(), trace_ptr()) treated any global with an initialiser as a constant table. The window is a private global whose undef initialiser is only DXIL's spelling for a thread's own array: its loads were classed pure, merged across the stores between them (REUSE), hoisted to the loop preheader (LICM) and traced to the initialiser. In n171-7b2c-new.ll all 84 element reloads sit in the preheader block; RGA gfx1100 shows elements 0-15 materialised as constant 0 before v_movrels.",
       "fix": "r6m c3a8aeb: private globals are never ConstGlobal / Pure; regression test loads_of_a_private_array_stay_after_its_stores (opt tests 34 passed). r6m 1c713e9 makes the window opt-in (LEILA_MOVREL_WINDOW=1) until it is re-measured correct.",
       "allocator_abba": "plan135, same build pairs (r6-m52-ub1 pool fix vs r6-m48-ub): n174 pool 23.26 FPS / 28 staging blocks, n175 nopool 23.31 / 26, n176 nopool 23.11 / 27, n177 pool 23.30 / 25. pool-growth-recheck: FPS-neutral and no block-footprint reduction (25-28 blocks either way).",
-      "next": "Done (plan141). Next: whole-program DX9-multiply speculation for pixel shaders (see dx9_whole_program_20261211).",
+      "next": "Qualification complete. The previous selected-pixel DX9 next step is superseded as primary work by issue #9; preserve any in-flight candidate. See next_action and performance_priority_20261211.",
       "corrected_abba": "plan138 on r6-m53 (c3a8aeb, correct window), native 4K, RT off (561 RT indirect dispatches left out), RDNA_FLOAT=15: n179 off 22.01 FPS / card lists 39.82 ms, n180 on 21.48 / 40.57, n181 on 21.44 / 40.59, n182 off 22.06 / 39.57. All windows on: -0.58 FPS. Honest baseline with correct shadows: ~22.0 FPS (the 23.3 of plan135 window builds was skipped work).",
       "why_windows_cost": "RGA gfx1100 (live driver) of the runtime translations n171-w0/w1: with a private array AMD's compiler uses v_movrel register indexing, but the array copy doubles live registers where several windows coexist: CS_GenerateDiffusionHierarchy_Downscale 4edee813 (four 16-register windows, one index for the wave, 24 writes) spills to scratch (0 -> 690 scratch ops), 542cf11d 0 -> 107; 7b2c3c1d (index per lane, a console waterfall) needs no scratch: VALU 3254 -> 2460, cndmask 795 -> 251, 7 v_movrel. Only 7b2c3c1d indexes per lane (census of all 2870 title shaders: 22 use v_movrel, the other 21 with an SGPR index).",
       "mode2": "r6m 20e5660: LEILA_MOVREL_WINDOW default 2 = the array only at M0-relative moves inside a proven folded waterfall (Waterfall::movrels; 7b2c3c1d), select chains elsewhere. GPU tests (hardware+WARP, exact): the console waterfall words of 7b2c3c1d with per-lane write/read indices (50cf3fa), a write under narrowed EXEC (dfa690c), uniform index; under modes 0/1/2. Build r6-m55.",
@@ -1145,9 +1146,34 @@
       "mode2_abba": "plan140 on r6-m55 (20e5660), native 4K, RT off, RDNA_FLOAT=15: window mode 0 n187 22.18 FPS / card 39.43 ms, n190 22.02 / 39.50; mode 2 n188 22.30 / 39.07, n189 22.20 / 39.21. Both B above both A: +0.15 FPS, card -0.33 ms. Meter in the warm runs: CS_ShadowTileBalanceRTCost 0.86-0.91 ms (mode 0) -> 0.43-0.46 ms (mode 2); the shadow-mask passes it feeds unchanged (1.06/0.62 ms), unlike the broken window that collapsed them to 0.3 ms. Screenshots (runs/m55-w2-warm/shots) clean. ACCEPTED: the first correct, measured gain of the movrel work (small).",
       "m56_controls": "plan141 on r6-m56 (c34ffea, tree 3f009f6c, exe FAED242D), RDNA_FLOAT=15: n191 22.06 FPS / card 39.02 ms, n194 22.14 / 39.30 (m55 mode 2: 22.30/39.07, 22.20/39.21). Cube sharing: neutral, kept (exact, fewer instructions). Picture m56-u15-warm clean.",
       "uniform_branch_abba": "plan141 B arm (LEILA_RDNA_FLOAT=47 on r6-m56): the AMD shader compiler crashed while the world loaded in n192 and n193 ('graphics driver stopped making pipelines after its compiler crashed'); no world frames. The warm run m56-u47-warm survived (3 shots). REJECTED as built: bit 32 breaks the driver compiler beyond 39f0e9ae."
-    }
+    },
+    "status": "Previous allocator/movrel qualification order is complete; issue #9 and performance_priority_20261211 supersede it. Retain the actual test, correctness and performance results below."
   },
   "census_correction_20261211": {
     "note": "hotcs census (RGA of n171-w0 runtime translations): count PC instructions only up to the last s_endpgm (embedded data follows it; dx9_multiply_recheck_20261209 false_alarm). d9978c76 PC VALU is 4110, not 6437. Over 21 hot CS (39f0e9ae excluded) PC VALU 63226 vs console 35857 (x1.76): DX9 multiply family (v_min+v_cmp+v_cndmask, ~5.3k each) ~59% of the extra; non-DX9 selects ~5k, compares ~2.3k, bit ops 1.6k, moves 1.4k, lane ops 1.1k. 39f0e9ae alone: +14k lane read/write (SGPR spills via v_writelane) and 5k v_swap."
+  },
+  "performance_priority_20261211": {
+    "source": "https://github.com/machi47/Leila-personal-fork/issues/9",
+    "reviewed_fork_head": "1196a56fc08e533b9e28a01258be7d394f250da1",
+    "date": "2026-12-11",
+    "previous_order": {
+      "current_milestone": "Qualify the plan127 native-4K movrel candidate (+1.37 FPS reported) with a faithful, exercised same-input comparison of 7b2c3c1d, and correct staging-pool concurrent growth. Heavy/light frame attribution is closed; uniform-branch micro-optimization follows the unresolved measured gain.",
+      "next_action": "Implement whole-program DX9-multiply speculation for pixel shaders whose side effects all sit in one exit block (5 of 6 sampled TL_PS translations): clone the body; the fast clone multiplies plainly and ORs fcmp uno over pairs of products into a per-block flag (phis); at the exit WaveActiveAnyTrue(flag) branches to the exact clone; outputs merge by phis in a new exit. GPU test with zeros/inf/NaN (reuse legacy_wave's), RGA on TL_PS hashes, then build, warm with screenshots, ABBA.",
+      "movrel_next": "Done (plan141). Next: whole-program DX9-multiply speculation for pixel shaders (see dx9_whole_program_20261211)."
+    },
+    "accountability": "The staging-pool defect was real, but n152 already described its reclaimable capacity as no recurring frame work. Choosing it as the main FPS intervention lacked an impact case. Its actual comparison was neutral; keep the correct fix without counting an FPS win.",
+    "scale": {
+      "representative_fps": 22,
+      "frame_ms": 45.454545,
+      "target_27_fps_saving_ms": 8.417508,
+      "target_32_fps_saving_ms": 14.204545,
+      "target_60_fps_saving_ms": 28.787879
+    },
+    "shader_scope": "The global plain-legacy diagnostic showed roughly 2.9 ms less GPU-list time but only 1.6 ms less whole-frame time. This is a scale reference, not a rigorous ceiling for every future lowering. The selected-pixel next proposal has not demonstrated a material additional mechanism.",
+    "placement_scope": "Default LEILA_PAGE_BUFFERS=3 directs window tiles to host WRITE_BACK/L0 via Where::Direct. Existing hotpages mode 4 is a local read cache. Prior BAR-cap/park tests did not move the page tiles local. No qualifying mode-4 native activation/result was found in the exported evidence reviewed; reuse a matching local result if present.",
+    "measurement_limit": "3.3 GB mapped is capacity, not transfer bytes/frame. hotpages report's saved-ms estimate divides descriptor-range coverage by assumed 6.4 GB/s; it is not measured GPU or frame-time benefit.",
+    "decision_rule": "A substantial mechanism or a small explicitly additive set can meet the material target. Do not add overlapping CPU/GPU times. Smaller prerequisites must name the larger mechanism they unlock. No 8-14 ms exact saving has been established, and no exhaustive hardware ceiling has been established.",
+    "quality_limit": "Current approximately 22 FPS native benchmarks omit RT work; they are not the required maximum-quality performance baseline.",
+    "next_result": "Existing checkpoint: mechanism, actual activation/consumer coverage, native timing/quality, implementation or scoped rejection. No new reporting framework."
   }
 }
