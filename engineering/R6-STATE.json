@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "Qualify the plan127 native-4K movrel candidate (+1.37 FPS reported) with a faithful, exercised same-input comparison of 7b2c3c1d, and correct staging-pool concurrent growth. Heavy/light frame attribution is closed; uniform-branch micro-optimization follows the unresolved measured gain.",
-  "next_action": "Reconcile current local jobs and the owner's December 11 'continue' authorization. Before further uniform-branch ABBA work, complete a faithful native movrel correctness comparison: repair/verify CreateCommittedResource3 creation and initial-content coverage as well as page-buffer capture coverage, then compare an actually exercised 7b2c3c1d from identical inputs. Do not accept n164's poor-fidelity/zero-output replay. Review and apply the isolated staging-pool growth-race fix with its focused test. Run RGA jobs serially; honor any new supervisor stop.",
+  "next_action": "Running plan131 (warm + n171 native capture, page buffers off, recorder with CreateCommittedResource3). Then: retranslate n171 with r6-m49-diag (new) and r6-m40-aq-diag (old, pre-movrel) using the n164 recipe env, copy the differing shaders into an only-changed B set, run replay --differ-target 7b2c3c1d; record the verdict. Read the staging-pool report from the n171 logs for the allocator fix. Uniform-branch work after that (bit 32 breaks the 39f0e9ae driver compile; restrict to single-atom conditions if pursued).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1043,7 +1043,8 @@
       "reading": "the gain is specific to the unstructured ray loop; elsewhere SC already treats these branches well. An in-game A/B is the only judge; if 39f0e9ae gains and others lose, the per-pipeline choice must come from measurement, not a rule",
       "wave_guard": "r6m commit after 4375aa0: applies only when every host wave lies inside one console wave (console wave64, or host WaveSize fixed at 32). 4375aa0 alone was inexact for console wave32 programs without a declared wave size if the driver chose wave64 (two console waves in one host wave). Of 28 hot CS, 10 are now excluded (117143a2 2dc364df 34fb51b8 776d835d 8bbcbda6 8cb27ccf 940c2635 c7feccae cb6adcc6 d9978c76); 18 translate as before; dxv 28/28; lib tests 590 passed, the same 9 base failures",
       "build": "r6-m48-ub (r6m 14e1af0, tree ecd050d2, production): 4F32684F2DB5B7D803D513EE9AB0D156B4EA43B31B6389F6DE81D9013F1BFDA7",
-      "plan": "D:/Dev/leila-out/plan130.txt: warm both caches, ABBA n166-n169 (LEILA_RDNA_FLOAT 15 vs 47, same exe, separate caches), n170 B meter, then n171 native capture with LEILA_PAGE_BUFFERS=0 on r6-m47-diag (the stopped plan129 row)"
+      "plan": "D:/Dev/leila-out/plan130.txt: warm both caches, ABBA n166-n169 (LEILA_RDNA_FLOAT 15 vs 47, same exe, separate caches), n170 B meter, then n171 native capture with LEILA_PAGE_BUFFERS=0 on r6-m47-diag (the stopped plan129 row)",
+      "rga_39f_full_path": "RGA gfx1100 on 39f0e9ae translated with bit 32 (guarded build): \"Error: failed to extract pipeline binary\" (the single-atom probe compiled); the full formula path breaks the driver compile of this shader: do not enable bit 32 as is"
     },
     "readfirstlane_profile": "39f0e9ae gfx1100 (rdna 15): 13841 v_readfirstlane of 80906 instructions, in runs at block boundaries (3394 runs start after s_branch, 2511 end before one), SGPRs 98 of 106: scalar-register pressure, uniform values parked in VGPRs and moved back; specific to this 0.57 ms shader, bound ~0.3 ms"
   },
@@ -1080,6 +1081,28 @@
     ],
     "capture_defect": "Recorder::resource labels unseen creations BackBuffer and snapshot skips BackBuffer initial contents. CreateCommittedResource3 is unhooked; recreating inferred castable formats does not recover missing input bytes.",
     "allocator_defect": "Ordinary take_from_with_growth publishes out-of-lock allocation without a second cut under the reacquired lock; concurrent misses can publish redundant blocks. Existing fullest-first packing and empty-block reclamation do not prevent this race.",
-    "bounds": "No new FPS or RAM-reduction claim. Current 38 FPS estimate is not a proven hardware ceiling."
+    "bounds": "No new FPS or RAM-reduction claim. Current 38 FPS estimate is not a proven hardware ceiling.",
+    "allocator_patch_result": {
+      "commit": "r6m 5ccfb6f (pool-growth-recheck.patch applied unchanged to blob 844f5212)",
+      "tests": "leila-gpu pool::tests: 60 passed, 0 failed, 3 ignored, incl. racing_host_growth_reuses_capacity_published_by_another_thread and redundant_host_growth_is_released_outside_the_pool_lock (D:/Dev/leila-out/pool-tests.log)",
+      "builds": "in r6-m49-diag (tree a3d1000c, CA7831F737A3805356DA659F19C74FB3B57DE0B83E2D071132113C4D8C4CE0AD)",
+      "native_effect": "not yet measured: staging-pool block report to be read from the next native run"
+    },
+    "capture_repair": {
+      "commit": "r6m 4c6da09",
+      "recorder": "CreateCommittedResource3 hooked (record.rs create_committed3): COMMON layout, no protected session, no sampler feedback -> Place::Committed3 {props, flags, layout, casts} (new wire tag 3; tags 0-2 decode unchanged), made_in = legacy COMMON; other cases reported and left unseen. snap.rs: BackBuffer-placed (unseen) resources are listed in omissions with the reason instead of skipped silently",
+      "replay": "Committed3 made through CreateCommittedResource3 with recorded casts (union with view-implied casts)",
+      "tests": "replay:: unit tests 62 passed incl. castable_committed_textures_are_recorded_not_noted and committed3_places_go_there_and_back_and_older_places_read_as_before (built without fat LTO: rustc 1.98.1 access-violates in the fat-LTO test link of leila-gpu with diagnostics, reproducible, also with RUST_MIN_STACK; the normal diag engine build links fine)"
+    },
+    "differ_acceptance": {
+      "commit": "r6m 4c6da09",
+      "generic": "--differ judges each changed pipeline DIFFERENT / EQUAL WITH OBSERVED OUTPUT (compared pieces written, stable across A runs, B equal) / INCONCLUSIVE (not run, nothing compared written, only varying pieces); the old exact-list count is gone",
+      "target": "--differ-target <hash>: exit 1 unless every pipeline using it was made differently, ran, wrote compared pieces stably and equally, and a second A-only pass from the frame start with all card resources lacking captured contents filled with 0xA5 writes the same pieces",
+      "n164_check": "r6-m49-diag replay n164 --shaders n164-rt47 --shaders-b n164-only12-rt40 --differ-target 7b2c3c1d: exit 1, \"INCONCLUSIVE: it wrote no compared piece\" (1 command, list 121 command 556); D:/Dev/leila-bench/replay/accept-n164-7b2c.txt"
+    },
+    "native_capture": {
+      "plan": "D:/Dev/leila-out/plan131.txt via series_guarded.ps1 (free-RAM floor 4 GB stops only the bench leila.exe): m49d-warm on cache-m49d, then n171 LEILA_PAGE_BUFFERS=0 LEILA_RECORD_AT=150, r6-m49-diag",
+      "status": "running"
+    }
   }
 }
