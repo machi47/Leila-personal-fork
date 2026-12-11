@@ -1,0 +1,70 @@
+From 4eeaa645e7389e414eacd5cdf268508de13b7034 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 04:10:54 -0700
+Subject: [PATCH 38/82] Replay: retranslate with the launcher's defaults;
+ report why the first pipeline refused the folder's shaders
+
+Retranslation did not apply play.rs DEFAULTS (early depth, NaN scrub, ...), so its translations could not match the
+game's. The bench profile's own translation switches (LEILA_VIEW_START_REMAINDER=0, LEILA_SIZE_FROM_TABLE=1, HW_RT=0,
+BVH_BUILDER=0) still have to be in the environment (emit_env.sh): without them 818 of 905 f111 pipelines refused the
+retranslated shaders (an extra t252 space1 strides table) and replay silently used the recorded ones. With them all
+867 take the new shaders.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/replay.rs            |  3 +++
+ crates/leila-gpu/src/replay/play.rs | 10 ++++++++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/apps/leila/src/replay.rs b/apps/leila/src/replay.rs
+index 5cf061e..a52fc20 100644
+--- a/apps/leila/src/replay.rs
++++ b/apps/leila/src/replay.rs
+@@ -414,6 +414,9 @@ fn retranslate(folder: &std::path::Path, into: &std::path::Path, view_limit: u32
+         }
+     }
+     println!("{} containers not found", missing.len());
++    // Translate as the game does: the launcher's defaults decide translation switches (early depth, NaN scrub, ...).
++    #[cfg(windows)]
++    crate::play::apply_defaults();
+     let wave = std::env::var("LEILA_HOST_WAVE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(64);
+     leila_shader::emit::set_host_max_wave(wave);
+     leila_shader::emit::set_host_rdna(std::env::var_os("LEILA_HOST_RDNA").is_none_or(|v| v != "0"));
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index e68b2d4..573ae2f 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -1012,6 +1012,7 @@ impl Player {
+             .max(1);
+         let (frame, roots) = (&self.frame, &self.roots);
+         let (swapped, kept) = (AtomicUsize::new(0), AtomicUsize::new(0));
++        let swap_error: std::sync::Mutex<Option<String>> = std::sync::Mutex::default();
+         std::thread::scope(|scope| {
+             for _ in 0..threads {
+                 scope.spawn(|| {
+@@ -1035,6 +1036,12 @@ impl Player {
+                         });
+                         if taken.get() && m.is_err() {
+                             kept.fetch_add(1, Ordering::Relaxed);
++                            if let Err(e) = &m {
++                                let mut first = swap_error.lock().unwrap_or_else(|e| e.into_inner());
++                                if first.is_none() {
++                                    *first = Some(format!("pipeline {}: {e}", p.id));
++                                }
++                            }
+                             m = super::pso::make(&device, &p.parts, root, recorded);
+                         } else if taken.get() {
+                             swapped.fetch_add(1, Ordering::Relaxed);
+@@ -1061,6 +1068,9 @@ impl Player {
+                 kept.into_inner()
+             );
+             self.note(n);
++            if let Some(e) = swap_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
++                self.note(format!("the first refused with the folder's shaders, {e}"));
++            }
+         }
+         if let Some((id, e)) = refused.first() {
+             let n = format!(
+-- 
+2.49.0.windows.1
+

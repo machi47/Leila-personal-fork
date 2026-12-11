@@ -1,0 +1,1083 @@
+From 6b1297731221638d66dcda825c7e3bfa118070ed Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 17:03:18 -0700
+Subject: [PATCH 52/82] M10 part A step 2: alias title buffers of one physical
+ run share one shadow (LEILA_PHYS_IDENTITY=1, off by default)
+
+A registered title buffer whose range is exactly one run of one live section generation registers its shadow
+(registry keyed by handle, generation, offset, length and UAV access; weak). A later buffer over the same run, at
+another title address, binds that shadow instead of making its own card copy: one card resource, one host mirror,
+one record of copied/pending/landing state. Shader writes through either view are on the same card memory, so no
+landing for the sibling's sake and no re-upload into it.
+
+Address domains: the shadow translates alias addresses at its address-taking methods (canon, canon_range, span_at,
+each_view_overlap, ahead_in_own). Outside users that compared a command-stream address with the shadow's span use
+span_at (card_steps, lazy, place, memory.rs page directory, winreads), refresh preparation keeps canonical ranges,
+send_copied and the deferred-refresh overwrite check see every view, the relay line records a write declared
+through one view at every view (reads through the other alias wait for it).
+
+Retirement: before the title unmaps or remaps over a shared shadow's own view (xmem remapping_and_views, ahead of its
+locks), pending landings over it finish (host::land_before_remap); the view-gone notice then retires the shadow from
+lookup, detaches the alias entries (their next lookup makes or finds another) and marks it orphaned. Work recorded
+before and submitted after that still lands through the old view: counted and warned (orphan landings).
+
+Tests: physical_identity_tests (sharing, translation, look-ahead, every-view pending, retirement by either view);
+623 host/shadow/inplace tests pass. The five failures of the full parallel suite: the same two fail alone on the base
+(shader_cache key, pipeline siblings); the other three pass alone on both.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs            |  17 +-
+ crates/leila-gpu/src/host/card_steps.rs |   6 +-
+ crates/leila-gpu/src/host/lazy.rs       |   4 +-
+ crates/leila-gpu/src/host/place.rs      |   2 +-
+ crates/leila-gpu/src/inplace.rs         |  20 +-
+ crates/leila-gpu/src/lib.rs             |   2 +
+ crates/leila-gpu/src/memory.rs          |   8 +-
+ crates/leila-gpu/src/shadow.rs          | 491 +++++++++++++++++++++++-
+ crates/leila-gpu/src/winreads.rs        |   2 +-
+ crates/leila-hle/src/modules/xmem.rs    |   1 +
+ 10 files changed, 525 insertions(+), 28 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 47d71e9..3f912af 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -5007,7 +5007,15 @@ impl Line {
+     }
+ 
+     fn joined(&mut self, back: &[Declared], textures: &[(usize, usize)]) {
+-        join_ranges(&mut self.written, back.iter().flat_map(|(_, r)| r.iter().copied()).chain(textures.iter().copied()));
++        // A shader write declared through one view of a shared shadow is pending at every view of it: a read through
++        // another alias waits for it, and so does an unmap of the shadow's own view (LEILA_PHYS_IDENTITY).
++        let mut views: Vec<(usize, usize)> = Vec::new();
++        for (shadow, ranges) in back.iter().filter(|(shadow, _)| shadow.shared_by_aliases()) {
++            for &(from, to) in ranges {
++                shadow.in_every_view(from, to, &mut views);
++            }
++        }
++        join_ranges(&mut self.written, back.iter().flat_map(|(_, r)| r.iter().copied()).chain(textures.iter().copied()).chain(views));
+         if lazy::narrow() {
+             let mut more: Vec<(usize, usize)> = textures.to_vec();
+             for (shadow, ranges) in back {
+@@ -7354,6 +7362,7 @@ impl Host {
+             let lazy_copy = twin && lazy::on(shadow);
+             let start = shadow.span().0 as usize;
+             for &(from, to) in normalized_ranges(ranges, &mut scratch.0.ranges) {
++                let (from, to) = shadow.canon_range(from, to);
+                 let Some(span) = shadow.card_span(from, to) else {
+                     continue;
+                 };
+@@ -13179,7 +13188,11 @@ impl Batch {
+         later.extend(self.refreshes.extract_if(.., |(shadow, _, _)| {
+             let (start, bytes) = shadow.span();
+             let start = start as usize;
+-            !written_over(start, start.saturating_add(bytes as usize), dst, end, aliases)
++            let mut over = written_over(start, start.saturating_add(bytes as usize), dst, end, aliases);
++            if !over {
++                shadow.each_view_overlap(dst, end.saturating_sub(dst), |_, _| over = true);
++            }
++            !over
+         }));
+         SCOPED[1].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
+         SCOPED[2].fetch_add(later.len() as u64, Ordering::Relaxed);
+diff --git a/crates/leila-gpu/src/host/card_steps.rs b/crates/leila-gpu/src/host/card_steps.rs
+index 702c2df..2923bb2 100644
+--- a/crates/leila-gpu/src/host/card_steps.rs
++++ b/crates/leila-gpu/src/host/card_steps.rs
+@@ -182,7 +182,7 @@ fn side3(at: usize, len: usize) -> (Side, Option<Arc<Shadow>>) {
+     let Some(shadow) = crate::shadow::peek(at as u64, len as u64) else {
+         return (Side::None, None);
+     };
+-    let (start, n) = shadow.span();
++    let (start, n) = shadow.span_at(at as u64);
+     if (at as u64) < start || (at + len) as u64 > start + n {
+         return (Side::None, None);
+     }
+@@ -543,7 +543,7 @@ fn copied_reads(copies: &[Writer], runs: &[&HostList], mut forwards: Option<&mut
+                         if w.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, shadow)) {
+                             continue;
+                         }
+-                        let (start, size) = shadow.span();
++                        let (start, size) = shadow.span_at(*at as u64);
+                         let (from, to) = (w.from.max(*at).max(start as usize), w.to.min(*at + *len).min((start + size) as usize));
+                         if let (Some(forwards), Some(copy)) = (forwards.as_deref_mut(), &w.shadow)
+                             && (from >= to || (!shadow.carded() && !shadow.in_place() && !shadow.writes_pending_in(from, to)))
+@@ -805,7 +805,7 @@ fn holder(writers: &[Writer], from: usize, to: usize) -> Result<Arc<Shadow>, &'s
+         Some(s) => s.clone(),
+         None => crate::shadow::find(from as u64, (to - from) as u64).ok_or("no host copy of it")?,
+     };
+-    let (start, len) = shadow.span();
++    let (start, len) = shadow.span_at(from as u64);
+     if shadow.in_place() || (from as u64) < start || to as u64 > start + len {
+         return Err("no host copy holds all of it");
+     }
+diff --git a/crates/leila-gpu/src/host/lazy.rs b/crates/leila-gpu/src/host/lazy.rs
+index d7a7089..12baa12 100644
+--- a/crates/leila-gpu/src/host/lazy.rs
++++ b/crates/leila-gpu/src/host/lazy.rs
+@@ -41,8 +41,8 @@ pub(super) fn narrow() -> bool {
+ }
+ 
+ pub(super) fn hot_within(shadow: &Shadow, from: usize, to: usize, out: &mut Vec<(usize, usize)>) {
+-    let start = shadow.span().0 as usize;
+-    let len = shadow.span().1 as usize;
++    let (start, len) = shadow.span_at(from as u64);
++    let (start, len) = (start as usize, len as usize);
+     let (lo, hi) = (from.max(start) - start, to.min(start + len).saturating_sub(start));
+     if lo >= hi {
+         return;
+diff --git a/crates/leila-gpu/src/host/place.rs b/crates/leila-gpu/src/host/place.rs
+index 4ca2d26..db56de9 100644
+--- a/crates/leila-gpu/src/host/place.rs
++++ b/crates/leila-gpu/src/host/place.rs
+@@ -542,7 +542,7 @@ impl HostList {
+                     continue;
+                 }
+                 if *p_dst <= src && end <= *p_end {
+-                    let (start, shadow_len) = shadow.span();
++                    let (start, shadow_len) = shadow.span_at(src as u64);
+                     if !shadow.in_place() && (src as u64) >= start && (end as u64) <= start + shadow_len {
+                         matched = Some(shadow.clone());
+                     }
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index aa68877..e8abbe3 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -550,7 +550,7 @@ pub fn title_memory_section_gone(section: usize) {
+ }
+ 
+ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
+-    {
++    let replaced = {
+         let mut v = views_mut();
+         let previous = v.views.insert(at, (len, section, offset)).map(|(bytes, section, offset)| {
+             (bytes, v.physical_at(at, section), offset)
+@@ -559,6 +559,10 @@ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
+         v.pages.replace(at, previous, (len, identity.physical(), offset));
+         v.identities.insert(at, identity);
+         sync_view_bounds(&v);
++        previous.filter(|&(bytes, physical, was)| (bytes, physical, was) != (len, identity.physical(), offset)).map(|p| p.0.max(len))
++    };
++    if let Some(bytes) = replaced {
++        crate::shadow::views_gone(at as u64, bytes as u64);
+     }
+     #[cfg(feature = "diagnostics")]
+     crate::backing::view_made(section);
+@@ -583,6 +587,8 @@ pub(crate) fn views_gone(at: usize, len: usize) {
+         v.pages.remove(base, bytes, physical, offset);
+     }
+     sync_view_bounds(&v);
++    drop(v);
++    crate::shadow::views_gone(at as u64, len as u64);
+ }
+ 
+ pub(crate) fn shown_elsewhere(start: usize, end: usize) -> Vec<(usize, Vec<usize>)> {
+@@ -900,6 +906,18 @@ pub(crate) struct SharedRun {
+ /// `Some` when `[at, at + len)` is exactly one run of one live section generation and at least one 64 KiB page of
+ /// that run is mapped by two or more views. Alias windows over the same run can then share one card copy instead of
+ /// each keeping its own, kept equal through the CPU (landing by one alias, uploading again into the others).
++/// The physical run `[at, at + len)` is when it is exactly one run of one live section generation, shared or not.
++pub(crate) fn physical_run(at: usize, len: usize) -> Option<SharedRun> {
++    let end = at.checked_add(len.max(1))?;
++    if end <= VIEWS_MIN.load(Ordering::Acquire) || at >= VIEWS_MAX.load(Ordering::Acquire) {
++        return None;
++    }
++    let v = views();
++    let (section, offset) = current_cover(&v, at, len)?;
++    let physical = v.section_identity(section).physical();
++    Some(SharedRun { handle: physical.handle, generation: physical.generation, offset })
++}
++
+ pub(crate) fn shared_run(at: usize, len: usize) -> Option<SharedRun> {
+     let end = at.checked_add(len.max(1))?;
+     if PAGES_TWICE.load(Ordering::Acquire) == 0 || end <= VIEWS_MIN.load(Ordering::Acquire) || at >= VIEWS_MAX.load(Ordering::Acquire) {
+diff --git a/crates/leila-gpu/src/lib.rs b/crates/leila-gpu/src/lib.rs
+index 40b3bc8..da51acb 100644
+--- a/crates/leila-gpu/src/lib.rs
++++ b/crates/leila-gpu/src/lib.rs
+@@ -389,6 +389,8 @@ pub use watch::{
+ #[doc(hidden)]
+ pub use watch::set_range_lock;
+ 
++pub use shadow::shared_views_unmapping;
++
+ #[cfg(test)]
+ mod world_tests {
+     #[test]
+diff --git a/crates/leila-gpu/src/memory.rs b/crates/leila-gpu/src/memory.rs
+index 42143ab..51eb320 100644
+--- a/crates/leila-gpu/src/memory.rs
++++ b/crates/leila-gpu/src/memory.rs
+@@ -374,7 +374,7 @@ impl Memory {
+                 }
+             }
+             if unsafe { self.entry(page).read() } == 0 {
+-                close(self.entry(page), n, start - shadow.span().0);
++                close(self.entry(page), n, start - shadow.span_at(start).0);
+             }
+             return true;
+         }
+@@ -450,7 +450,7 @@ impl Memory {
+     fn hold(&mut self, page: u64, at: usize, copy: usize) {
+         self.pages.insert(page, Held { at, copy, taken: 0, looked: u64::MAX, born: self.frame, owners: 0, theirs: false });
+         self.order.push(page);
+-        fill(self.entry(page), copy, at as u64 - self.copies[copy].span().0);
++        fill(self.entry(page), copy, at as u64 - self.copies[copy].span_at(at as u64).0);
+     }
+ 
+     fn release(&mut self, page: u64) {
+@@ -596,7 +596,7 @@ impl Memory {
+             }
+             let never = std::mem::replace(&mut held.taken, now.max(1)) == 0;
+             let shadow = &self.copies[held.copy];
+-            let base = held.at - shadow.span().0 as usize;
++            let base = held.at - shadow.span_at(held.at as u64).0 as usize;
+             let mut title = [0u8; PIECE];
+             let mut wrote = (usize::MAX, 0);
+             for piece in (0..PAGE as usize).step_by(PIECE) {
+@@ -695,7 +695,7 @@ impl Memory {
+     fn take(&mut self, page: u64, from: usize, to: usize, whole: bool) {
+         let Some(held) = self.pages.get(&page) else { return };
+         let shadow = &self.copies[held.copy];
+-        let base = held.at - shadow.span().0 as usize;
++        let base = held.at - shadow.span_at(held.at as u64).0 as usize;
+         let mut title = [0u8; PIECE];
+         let mut at = from;
+         while at < to {
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index f2745ea..2c9d41e 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -42,6 +42,9 @@ struct ShadowPlacement {
+     backing: crate::inplace::PlacementBacking,
+ }
+ 
++/// Alias views one shadow can serve (M10 part A); more fall back to a shadow of their own.
++const ALIAS_SLOTS: usize = 4;
++
+ pub(crate) struct Shadow {
+     landings: Mutex<Vec<u64>>,
+     landing: std::sync::atomic::AtomicBool,
+@@ -88,6 +91,13 @@ pub(crate) struct Shadow {
+     before_me: Mutex<Vec<std::sync::Weak<Shadow>>>,
+     taken_over: std::sync::atomic::AtomicBool,
+     reads: std::sync::OnceLock<Box<crate::winreads::Reads>>,
++    /// Other title addresses of this shadow's physical run that share it (M10 part A): one card copy, one host
++    /// mirror and one record of what is current for every view of the same memory. 0 is a free slot.
++    aliases: [AtomicU64; ALIAS_SLOTS],
++    has_aliases: std::sync::atomic::AtomicBool,
++    shared: std::sync::OnceLock<crate::inplace::SharedRun>,
++    /// Its own view went while aliases shared it: its title addresses may no longer be this memory.
++    orphaned: std::sync::atomic::AtomicBool,
+ }
+ 
+ enum CardCpu {
+@@ -1466,16 +1476,13 @@ pub(crate) fn stale_pages(most: usize, say: &mut dyn FnMut(&Shadow, usize, usize
+ 
+ pub(crate) fn send_copied(dst: usize, len: usize) {
+     for shadow in carded_copies() {
+-        let (start, end) = (shadow.start as usize, (shadow.start + shadow.len) as usize);
+-        let (from, to) = (dst.max(start), (dst + len).min(end));
+-        if from >= to {
+-            continue;
+-        }
+-        let busy: Vec<(usize, usize)> =
+-            shadow.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|&(a, b)| a < to && b > from).collect();
+-        for (a, b) in outside(from, to, busy) {
+-            shadow.copy(a, b);
+-        }
++        shadow.each_view_overlap(dst, len, |from, to| {
++            let busy: Vec<(usize, usize)> =
++                shadow.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|&(a, b)| a < to && b > from).collect();
++            for (a, b) in outside(from, to, busy) {
++                shadow.copy(a, b);
++            }
++        });
+     }
+ }
+ 
+@@ -6108,7 +6115,108 @@ fn empty_journal_refresh_requires_every_page_to_have_a_copy() {
+ 
+ impl Shadow {
+     pub(crate) fn gpu(&self, address: u64) -> u64 {
+-        self.gpu + (address - self.start)
++        self.gpu + (self.canon(address as usize) as u64 - self.start)
++    }
++
++    /// A title address of this shadow's own view, for an address of any view that shares it (M10 part A). Offsets
++    /// and addresses of no view pass unchanged.
++    #[inline]
++    pub(crate) fn canon(&self, at: usize) -> usize {
++        if at.wrapping_sub(self.start as usize) < self.len as usize || !self.has_aliases.load(Ordering::Relaxed) {
++            return at;
++        }
++        self.alias_canon(at)
++    }
++
++    #[inline(never)]
++    fn alias_canon(&self, at: usize) -> usize {
++        for slot in &self.aliases {
++            let alias = slot.load(Ordering::Acquire) as usize;
++            if alias != 0 && at.wrapping_sub(alias) < self.len as usize {
++                return at - alias + self.start as usize;
++            }
++        }
++        at
++    }
++
++    /// `canon` for a range: the end moves with its start.
++    #[inline]
++    pub(crate) fn canon_range(&self, from: usize, to: usize) -> (usize, usize) {
++        let at = self.canon(from);
++        (at, to.wrapping_sub(from.wrapping_sub(at)))
++    }
++
++    /// Calls `f` with the part of `[at, at + len)` that falls in each view of this shadow (its own and those of the
++    /// aliases sharing it), in this shadow's own addresses.
++    pub(crate) fn each_view_overlap(&self, at: usize, len: usize, mut f: impl FnMut(usize, usize)) {
++        let (start, size, end) = (self.start as usize, self.len as usize, at.saturating_add(len));
++        let mut one = |view: usize| {
++            let (from, to) = (at.max(view), end.min(view + size));
++            if from < to {
++                f(from - view + start, to - view + start);
++            }
++        };
++        one(start);
++        if self.has_aliases.load(Ordering::Relaxed) {
++            for slot in &self.aliases {
++                let alias = slot.load(Ordering::Acquire) as usize;
++                if alias != 0 {
++                    one(alias);
++                }
++            }
++        }
++    }
++
++    /// Inclusive, sorted, disjoint title ranges (the watch's look-ahead) restated in this shadow's own addresses: the
++    /// part of each in every view of this shadow, merged.
++    fn ahead_in_own(&self, ahead: &[(usize, usize)]) -> Vec<(usize, usize)> {
++        let (start, size) = (self.start as usize, self.len as usize);
++        let views = std::iter::once(start).chain(self.aliases.iter().map(|slot| slot.load(Ordering::Acquire) as usize).filter(|&a| a != 0));
++        let views: Vec<usize> = views.collect();
++        let mut out = Vec::with_capacity(ahead.len());
++        for &(a, b) in ahead {
++            for &view in &views {
++                let (lo, hi) = (a.max(view), b.min(view + size - 1));
++                if lo <= hi {
++                    out.push((lo - view + start, hi - view + start));
++                }
++            }
++        }
++        out.sort_unstable();
++        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(out.len());
++        for (lo, hi) in out {
++            match merged.last_mut() {
++                Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
++                _ => merged.push((lo, hi)),
++            }
++        }
++        merged
++    }
++
++    pub(crate) fn shared_by_aliases(&self) -> bool {
++        self.has_aliases.load(Ordering::Relaxed)
++    }
++
++    /// Pushes `[from, to)`, given in any view of this shadow, as it lies in every view (its own and its aliases').
++    pub(crate) fn in_every_view(&self, from: usize, to: usize, out: &mut Vec<(usize, usize)>) {
++        let (from, to) = self.canon_range(from, to);
++        let start = self.start as usize;
++        if from.wrapping_sub(start) >= self.len as usize {
++            return;
++        }
++        out.push((from, to));
++        for slot in &self.aliases {
++            let alias = slot.load(Ordering::Acquire) as usize;
++            if alias != 0 {
++                out.push((from - start + alias, to - start + alias));
++            }
++        }
++    }
++
++    /// The span of the view `at` lies in: this shadow's own, or that of an alias sharing it.
++    pub(crate) fn span_at(&self, at: u64) -> (u64, u64) {
++        let own = self.canon(at as usize) as u64;
++        (at - (own - self.start), self.len)
+     }
+ 
+     #[inline]
+@@ -6122,11 +6230,11 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn offset_in(&self, address: u64) -> Option<u64> {
+-        address.checked_sub(self.start).filter(|&at| at < self.len)
++        (self.canon(address as usize) as u64).checked_sub(self.start).filter(|&at| at < self.len)
+     }
+ 
+     pub(crate) fn left(&self, address: u64) -> u64 {
+-        (self.start + self.len).saturating_sub(address)
++        (self.start + self.len).saturating_sub(self.canon(address as usize) as u64)
+     }
+ 
+     pub(crate) fn unwatched(&self) -> bool {
+@@ -6162,7 +6270,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn offset(&self, address: u64) -> u64 {
+-        address - self.start + self.place.as_ref().map_or(0, |place| place.bias)
++        self.canon(address as usize) as u64 - self.start + self.place.as_ref().map_or(0, |place| place.bias)
+     }
+ 
+     fn placed(placed: crate::inplace::Placed, start: u64, len: u64, window: bool) -> Shadow {
+@@ -6375,10 +6483,15 @@ impl Shadow {
+             before_me: Mutex::default(),
+             taken_over: Default::default(),
+             reads: Default::default(),
++            aliases: [const { AtomicU64::new(0) }; ALIAS_SLOTS],
++            has_aliases: Default::default(),
++            shared: Default::default(),
++            orphaned: Default::default(),
+         }
+     }
+ 
+     fn inside(&self, address: usize, len: usize) -> (usize, usize) {
++        let address = self.canon(address);
+         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+         let from = address.clamp(start, end);
+         (from - start, (address + len).clamp(from, end) - start)
+@@ -6411,6 +6524,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn block_ready_for_gpu_owned(&self, block: usize, from: usize, to: usize) -> bool {
++        let (block, (from, to)) = (self.canon(block), self.canon_range(from, to));
+         if !self.gpu_owned_ready() || from >= to {
+             return false;
+         }
+@@ -6435,6 +6549,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn sync_from_gpu_owned(&self, address: usize, bytes: &[u8]) {
++        let address = self.canon(address);
+         if self.card.is_none() || self.place.is_some() {
+             return;
+         }
+@@ -6454,6 +6569,7 @@ impl Shadow {
+     }
+ 
+     fn stamp_gpu_owned_locked(&self, address: usize, n: usize) {
++        let address = self.canon(address);
+         let base = self.start as usize / PAGE;
+         let now = crate::watch::latest_asking();
+         let first = address / PAGE;
+@@ -6467,6 +6583,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn merge_from_gpu_owned(&self, address: usize, bytes: &[u8]) -> bool {
++        let address = self.canon(address);
+         if self.card.is_none() || self.place.is_some() || !crate::safecopy::on() {
+             return false;
+         }
+@@ -6492,6 +6609,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn stamp_from_gpu_owned(&self, address: usize, len: usize) {
++        let address = self.canon(address);
+         if self.card.is_none() || self.place.is_some() {
+             return;
+         }
+@@ -6675,6 +6793,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn writing(&self, address: usize, len: usize) {
++        let address = self.canon(address);
+         if self.place.is_some() {
+             return;
+         }
+@@ -6765,6 +6884,7 @@ impl Shadow {
+     }
+ 
+     fn check_gpu_ro_merge(&self, title_at: usize, len: usize, path: &'static str) {
++        let title_at = self.canon(title_at);
+         if !gpu_ro_check() || len == 0 {
+             return;
+         }
+@@ -6787,6 +6907,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn copy_back_with(&self, address: usize, len: usize, found: Option<Vec<(usize, usize)>>) -> usize {
++        let address = self.canon(address);
+         if self.place.is_some() {
+             return 0;
+         }
+@@ -6851,6 +6972,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn relay_compared(&self, address: usize, len: usize) {
++        let address = self.canon(address);
+         let (from, to) = self.inside(address, len);
+         self.compared(from, to);
+     }
+@@ -6977,6 +7099,7 @@ impl Shadow {
+     }
+ 
+     fn pieces(&self, from: usize, to: usize) -> std::ops::Range<usize> {
++        let (from, to) = self.canon_range(from, to);
+         pieces_of(self.start as usize, from, to)
+     }
+ 
+@@ -7021,11 +7144,13 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn writes_pending_in(&self, from: usize, to: usize) -> bool {
++        let (from, to) = self.canon_range(from, to);
+         self.has_pending.load(Ordering::Acquire)
+             && self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from)
+     }
+ 
+     pub(crate) fn stale_under_writes(&self, address: usize, len: usize) -> bool {
++        let address = self.canon(address);
+         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+         let (from, to) = (address.max(start), (address + len).min(end));
+         if from >= to {
+@@ -7054,6 +7179,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn merge_under_writes(&self, address: usize, len: usize, runs_left: &mut usize) -> bool {
++        let address = self.canon(address);
+         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+         let (from, to) = (address.max(start), (address + len).min(end));
+         if from >= to {
+@@ -7270,6 +7396,7 @@ impl Shadow {
+     }
+ 
+     fn update_ranges(&self, address: usize, len: usize) -> usize {
++        let address = self.canon(address);
+         if self.place.is_some() {
+             return 0;
+         }
+@@ -7322,6 +7449,7 @@ impl Shadow {
+ 
+     #[cfg_attr(not(test), allow(dead_code))]
+     pub(crate) fn nothing_new(&self, address: usize, len: usize) -> bool {
++        let address = self.canon(address);
+         if self.place.is_some() {
+             return true;
+         }
+@@ -7364,6 +7492,7 @@ impl Shadow {
+     }
+ 
+     fn new_look(&self, from: usize, to: usize) -> Result<(usize, usize, Vec<u64>, u64), bool> {
++        let (from, to) = self.canon_range(from, to);
+         if self.place.is_some() {
+             return Err(true);
+         }
+@@ -7392,6 +7521,14 @@ impl Shadow {
+         if self.place.is_some() {
+             return true;
+         }
++        let address = self.canon(address);
++        let own_ahead;
++        let ahead = if self.has_aliases.load(Ordering::Relaxed) && !ahead.is_empty() {
++            own_ahead = self.ahead_in_own(ahead);
++            &own_ahead[..]
++        } else {
++            ahead
++        };
+         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+         let (from, to) = (address.max(start), (address + len).min(end));
+         if from >= to {
+@@ -7499,6 +7636,7 @@ impl Shadow {
+     }
+ 
+     fn update_free(&self, from: usize, to: usize) -> usize {
++        let (from, to) = self.canon_range(from, to);
+         let prev = self.watched.load(Ordering::Relaxed);
+         if prev != NOT_WATCHED {
+             if let Some((now, written)) = crate::watch::writes(from, to, true) {
+@@ -7567,6 +7705,7 @@ fn say_not_watched(from: usize, to: usize) {
+ 
+ impl Shadow {
+     fn refresh_check(&self, from: usize, to: usize) {
++        let (from, to) = self.canon_range(from, to);
+         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         if !*ON.get_or_init(|| std::env::var_os("LEILA_REFRESH_CHECK").is_some_and(|v| v == "1")) || self.mirrorless() {
+             return;
+@@ -7611,6 +7750,7 @@ impl Shadow {
+     }
+ 
+     fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> usize {
++        let (from, to) = self.canon_range(from, to);
+         let base = self.start as usize / PAGE;
+         let _lock = self.copy_lock.lock().unwrap_or_else(|e| e.into_inner());
+         let mut writes = written.iter().peekable();
+@@ -7716,6 +7856,7 @@ impl Shadow {
+     }
+ 
+     fn note_ranged(&self, from: usize, to: usize, now: u64) {
++        let (from, to) = self.canon_range(from, to);
+         if crate::watch::light() {
+             let prev1_len = self.ranged[1].1.load(Ordering::Relaxed).saturating_sub(self.ranged[1].0.load(Ordering::Relaxed));
+             let update_longest = to - from >= prev1_len;
+@@ -7781,6 +7922,7 @@ impl Shadow {
+     }
+ 
+     fn take_landed(&self, from: usize, to: usize) -> usize {
++        let (from, to) = self.canon_range(from, to);
+         thread_local! {
+             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+         }
+@@ -7855,6 +7997,7 @@ impl Shadow {
+     }
+ 
+     fn take(&self, from: usize, to: usize, known: bool) -> usize {
++        let (from, to) = self.canon_range(from, to);
+         #[cfg(feature = "diagnostics")]
+         crate::backing::refreshed(from, to.saturating_sub(from));
+         if self.direct_paged().is_some() {
+@@ -7884,6 +8027,7 @@ impl Shadow {
+     }
+ 
+     fn take_quiet(&self, from: usize, to: usize) -> usize {
++        let (from, to) = self.canon_range(from, to);
+         if self.card.is_none() || self.direct_paged().is_some() {
+             return self.copy(from, to);
+         }
+@@ -7895,6 +8039,7 @@ impl Shadow {
+     }
+ 
+     fn take_into(&self, from: usize, to: usize, whole: bool) -> [u64; 4] {
++        let (from, to) = self.canon_range(from, to);
+         thread_local! {
+             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+         }
+@@ -7962,6 +8107,7 @@ impl Shadow {
+     }
+ 
+     fn copy(&self, from: usize, to: usize) -> usize {
++        let (from, to) = self.canon_range(from, to);
+         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+         let (from, to) = (from.max(start), to.min(end));
+         if from < to
+@@ -8236,6 +8382,7 @@ impl Shadow {
+     }
+ 
+     fn watch_sent(&self, from: usize, to: usize) {
++        let (from, to) = self.canon_range(from, to);
+         if !crate::clobber::on() || !self.left.load(Ordering::Relaxed) || self.card.is_none() {
+             return;
+         }
+@@ -8255,6 +8402,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn placed_copy(&self, address: usize, bytes: &[u8]) {
++        let address = self.canon(address);
+         let (from, to) = self.inside(address, bytes.len());
+         if from >= to || self.place.is_some() {
+             return;
+@@ -8376,6 +8524,7 @@ impl Shadow {
+     }
+ 
+     fn pages_declared(&self, address: u64, len: u64) {
++        let address = self.canon(address as usize) as u64;
+         let Some(card) = &self.card else {
+             return;
+         };
+@@ -8455,6 +8604,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn card_span(&self, address: usize, end: usize) -> Option<CardSpan> {
++        let (address, end) = self.canon_range(address, end);
+         let (from, to) = self.inside(address, end.saturating_sub(address));
+         (from < to).then(|| card_span_of(self.start as usize, from, to))
+     }
+@@ -8745,6 +8895,9 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn land_back(&self, at: usize, n: usize, notes: &mut crate::land::Notes) -> u64 {
++        if self.orphaned.load(Ordering::Relaxed) {
++            orphan_landed(self, at, n);
++        }
+         if self.card.is_some() || n == 0 || at + n > self.len as usize {
+             return 0;
+         }
+@@ -8766,6 +8919,7 @@ impl Shadow {
+     }
+ 
+     pub(crate) fn landed(&self, block: usize, before: u64, now: u64) -> bool {
++        let block = self.canon(block * PAGE) / PAGE;
+         let Some(page) = block.checked_sub(self.start as usize / PAGE) else {
+             return false;
+         };
+@@ -9113,9 +9267,44 @@ impl Buffers {
+         let removed = self.map.remove(&(start, resource))?;
+         self.decrement_size(removed.end - start);
+         self.index = std::sync::OnceLock::new();
++        if let Some(shadow) = &removed.shadow
++            && shadow.shared.get().is_some()
++            && shadow.start == start
++            && !self.map.range((start, 0)..=(start, usize::MAX)).any(|(_, e)| e.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, shadow)))
++        {
++            self.unshare(shadow);
++        }
+         Some(removed)
+     }
+ 
++    /// The title buffer that owns a shared shadow's addresses is gone: its aliases make their own from here on.
++    fn unshare(&mut self, shadow: &Arc<Shadow>) {
++        {
++            let mut guard = shared_runs();
++            if let Some(runs) = guard.as_mut() {
++                let weak = Arc::downgrade(shadow);
++                runs.by_run.retain(|_, w| !w.ptr_eq(&weak));
++                runs.by_view.retain(|_, (_, w)| !w.ptr_eq(&weak));
++                SHARED_VIEWS.store(runs.by_view.len(), Ordering::Release);
++            }
++        }
++        SHARE_COUNTS[3].fetch_add(1, Ordering::Relaxed);
++        if shadow.has_aliases.load(Ordering::Acquire) {
++            shadow.orphaned.store(true, Ordering::Release);
++        }
++        for slot in &shadow.aliases {
++            let alias = slot.load(Ordering::Acquire);
++            if alias == 0 {
++                continue;
++            }
++            for (_, entry) in self.map.range_mut((alias, 0)..=(alias, usize::MAX)) {
++                if entry.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, shadow)) {
++                    entry.shadow = None;
++                }
++            }
++        }
++    }
++
+     fn decrement_size(&mut self, len: u64) {
+         if let std::collections::btree_map::Entry::Occupied(mut entry) = self.sizes.entry(len) {
+             if *entry.get() > 1 {
+@@ -9242,6 +9431,204 @@ fn remember(address: u64, len: u64, changed: u64, shadow: &Arc<Shadow>) {
+     });
+ }
+ 
++/// M10 part A: one shadow per physical run, shared by every title buffer over that run (LEILA_PHYS_IDENTITY=1).
++fn phys_identity() -> bool {
++    crate::asked_for!("LEILA_PHYS_IDENTITY")
++}
++
++type SharedKey = (crate::inplace::SharedRun, u64, bool);
++
++#[derive(Default)]
++struct SharedRuns {
++    by_run: std::collections::HashMap<SharedKey, std::sync::Weak<Shadow>>,
++    /// Every view start of a shared shadow (its own and its aliases'), for retirement by address.
++    by_view: BTreeMap<u64, (u64, std::sync::Weak<Shadow>)>,
++    longest: u64,
++    pruned_at: usize,
++}
++
++static SHARED_RUNS: Mutex<Option<SharedRuns>> = Mutex::new(None);
++static SHARED_VIEWS: AtomicUsize = AtomicUsize::new(0);
++/// Made canonical, alias lookups served by a shared shadow, refused (alias slots full), retired, own views drained
++/// before an unmap, landings after the own view went.
++pub(crate) static SHARE_COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
++
++fn shared_runs() -> std::sync::MutexGuard<'static, Option<SharedRuns>> {
++    SHARED_RUNS.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// A new shadow of a title buffer that is one physical run becomes the one its alias views will share.
++fn share_register(shadow: &Arc<Shadow>, allow_uav: bool) {
++    let Some(run) = crate::inplace::physical_run(shadow.start as usize, shadow.len as usize) else {
++        return;
++    };
++    let _ = shadow.shared.set(run);
++    let mut guard = shared_runs();
++    let runs = guard.get_or_insert_with(SharedRuns::default);
++    if runs.by_run.len() >= 2 * runs.pruned_at.max(256) {
++        runs.by_run.retain(|_, weak| weak.strong_count() > 0);
++        runs.by_view.retain(|_, (_, weak)| weak.strong_count() > 0);
++        runs.pruned_at = runs.by_run.len();
++    }
++    runs.by_run.insert((run, shadow.len, allow_uav), Arc::downgrade(shadow));
++    runs.by_view.insert(shadow.start, (shadow.len, Arc::downgrade(shadow)));
++    runs.longest = runs.longest.max(shadow.len);
++    SHARED_VIEWS.store(runs.by_view.len(), Ordering::Release);
++    SHARE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
++}
++
++/// The live shadow of the same physical run, length and access for a title buffer at `at`, now serving `at` too.
++fn share_existing(at: u64, len: u64, allow_uav: bool) -> Option<Arc<Shadow>> {
++    if SHARED_VIEWS.load(Ordering::Acquire) == 0 {
++        return None;
++    }
++    let run = crate::inplace::shared_run(at as usize, len as usize)?;
++    let mut guard = shared_runs();
++    let runs = guard.as_mut()?;
++    let key = (run, len, allow_uav);
++    let shadow = runs.by_run.get(&key)?.upgrade();
++    let Some(shadow) = shadow else {
++        runs.by_run.remove(&key);
++        return None;
++    };
++    if crate::inplace::physical_run(shadow.start as usize, len as usize) != Some(run) {
++        runs.by_run.remove(&key);
++        return None;
++    }
++    if shadow.start != at && !shadow.aliases.iter().any(|slot| slot.load(Ordering::Acquire) == at) {
++        if !shadow.aliases.iter().any(|slot| slot.compare_exchange(0, at, Ordering::AcqRel, Ordering::Acquire).is_ok()) {
++            SHARE_COUNTS[2].fetch_add(1, Ordering::Relaxed);
++            return None;
++        }
++        shadow.has_aliases.store(true, Ordering::Release);
++    }
++    if shadow.start != at {
++        runs.by_view.insert(at, (len, Arc::downgrade(&shadow)));
++        SHARED_VIEWS.store(runs.by_view.len(), Ordering::Release);
++    }
++    let n = SHARE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
++    if n.is_power_of_two() {
++        tracing::info!(
++            shared = n,
++            canonical = SHARE_COUNTS[0].load(Ordering::Relaxed),
++            refused = SHARE_COUNTS[2].load(Ordering::Relaxed),
++            retired = SHARE_COUNTS[3].load(Ordering::Relaxed),
++            drained = SHARE_COUNTS[4].load(Ordering::Relaxed),
++            orphan_landings = SHARE_COUNTS[5].load(Ordering::Relaxed),
++            at = format_args!("{at:#x}"),
++            own = format_args!("{:#x}", shadow.start),
++            len,
++            "a title buffer shares the card copy of another view of its physical memory (LEILA_PHYS_IDENTITY)"
++        );
++    }
++    Some(shadow)
++}
++
++/// Shader writes made through any alias of a shared shadow land through the shadow's own title view. Before the title
++/// unmaps or remaps title memory over that view (called ahead of its view locks), those landings finish, so a surviving
++/// alias keeps the newest bytes and nothing lands into the address's next memory. Work recorded but not yet submitted
++/// still lands through the old view (counted as an orphan landing).
++pub fn shared_views_unmapping(ranges: &[(usize, usize)]) {
++    if SHARED_VIEWS.load(Ordering::Acquire) == 0 {
++        return;
++    }
++    let mut owners: Vec<(u64, u64)> = Vec::new();
++    {
++        let guard = shared_runs();
++        let Some(runs) = guard.as_ref() else { return };
++        for &(at, len) in ranges {
++            let (at, end) = (at as u64, (at as u64).saturating_add(len.max(1) as u64));
++            for (&view, (bytes, weak)) in runs.by_view.range(at.saturating_sub(runs.longest)..end) {
++                if view + bytes <= at {
++                    continue;
++                }
++                if let Some(shadow) = weak.upgrade()
++                    && shadow.start == view
++                    && shadow.has_aliases.load(Ordering::Acquire)
++                {
++                    owners.push((view, *bytes));
++                }
++            }
++        }
++    }
++    for (view, bytes) in owners {
++        SHARE_COUNTS[4].fetch_add(1, Ordering::Relaxed);
++        crate::host::land_before_remap(view, bytes);
++    }
++}
++
++fn orphan_landed(shadow: &Shadow, at: usize, n: usize) {
++    let count = SHARE_COUNTS[5].fetch_add(1, Ordering::Relaxed) + 1;
++    if count.is_power_of_two() {
++        tracing::warn!(
++            count,
++            own = format_args!("{:#x}", shadow.start),
++            at,
++            n,
++            "a shared shadow lands after its own view went (LEILA_PHYS_IDENTITY): the bytes may not reach its aliases"
++        );
++    }
++}
++
++/// Title views over `[at, at + len)` are gone or now map other memory: a shared shadow whose own view is among them
++/// stops serving its aliases, and aliases among them stop using their shared shadow. Their next lookup makes or finds
++/// another. The shadow's own buffer entry keeps it, as for any shadow.
++pub(crate) fn views_gone(at: u64, len: u64) {
++    if SHARED_VIEWS.load(Ordering::Acquire) == 0 {
++        return;
++    }
++    let end = at.saturating_add(len.max(1));
++    let hit: Vec<(u64, Arc<Shadow>)> = {
++        let mut guard = shared_runs();
++        let Some(runs) = guard.as_mut() else { return };
++        let views: Vec<u64> = runs
++            .by_view
++            .range(at.saturating_sub(runs.longest)..end)
++            .filter(|(view, (bytes, _))| **view + *bytes > at)
++            .map(|(&view, _)| view)
++            .collect();
++        let mut hit = Vec::new();
++        for view in views {
++            let Some((_, weak)) = runs.by_view.remove(&view) else { continue };
++            let Some(shadow) = weak.upgrade() else { continue };
++            if view == shadow.start
++                && let Some(&run) = shadow.shared.get()
++            {
++                runs.by_run.retain(|key, w| !(key.0 == run && w.ptr_eq(&weak)));
++                if shadow.has_aliases.load(Ordering::Acquire) {
++                    shadow.orphaned.store(true, Ordering::Release);
++                }
++                for slot in &shadow.aliases {
++                    let alias = slot.load(Ordering::Acquire);
++                    if alias == 0 {
++                        continue;
++                    }
++                    if runs.by_view.get(&alias).is_some_and(|(_, w)| w.ptr_eq(&weak)) {
++                        runs.by_view.remove(&alias);
++                    }
++                    hit.push((alias, shadow.clone()));
++                }
++                SHARE_COUNTS[3].fetch_add(1, Ordering::Relaxed);
++            } else if view != shadow.start {
++                hit.push((view, shadow));
++            }
++        }
++        SHARED_VIEWS.store(runs.by_view.len(), Ordering::Release);
++        hit
++    };
++    if hit.is_empty() {
++        return;
++    }
++    let mut state = buffers();
++    for (view, shadow) in hit {
++        for (_, entry) in state.map.range_mut((view, 0)..=(view, usize::MAX)) {
++            if entry.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, &shadow)) {
++                entry.shadow = None;
++            }
++        }
++    }
++}
++
+ fn buffers_read() -> std::sync::RwLockReadGuard<'static, Buffers> {
+     BUFFERS.read().unwrap_or_else(|e| e.into_inner())
+ }
+@@ -9523,6 +9910,12 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
+     };
+     if entry.shadow.is_none() {
+         let len = entry.end - key.0;
++        if phys_identity()
++            && let Some(shadow) = share_existing(key.0, len, entry.allow_uav)
++        {
++            entry.shadow = Some(shadow);
++            return BufferHit::Found(entry.shadow.clone());
++        }
+         let size = len.next_multiple_of(1 << 16);
+         let big = cards() && (size >= card_limits().0 || card_all());
+         if let Some(placed) = crate::port::place_for(key.0, len, false) {
+@@ -9647,6 +10040,9 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
+         if shadow.card.is_some() {
+             carded(&shadow);
+         }
++        if phys_identity() && shadow.home_section == 0 {
++            share_register(&shadow, entry.allow_uav);
++        }
+         entry.shadow = Some(shadow);
+     }
+     BufferHit::Found(entry.shadow.clone())
+@@ -11868,3 +12264,70 @@ mod hot_window_tests {
+         assert_eq!(one.len(), 1);
+     }
+ }
++
++#[cfg(test)]
++mod physical_identity_tests {
++    use super::{Arc, Ordering, Shadow, buffers, share_existing, share_register, views_gone};
++    use crate::inplace::{title_memory_section, title_memory_section_gone, title_memory_view};
++
++    const K64: usize = 64 << 10;
++
++    #[test]
++    fn aliases_of_one_physical_run_share_one_shadow_until_its_own_view_goes() {
++        let _one = crate::watch::one_view_test();
++        const AT: usize = 0x6c56_0000_0000;
++        const SECTION: usize = 0x5a56_0000_0000;
++        let (alias, len) = (AT + 16 * K64, 4 * K64);
++        title_memory_section(SECTION, (8 * K64) as u64, false);
++        title_memory_view(AT, len, SECTION, 0);
++        title_memory_view(alias, len, SECTION, 0);
++        let mut side = vec![0u8; len];
++        let shadow = Shadow::unbacked(AT as u64, side.as_mut_ptr(), len as u64, true);
++        share_register(&shadow, true);
++        assert!(share_existing(alias as u64, len as u64, false).is_none(), "another access is another key");
++        let shared = share_existing(alias as u64, len as u64, true).expect("the alias finds the run's shadow");
++        assert!(Arc::ptr_eq(&shared, &shadow));
++        assert_eq!(shadow.canon(alias + 0x1234), AT + 0x1234);
++        assert_eq!(shadow.canon(AT + 0x1234), AT + 0x1234);
++        assert_eq!(shadow.canon(0x40), 0x40, "an offset passes unchanged");
++        assert_eq!(shadow.canon(alias + len), alias + len, "past the alias: no view of this shadow");
++        assert_eq!(shadow.canon_range(alias + K64, alias + len), (AT + K64, AT + len));
++        assert_eq!(shadow.span_at((alias + 5) as u64), (alias as u64, len as u64));
++        assert_eq!(shadow.offset_in((alias + 7) as u64), Some(7));
++        assert_eq!(shadow.left((alias + 7) as u64), len as u64 - 7);
++        let mut parts = Vec::new();
++        shadow.each_view_overlap(alias + len - 8, 16, |a, b| parts.push((a, b)));
++        assert_eq!(parts, [(AT + len - 8, AT + len)]);
++        let mut every = Vec::new();
++        shadow.in_every_view(alias + 0x10, alias + 0x20, &mut every);
++        assert_eq!(every, [(AT + 0x10, AT + 0x20), (alias + 0x10, alias + 0x20)], "a write through the alias is pending at both");
++        assert_eq!(
++            shadow.ahead_in_own(&[(AT + 0x180, AT + 0x2ff), (alias + 0x100, alias + 0x1ff), (alias + len - 4, alias + len + 64)]),
++            [(AT + 0x100, AT + 0x2ff), (AT + len - 4, AT + len - 1)],
++            "look-ahead through the alias counts for the shadow, merged and clipped to the view"
++        );
++
++        // A buffer at the alias uses the shared shadow; when the shadow's own view goes, the alias's entry lets go.
++        const RESOURCE: usize = usize::MAX - 77;
++        {
++            let mut state = buffers();
++            state.insert_with_flags(RESOURCE, alias as u64, len as u64, true);
++            state.map.get_mut(&(alias as u64, RESOURCE)).unwrap().shadow = Some(shared.clone());
++        }
++        views_gone(alias as u64 + 1, 1);
++        assert!(buffers().map.get(&(alias as u64, RESOURCE)).unwrap().shadow.is_none(), "an alias view gone lets go");
++        let again = share_existing(alias as u64, len as u64, true).expect("a new view there shares again");
++        buffers().map.get_mut(&(alias as u64, RESOURCE)).unwrap().shadow = Some(again);
++        views_gone(AT as u64, len as u64);
++        assert!(buffers().map.get(&(alias as u64, RESOURCE)).unwrap().shadow.is_none(), "the own view gone lets go");
++        assert!(share_existing(alias as u64, len as u64, true).is_none(), "retired");
++        assert_eq!(shadow.canon(alias + 3), AT + 3, "work already holding the shadow still translates");
++        assert!(super::SHARE_COUNTS[3].load(Ordering::Relaxed) >= 1);
++        buffers().remove(RESOURCE, alias as u64);
++        crate::inplace::views_gone(AT, 32 * K64);
++        title_memory_section_gone(SECTION);
++        drop(shared);
++        drop(shadow);
++        drop(side);
++    }
++}
+diff --git a/crates/leila-gpu/src/winreads.rs b/crates/leila-gpu/src/winreads.rs
+index e2d9505..f3cad47 100644
+--- a/crates/leila-gpu/src/winreads.rs
++++ b/crates/leila-gpu/src/winreads.rs
+@@ -127,7 +127,7 @@ pub(crate) fn read(shadow: &Arc<Shadow>, address: u64, len: u64, kind: Kind) {
+     let Some(reads) = shadow.window_reads() else {
+         return;
+     };
+-    let (start, size) = shadow.span();
++    let (start, size) = shadow.span_at(address);
+     let from = address.saturating_sub(start).min(size);
+     let to = address.saturating_add(len).saturating_sub(start).min(size);
+     if from >= to {
+diff --git a/crates/leila-hle/src/modules/xmem.rs b/crates/leila-hle/src/modules/xmem.rs
+index 747be08..2945bdc 100644
+--- a/crates/leila-hle/src/modules/xmem.rs
++++ b/crates/leila-hle/src/modules/xmem.rs
+@@ -1417,6 +1417,7 @@ fn physical() -> Held {
+ }
+ 
+ fn remapping_and_views(wanted: &[(usize, usize)]) -> (leila_gpu::Remapping, Held) {
++    leila_gpu::shared_views_unmapping(wanted);
+     if !leila_gpu::title_memory_by_range() {
+         let changing = leila_gpu::title_memory_remapping();
+         return (changing, physical());
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,545 @@
+From b50d3bf4023f0183697ccc031fea8b21227cdb05 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 23:42:11 -0700
+Subject: [PATCH 37/82] Mesh shaders: the console's own output counts, one
+ primitive store
+
+The console's NGG mesh code sends MSG_GS_ALLOC_REQ with M0 = prims << 12 | verts. The translation ignored
+the send, declared the most a group may draw (128/128 for the G-buffer meshes) and pre-filled every
+primitive slot as degenerate before the program's own stores. That second store to the index array makes
+the AMD compiler stage every output of the group in LDS and export it all at the end.
+
+Now the counts are computed where the console computes them: the scalar steps between the send and the
+nearest block every lane of the group runs once are recomputed there, and SetMeshOutputCounts gets the
+console's counts (clamped to the declared maxima). The packed primitive each lane exports is carried to
+the program's one end through phis and stored once (degenerate for a null primitive or an index past the
+vertex count). LEILA_MESH_STATIC_COUNTS=1 keeps the old lowering.
+
+Measured: all 485 dumped mesh shaders translate and pass dxv, one emitIndices site each, dynamic counts.
+RGA gfx1100, MS_VS_TransformD b7a81f5b96f4ca93: LDS 11,776 -> 1,024 bytes, 29 -> 3 LDS operations,
+ISA 6,536 -> 6,296 bytes. Controlled HLSL variants: two stores to the index array (even exclusive ones)
+are what trigger the staging; the AMD driver allocates from wave 0's SetMeshOutputCounts arguments,
+the console's own semantics.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/lower.rs         |  46 ++-
+ .../leila-shader/src/emit/lower/mesh_alloc.rs | 369 ++++++++++++++++++
+ 2 files changed, 414 insertions(+), 1 deletion(-)
+ create mode 100644 crates/leila-shader/src/emit/lower/mesh_alloc.rs
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index bd63ca1..a837a56 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -32,6 +32,7 @@ mod viewstart;
+ mod cube_array;
+ use cube_array::cube_arrays;
+ mod trips;
++mod mesh_alloc;
+ pub(crate) mod keep_old;
+ pub(crate) mod lds_batch;
+ 
+@@ -434,6 +435,9 @@ struct Lower<'a> {
+     code_table: Option<(V, u32, u32)>,
+     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+     particle_knee: Option<f32>,
++    mesh_alloc: Option<mesh_alloc::MeshAlloc>,
++    mesh_counts: Option<(V, V)>,
++    prim_carry: Option<mesh_alloc::Carry>,
+     small_particle_weight: Option<V>,
+     particle_source_scale: Option<(usize, V)>,
+     trips: HashMap<usize, u32>,
+@@ -1267,6 +1271,7 @@ impl<'a> Lower<'a> {
+             _ => UavOrder::default(),
+         };
+         let mut no_barrier = HashSet::new();
++        let mut mesh_plan = None;
+         if let StageIo::Ms(ms) = &x.native.io {
+             s.prims = x.prims.clone();
+             let wave = if x.native.wave64 { 64 } else { 32 };
+@@ -1307,6 +1312,19 @@ impl<'a> Lower<'a> {
+                     no_barrier.insert(b);
+                 }
+             }
++            let exports: Vec<Site> = x.io.exports.iter().map(|e| e.site).collect();
++            let threads = s.threads.map_or(0, |t| t[0]);
++            mesh_plan = mesh_alloc::plan(
++                p,
++                x.st,
++                &order,
++                &idom,
++                lane_blocks.owned(true),
++                &exports,
++                threads,
++                ms.max_primitives,
++                !rq.by_header.is_empty(),
++            );
+         }
+         Lower {
+             s,
+@@ -1480,6 +1498,9 @@ impl<'a> Lower<'a> {
+             half_meet_count: 0,
+             tlas_srvs: rq.tlas_bindings.clone(),
+             rq,
++            prim_carry: mesh_plan.as_ref().and_then(|m: &mesh_alloc::MeshAlloc| m.end).map(|_| mesh_alloc::Carry::default()),
++            mesh_alloc: mesh_plan,
++            mesh_counts: None,
+             rq_handles: HashMap::new(),
+             rq_merge_phis: HashMap::new(),
+             #[cfg(test)]
+@@ -2184,6 +2205,7 @@ impl<'a> Lower<'a> {
+                 };
+                 self.vals.insert(phi.value, val);
+             }
++            self.carry_enter(b, &preds, b == order[0]);
+             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].0) {
+                 self.lds_meeting();
+             }
+@@ -2235,9 +2257,14 @@ impl<'a> Lower<'a> {
+             if self.uav_before_exit.get(b).copied().unwrap_or(false) {
+                 self.uav_sync();
+             }
++            if self.mesh_alloc.as_ref().is_some_and(|m| m.hoist == b && m.site.0 != b) {
++                self.mesh_counts().map_err(|w| unsupported(p.blocks[b].offset, w))?;
++            }
++            self.carry_leave(b);
+             self.exit(b)?;
+             self.tail[b] = Some(self.cur);
+         }
++        self.carry_fill();
+         self.fill_phis()?;
+         #[cfg(test)]
+         if let Some(inspect) = tests::INSPECT_OFFSETS.take() {
+@@ -4886,6 +4913,9 @@ impl<'a> Lower<'a> {
+             }
+             self.s.mesh = Some(mesh);
+         }
++        if self.mesh_alloc.is_some() {
++            return Ok(());
++        }
+         let e = self.s.entry;
+         let void = self.s.t.void;
+         let (v, p) = (
+@@ -5898,6 +5928,11 @@ impl<'a> Lower<'a> {
+         let r = match &inst.fields {
+             Fields::Sop { .. } => self.sop(inst),
+             Fields::Sopp { .. } if name == "s_barrier" && self.no_barrier.contains(&b) => Ok(()),
++            Fields::Sopp { .. }
++                if self.mesh_alloc.as_ref().is_some_and(|m| m.site == (b, i) && m.hoist == b) =>
++            {
++                self.mesh_counts()
++            }
+             Fields::Sopp { .. } if name == "s_barrier" => {
+                 self.flush_block_marks();
+                 let mut mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
+@@ -12834,6 +12869,9 @@ impl<'a> Lower<'a> {
+     fn emit_indices(&mut self, e: &Export, guard: Option<V>) -> Result<(), Why> {
+         let v = e.values[0].ok_or("a primitive export without its indices")?;
+         let x = self.i32_of(v)?;
++        if self.carry_active() {
++            return self.carry_export(x, guard);
++        }
+         let flat = self.mesh_thread();
+         let guard = if let Some(mesh) = self.s.mesh {
+             let threads = self.s.threads.map(|t| t[0]).unwrap_or(u32::MAX);
+@@ -12864,7 +12902,10 @@ impl<'a> Lower<'a> {
+             let i = self.s.m.bin(c, Bin::LShr, x, shift);
+             let i = self.s.m.bin(c, Bin::And, i, mask);
+             if let Some(n) = written {
+-                let n = self.s.m.i32(n);
++                let n = match self.mesh_counts {
++                    Some((verts, _)) => verts,
++                    None => self.s.m.i32(n),
++                };
+                 let past = self.s.m.cmp(c, pred::IUGE, i, n);
+                 culled = self.s.m.bin(c, Bin::Or, culled, past);
+             }
+@@ -12980,6 +13021,9 @@ impl<'a> Lower<'a> {
+             }
+             LaneExit::End => {
+                 self.flush_meet_totals();
++                if self.carry_active() {
++                    self.carry_store().map_err(|w| unsupported(offset, w))?;
++                }
+                 if self.s.pixel && !self.exported[b] && !self.has_done_export(b) {
+                     let t = self.s.m.bool(true);
+                     self.s
+diff --git a/crates/leila-shader/src/emit/lower/mesh_alloc.rs b/crates/leila-shader/src/emit/lower/mesh_alloc.rs
+new file mode 100644
+index 0000000..e96b263
+--- /dev/null
++++ b/crates/leila-shader/src/emit/lower/mesh_alloc.rs
+@@ -0,0 +1,369 @@
++//! A mesh shader's output counts as the console program sets them.
++//!
++//! The console's NGG mesh code sends `MSG_GS_ALLOC_REQ` with M0 = primitives << 12 | vertices: the
++//! group allocates exactly what this group draws, and each lane below the primitive count exports
++//! its primitive. The host's `SetMeshOutputCounts` is the same act. Without it the translation has to
++//! declare the most the group may draw (128/128 for the G-buffer's meshes) and pre-fill every
++//! primitive slot as degenerate, and that second store to the index array makes the AMD compiler
++//! stage every output of the group in LDS and export it all at the end (measured with RGA for
++//! gfx1100: 11,776 bytes of LDS and 29 LDS operations in MS_VS_TransformD b7a81f5b96f4ca93, where a
++//! shader storing each output once exports it straight from registers).
++//!
++//! So: the counts are computed where the console computes them, hoisted to the nearest block every
++//! lane of the group runs once (the console sends from one lane of wave 0, after the counts became
++//! wave-uniform; the scalar steps between that block and the send are recomputed there), and the
++//! packed primitive the program exports is carried to the program's one end and stored once. The
++//! AMD driver allocates from wave 0's `SetMeshOutputCounts` arguments, the console's own semantics.
++
++use super::{Attr, Bin, Lower, V, Val, Why, pred};
++use crate::gfx10::Fields;
++use crate::ir::{M0, Program, Reg, Value};
++use crate::resource::Site;
++use crate::structure::{LaneExit, Structured};
++
++/// SALU steps the hoist recomputes: pure functions of their scalar sources.
++const PURE: &[&str] = &[
++    "s_mov_b32",
++    "s_movk_i32",
++    "s_lshl_b32",
++    "s_lshr_b32",
++    "s_and_b32",
++    "s_or_b32",
++    "s_xor_b32",
++    "s_add_u32",
++    "s_add_i32",
++    "s_sub_u32",
++    "s_sub_i32",
++    "s_mul_i32",
++    "s_min_u32",
++    "s_max_u32",
++];
++
++#[derive(Debug, Clone)]
++pub(super) struct MeshAlloc {
++    /// The nearest dominator of the send that every lane of the group runs once.
++    pub hoist: usize,
++    /// The send itself.
++    pub site: Site,
++    /// M0 as the send reads it.
++    pub m0: Value,
++    /// The steps between the hoist and the send that compute M0, in program order.
++    pub chain: Vec<Site>,
++    /// The program's one end, where the carried primitive is stored once.
++    pub end: Option<usize>,
++}
++
++#[derive(Debug, Default)]
++pub(super) struct Carry {
++    exit: Vec<Option<(V, V)>>,
++    cur: Option<(V, V)>,
++    pending: Vec<(V, V, usize)>,
++}
++
++fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
++    loop {
++        if a == b {
++            return true;
++        }
++        let up = idom[b];
++        if up == b || up == usize::MAX {
++            return false;
++        }
++        b = up;
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn plan(
++    p: &Program,
++    st: &Structured,
++    order: &[usize],
++    idom: &[usize],
++    group: Option<Vec<bool>>,
++    exports: &[Site],
++    threads: u32,
++    max_primitives: u32,
++    ray_queries: bool,
++) -> Option<MeshAlloc> {
++    if std::env::var_os("LEILA_MESH_STATIC_COUNTS").is_some() {
++        return None;
++    }
++    let mut sends = Vec::new();
++    for (b, block) in p.blocks.iter().enumerate() {
++        for (i, inst) in block.insts.iter().enumerate() {
++            if inst.name() == "s_sendmsg"
++                && matches!(inst.fields, Fields::Sopp { imm } if imm & 0xF == super::GS_ALLOC_REQ)
++            {
++                sends.push((b, i));
++            }
++        }
++    }
++    let [site] = sends[..] else { return None };
++    let reachable = |b: usize| idom.get(b).is_some_and(|&d| d != usize::MAX);
++    if !reachable(site.0) {
++        return None;
++    }
++    let m0 = p.blocks[site.0].insts[site.1].read(Reg::S(M0))?;
++    let group = group?;
++    let once = super::analysis::once_per_thread(st)?;
++    let mut hoist = site.0;
++    while !(group.get(hoist).copied().unwrap_or(false) && once.get(hoist).copied().unwrap_or(false)) {
++        let up = idom[hoist];
++        if up == hoist || up == usize::MAX {
++            return None;
++        }
++        hoist = up;
++    }
++    for &(b, i) in exports {
++        if !reachable(b) {
++            continue;
++        }
++        let after = if b == hoist { hoist == site.0 && i > site.1 } else { dominates(idom, hoist, b) };
++        if !after {
++            return None;
++        }
++    }
++    let defs = super::trips::defs(p);
++    let mut chain = Vec::new();
++    if hoist != site.0 && !collect(p, &defs, idom, hoist, site, m0, &mut chain, 0) {
++        return None;
++    }
++    chain.sort_by_key(|&(b, i)| (order.iter().position(|&o| o == b).unwrap_or(usize::MAX), i));
++    chain.dedup();
++    let ends: Vec<usize> = (0..st.exits.len())
++        .filter(|&b| reachable(b) && matches!(st.exits[b], LaneExit::End))
++        .collect();
++    let entry = order.first().copied().unwrap_or(0);
++    let end = match ends[..] {
++        [e] if !ray_queries
++            && max_primitives <= threads
++            && p.blocks[entry].preds.is_empty()
++            && dominates(idom, hoist, e) =>
++        {
++            Some(e)
++        }
++        _ => None,
++    };
++    Some(MeshAlloc { hoist, site, m0, chain, end })
++}
++
++#[allow(clippy::too_many_arguments)]
++fn collect(
++    p: &Program,
++    defs: &super::trips::Defs,
++    idom: &[usize],
++    hoist: usize,
++    site: Site,
++    v: Value,
++    chain: &mut Vec<Site>,
++    depth: u32,
++) -> bool {
++    if depth > 32 {
++        return false;
++    }
++    let Some(&(b, i)) = defs.get(&v) else {
++        // A program input: there from the start.
++        return true;
++    };
++    if dominates(idom, b, hoist) {
++        return true;
++    }
++    let Some(i) = i else { return false };
++    if !dominates(idom, hoist, b) || !dominates(idom, b, site.0) || (b == site.0 && i >= site.1) {
++        return false;
++    }
++    let inst = &p.blocks[b].insts[i];
++    if !PURE.contains(&inst.name()) {
++        return false;
++    }
++    for &(reg, read) in &inst.reads {
++        match reg {
++            Reg::S(c) if c != crate::ir::EXEC && c != crate::ir::EXEC + 1 => {
++                if !collect(p, defs, idom, hoist, site, read, chain, depth + 1) {
++                    return false;
++                }
++            }
++            _ => return false,
++        }
++    }
++    chain.push((b, i));
++    true
++}
++
++impl Lower<'_> {
++    /// Sets the group's output counts from the console's M0, at the end of the hoist block (or at the
++    /// send when the send's block is the hoist).
++    pub(super) fn mesh_counts(&mut self) -> Result<(), Why> {
++        let Some(plan) = self.mesh_alloc.clone() else { return Ok(()) };
++        let Some(mesh) = self.s.mesh else { return Ok(()) };
++        for &(b, i) in &plan.chain {
++            let inst = &self.x.p.blocks[b].insts[i];
++            let x = self.pure_sop(inst)?;
++            let Fields::Sop { dst: Some(crate::gfx10::Operand::Scalar { code, .. }), .. } = &inst.fields else {
++                return Err("a recomputed step without its register");
++            };
++            let w = inst.write(Reg::S(*code)).ok_or("a recomputed step that writes nothing")?;
++            self.vals.insert(w, Val::I32(x));
++        }
++        let m0 = self.i32_of(plan.m0)?;
++        let c = self.cur;
++        let field = |l: &mut Self, shift: u32, most: u32| {
++            let (k, mask, most) = (l.s.m.i32(shift), l.s.m.i32(0x7FF), l.s.m.i32(most));
++            let n = l.s.m.bin(c, Bin::LShr, m0, k);
++            let n = l.s.m.bin(c, Bin::And, n, mask);
++            let under = l.s.m.cmp(c, pred::IULT, n, most);
++            l.s.m.select(c, under, n, most)
++        };
++        let verts = field(self, 0, mesh.max_vertices);
++        let prims = field(self, 12, mesh.max_primitives);
++        let void = self.s.t.void;
++        self.s.op(c, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[verts, prims]);
++        self.mesh_counts = Some((verts, prims));
++        Ok(())
++    }
++
++    fn pure_sop(&mut self, inst: &crate::ir::Inst) -> Result<V, Why> {
++        let Fields::Sop { src, imm, .. } = &inst.fields else {
++            return Err("a recomputed step that is not scalar");
++        };
++        let name = inst.name();
++        if name == "s_movk_i32" {
++            return Ok(self.s.m.i32(i32::from(imm.unwrap_or(0) as i16) as u32));
++        }
++        let a = self.operand(inst, src.first().ok_or("a missing operand")?)?;
++        if name == "s_mov_b32" {
++            return Ok(a);
++        }
++        let b = self.operand(inst, src.get(1).ok_or("a missing operand")?)?;
++        let c = self.cur;
++        let shift = |l: &mut Self, b: V| {
++            let k = l.s.m.i32(31);
++            l.s.m.bin(c, Bin::And, b, k)
++        };
++        Ok(match name {
++            "s_lshl_b32" => {
++                let s = shift(self, b);
++                self.s.m.bin(c, Bin::Shl, a, s)
++            }
++            "s_lshr_b32" => {
++                let s = shift(self, b);
++                self.s.m.bin(c, Bin::LShr, a, s)
++            }
++            "s_and_b32" => self.s.m.bin(c, Bin::And, a, b),
++            "s_or_b32" => self.s.m.bin(c, Bin::Or, a, b),
++            "s_xor_b32" => self.s.m.bin(c, Bin::Xor, a, b),
++            "s_add_u32" | "s_add_i32" => self.s.m.bin(c, Bin::Add, a, b),
++            "s_sub_u32" | "s_sub_i32" => self.s.m.bin(c, Bin::Sub, a, b),
++            "s_mul_i32" => self.s.m.bin(c, Bin::Mul, a, b),
++            "s_min_u32" | "s_max_u32" => {
++                let lt = self.s.m.cmp(c, pred::IULT, a, b);
++                if name == "s_min_u32" { self.s.m.select(c, lt, a, b) } else { self.s.m.select(c, lt, b, a) }
++            }
++            _ => return Err("a recomputed step outside the pure set"),
++        })
++    }
++
++    pub(super) fn carry_active(&self) -> bool {
++        self.prim_carry.is_some()
++    }
++
++    /// The carried primitive on entry to IR block `b`.
++    pub(super) fn carry_enter(&mut self, b: usize, preds: &[usize], first: bool) {
++        let Some(mut carry) = self.prim_carry.take() else { return };
++        let state = if first {
++            (self.s.m.i32(0), self.s.m.bool(false))
++        } else if let [q] = preds[..]
++            && let Some(Some(s)) = carry.exit.get(q)
++        {
++            *s
++        } else {
++            let v = self.s.m.phi(self.cur, self.s.t.i32);
++            let f = self.s.m.phi(self.cur, self.s.t.i1);
++            carry.pending.push((v, f, b));
++            (v, f)
++        };
++        carry.cur = Some(state);
++        self.prim_carry = Some(carry);
++    }
++
++    pub(super) fn carry_leave(&mut self, b: usize) {
++        if let Some(carry) = self.prim_carry.as_mut() {
++            if carry.exit.len() <= b {
++                carry.exit.resize(b + 1, None);
++            }
++            carry.exit[b] = carry.cur;
++        }
++    }
++
++    /// A primitive export: remembered, stored once at the end.
++    pub(super) fn carry_export(&mut self, x: V, guard: Option<V>) -> Result<(), Why> {
++        let c = self.cur;
++        let t = self.s.m.bool(true);
++        let carry = self.prim_carry.as_mut().ok_or("a carried primitive without its carry")?;
++        let (v, f) = carry.cur.ok_or("a primitive export outside a carried block")?;
++        let state = match guard {
++            Some(g) => {
++                let v = self.s.m.select(c, g, x, v);
++                let f = self.s.m.bin(c, Bin::Or, g, f);
++                (v, f)
++            }
++            None => (x, t),
++        };
++        self.prim_carry.as_mut().expect("carry").cur = Some(state);
++        Ok(())
++    }
++
++    /// The program's one primitive store: every slot below the count, degenerate where the program
++    /// exported nothing or a null primitive.
++    pub(super) fn carry_store(&mut self) -> Result<(), Why> {
++        let Some((v, f)) = self.prim_carry.as_ref().and_then(|c| c.cur) else { return Ok(()) };
++        let (verts, prims) = self.mesh_counts.ok_or("a carried primitive without dynamic counts")?;
++        let flat = self.mesh_thread();
++        let inside = self.s.m.cmp(self.cur, pred::IULT, flat, prims);
++        let at = self.begin_guarded(Some(inside));
++        let c = self.cur;
++        let z = self.s.m.i32(0);
++        let t = self.s.m.bool(true);
++        let none = self.s.m.bin(c, Bin::Xor, f, t);
++        let null = self.s.m.cmp(c, pred::SLT, v, z);
++        let mut culled = self.s.m.bin(c, Bin::Or, none, null);
++        let mut indices = [z; 3];
++        for (k, slot) in indices.iter_mut().enumerate() {
++            let (shift, mask) = (self.s.m.i32(10 * k as u32), self.s.m.i32(0x1FF));
++            let i = self.s.m.bin(c, Bin::LShr, v, shift);
++            let i = self.s.m.bin(c, Bin::And, i, mask);
++            let past = self.s.m.cmp(c, pred::IUGE, i, verts);
++            culled = self.s.m.bin(c, Bin::Or, culled, past);
++            *slot = i;
++        }
++        let mut args = vec![flat];
++        for i in indices {
++            args.push(self.s.m.select(c, culled, z, i));
++        }
++        let void = self.s.t.void;
++        self.s.op(c, "emitIndices", Attr::NoUnwind, void, 169, &args);
++        self.end_guarded(at, &[]);
++        Ok(())
++    }
++
++    pub(super) fn carry_fill(&mut self) {
++        let Some(carry) = self.prim_carry.take() else { return };
++        let p = self.x.p;
++        for &(v, f, b) in &carry.pending {
++            let mut values = Vec::new();
++            let mut flags = Vec::new();
++            for &q in &p.blocks[b].preds {
++                let Some(qb) = self.tail[q] else { continue };
++                let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
++                let (x, y) = match carry.exit.get(q).copied().flatten() {
++                    Some(s) => s,
++                    None => (self.s.m.i32(0), self.s.m.bool(false)),
++                };
++                values.push((x, qb));
++                flags.push((y, qb));
++            }
++            self.s.m.set_phi(v, values);
++            self.s.m.set_phi(f, flags);
++        }
++    }
++}
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,46 @@
+From 39a6612be865010580f63caacc64f3193e8a79b8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 00:02:59 -0700
+Subject: [PATCH 24/82] Section card memory off by default: no alias ownership,
+ mirror overwrites newer CPU bytes
+
+Independent review found shared reserved buffers without alias barriers or owner tracking, whole-span
+sibling mirroring that can replace a newer CPU byte (reproduced), raw section handles without generation,
+and admission bypass. It measured neutral. LEILA_SECTION_CARD=1 opts in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/section_card.rs | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/section_card.rs b/crates/leila-gpu/src/section_card.rs
+index 4778b73..295fda9 100644
+--- a/crates/leila-gpu/src/section_card.rs
++++ b/crates/leila-gpu/src/section_card.rs
+@@ -11,7 +11,13 @@
+ //! mapping the title asked of the console. Every alias then reads and writes the same GPU bytes.
+ //!
+ //! Buffers only (no layouts or compression to reconcile). Section memory lives until the section goes
+-//! and every buffer mapped onto it is gone (the buffers hold their heaps). LEILA_SECTION_CARD=0 is off.
++//! and every buffer mapped onto it is gone (the buffers hold their heaps).
++//!
++//! Off unless LEILA_SECTION_CARD=1: distinct reserved buffers over the same tiles get no alias barriers or
++//! physical owner tracking, sibling mirroring copies whole landed spans (a newer CPU byte in a sibling can be
++//! overwritten with the producer's stale copy), the section key drops the allocation generation, and new
++//! chunks bypass card admission (independent review, engineering/r6-session-audit/m1-candidate-memory-review.md).
++//! It measured neutral (r64-r66).
+ 
+ use std::collections::HashMap;
+ use std::sync::atomic::{AtomicU64, Ordering};
+@@ -25,7 +31,7 @@ const CHUNK: u64 = TILE * CHUNK_TILES as u64;
+ 
+ pub(crate) fn on() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+-    *ON.get_or_init(|| std::env::var("LEILA_SECTION_CARD").map_or(true, |v| v.trim() != "0"))
++    *ON.get_or_init(|| std::env::var("LEILA_SECTION_CARD").is_ok_and(|v| v.trim() == "1"))
+ }
+ 
+ /// Section handle -> its chunks of device-local memory by chunk number.
+-- 
+2.49.0.windows.1
+

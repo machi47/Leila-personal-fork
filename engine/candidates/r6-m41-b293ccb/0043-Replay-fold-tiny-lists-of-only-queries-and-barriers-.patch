@@ -1,0 +1,111 @@
+From 9afb761a8d577ef82dd3b3be5e37e48d0e043523 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 07:57:18 -0700
+Subject: [PATCH 43/82] Replay --fold-tiny: lists of only queries and barriers
+ appended to the previous host list of their submission
+
+Measures the share of list-boundary cost the game path can remove without recording at submit time
+(append to a list still open; never prepend to one already recorded).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/replay.rs            |  3 +++
+ crates/leila-gpu/src/replay/play.rs | 33 +++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/apps/leila/src/replay.rs b/apps/leila/src/replay.rs
+index a52fc20..2b91495 100644
+--- a/apps/leila/src/replay.rs
++++ b/apps/leila/src/replay.rs
+@@ -60,6 +60,8 @@ pub(crate) struct Replay {
+     #[arg(long)]
+     one_list: bool,
+     #[arg(long)]
++    fold_tiny: bool,
++    #[arg(long)]
+     no_merge: bool,
+     #[arg(long)]
+     wait_all: bool,
+@@ -222,6 +224,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
+         skip_hash_passes: r.skip_hash_passes,
+         one_submit: r.one_submit,
+         one_list: r.one_list,
++        fold_tiny: r.fold_tiny,
+         merge: !r.no_merge,
+         wait_all: r.wait_all,
+         wait_lists: r.wait_lists,
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 573ae2f..dbb8d7f 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -63,6 +63,9 @@ pub struct Options {
+     pub one_submit: bool,
+     /// Each submission's title lists recorded into one host list (the cost of the lists' boundaries).
+     pub one_list: bool,
++    /// A title list of only queries and barriers is appended to the previous host list of its submission
++    /// (what the game can do: append to a list still open, never prepend to one already recorded).
++    pub fold_tiny: bool,
+     pub merge: bool,
+     pub wait_all: bool,
+     pub wait_lists: bool,
+@@ -95,6 +98,7 @@ impl Default for Options {
+             skip_hash_passes: false,
+             one_submit: false,
+             one_list: false,
++            fold_tiny: false,
+             merge: true,
+             wait_all: false,
+             wait_lists: false,
+@@ -121,6 +125,7 @@ impl Options {
+             || self.skip_hash_passes
+             || self.one_submit
+             || self.one_list
++            || self.fold_tiny
+             || self.wait_all
+             || self.wait_lists
+             || self.only.is_some()
+@@ -136,6 +141,7 @@ impl Options {
+             skip_hash_passes: false,
+             one_submit: false,
+             one_list: false,
++            fold_tiny: false,
+             wait_all: false,
+             wait_lists: false,
+             awake: false,
+@@ -2335,6 +2341,33 @@ impl Player {
+                 steps.push((delta, built));
+                 continue;
+             }
++            if o.fold_tiny {
++                let mut current = None;
++                for cmds in lists {
++                    let tiny = cmds.iter().all(|c| {
++                        matches!(c, Cmd::EndQuery { .. } | Cmd::ResolveQuery { .. } | Cmd::Barriers { .. })
++                    });
++                    if !tiny || current.is_none() {
++                        if let Some((open, stamps)) = current.take() {
++                            built.push(self.close(open, &heap, &mut next, stamps)?);
++                        }
++                        current = Some((self.open(&heap, &mut next)?, Vec::new()));
++                    }
++                    let (open, stamps) = current.as_mut().expect("opened above");
++                    stamps.extend(self.translate(
++                        &open.1,
++                        cmds,
++                        i,
++                        o.detailed.then_some((&heap, &mut next)),
++                        o.wait_all,
++                    ));
++                }
++                if let Some((open, stamps)) = current.take() {
++                    built.push(self.close(open, &heap, &mut next, stamps)?);
++                }
++                steps.push((delta, built));
++                continue;
++            }
+             for cmds in lists {
+                 let open = self.open(&heap, &mut next)?;
+                 let stamps = self.translate(
+-- 
+2.49.0.windows.1
+

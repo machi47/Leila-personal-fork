@@ -1,0 +1,92 @@
+From 981c083fa041ca21b8fa8b325a57d7d95cd8c0af Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 13:08:00 -0700
+Subject: [PATCH 51/82] M10 part A step 1: inplace::shared_run, the physical
+ run a title range shares with another view
+
+One run of one live section generation with at least one 64 KiB page mapped by two or more views; alias windows over
+it can share one card copy instead of each keeping its own, kept equal through the CPU. Unused until the lookup hook.
+Test: one view, a second view, a page with one view, a range past the view, an alias gone, a recycled handle.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/inplace.rs | 56 +++++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index 56c5e71..aa68877 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -889,6 +889,36 @@ pub(crate) fn cover(at: usize, len: usize) -> Cover {
+     cover_in(&views().views, at, len)
+ }
+ 
++/// The physical memory a title range shares with other views (M10 part A): one run of one live section generation.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
++pub(crate) struct SharedRun {
++    pub(crate) handle: usize,
++    pub(crate) generation: u64,
++    pub(crate) offset: u64,
++}
++
++/// `Some` when `[at, at + len)` is exactly one run of one live section generation and at least one 64 KiB page of
++/// that run is mapped by two or more views. Alias windows over the same run can then share one card copy instead of
++/// each keeping its own, kept equal through the CPU (landing by one alias, uploading again into the others).
++pub(crate) fn shared_run(at: usize, len: usize) -> Option<SharedRun> {
++    let end = at.checked_add(len.max(1))?;
++    if PAGES_TWICE.load(Ordering::Acquire) == 0 || end <= VIEWS_MIN.load(Ordering::Acquire) || at >= VIEWS_MAX.load(Ordering::Acquire) {
++        return None;
++    }
++    let v = views();
++    let (section, offset) = current_cover(&v, at, len)?;
++    let physical = v.section_identity(section).physical();
++    let last = offset.checked_add(len as u64)?;
++    let mut page = offset - offset % K64 as u64;
++    while page < last {
++        if v.pages.get(physical, page).len() >= 2 {
++            return Some(SharedRun { handle: physical.handle, generation: physical.generation, offset });
++        }
++        page += K64 as u64;
++    }
++    None
++}
++
+ pub(crate) fn cover_layout(at: usize, len: usize) -> String {
+     let v = views();
+     let end = at + len;
+@@ -1743,6 +1773,32 @@ pub(crate) mod tests {
+         assert_eq!(stretch_in(&views, at + 7 * K64, K64), None, "the gap");
+     }
+ 
++    #[test]
++    fn a_shared_run_needs_one_live_generation_and_a_second_view() {
++        let _one = crate::watch::one_view_test();
++        const AT: usize = 0x6c34_0000_0000;
++        const SECTION: usize = 0x5a34_0000_0000;
++        let alias = AT + 8 * K64;
++        title_memory_section(SECTION, (4 * K64) as u64, false);
++        title_memory_view(AT, 4 * K64, SECTION, 0);
++        assert_eq!(shared_run(AT, 4 * K64), None, "one view: nothing to share");
++        title_memory_view(alias + K64, 2 * K64, SECTION, K64 as u64);
++        let run = shared_run(AT, 4 * K64).expect("a page of it has a second view");
++        assert_eq!((run.handle, run.offset), (SECTION, 0));
++        assert_eq!(shared_run(alias + K64, 2 * K64).map(|r| (r.generation, r.offset)), Some((run.generation, K64 as u64)));
++        assert_eq!(shared_run(AT + 3 * K64, K64), None, "its last page has one view");
++        assert_eq!(shared_run(AT + 3 * K64, 2 * K64), None, "past the view: not one run");
++        views_gone(alias, 4 * K64);
++        assert_eq!(shared_run(AT, 4 * K64), None, "the alias is gone");
++        title_memory_section_gone(SECTION);
++        title_memory_section(SECTION, (4 * K64) as u64, false);
++        title_memory_view(alias, 4 * K64, SECTION, 0);
++        assert_eq!(shared_run(AT, 4 * K64), None, "a recycled handle is another allocation");
++        views_gone(AT, 4 * K64);
++        views_gone(alias, 4 * K64);
++        title_memory_section_gone(SECTION);
++    }
++
+     #[test]
+     fn remapped_memory_forgets_its_views() {
+         let at = 0x7_4000_0000usize;
+-- 
+2.49.0.windows.1
+

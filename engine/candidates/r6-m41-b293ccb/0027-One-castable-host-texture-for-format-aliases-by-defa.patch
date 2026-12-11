@@ -1,0 +1,787 @@
+From 19fe1f9e37418413c70b93c50f53e23689d817e9 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 13:45:51 -0700
+Subject: [PATCH 27/82] One castable host texture for format aliases by default
+ (LEILA_ALIAS_SHARE=0 keeps copies); replay: every copy attributed to a
+ resource, per-command hardware counters through AMD GPA
+ (LEILA_REPLAY_COUNTERS), rebuild diagnostic; gpa_probe example
+
+Format-alias copies (R32_UINT written, R9G9B9E5 read, kept equal through a rows buffer) measured 2.54 ms GPU and 462
+copies on recorded gameplay f111; sharing removes them where the device casts formats relaxedly and Windows is past
+#226. 200 s A/B/A/B: +1.35 FPS (+4.5 %) against the matching control in every 50 s window.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/examples/gpa_probe.rs  | 238 +++++++++++++++++++++
+ crates/leila-gpu/src/replay/counters.rs | 271 ++++++++++++++++++++++++
+ crates/leila-gpu/src/replay/mod.rs      |   2 +
+ crates/leila-gpu/src/replay/play.rs     |  93 +++++++-
+ crates/leila-gpu/src/resource.rs        |  16 +-
+ 5 files changed, 603 insertions(+), 17 deletions(-)
+ create mode 100644 crates/leila-gpu/examples/gpa_probe.rs
+ create mode 100644 crates/leila-gpu/src/replay/counters.rs
+
+diff --git a/crates/leila-gpu/examples/gpa_probe.rs b/crates/leila-gpu/examples/gpa_probe.rs
+new file mode 100644
+index 0000000..7e8fbbf
+--- /dev/null
++++ b/crates/leila-gpu/examples/gpa_probe.rs
+@@ -0,0 +1,238 @@
++//! Hardware counters through AMD's GPU Performance API (GPA) on this card, without the developer driver: one
++//! compute dispatch that copies 64 MiB, sampled with memory-traffic, cache and occupancy counters.
++//! Expected: FetchSize ≈ WriteSize ≈ 64 MiB. GPA_DLL names GPUPerfAPIDX12-x64.dll; LEILA_ADAPTER picks the card.
++use std::ffi::{CStr, c_char, c_void};
++use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
++use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_12_0, ID3DBlob};
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::*;
++use windows::Win32::Graphics::Dxgi::*;
++use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
++use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
++use windows::core::{HSTRING, Interface, PCSTR, s};
++
++const WORDS: u32 = 16 << 20;
++
++const SRC: &str = r#"
++#define RS "SRV(t0), UAV(u0)"
++StructuredBuffer<uint> src : register(t0);
++RWStructuredBuffer<uint> dst : register(u0);
++[RootSignature(RS)] [numthreads(256, 1, 1)]
++void copy_words(uint3 id : SV_DispatchThreadID) { dst[id.x] = src[id.x] + 1; }
++"#;
++
++type Status = i32;
++type Handle = *mut c_void;
++
++struct Gpa {
++    initialize: unsafe extern "C" fn(u32) -> Status,
++    open_context: unsafe extern "C" fn(*mut c_void, u32, *mut Handle) -> Status,
++    create_session: unsafe extern "C" fn(Handle, u32, *mut Handle) -> Status,
++    enable_by_name: unsafe extern "C" fn(Handle, *const c_char) -> Status,
++    begin_session: unsafe extern "C" fn(Handle) -> Status,
++    pass_count: unsafe extern "C" fn(Handle, *mut u32) -> Status,
++    begin_list: unsafe extern "C" fn(Handle, u32, *mut c_void, u32, *mut Handle) -> Status,
++    end_list: unsafe extern "C" fn(Handle) -> Status,
++    begin_sample: unsafe extern "C" fn(u32, Handle) -> Status,
++    end_sample: unsafe extern "C" fn(Handle) -> Status,
++    end_session: unsafe extern "C" fn(Handle) -> Status,
++    session_complete: unsafe extern "C" fn(Handle) -> Status,
++    result_size: unsafe extern "C" fn(Handle, u32, *mut usize) -> Status,
++    result: unsafe extern "C" fn(Handle, u32, usize, *mut c_void) -> Status,
++    enabled_count: unsafe extern "C" fn(Handle, *mut u32) -> Status,
++    enabled_index: unsafe extern "C" fn(Handle, u32, *mut u32) -> Status,
++    counter_name: unsafe extern "C" fn(Handle, u32, *mut *const c_char) -> Status,
++    counter_type: unsafe extern "C" fn(Handle, u32, *mut u32) -> Status,
++    status_text: unsafe extern "C" fn(Status) -> *const c_char,
++}
++
++impl Gpa {
++    fn load(path: &str) -> Gpa {
++        unsafe {
++            let lib = LoadLibraryW(&HSTRING::from(path)).expect("GPA_DLL loads");
++            macro_rules! f {
++                ($name:literal) => {
++                    std::mem::transmute(GetProcAddress(lib, PCSTR(concat!($name, "\0").as_ptr())).expect($name))
++                };
++            }
++            Gpa {
++                initialize: f!("GpaInitialize"),
++                open_context: f!("GpaOpenContext"),
++                create_session: f!("GpaCreateSession"),
++                enable_by_name: f!("GpaEnableCounterByName"),
++                begin_session: f!("GpaBeginSession"),
++                pass_count: f!("GpaGetPassCount"),
++                begin_list: f!("GpaBeginCommandList"),
++                end_list: f!("GpaEndCommandList"),
++                begin_sample: f!("GpaBeginSample"),
++                end_sample: f!("GpaEndSample"),
++                end_session: f!("GpaEndSession"),
++                session_complete: f!("GpaIsSessionComplete"),
++                result_size: f!("GpaGetSampleResultSize"),
++                result: f!("GpaGetSampleResult"),
++                enabled_count: f!("GpaGetNumEnabledCounters"),
++                enabled_index: f!("GpaGetEnabledIndex"),
++                counter_name: f!("GpaGetCounterName"),
++                counter_type: f!("GpaGetCounterDataType"),
++                status_text: f!("GpaGetStatusAsStr"),
++            }
++        }
++    }
++
++    fn check(&self, what: &str, status: Status) {
++        if status != 0 {
++            let text = unsafe { CStr::from_ptr((self.status_text)(status)) }.to_string_lossy().into_owned();
++            panic!("{what}: GPA status {status} ({text})");
++        }
++    }
++}
++
++fn compile(entry: PCSTR) -> Vec<u8> {
++    let mut code: Option<ID3DBlob> = None;
++    let mut errors: Option<ID3DBlob> = None;
++    unsafe {
++        let r = D3DCompile(SRC.as_ptr().cast(), SRC.len(), s!("gpa_probe"), None, None, entry, s!("cs_5_1"), 0, 0, &mut code, Some(&mut errors));
++        if r.is_err() {
++            let e = errors.unwrap();
++            panic!("{}", String::from_utf8_lossy(std::slice::from_raw_parts(e.GetBufferPointer().cast::<u8>(), e.GetBufferSize())));
++        }
++        let c = code.unwrap();
++        std::slice::from_raw_parts(c.GetBufferPointer().cast::<u8>(), c.GetBufferSize()).to_vec()
++    }
++}
++
++fn buffer(device: &ID3D12Device, bytes: u64, flags: D3D12_RESOURCE_FLAGS, state: D3D12_RESOURCE_STATES) -> windows::core::Result<ID3D12Resource> {
++    let mut r: Option<ID3D12Resource> = None;
++    unsafe {
++        device.CreateCommittedResource(
++            &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
++            D3D12_HEAP_FLAG_NONE,
++            &D3D12_RESOURCE_DESC {
++                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++                Width: bytes,
++                Height: 1,
++                DepthOrArraySize: 1,
++                MipLevels: 1,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++                Flags: flags,
++                ..Default::default()
++            },
++            state,
++            None,
++            &mut r,
++        )?;
++    }
++    Ok(r.unwrap())
++}
++
++const COUNTERS: [&str; 14] = [
++    "GPUTime",
++    "ExecutionDuration",
++    "CSBusy",
++    "CSWavefrontsLaunched",
++    "FetchSize",
++    "WriteSize",
++    "LocalVidMemBytes",
++    "L0CacheHit",
++    "L1CacheHit",
++    "L2CacheHit",
++    "MemUnitBusy",
++    "MemUnitStalled",
++    "WaveOccupancyPct",
++    "CSLimitedByVgpr",
++];
++
++fn main() -> windows::core::Result<()> {
++    let path = std::env::var("GPA_DLL").expect("GPA_DLL");
++    let gpa = Gpa::load(&path);
++    unsafe {
++        gpa.check("GpaInitialize", (gpa.initialize)(0));
++        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
++        let mut device: Option<ID3D12Device> = None;
++        let wanted = std::env::var("LEILA_ADAPTER").unwrap_or_else(|_| "AMD".to_owned());
++        for i in 0.. {
++            let Ok(adapter) = factory.EnumAdapters1(i) else { break };
++            let name = String::from_utf16_lossy(&adapter.GetDesc1()?.Description);
++            if name.contains(wanted.as_str()) {
++                println!("adapter {}", name.trim_end_matches('\0'));
++                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
++                break;
++            }
++        }
++        let device = device.expect("an adapter whose name holds LEILA_ADAPTER");
++        let mut context: Handle = std::ptr::null_mut();
++        let clocks = std::env::var("GPA_CLOCKS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
++        gpa.check("GpaOpenContext", (gpa.open_context)(device.as_raw(), clocks, &mut context));
++        let mut session: Handle = std::ptr::null_mut();
++        gpa.check("GpaCreateSession", (gpa.create_session)(context, 0, &mut session));
++        for name in COUNTERS {
++            let c = std::ffi::CString::new(name).unwrap();
++            let st = (gpa.enable_by_name)(session, c.as_ptr());
++            if st != 0 {
++                println!("  counter {name}: not enabled ({st})");
++            }
++        }
++        gpa.check("GpaBeginSession", (gpa.begin_session)(session));
++        let mut passes = 0u32;
++        gpa.check("GpaGetPassCount", (gpa.pass_count)(session, &mut passes));
++        println!("passes {passes}");
++
++        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })?;
++        let code = compile(s!("copy_words"));
++        let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
++        let pso: ID3D12PipelineState = device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
++            pRootSignature: std::mem::transmute_copy(&root),
++            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
++            ..Default::default()
++        })?;
++        let bytes = u64::from(WORDS) * 4;
++        let src = buffer(&device, bytes, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON)?;
++        let dst = buffer(&device, bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)?;
++        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
++        let event = CreateEventW(None, false, false, None)?;
++        for pass in 0..passes {
++            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
++            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
++            let mut gl: Handle = std::ptr::null_mut();
++            gpa.check("GpaBeginCommandList", (gpa.begin_list)(session, pass, list.as_raw(), 1, &mut gl));
++            list.SetComputeRootSignature(&root);
++            list.SetPipelineState(&pso);
++            list.SetComputeRootShaderResourceView(0, src.GetGPUVirtualAddress());
++            list.SetComputeRootUnorderedAccessView(1, dst.GetGPUVirtualAddress());
++            gpa.check("GpaBeginSample", (gpa.begin_sample)(0, gl));
++            list.Dispatch(WORDS / 256, 1, 1);
++            gpa.check("GpaEndSample", (gpa.end_sample)(gl));
++            gpa.check("GpaEndCommandList", (gpa.end_list)(gl));
++            list.Close()?;
++            queue.ExecuteCommandLists(&[Some(list.cast()?)]);
++            let value = u64::from(pass) + 1;
++            queue.Signal(&fence, value)?;
++            fence.SetEventOnCompletion(value, event)?;
++            WaitForSingleObject(event, INFINITE);
++        }
++        gpa.check("GpaEndSession", (gpa.end_session)(session));
++        while (gpa.session_complete)(session) != 0 {
++            std::thread::sleep(std::time::Duration::from_millis(1));
++        }
++        let mut size = 0usize;
++        gpa.check("GpaGetSampleResultSize", (gpa.result_size)(session, 0, &mut size));
++        let mut out = vec![0u64; size / 8];
++        gpa.check("GpaGetSampleResult", (gpa.result)(session, 0, size, out.as_mut_ptr().cast()));
++        let mut n = 0u32;
++        gpa.check("GpaGetNumEnabledCounters", (gpa.enabled_count)(session, &mut n));
++        println!("dispatch copying {} MiB:", bytes >> 20);
++        for i in 0..n {
++            let mut index = 0u32;
++            (gpa.enabled_index)(session, i, &mut index);
++            let mut name: *const c_char = std::ptr::null();
++            (gpa.counter_name)(session, index, &mut name);
++            let mut kind = 0u32;
++            (gpa.counter_type)(session, index, &mut kind);
++            let raw = out[i as usize];
++            let value = if kind == 0 { f64::from_bits(raw) } else { raw as f64 };
++            println!("  {:<22} {}", CStr::from_ptr(name).to_string_lossy(), value);
++        }
++    }
++    Ok(())
++}
+diff --git a/crates/leila-gpu/src/replay/counters.rs b/crates/leila-gpu/src/replay/counters.rs
+new file mode 100644
+index 0000000..ac3a64e
+--- /dev/null
++++ b/crates/leila-gpu/src/replay/counters.rs
+@@ -0,0 +1,271 @@
++//! Hardware counters for every timed command of a replayed frame, through AMD's GPU Performance API (GPA).
++//!
++//! `LEILA_REPLAY_COUNTERS=FetchSize,WriteSize,...` (GPA counter names) turns it on, `GPA_DLL` names
++//! GPUPerfAPIDX12-x64.dll and `LEILA_REPLAY_COUNTERS_OUT` the CSV written (one row per timed command: sample, kind,
++//! what ran, then each counter). GPA needs as many passes as its counters ask: the frame is rebuilt and replayed once
++//! per pass, each command a sample of its own (GPA serialises samples, so times here are per command, not overlapped).
++use std::cell::Cell;
++use std::ffi::{CStr, CString, c_char, c_void};
++
++use anyhow::{Context, Result, bail};
++
++type Status = i32;
++type Handle = *mut c_void;
++
++struct Api {
++    initialize: unsafe extern "C" fn(u32) -> Status,
++    open_context: unsafe extern "C" fn(*mut c_void, u32, *mut Handle) -> Status,
++    create_session: unsafe extern "C" fn(Handle, u32, *mut Handle) -> Status,
++    enable_by_name: unsafe extern "C" fn(Handle, *const c_char) -> Status,
++    begin_session: unsafe extern "C" fn(Handle) -> Status,
++    pass_count: unsafe extern "C" fn(Handle, *mut u32) -> Status,
++    begin_list: unsafe extern "C" fn(Handle, u32, *mut c_void, u32, *mut Handle) -> Status,
++    end_list: unsafe extern "C" fn(Handle) -> Status,
++    begin_sample: unsafe extern "C" fn(u32, Handle) -> Status,
++    end_sample: unsafe extern "C" fn(Handle) -> Status,
++    end_session: unsafe extern "C" fn(Handle) -> Status,
++    session_complete: unsafe extern "C" fn(Handle) -> Status,
++    result_size: unsafe extern "C" fn(Handle, u32, *mut usize) -> Status,
++    result: unsafe extern "C" fn(Handle, u32, usize, *mut c_void) -> Status,
++    enabled_count: unsafe extern "C" fn(Handle, *mut u32) -> Status,
++    enabled_index: unsafe extern "C" fn(Handle, u32, *mut u32) -> Status,
++    counter_name: unsafe extern "C" fn(Handle, u32, *mut *const c_char) -> Status,
++    counter_type: unsafe extern "C" fn(Handle, u32, *mut u32) -> Status,
++    status_text: unsafe extern "C" fn(Status) -> *const c_char,
++}
++
++impl Api {
++    fn load(path: &str) -> Result<Api> {
++        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
++        use windows::core::{HSTRING, PCSTR};
++        unsafe {
++            let lib = LoadLibraryW(&HSTRING::from(path)).with_context(|| format!("loading GPA from {path}"))?;
++            macro_rules! f {
++                ($name:literal) => {
++                    std::mem::transmute(
++                        GetProcAddress(lib, PCSTR(concat!($name, "\0").as_ptr())).context(concat!("GPA without ", $name))?,
++                    )
++                };
++            }
++            Ok(Api {
++                initialize: f!("GpaInitialize"),
++                open_context: f!("GpaOpenContext"),
++                create_session: f!("GpaCreateSession"),
++                enable_by_name: f!("GpaEnableCounterByName"),
++                begin_session: f!("GpaBeginSession"),
++                pass_count: f!("GpaGetPassCount"),
++                begin_list: f!("GpaBeginCommandList"),
++                end_list: f!("GpaEndCommandList"),
++                begin_sample: f!("GpaBeginSample"),
++                end_sample: f!("GpaEndSample"),
++                end_session: f!("GpaEndSession"),
++                session_complete: f!("GpaIsSessionComplete"),
++                result_size: f!("GpaGetSampleResultSize"),
++                result: f!("GpaGetSampleResult"),
++                enabled_count: f!("GpaGetNumEnabledCounters"),
++                enabled_index: f!("GpaGetEnabledIndex"),
++                counter_name: f!("GpaGetCounterName"),
++                counter_type: f!("GpaGetCounterDataType"),
++                status_text: f!("GpaGetStatusAsStr"),
++            })
++        }
++    }
++
++    fn check(&self, what: &str, status: Status) -> Result<()> {
++        if status == 0 {
++            return Ok(());
++        }
++        let text = unsafe { CStr::from_ptr((self.status_text)(status)) }.to_string_lossy().into_owned();
++        bail!("{what}: GPA status {status} ({text})")
++    }
++}
++
++pub(super) fn wanted() -> Option<Vec<String>> {
++    let names = std::env::var("LEILA_REPLAY_COUNTERS").ok()?;
++    let names: Vec<String> = names.split(',').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
++    (!names.is_empty()).then_some(names)
++}
++
++/// GPA before the device: it prepares the driver for its counters.
++pub(super) struct Started(Api);
++
++pub(super) fn start() -> Result<Option<Started>> {
++    if wanted().is_none() {
++        return Ok(None);
++    }
++    let path = std::env::var("GPA_DLL").context("LEILA_REPLAY_COUNTERS needs GPA_DLL (GPUPerfAPIDX12-x64.dll)")?;
++    let api = Api::load(&path)?;
++    api.check("GpaInitialize", unsafe { (api.initialize)(0) })?;
++    Ok(Some(Started(api)))
++}
++
++pub(super) struct Counters {
++    api: Api,
++    session: Handle,
++    pub(super) passes: u32,
++    pub(super) pass: Cell<u32>,
++    list: Cell<Handle>,
++    in_list: Cell<u32>,
++    per_list: u32,
++    opened: Cell<u32>,
++    lists: (u32, u32),
++}
++
++impl Started {
++    pub(super) fn open(self, device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result<Counters> {
++        use windows::core::Interface;
++        let api = self.0;
++        let names = wanted().unwrap_or_default();
++        let mut context: Handle = std::ptr::null_mut();
++        let clocks = std::env::var("LEILA_REPLAY_COUNTERS_CLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
++        api.check("GpaOpenContext", unsafe { (api.open_context)(device.as_raw(), clocks, &mut context) })?;
++        let mut session: Handle = std::ptr::null_mut();
++        api.check("GpaCreateSession", unsafe { (api.create_session)(context, 0, &mut session) })?;
++        for name in &names {
++            let c = CString::new(name.as_str())?;
++            if let Err(e) = api.check(name, unsafe { (api.enable_by_name)(session, c.as_ptr()) }) {
++                tracing::warn!(error = %e, "a counter left out");
++            }
++        }
++        api.check("GpaBeginSession", unsafe { (api.begin_session)(session) })?;
++        tracing::info!(removed = ?unsafe { device.GetDeviceRemovedReason() }, "GPA session begun");
++        let mut passes = 0;
++        api.check("GpaGetPassCount", unsafe { (api.pass_count)(session, &mut passes) })?;
++        tracing::info!(passes, counters = names.len(), "replay hardware counters (GPA): the frame runs once a pass");
++        let per_list = std::env::var("LEILA_REPLAY_COUNTERS_PER_LIST").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(u32::MAX);
++        Ok(Counters {
++            api,
++            session,
++            passes,
++            pass: Cell::new(0),
++            list: Cell::new(std::ptr::null_mut()),
++            in_list: Cell::new(0),
++            per_list,
++            opened: Cell::new(0),
++            lists: std::env::var("LEILA_REPLAY_COUNTERS_LISTS")
++                .ok()
++                .and_then(|v| {
++                    let (a, b) = v.trim().split_once('-')?;
++                    Some((a.parse().ok()?, b.parse().ok()?))
++                })
++                .unwrap_or((0, u32::MAX)),
++        })
++    }
++}
++
++impl Counters {
++    pub(super) fn new_pass(&self, pass: u32) {
++        self.pass.set(pass);
++        self.opened.set(0);
++    }
++
++    /// LEILA_REPLAY_COUNTERS_LISTS=a-b: only the lists opened a..b (in order, from 0 each pass) carry counters.
++    pub(super) fn begin_list(&self, list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList) -> Result<()> {
++        use windows::core::Interface;
++        let ordinal = self.opened.get();
++        self.opened.set(ordinal + 1);
++        self.in_list.set(0);
++        if ordinal < self.lists.0 || ordinal >= self.lists.1 {
++            self.list.set(std::ptr::null_mut());
++            return Ok(());
++        }
++        let mut handle: Handle = std::ptr::null_mut();
++        self.api
++            .check("GpaBeginCommandList", unsafe { (self.api.begin_list)(self.session, self.pass.get(), list.as_raw(), 1, &mut handle) })?;
++        self.list.set(handle);
++        self.in_list.set(0);
++        Ok(())
++    }
++
++    pub(super) fn end_list(&self) -> Result<()> {
++        let handle = self.list.replace(std::ptr::null_mut());
++        if handle.is_null() {
++            return Ok(());
++        }
++        self.api.check("GpaEndCommandList", unsafe { (self.api.end_list)(handle) })
++    }
++
++    /// Which timed commands become samples: LEILA_REPLAY_COUNTERS_SAMPLE=shaders (draws and dispatches), works
++    /// (also copies and clears, the default) or all (also barriers).
++    pub(super) fn samples(&self, shaders: bool, works: bool, barrier: bool) -> bool {
++        if self.in_list.get() >= self.per_list {
++            return false;
++        }
++        match std::env::var("LEILA_REPLAY_COUNTERS_SAMPLE").as_deref().map(str::trim) {
++            Ok("shaders") => shaders,
++            Ok("all") => works || barrier,
++            _ => works,
++        }
++    }
++
++    pub(super) fn begin_sample(&self, id: u32) {
++        let handle = self.list.get();
++        self.in_list.set(self.in_list.get() + 1);
++        if !handle.is_null() {
++            let _ = self.api.check("GpaBeginSample", unsafe { (self.api.begin_sample)(id, handle) }).inspect_err(|e| tracing::warn!("{e}"));
++        }
++    }
++
++    pub(super) fn end_sample(&self) {
++        let handle = self.list.get();
++        if !handle.is_null() {
++            let _ = self.api.check("GpaEndSample", unsafe { (self.api.end_sample)(handle) }).inspect_err(|e| tracing::warn!("{e}"));
++        }
++    }
++
++    /// After the last pass: every sample's counters, written as CSV rows `sample,kind,what,<counters>`.
++    pub(super) fn write(&self, samples: &[(u32, &str, String)]) -> Result<()> {
++        let api = &self.api;
++        api.check("GpaEndSession", unsafe { (api.end_session)(self.session) })?;
++        let began = std::time::Instant::now();
++        while unsafe { (api.session_complete)(self.session) } != 0 {
++            if began.elapsed().as_secs() > 120 {
++                bail!("GPA results not ready after 120 s");
++            }
++            std::thread::sleep(std::time::Duration::from_millis(2));
++        }
++        let mut n = 0;
++        api.check("GpaGetNumEnabledCounters", unsafe { (api.enabled_count)(self.session, &mut n) })?;
++        let mut columns = Vec::new();
++        for i in 0..n {
++            let mut index = 0;
++            let mut name: *const c_char = std::ptr::null();
++            let mut kind = 0;
++            unsafe {
++                api.check("GpaGetEnabledIndex", (api.enabled_index)(self.session, i, &mut index))?;
++                api.check("GpaGetCounterName", (api.counter_name)(self.session, index, &mut name))?;
++                api.check("GpaGetCounterDataType", (api.counter_type)(self.session, index, &mut kind))?;
++                columns.push((CStr::from_ptr(name).to_string_lossy().into_owned(), kind));
++            }
++        }
++        let path = std::env::var("LEILA_REPLAY_COUNTERS_OUT").unwrap_or_else(|_| "replay_counters.csv".to_owned());
++        let mut out = String::from("sample,kind,what");
++        for (name, _) in &columns {
++            out.push(',');
++            out.push_str(name);
++        }
++        out.push('\n');
++        let mut missing = 0;
++        for (id, kind, what) in samples {
++            let mut size = 0usize;
++            if unsafe { (api.result_size)(self.session, *id, &mut size) } != 0 || size < columns.len() * 8 {
++                missing += 1;
++                continue;
++            }
++            let mut values = vec![0u64; size / 8];
++            if unsafe { (api.result)(self.session, *id, size, values.as_mut_ptr().cast()) } != 0 {
++                missing += 1;
++                continue;
++            }
++            out.push_str(&format!("{id},{kind},\"{}\"", what.replace('"', "'")));
++            for ((_, k), raw) in columns.iter().zip(&values) {
++                let v = if *k == 0 { f64::from_bits(*raw) } else { *raw as f64 };
++                out.push_str(&format!(",{v}"));
++            }
++            out.push('\n');
++        }
++        std::fs::write(&path, out).with_context(|| format!("writing {path}"))?;
++        tracing::info!(path, samples = samples.len(), missing, "replay hardware counters written");
++        Ok(())
++    }
++}
+diff --git a/crates/leila-gpu/src/replay/mod.rs b/crates/leila-gpu/src/replay/mod.rs
+index de8e047..16bb66f 100644
+--- a/crates/leila-gpu/src/replay/mod.rs
++++ b/crates/leila-gpu/src/replay/mod.rs
+@@ -3,6 +3,8 @@ mod parity;
+ mod reference_validation;
+ mod budget;
+ #[cfg(feature = "diagnostics")]
++mod counters;
++#[cfg(feature = "diagnostics")]
+ mod edit;
+ mod gpu;
+ mod hook;
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 7744251..954bd91 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -483,6 +483,7 @@ struct Version {
+ pub struct Player {
+     pub folder: PathBuf,
+     frame: Frame,
++    counters: Option<super::counters::Counters>,
+     device: ID3D12Device,
+     worker: Worker,
+     info: Option<ID3D12InfoQueue>,
+@@ -519,6 +520,8 @@ type Stamp = (usize, &'static str, u32);
+ 
+ const COPY_TO: u32 = 1 << 31;
+ 
++const COPY_FROM: u32 = 1 << 30;
++
+ struct Built {
+     _allocator: ID3D12CommandAllocator,
+     list: ID3D12GraphicsCommandList,
+@@ -532,7 +535,9 @@ impl Player {
+         let folder = find(folder)?;
+         let began = Instant::now();
+         let frame = super::evidence::read_frame(&folder)?;
++        let gpa = super::counters::start()?;
+         let (device, info) = make_device(&frame, options.debug, options.breadcrumbs)?;
++        let counters = gpa.map(|g| g.open(&device)).transpose()?;
+         let (queue, frequency) = unsafe {
+             let queue: ID3D12CommandQueue =
+                 device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+@@ -550,6 +555,7 @@ impl Player {
+         let mut player = Player {
+             folder,
+             worker: Worker::replay(&device, &queue)?,
++            counters,
+             device,
+             info,
+             frequency,
+@@ -2400,6 +2406,9 @@ impl Player {
+         next: &mut u32,
+     ) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u32)> {
+         let (allocator, list) = self.plain_list()?;
++        if let Some(c) = &self.counters {
++            c.begin_list(&list)?;
++        }
+         unsafe { list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, *next) };
+         *next += 1;
+         Ok((allocator, list, *next - 1))
+@@ -2414,7 +2423,12 @@ impl Player {
+     ) -> Result<Built> {
+         unsafe {
+             list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, *next);
++            if let Some(c) = &self.counters {
++                c.end_list()?;
++            }
+             if let Err(e) = list.Close() {
++                tracing::error!(first, stamps = stamps.len(), counters = self.counters.is_some(), "a replay list failed to close");
++                log_replay_breadcrumbs(&self.device);
+                 let said = self.info.as_ref().map(debug_messages).unwrap_or_default();
+                 let what = match said.is_empty() {
+                     true => "a list of the frame could not be recorded again".to_owned(),
+@@ -2474,6 +2488,13 @@ impl Player {
+             if c.runs_shaders() && !self.pipelines.contains_key(&bound) {
+                 continue;
+             }
++            let sample = match (&self.counters, &stamp) {
++                (Some(counters), Some((_, n))) if counters.samples(c.runs_shaders(), c.works(), c.is_barrier()) => Some(**n),
++                _ => None,
++            };
++            if let (Some(counters), Some(id)) = (&self.counters, sample) {
++                counters.begin_sample(id);
++            }
+             let merged = self.merged_copy(c);
+             if let Some((from, what)) = merged {
+                 unsafe {
+@@ -2487,6 +2508,9 @@ impl Player {
+             } else {
+                 unsafe { self.command(list, c, version) };
+             }
++            if let (Some(counters), Some(_)) = (&self.counters, sample) {
++                counters.end_sample();
++            }
+             match c {
+                 Cmd::RootSignature {
+                     graphics: false, ..
+@@ -2539,10 +2563,15 @@ impl Player {
+                 let runs = match c {
+                     c if c.runs_shaders() => bound,
+                     Cmd::CopyResource { dst, .. }
++                    | Cmd::CopyBuffer { dst, .. }
+                     | Cmd::CopyTexture {
+                         dst: Loc::Sub { res: dst, .. },
+                         ..
+                     } => COPY_TO | dst,
++                    Cmd::CopyTexture {
++                        src: Loc::Sub { res: src, .. },
++                        ..
++                    } => COPY_FROM | src,
+                     _ => NONE,
+                 };
+                 stamps.push((**next as usize, category, runs));
+@@ -3097,8 +3126,50 @@ impl Player {
+     }
+ 
+     pub fn run(&mut self, o: &Options) -> Result<Report> {
+-        let mut made = self.prepare(o)?;
+         let _awake = if o.awake { crate::host::awake::replay(&self.device) } else { None };
++        if let Some(passes) = self.counters.as_ref().map(|c| c.passes) {
++            let mut stamps = Vec::new();
++            let mut last = None;
++            for pass in 0..passes {
++                if let Some(c) = &self.counters {
++                    c.new_pass(pass);
++                }
++                // One frame's lists at a time: two builds alive at once exhaust the card's memory (as --compare does).
++                drop(last.take());
++                let removed = unsafe { self.device.GetDeviceRemovedReason() };
++                tracing::info!(pass, removed = ?removed, "counter pass: building the frame");
++                let mut made = self.prepare(o)?;
++                tracing::info!(pass, "counter pass: built, running");
++                stamps.push(self.once(o, &mut made)?);
++                last = Some(made);
++            }
++            let made = last.context("no counter pass")?;
++            let samples: Vec<(u32, &str, String)> = made
++                .0
++                .steps
++                .iter()
++                .flat_map(|(_, l)| l)
++                .flat_map(|b| &b.stamps)
++                .map(|&(at, kind, pso)| (at as u32, kind, if pso == NONE { String::new() } else { self.stamp_name(pso) }))
++                .collect();
++            if let Some(c) = &self.counters {
++                c.write(&samples)?;
++            }
++            let (built, mut report) = made;
++            if o.detailed {
++                self.detail(&built, &stamps, o, &mut report);
++            }
++            return Ok(report);
++        }
++        // LEILA_REPLAY_REBUILD=n (diagnostic): build the frame's lists anew n times, one build alive at a time.
++        let rebuild = std::env::var("LEILA_REPLAY_REBUILD").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
++        for n in 0..rebuild {
++            let mut made = self.prepare(o)?;
++            self.once(o, &mut made)?;
++            drop(made);
++            tracing::info!(n, removed = ?unsafe { self.device.GetDeviceRemovedReason() }, "replay rebuild done");
++        }
++        let mut made = self.prepare(o)?;
+         let mut stamps = Vec::new();
+         for _ in 0..o.loops.max(1) {
+             stamps.push(self.once(o, &mut made)?);
+@@ -3233,19 +3304,19 @@ impl Player {
+         all.truncate(o.top);
+         report.shaders = all
+             .into_iter()
+-            .map(|(ms, n, pso)| {
+-                let name = match self.objects.get(&(pso & !COPY_TO)).filter(|_| pso & COPY_TO != 0) {
+-                    Some(o) => {
+-                        let r = &self.frame.resources[o.index];
+-                        format!("copies to #{} {}", pso & !COPY_TO, r.name)
+-                    }
+-                    None => self.pipeline_name(pso),
+-                };
+-                (ms, n, name)
+-            })
++            .map(|(ms, n, pso)| (ms, n, self.stamp_name(pso)))
+             .collect();
+     }
+ 
++    fn stamp_name(&self, pso: u32) -> String {
++        let id = pso & !(COPY_TO | COPY_FROM);
++        let way = if pso & COPY_TO != 0 { Some("to") } else if pso & COPY_FROM != 0 { Some("from") } else { None };
++        match way.and_then(|w| self.objects.get(&id).map(|o| (w, o))) {
++            Some((w, o)) => format!("copies {w} #{id} {}", self.frame.resources[o.index].name),
++            None => self.pipeline_name(pso),
++        }
++    }
++
+     fn picture_now(&mut self) -> Result<Option<(f64, bool, String, Vec<u8>, Option<OutputSample>)>> {
+         let Some(p) = self.frame.presents.last().cloned() else {
+             return Ok(None);
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index 246aa1b..74d6f1c 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -761,10 +761,15 @@ pub(crate) fn casting_support() -> (bool, bool) {
+ pub(crate) fn alias_share() -> bool {
+     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     *ON.get_or_init(|| {
++        // One host texture for a placed texture and the views of other 32-bit formats that lie over it (the
++        // console's own memory relation), in place of a texture per format kept equal by copies through a rows
++        // buffer (2.54 ms GPU a frame, 462 copies, on recorded gameplay f111). On by default where the device
++        // casts formats relaxedly and Windows is past #226; =0 keeps the copies.
+         let asked = std::env::var("LEILA_ALIAS_SHARE").unwrap_or_default();
+-        let on = match asked.as_str() {
++        let on = match asked.trim() {
+             "force" => true,
+-            "1" => {
++            "0" => false,
++            _ => {
+                 let build = windows_build();
+                 let held = !on_wine() && build.is_some_and(|b| b < SHARE_FROM_BUILD);
+                 if held {
+@@ -775,7 +780,6 @@ pub(crate) fn alias_share() -> bool {
+                 }
+                 !held
+             }
+-            _ => false,
+         };
+         on && casting_support().1
+     })
+@@ -9384,9 +9388,9 @@ mod alias_share_tests {
+     }
+ 
+     #[test]
+-    fn the_switch_is_off_unless_set_to_one() {
+-        if std::env::var_os("LEILA_ALIAS_SHARE").is_none() {
+-            assert!(!alias_share());
++    fn sharing_needs_a_host_that_casts_formats() {
++        if crate::host::host().is_none() {
++            assert!(!alias_share(), "no device: casting support unknown, copies kept");
+         }
+     }
+ 
+-- 
+2.49.0.windows.1
+

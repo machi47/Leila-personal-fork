@@ -1,0 +1,158 @@
+From 30215a63161187a9e9ccb276665d38091735d5d4 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 02:28:12 -0700
+Subject: [PATCH 70/82] Let go idle texture copies parked in PC memory while
+ the PC is short of memory
+
+The idle sweep follows the card's rule whenever the card is over its target, so the
+copies the park made in the PC's memory (54k textures, 7.8 GB at the end of a native
+run) went only when that rule reached them. A second pass now lets go a parked copy
+no list used for max(host idle, 10 s) while residency reports the PC short of memory,
+through the same path as the mapped sweep (its bytes stay in title memory; the next
+use makes it again). LEILA_PARKED_IDLE=0 turns it off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/pool.rs     |  6 ++
+ crates/leila-gpu/src/resource.rs | 94 ++++++++++++++++++++++++++++++++
+ 2 files changed, 100 insertions(+)
+
+diff --git a/crates/leila-gpu/src/pool.rs b/crates/leila-gpu/src/pool.rs
+index 976b63e..844f521 100644
+--- a/crates/leila-gpu/src/pool.rs
++++ b/crates/leila-gpu/src/pool.rs
+@@ -2185,6 +2185,12 @@ pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
+         small,
+         crate::resource::small_waiting(),
+     );
++    if let Some([looked, gone, bytes]) = crate::resource::parked_idle_gone() {
++        tracing::info!(
++            "texture park: copies in the PC's memory idle 10 s or more let go while the PC is short of memory              (LEILA_PARKED_IDLE), since the start: {gone} ({} MB) of {looked} looked at",
++            mb(bytes)
++        );
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/leila-gpu/src/resource.rs b/crates/leila-gpu/src/resource.rs
+index 74d6f1c..80aa36b 100644
+--- a/crates/leila-gpu/src/resource.rs
++++ b/crates/leila-gpu/src/resource.rs
+@@ -3608,6 +3608,13 @@ pub(crate) fn let_go_idle() {
+             crate::host::retire(host);
+         }
+     }
++    if flush == 0
++        && let Some(host_idle) = host_idle
++        && parked_idle_on()
++        && crate::pool::park_on()
++    {
++        let_go_idle_parked(&all, parked_idle_ms(host_idle), IDLE_FRAMES);
++    }
+     if let Some(sparse) = sparse {
+         compact_sparse(&all, &sparse);
+     }
+@@ -4603,6 +4610,86 @@ pub(crate) fn host_pressure_reclaimed() -> [u64; 2] {
+     ]
+ }
+ 
++/// A texture copy held in the PC's memory (the park) that no list has used for this long is let go while the PC is short of
++/// memory, whatever the card's rule says: its bytes stay in title memory, and its next use makes it again.
++#[cfg(any(windows, test))]
++const PARKED_IDLE_FLOOR_MS: u64 = 10_000;
++
++#[cfg(any(windows, test))]
++fn parked_idle_ms(host_idle: u64) -> u64 {
++    host_idle.max(PARKED_IDLE_FLOOR_MS)
++}
++
++#[cfg(windows)]
++fn parked_idle_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_PARKED_IDLE").is_none_or(|v| v != "0"))
++}
++
++/// Since the start: textures looked at, parked copies let go, their bytes.
++#[cfg(windows)]
++static PARKED_IDLE_GONE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
++
++#[cfg(windows)]
++pub(crate) fn parked_idle_gone() -> Option<[u64; 3]> {
++    use std::sync::atomic::Ordering::Relaxed;
++    parked_idle_on().then(|| PARKED_IDLE_GONE.each_ref().map(|a| a.load(Relaxed)))
++}
++
++/// The idle sweep's rule follows the card while the card is over its target, so without this pass the copies parked in the
++/// PC's memory go only when the card's rule reaches them, however short of memory the PC is.
++#[cfg(windows)]
++fn let_go_idle_parked(all: &std::collections::BTreeSet<usize>, idle_ms: u64, idle_frames: u64) {
++    use std::sync::atomic::Ordering::Relaxed;
++    const PART: usize = 8192;
++    const MAX_US: u128 = 2_000;
++    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++    let began = std::time::Instant::now();
++    let (mut scanned, mut resume) = (0usize, 0usize);
++    for &at in all.range(FROM.load(Relaxed)..).take(PART) {
++        if scanned != 0 && (scanned & 255) == 0 && began.elapsed().as_micros() >= MAX_US {
++            resume = at;
++            break;
++        }
++        scanned += 1;
++        resume = if scanned == PART { at + 1 } else { 0 };
++        let r = unsafe { &*(at as *const Resource) };
++        let used = r.host.used.load(Relaxed);
++        if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, idle_frames) || crate::texture::host_wrote(at) {
++            continue;
++        }
++        let gone = {
++            let Ok(mut made) = r.host.made.try_lock() else { continue };
++            let parked_idle = made.as_ref().is_some_and(|(host, _)| {
++                crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, idle_frames)
++                    && std::sync::Arc::strong_count(host) == 1
++                    && crate::host::references(&host.texture) == 1
++                    && crate::pool::is_parked(&host.texture) == Some(true)
++            });
++            if !parked_idle {
++                continue;
++            }
++            crate::texture::unstage(at as This);
++            r.host.wanted.store(u32::MAX, Relaxed);
++            r.host.used.store(0, Relaxed);
++            made.take()
++        };
++        if let Some((host, _)) = gone {
++            if crate::pagemap::on() {
++                pagemap_host(r, false);
++            }
++            r.host.gone.store(true, Relaxed);
++            KINDS[2].fetch_add(1, Relaxed);
++            KINDS[3].fetch_add(host.bytes, Relaxed);
++            PARKED_IDLE_GONE[1].fetch_add(1, Relaxed);
++            PARKED_IDLE_GONE[2].fetch_add(host.bytes, Relaxed);
++            crate::host::retire(host);
++        }
++    }
++    FROM.store(resume, Relaxed);
++    PARKED_IDLE_GONE[0].fetch_add(scanned as u64, Relaxed);
++}
++
+ #[cfg(windows)]
+ pub(crate) static STREAMED_OUT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+ 
+@@ -8872,6 +8959,13 @@ float4 lit() : SV_Target { return 1.0; }
+         resource_release(buf);
+     }
+ 
++    #[test]
++    fn parked_copies_wait_at_least_the_floor_under_host_pressure() {
++        assert_eq!(parked_idle_ms(1_000), PARKED_IDLE_FLOOR_MS);
++        assert_eq!(parked_idle_ms(5_000), PARKED_IDLE_FLOOR_MS);
++        assert_eq!(parked_idle_ms(30_000), 30_000);
++    }
++
+     #[test]
+     fn idle_sweep_policy_keeps_vram_eviction_active_under_host_pressure() {
+         assert_eq!(idle_sweep_policy(None, (600_000, u64::MAX)), (600_000, u64::MAX, false));
+-- 
+2.49.0.windows.1
+

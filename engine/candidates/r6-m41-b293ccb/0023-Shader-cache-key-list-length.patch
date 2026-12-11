@@ -1,0 +1,26 @@
+From dfe3468c615006ce4855f83d30f303b837492431 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Mon, 7 Dec 2026 23:19:14 -0700
+Subject: [PATCH 23/82] Shader cache key list length
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/shader_cache.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index bc4a7ea..b52db0b 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -52,7 +52,7 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 63] = [
++const KEYED: [&str; 64] = [
+     "LEILA_NATIVE_BITFIELD_EXTRACT",
+     "LEILA_PACKED_INTEGER_WRAP",
+     "LEILA_BVH_U32_ADDRESS",
+-- 
+2.49.0.windows.1
+

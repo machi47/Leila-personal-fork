@@ -1,0 +1,107 @@
+From 4a1d69202743ef1d73096b6e09c4ffcb9d78d715 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 04:10:54 -0700
+Subject: [PATCH 39/82] DIAGNOSTIC ONLY: LEILA_CEILING=legacy,barriers in
+ diagnostics builds bounds whole cost classes
+
+legacy: every v_mul_legacy_f32 as a plain multiply. barriers: the title's narrow barrier groups dropped.
+Compiled out of production builds (cfg feature diagnostics); keyed in the shader cache. Results are not the title's.
+Native in-game (r6-m13-ceil-diag, plan73): legacy plain -2.9 ms card time (39.73 -> 36.82).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/list.rs           |  2 +-
+ crates/leila-gpu/src/shader_cache.rs   |  3 ++-
+ crates/leila-shader/src/emit/lower.rs  |  3 +++
+ crates/leila-shader/src/emit/mod.rs    |  2 +-
+ crates/leila-shader/src/emit/shader.rs | 20 ++++++++++++++++++++
+ 5 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/list.rs b/crates/leila-gpu/src/list.rs
+index 4c9219a..c6a5754 100644
+--- a/crates/leila-gpu/src/list.rs
++++ b/crates/leila-gpu/src/list.rs
+@@ -3398,7 +3398,7 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
+     use windows::Win32::Graphics::Direct3D12::*;
+     use windows::core::Interface;
+     with_state(this, |_, state| state.synced());
+-    if count == 0 || items.is_null() {
++    if count == 0 || items.is_null() || leila_shader::emit::ceiling("barriers") {
+         return;
+     }
+     let Some(list) = host_list(this) else {
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index 7f1a6ed..1495706 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -52,7 +52,8 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 66] = [
++const KEYED: [&str; 67] = [
++    "LEILA_CEILING",
+     "LEILA_NATIVE_BITFIELD_EXTRACT",
+     "LEILA_PACKED_INTEGER_WRAP",
+     "LEILA_BVH_U32_ADDRESS",
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index a837a56..86ecbe2 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -3921,6 +3921,9 @@ impl<'a> Lower<'a> {
+ 
+     fn legacy_mul(&mut self, a: V, b: V) -> V {
+         let c = self.cur;
++        if super::shader::ceiling("legacy") {
++            return self.s.m.bin(c, Bin::Mul, a, b);
++        }
+         if host_rdna() & super::rdna::LEGACY != 0 {
+             let m = self.s.m.bin(c, Bin::Mul, a, b);
+             let zero = self.s.m.f32(0);
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index 9be404a..a65182b 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -70,7 +70,7 @@ pub use shader::{
+     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, PAIR_MISS_ENTRIES, ROOT_CBV_SPACE, SAMPLED_MARKS, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEET, SLOT_MEMORY, SLOT_PAIR_MISSES, SLOT_SAMPLED, SLOT_STRIDES, SLOT_TLAS_BASE, SLOT_TLAS_MAX,
+     VIEW_START_MASK, VIEW_START_OUTSIDE, VIEW_START_SHIFT, view_start_remainder,
+     SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_VIEW_ADDRESSES, VIEW_SIZES_WORD, size_from_table, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS, USER_PIXEL_MASK,
+-    constants_raw, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
++    ceiling, constants_raw, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
+ };
+ 
+ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index 95d5753..aa644c0 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -166,6 +166,26 @@ thread_local! {
+     pub(crate) static CONSTANTS_RAW_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+ }
+ 
++/// Diagnostics builds only, never a production path: `LEILA_CEILING=item,item` removes a whole cost class to bound
++/// the opportunity; the results are not the title's. Items: `legacy` (a plain multiply for `v_mul_legacy_f32`), `barriers` (the title's
++/// narrow barrier groups dropped).
++pub fn ceiling(item: &str) -> bool {
++    if !cfg!(feature = "diagnostics") {
++        return false;
++    }
++    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
++    LIST.get_or_init(|| {
++        let v = std::env::var("LEILA_CEILING").unwrap_or_default();
++        let l: Vec<String> = v.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
++        if !l.is_empty() {
++            eprintln!("LEILA_CEILING={v}: diagnostic ceiling, the output is not the title's");
++        }
++        l
++    })
++    .iter()
++    .any(|i| i == item)
++}
++
+ pub fn constants_raw() -> bool {
+     #[cfg(test)]
+     if let Some(on) = CONSTANTS_RAW_HERE.get() {
+-- 
+2.49.0.windows.1
+

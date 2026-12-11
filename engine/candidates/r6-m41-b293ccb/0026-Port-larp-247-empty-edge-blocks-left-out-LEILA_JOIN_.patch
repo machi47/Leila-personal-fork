@@ -1,0 +1,321 @@
+From 4a07cebf792a6dff14c66941eba40391713da546 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 11:54:09 -0700
+Subject: [PATCH 26/82] Port larp #247: empty edge blocks left out
+ (LEILA_JOIN_EDGES), loop exit caps for every stage with outer-back-edge
+ hardening (LEILA_LOOP_EXIT); replay capture bounds raised; exit-cap report
+ (diagnostics)
+
+Offline: time-weighted VGPRs 130->108 over metered compute. Replay A/B on recorded frame: GPU-time neutral (+1.1%), picture identical. Unqualified.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/evidence.rs |   2 +-
+ crates/leila-gpu/src/replay/wire.rs     |   4 +-
+ crates/leila-gpu/src/shader_cache.rs    |   4 +-
+ crates/leila-shader/src/emit/bitcode.rs | 105 ++++++++++++++++++++++++
+ crates/leila-shader/src/emit/lower.rs   |  38 ++++++++-
+ crates/leila-shader/src/emit/mod.rs     |  15 ++++
+ crates/leila-shader/src/emit/shader.rs  |   3 +
+ 7 files changed, 166 insertions(+), 5 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/evidence.rs b/crates/leila-gpu/src/replay/evidence.rs
+index e6bb3cc..5b38c23 100644
+--- a/crates/leila-gpu/src/replay/evidence.rs
++++ b/crates/leila-gpu/src/replay/evidence.rs
+@@ -7,7 +7,7 @@ use std::path::Path;
+ use serde::Serialize;
+ use super::wire::{self, Cmd, Frame, Part, Va};
+ 
+-const FRAME_LIMIT: u64 = 16 << 20;
++const FRAME_LIMIT: u64 = 1 << 30;
+ const JSON_LIMIT: u64 = 12 << 20;
+ const COVERAGE_LIMIT: u64 = 2 << 20;
+ 
+diff --git a/crates/leila-gpu/src/replay/wire.rs b/crates/leila-gpu/src/replay/wire.rs
+index 388a21f..7e051bd 100644
+--- a/crates/leila-gpu/src/replay/wire.rs
++++ b/crates/leila-gpu/src/replay/wire.rs
+@@ -14,7 +14,7 @@ impl std::error::Error for Bad {}
+ 
+ // Decoded objects can be much larger than compact tags. Reserve their expanded
+ // sizes before allocating so corrupt vector lengths cannot amplify a small input.
+-const MAX_DECODED_ALLOCATION: usize = 128 << 20;
++const MAX_DECODED_ALLOCATION: usize = 8 << 30;
+ 
+ pub struct Dec<'a> {
+     pub bytes: &'a [u8],
+@@ -28,7 +28,7 @@ impl<'a> Dec<'a> {
+ 
+     fn reserve_allocation(&mut self, bytes: usize) -> Result<(), Bad> {
+         self.allocation_left = self.allocation_left.checked_sub(bytes)
+-            .ok_or(Bad("decoded allocations exceed 128 MiB budget"))?;
++            .ok_or(Bad("decoded allocations exceed 8 GiB budget"))?;
+         Ok(())
+     }
+ 
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index b52db0b..7f1a6ed 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -52,7 +52,7 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 64] = [
++const KEYED: [&str; 66] = [
+     "LEILA_NATIVE_BITFIELD_EXTRACT",
+     "LEILA_PACKED_INTEGER_WRAP",
+     "LEILA_BVH_U32_ADDRESS",
+@@ -81,6 +81,8 @@ const KEYED: [&str; 64] = [
+     "LEILA_STRICT_JOINS",
+     "LEILA_UNIFORM_LOADS",
+     "LEILA_MOVREL_LANES",
++    "LEILA_JOIN_EDGES",
++    "LEILA_LOOP_EXIT",
+     "LEILA_MESH_OUTPUT_STRICT",
+     "LEILA_BVH_FENCES",
+     "LEILA_BVH_BOUNDS",
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 28eb934..251daf9 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -786,6 +786,73 @@ impl Module {
+         successors(self.blocks[b].term)
+     }
+ 
++    /// `LEILA_JOIN_EDGES` (default on, [`super::join_edges`]): a block with no phi and no instruction that only
++    /// jumps on is left out; the block before it goes straight on and the target's phis name that block. The
++    /// lowering gives every forward edge into a join a block of its own (most stay empty: 22-33 % of all blocks
++    /// in the measured top shaders); a loop whose exits all lead to one join then has one exit block, as DXC's
++    /// code has, not one empty block per exit that the AMD compiler joins behind per-lane flags. Not where the
++    /// block before already reaches the target (its two sides would be one block with two values), nor for the
++    /// entry. Exact: no instruction moves; a block left out keeps no way in and is not written.
++    /// Ported from larp #247 (cool_fox 1e316adbe), which measured 144 -> 72 VGPRs on a 7900 XT compute shader.
++    pub fn skip_empty_edges(&mut self) {
++        let n = self.blocks.len();
++        let reached = {
++            let mut seen = vec![false; n];
++            let mut stack = Vec::new();
++            if n > 0 {
++                seen[0] = true;
++                stack.push(0usize);
++            }
++            while let Some(b) = stack.pop() {
++                for &s in self.successors(b).iter() {
++                    if !seen[s] {
++                        seen[s] = true;
++                        stack.push(s);
++                    }
++                }
++            }
++            seen
++        };
++        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
++        for b in (0..n).filter(|&b| reached[b]) {
++            for &s in self.successors(b).iter() {
++                preds[s].push(b);
++            }
++        }
++        for t in 1..n {
++            if !reached[t] || !self.blocks[t].phis.is_empty() || !self.blocks[t].body.is_empty() {
++                continue;
++            }
++            let Some(Term::Br(target)) = self.blocks[t].term else {
++                continue;
++            };
++            let [p] = preds[t][..] else { continue };
++            if target == t || p == t || self.successors(p).contains(&target) {
++                continue;
++            }
++            let to = |x: usize| if x == t { target } else { x };
++            self.blocks[p].term = match self.blocks[p].term {
++                Some(Term::Br(x)) => Some(Term::Br(to(x))),
++                Some(Term::CondBr(c, x, y)) => Some(Term::CondBr(c, to(x), to(y))),
++                other => other,
++            };
++            for &id in &self.blocks[target].phis {
++                if let Op::Phi(incoming) = &mut self.insts[id as usize].op {
++                    for (_, from) in incoming.iter_mut() {
++                        if *from == t {
++                            *from = p;
++                        }
++                    }
++                }
++            }
++            preds[t].clear();
++            if let Some(k) = preds[target].iter().position(|&q| q == t) {
++                preds[target][k] = p;
++            }
++            self.blocks[t].term = Some(Term::Ret);
++        }
++    }
++
+     fn redirect(&mut self, b: usize, from: usize, to: usize) {
+         let redirect = |t: usize| if t == from { to } else { t };
+         self.blocks[b].term = match self.blocks[b].term {
+@@ -1360,6 +1427,44 @@ impl Writer {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn empty_edge_blocks_are_left_out() {
++        let mut m = Module::default();
++        let i32t = m.int(32);
++        let void = m.void();
++        let fty = m.func_ty(i32t, vec![i32t, i32t]);
++        let f = m.function("dx.op.synthetic", fty, Some(Attr::ReadNone), false);
++        let main_ty = m.func_ty(void, vec![]);
++        m.function("main", main_ty, None, true);
++        let (b0, e1, b2, e2, j, e3, k) =
++            (m.new_block(), m.new_block(), m.new_block(), m.new_block(), m.new_block(), m.new_block(), m.new_block());
++        let (zero, one) = (m.i32(0), m.i32(1));
++        let c = m.cmp(b0, pred::EQ, zero, one);
++        m.terminate(b0, Term::CondBr(c, e1, b2));
++        m.terminate(e1, Term::Br(j));
++        let x = m.call(b2, f, vec![zero, one]);
++        m.terminate(b2, Term::Br(e2));
++        m.terminate(e2, Term::Br(j));
++        let p = m.phi(j, i32t);
++        m.set_phi(p, vec![(zero, e1), (x, e2)]);
++        // j also reaches k directly: its edge block on the other side stays
++        m.terminate(j, Term::CondBr(c, e3, k));
++        m.terminate(e3, Term::Br(k));
++        let q = m.phi(k, i32t);
++        m.set_phi(q, vec![(p, e3), (one, j)]);
++        let _ = m.call(k, f, vec![q, p]);
++        m.terminate(k, Term::Ret);
++        m.skip_empty_edges();
++        assert!(matches!(m.blocks[b0].term, Some(Term::CondBr(_, t, f)) if t == j && f == b2));
++        assert!(matches!(m.blocks[b2].term, Some(Term::Br(t)) if t == j));
++        let V::Inst(pi) = p else { unreachable!() };
++        let Op::Phi(inc) = &m.insts[pi as usize].op else { panic!() };
++        assert_eq!(inc.iter().map(|&(_, b)| b).collect::<Vec<_>>(), [b0, b2]);
++        assert!(matches!(m.blocks[j].term, Some(Term::CondBr(_, t, f)) if t == e3 && f == k));
++        assert!(matches!(m.blocks[e3].term, Some(Term::Br(t)) if t == k));
++        let _ = m.write();
++    }
++
+     #[test]
+     fn vbr_and_blocks() {
+         let mut w = Writer::default();
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 74d4ae0..bd63ca1 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -2122,7 +2122,13 @@ impl<'a> Lower<'a> {
+             }
+         }
+         self.find_trips();
+-        if self.s.mesh.is_some() {
++        // (`LEILA_LOOP_EXIT`, [`super::loop_exit`]: every stage, not only mesh. A latch that jumps back
++        // to its header otherwise carries its own limit test, a second loop exit that returns from the
++        // program (`abort_block`) from inside the loop; that return makes the AMD compiler keep the
++        // values of the whole program live through its loops. Measured by larp #247 / cool_fox 6becc5fc2:
++        // CS_Gather_Classified_19 256 VGPRs + spills -> 144. A lane stopped by the limit now leaves through
++        // the loop's own exit and runs the code after the loop instead of returning.)
++        if self.s.mesh.is_some() || super::loop_exit() {
+             self.find_exit_caps(&order);
+         }
+         self.cur = self.s.entry;
+@@ -13034,14 +13040,23 @@ impl<'a> Lower<'a> {
+                 q = idom[q];
+             };
+             let mut d = first;
++            let mut why: Vec<String> = Vec::new();
+             let found = loop {
+                 if let LaneExit::Branch {
+                     taken, not_taken, ..
+                 } = self.x.st.exits[d]
+                 {
+                     let out = [taken, not_taken].map(|t| !body.contains(&t));
++                    // (Not where the way out is itself a back edge, an outer loop's `continue`: that edge
++                    // keeps its own count (`count_iteration`, lowered before the exit cap), so this
++                    // loop's limit would never be tested and a lane could loop forever. larp #247 fix.)
++                    let back_out = [taken, not_taken]
++                        .iter()
++                        .zip(out)
++                        .any(|(&t, o)| o && self.rpo[t] <= self.rpo[d]);
+                     let ok = taken != h
+                         && not_taken != h
++                        && !back_out
+                         && out[0] != out[1]
+                         && !self.x.st.wide.contains(&d)
+                         && !self.exit_caps.contains_key(&d)
+@@ -13049,12 +13064,33 @@ impl<'a> Lower<'a> {
+                     if ok {
+                         break Some((d, if out[0] { taken } else { not_taken }));
+                     }
++                    if cfg!(feature = "diagnostics") {
++                        why.push(format!(
++                            "b{d}:{}{}{}{}{}{}",
++                            if taken == h || not_taken == h { "to-header " } else { "" },
++                            if back_out { "out-is-back-edge " } else { "" },
++                            if out[0] == out[1] { if out[0] { "both-out " } else { "both-in " } } else { "" },
++                            if self.x.st.wide.contains(&d) { "wide " } else { "" },
++                            if self.exit_caps.contains_key(&d) { "taken-by-other-loop " } else { "" },
++                            if jumps.iter().all(|&j| dominates(d, j)) { "" } else { "not-dominating " },
++                        ));
++                    }
+                 }
+                 if d == h || idom[d] == d || idom[d] == usize::MAX {
+                     break None;
+                 }
+                 d = idom[d];
+             };
++            if cfg!(feature = "diagnostics") && found.is_none() && std::env::var_os("LEILA_EXIT_CAP_REPORT").is_some() {
++                eprintln!(
++                    "exit-cap: none for header b{h} (offset {:#x}, {} back edges, {} jump latches, trip {:?}): {}",
++                    p.blocks[h].offset,
++                    back.len(),
++                    jumps.len(),
++                    self.trips.get(&h),
++                    why.join(" | ")
++                );
++            }
+             if let Some((d, out)) = found {
+                 self.exit_caps.insert(d, (h, out));
+             }
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index 321a97c..9be404a 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -75,6 +75,21 @@ pub use shader::{
+ 
+ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+ 
++/// `LEILA_JOIN_EDGES` (default on; `0` off): empty edge blocks left out of the module
++/// ([`bitcode::Module::skip_empty_edges`]).
++pub fn join_edges() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_JOIN_EDGES").map_or(true, |v| v.trim() != "0"))
++}
++
++/// `LEILA_LOOP_EXIT` (default on; `0` off): loops of every stage keep one exit, the iteration limit folded
++/// into the branch that dominates their latches (`Lower::find_exit_caps`), instead of a return from
++/// inside the loop. Mesh programs always do.
++pub fn loop_exit() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_LOOP_EXIT").map_or(true, |v| v.trim() != "0"))
++}
++
+ pub fn loop_limit() -> u32 {
+     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+     *LIMIT.get_or_init(|| {
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index c210574..95d5753 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -982,6 +982,9 @@ impl Shader {
+         self.m.named_md("dx.shaderModel", vec![sm]);
+         self.m.named_md("dx.entryPoints", vec![entry]);
+ 
++        if super::join_edges() {
++            self.m.skip_empty_edges();
++        }
+         self.m.single_latches();
+         let bitcode = self.m.write();
+         super::bitcode::census::note(&self.m, &bitcode);
+-- 
+2.49.0.windows.1
+

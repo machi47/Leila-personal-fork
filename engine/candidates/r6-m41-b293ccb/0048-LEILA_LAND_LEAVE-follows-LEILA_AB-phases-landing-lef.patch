@@ -1,0 +1,42 @@
+From b476f8e132f8ee4c93c0e534a380c9e471e02b83 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 12:17:30 -0700
+Subject: [PATCH 48/82] LEILA_LAND_LEAVE follows LEILA_AB phases: landing left
+ on the card measured on and off in one session
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/land/leave.rs | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/land/leave.rs b/crates/leila-gpu/src/land/leave.rs
+index 11515ba..9832b82 100644
+--- a/crates/leila-gpu/src/land/leave.rs
++++ b/crates/leila-gpu/src/land/leave.rs
+@@ -45,13 +45,22 @@ fn parse(text: &str) -> Vec<(usize, usize)> {
+     apart
+ }
+ 
++/// With LEILA_AB naming LEILA_LAND_LEAVE, the list holds only in the A/B phases that turn it on (one session, the
++/// same scenes on and off).
++fn phase_off() -> bool {
++    crate::ab::pick("LEILA_LAND_LEAVE") == Some(false)
++}
++
+ pub(crate) fn on() -> bool {
+-    !ranges().is_empty()
++    !ranges().is_empty() && !phase_off()
+ }
+ 
+ static LEFT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+ 
+ pub(crate) fn leaves(at: usize, len: usize) -> bool {
++    if phase_off() {
++        return false;
++    }
+     let r = ranges();
+     let i = r.partition_point(|&(from, _)| from <= at);
+     let left = i > 0 && at + len <= r[i - 1].1;
+-- 
+2.49.0.windows.1
+

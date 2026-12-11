@@ -1,0 +1,140 @@
+From e84a1f28555a547445d992fcfff26265bd11d083 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 21:00:44 -0700
+Subject: [PATCH 60/82] M11: census of landed bytes taken again
+ (LEILA_ALIAS_MAP=1), classified at the report by the shadows over the other
+ views
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/inplace.rs |  8 +++-
+ crates/leila-gpu/src/shadow.rs  | 75 +++++++++++++++++++++++++++++++++
+ 2 files changed, 82 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index 6fa7c58..31bd75a 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -660,19 +660,25 @@ pub(crate) fn pair_of(a: u64, n: u64, b: u64, m: u64) -> Option<(Pair, u64)> {
+     Some((kind, hi - lo))
+ }
+ 
++pub(crate) fn alias_map_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_ALIAS_MAP").is_some_and(|v| v == "1"))
++}
++
+ /// Once, in gameplay (`LEILA_ALIAS_MAP=1`, at frame `LEILA_ALIAS_MAP_FRAME`, 3000 unless set): every section with
+ /// views sharing physical bytes, how the views relate (same range, one inside another, partly shared; adjacent in
+ /// the title's addresses, as a ring mapped twice would be), and how many bytes each relation shares. Decides the
+ /// canonical representation of title memory seen through more than one address.
+ pub(crate) fn alias_map_once() {
+     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+-    if !std::env::var_os("LEILA_ALIAS_MAP").is_some_and(|v| v == "1") {
++    if !alias_map_on() {
+         return;
+     }
+     let at: u64 = std::env::var("LEILA_ALIAS_MAP_FRAME").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(3000);
+     if crate::frame::current() < at || DONE.swap(true, Ordering::Relaxed) {
+         return;
+     }
++    crate::shadow::retake_report();
+     let v = views();
+     let mut by: BTreeMap<(usize, u64), Vec<(usize, usize, u64)>> = BTreeMap::new();
+     for (&base, &(bytes, section, offset)) in &v.views {
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index f0f7fd0..637082d 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -7946,6 +7946,11 @@ impl Shadow {
+                 at = next;
+             }
+         }
++        if crate::inplace::alias_map_on()
++            && let Some(&(at, _, _)) = runs.iter().find(|r| r.2)
++        {
++            retake_census(self, at, runs.iter().filter(|r| r.2).map(|r| (r.1 - r.0) as u64).sum());
++        }
+         let mut dirty_runs: Vec<(usize, usize)> = Vec::new();
+         let (mut echo_same, mut echo_diff) = (0u64, 0u64);
+         let mut onepass = self.onepass_emitter();
+@@ -9649,6 +9654,76 @@ fn window_shared(start: u64, len: u64, loose: &BTreeMap<(u64, u64), Arc<Shadow>>
+     Some(shadow)
+ }
+ 
++/// Census (`LEILA_ALIAS_MAP=1`): landed bytes a shadow takes again from title memory, by how the shadow relates to
++/// those over the other views of the same pages: which kind each is, and whether the other one, laid over this
++/// one's view, starts at the same place and has the same length, contains it, or only overlaps it.
++static RETAKE: Mutex<BTreeMap<(u64, u64, &'static str, usize), (u64, u64)>> = Mutex::new(BTreeMap::new());
++
++fn shadow_kind(s: &Shadow) -> &'static str {
++    match (s.window, s.place.is_some(), s.card.is_some()) {
++        (true, true, _) => "window placed",
++        (true, false, true) => "window card",
++        (true, false, false) => "window host",
++        (false, true, _) => "buffer placed",
++        (false, false, true) => "buffer card",
++        (false, false, false) => "buffer host",
++    }
++}
++
++/// Hot path: only the shadow's range, kind and first 64 KiB page; classified at the report, outside every lock.
++fn retake_census(b: &Shadow, at: usize, bytes: u64) {
++    let key = (b.start, b.len, shadow_kind(b), at & !((64 << 10) - 1));
++    let mut map = RETAKE.lock().unwrap_or_else(|e| e.into_inner());
++    let entry = map.entry(key).or_default();
++    entry.0 += 1;
++    entry.1 += bytes;
++}
++
++pub(crate) fn retake_report() {
++    let taken: Vec<((u64, u64, &'static str, usize), (u64, u64))> =
++        RETAKE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (*k, *v)).collect();
++    let mut classes: BTreeMap<String, (u64, u64)> = BTreeMap::new();
++    for ((b_start, b_len, b_kind, page), (n, bytes)) in taken {
++        let mut class: Option<String> = None;
++        for other in crate::inplace::pages_of(page) {
++            if other == page {
++                continue;
++            }
++            // This shadow's range laid over the other view.
++            let Some(b_there) = (b_start as usize).checked_add(other).and_then(|v| v.checked_sub(page)) else { continue };
++            let b_end = b_there + b_len as usize;
++            let mut found: Vec<Arc<Shadow>> = peek_overlapping(other as u64, 1);
++            found.extend(alias_window((other & !(window() as usize - 1)) as u64, window()));
++            if let Some(a) = found.into_iter().find(|a| (a.start, a.len) != (b_start, b_len)) {
++                let (a_start, a_end) = (a.start as usize, (a.start + a.len) as usize);
++                let rel = if a_start == b_there && a_end == b_end {
++                    "same range"
++                } else if a_start <= b_there && b_end <= a_end {
++                    "contains it"
++                } else if b_there <= a_start && a_end <= b_end {
++                    "inside it"
++                } else {
++                    "overlaps"
++                };
++                class = Some(format!("{b_kind} <- {} ({rel})", shadow_kind(&a)));
++                break;
++            }
++        }
++        let class = class.unwrap_or_else(|| format!("{b_kind} <- no shadow over another view now"));
++        let entry = classes.entry(class).or_default();
++        entry.0 += n;
++        entry.1 += bytes;
++    }
++    let mut rows: Vec<(String, (u64, u64))> = classes.into_iter().collect();
++    rows.sort_by(|x, y| y.1.1.cmp(&x.1.1));
++    let total: u64 = rows.iter().map(|r| r.1.1).sum();
++    tracing::info!(
++        "landed bytes taken again (LEILA_ALIAS_MAP), since the start: {:.1} MB; {}",
++        total as f64 / 1048576.0,
++        rows.iter().take(16).map(|(k, (n, b))| format!("{k}: {n} takes {:.1} MB", *b as f64 / 1048576.0)).collect::<Vec<_>>().join("; ")
++    );
++}
++
+ /// A new shadow of a title buffer that is one physical run becomes the one its alias views will share.
+ fn share_register(shadow: &Arc<Shadow>, allow_uav: bool) {
+     let Some(run) = crate::inplace::physical_run(shadow.start as usize, shadow.len as usize) else {
+-- 
+2.49.0.windows.1
+

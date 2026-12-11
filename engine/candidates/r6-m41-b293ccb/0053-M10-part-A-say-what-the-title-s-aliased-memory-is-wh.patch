@@ -1,0 +1,134 @@
+From baf177a4c46ad982c877a0e13eb23cf335194c81 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 17:26:13 -0700
+Subject: [PATCH 53/82] M10 part A: say what the title's aliased memory is when
+ looked up (LEILA_PHYS_IDENTITY)
+
+n080 (r6-m21, sharing on) shared nothing: no registered title buffer met another buffer of the same physical run,
+length and access. A line every 10 s counts buffers that are not one live run, buffers made over an aliased run,
+alias lookups with no matching shadow, and 4 MB windows over pages another view maps, to choose the next coverage.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs   |  1 +
+ crates/leila-gpu/src/shadow.rs | 62 +++++++++++++++++++++++++++++++---
+ 2 files changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 3f912af..c254840 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -703,6 +703,7 @@ fn idle_reclaim() -> bool {
+ 
+ fn sweep() {
+     crate::inplace::tick();
++    crate::shadow::share_report();
+     static ON: OnceLock<bool> = OnceLock::new();
+     if !*ON.get_or_init(|| std::env::var_os("LEILA_SWEEP").is_none_or(|v| v != "0")) {
+         return;
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index 2c9d41e..1cdc0fd 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -9457,11 +9457,58 @@ fn shared_runs() -> std::sync::MutexGuard<'static, Option<SharedRuns>> {
+     SHARED_RUNS.lock().unwrap_or_else(|e| e.into_inner())
+ }
+ 
++/// What the title's aliased memory is, as lookups meet it (LEILA_PHYS_IDENTITY): buffers not one live run (count),
++/// buffers made over an aliased run (count, bytes), alias lookups with no shadow of the same run, length and access
++/// (count, bytes), windows over pages another view maps (count, bytes).
++static SHARE_SEEN: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
++
++fn window_seen(start: u64, len: u64) {
++    if phys_identity() && !crate::inplace::shown_elsewhere(start as usize, (start + len) as usize).is_empty() {
++        SHARE_SEEN[5].fetch_add(1, Ordering::Relaxed);
++        SHARE_SEEN[6].fetch_add(len, Ordering::Relaxed);
++    }
++}
++
++pub(crate) fn share_report() {
++    static NEXT: AtomicU64 = AtomicU64::new(0);
++    if !phys_identity() {
++        return;
++    }
++    let now = crate::host::now_ms();
++    let next = NEXT.load(Ordering::Relaxed);
++    if now < next || NEXT.compare_exchange(next, now + 10_000, Ordering::Relaxed, Ordering::Relaxed).is_err() {
++        return;
++    }
++    let c: [u64; 6] = std::array::from_fn(|i| SHARE_COUNTS[i].load(Ordering::Relaxed));
++    let s: [u64; 7] = std::array::from_fn(|i| SHARE_SEEN[i].load(Ordering::Relaxed));
++    tracing::info!(
++        canonical = c[0],
++        shared = c[1],
++        refused = c[2],
++        retired = c[3],
++        drained = c[4],
++        orphan_landings = c[5],
++        buffers_not_one_run = s[0],
++        buffers_over_aliased_run = s[1],
++        buffers_over_aliased_run_mb = s[2] >> 20,
++        alias_lookups_unmatched = s[3],
++        alias_lookups_unmatched_mb = s[4] >> 20,
++        windows_over_aliased_pages = s[5],
++        windows_over_aliased_pages_mb = s[6] >> 20,
++        "physical identity (LEILA_PHYS_IDENTITY)"
++    );
++}
++
+ /// A new shadow of a title buffer that is one physical run becomes the one its alias views will share.
+ fn share_register(shadow: &Arc<Shadow>, allow_uav: bool) {
+     let Some(run) = crate::inplace::physical_run(shadow.start as usize, shadow.len as usize) else {
++        SHARE_SEEN[0].fetch_add(1, Ordering::Relaxed);
+         return;
+     };
++    if crate::inplace::shared_run(shadow.start as usize, shadow.len as usize).is_some() {
++        SHARE_SEEN[1].fetch_add(1, Ordering::Relaxed);
++        SHARE_SEEN[2].fetch_add(shadow.len, Ordering::Relaxed);
++    }
+     let _ = shadow.shared.set(run);
+     let mut guard = shared_runs();
+     let runs = guard.get_or_insert_with(SharedRuns::default);
+@@ -9479,14 +9526,19 @@ fn share_register(shadow: &Arc<Shadow>, allow_uav: bool) {
+ 
+ /// The live shadow of the same physical run, length and access for a title buffer at `at`, now serving `at` too.
+ fn share_existing(at: u64, len: u64, allow_uav: bool) -> Option<Arc<Shadow>> {
++    let run = crate::inplace::shared_run(at as usize, len as usize)?;
++    let unmatched = || {
++        SHARE_SEEN[3].fetch_add(1, Ordering::Relaxed);
++        SHARE_SEEN[4].fetch_add(len, Ordering::Relaxed);
++        None
++    };
+     if SHARED_VIEWS.load(Ordering::Acquire) == 0 {
+-        return None;
++        return unmatched();
+     }
+-    let run = crate::inplace::shared_run(at as usize, len as usize)?;
+     let mut guard = shared_runs();
+-    let runs = guard.as_mut()?;
++    let Some(runs) = guard.as_mut() else { return unmatched() };
+     let key = (run, len, allow_uav);
+-    let shadow = runs.by_run.get(&key)?.upgrade();
++    let Some(shadow) = runs.by_run.get(&key).map(std::sync::Weak::upgrade) else { return unmatched() };
+     let Some(shadow) = shadow else {
+         runs.by_run.remove(&key);
+         return None;
+@@ -10377,6 +10429,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
+         return Some(shadow.clone());
+     }
+     let shadow = made_window(start, len)?;
++    window_seen(start, len);
+     note(&shadow);
+     map.insert((start, len), shadow.clone());
+     Some(shadow)
+@@ -10517,6 +10570,7 @@ fn grown(address: u64, end: u64, unsized_ask: bool, note: &dyn Fn(&Shadow)) -> O
+     let now = map.range((cell, 0)..(cell + WINDOW, 0)).next().map(|(&key, shadow)| (key, shadow.clone()));
+     let (from, to) = grown_extent(address, reach, now.as_ref().map(|(key, _)| *key));
+     let shadow = made_window(from, to - from)?;
++    window_seen(from, to - from);
+     if let Some((key, old)) = now {
+         use windows::core::Interface;
+         map.remove(&key);
+-- 
+2.49.0.windows.1
+

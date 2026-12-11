@@ -232,6 +232,17 @@
       "name": "bounded-through-i32-phi-select",
       "source": "scratchpad legacy_why2.py (mirror of opt.rs bounded())",
       "result": "looking through i32 phis/selects/bitcasts proves +4 of 652 sites (78a7a69c), 0 elsewhere: the values behind them are loads/rsqrt/fdiv; static finiteness proofs are exhausted"
+    },
+    {
+      "name": "legacy-wave-root-bounds",
+      "source": "scratchpad legacy_why3.py / legacy_region.py (2026-12-10)",
+      "result": "one bounded-roots check per block covers 3-31% of legacy sites: loads and rsqrt are interleaved with the products",
+      "replaced_by": "legacy_wave NaN-checked segments"
+    },
+    {
+      "name": "legacy-wave-greedy-extension",
+      "source": "r6m legacy_wave.rs pre-b293ccb",
+      "result": "extending segments greedily by any use outside the segment raised VGPRs (mean +9..+12) and cut occupancy on 7 of 32 hot CS; replaced by SSA liveness, per-value tests at definition and a min-cut recomputation"
     }
   ],
   "unresolved": [
@@ -242,7 +253,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Implement legacy_wave_specialization in leila-shader (emit/bitcode/opt.rs pass + Tag::Legacy in lower.rs legacy_mul); validate with emit tests and RGA census (compute) and frame_census (pixel, needs a capture run), then ABBA.",
+  "next_action": "Read plan125 (n153 lwA vs n154/n155 lwB vs n156 lwA, r6-m41-lw): if B gains, keep LEGACY_WAVE on and reduce check overhead (fewer tested values, fold tests) and VGPR growth; if neutral, record it and move to physical resource identity for title-buffer copies (the recurring 22 ms prep / 4.3 ms copy-back owner).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -921,15 +932,35 @@
     "targets": "RGP n015 targets table: compression ON for the main 3840x2160 colour/depth targets: no DCC/HTILE loss"
   },
   "legacy_wave_specialization": {
-    "status": "design (2026-12-10), next implementation",
-    "evidence": "legacy_why3.py with roots (loads, sample, rsqrt/sqrt/log/other dx ops, fdiv) assumed bounded: provable legacy sites 467/652 (78a7a69c TL sheen PS), 416/545 (1cd9bc63 TL standard PS), 582/781 (939cfeb9), 95/96 (6318f669 CompositeNMB), 355/577 (5cf00dc3 CS), 299/647 (922e1d0e CS) vs 57-130 today; most remaining blockers are i32 xor/and sign/abs (magnitude-preserving, add to bounded())",
+    "status": "implemented r6m b293ccb (tree 08931d5, build r6-m41-lw); in-game ABBA plan125 (n153-n156) running",
+    "supersedes": "the root-bounds design (single waveAllTrue check per block on bounded roots): the title interleaves loads and rsqrt, so one split per block covered only 3-31% of sites",
     "mechanism": [
-      "opt pass after lowering: legacy selects tagged (Tag::Legacy); bounded_assuming(v, K) treats root values as |x| < 2^K (K ~ 20-24) and proves finiteness of operands under that assumption",
-      "per block: split at the first provable legacy site after its roots are defined; ok = AND over roots of fcmp olt |r|, 2^K (NaN and inf fail); c = waveAllTrue(ok) (wave-uniform scalar branch)",
-      "clone the suffix: fast copy with tagged legacy selects replaced by their fmul (min/cmp dead), slow copy unchanged; join block with phis for suffix values used later, original terminator moved to the join; successor phis re-pointed to the join",
-      "exact in both paths: fast path runs only when every active lane's roots are finite and bounded, which is the precondition of the static proof; otherwise the console-exact emulation runs"
+      "lower.rs legacy_mul tags the RDNA select (Tag::Legacy); bitcode/legacy_wave.rs runs after optimise() when LEGACY and LEGACY_WAVE (rdna bit 16, default on) are set",
+      "segments = runs of a block between side effects (stores, atomics, cmpxchg, volatile loads, phis, void calls, Writes/NoDuplicate calls); sites become plain fmul",
+      "NaN taint through fadd/fsub/fmul/fdiv, float select arms, unary.f32 {6,12,13,21-29,83-86}, tertiary 46, dot 54-56; each tainted value that leaves the segment or feeds a non-propagating instruction is tested once (fcmp uno) at its definition and OR-accumulated",
+      "pixel shaders with derivative ops widen the flag over the quad (3x quadOp); waveAnyTrue -> slow block recomputes the leaving values with the exact form (minimum vertex cut, Edmonds-Karp); join phis merge",
+      "segments with more than LEILA_LEGACY_WAVE_EXT (default 16) recomputed reads are split at the median site; segments returning non-numeric values (pointers, handles) are split at them (DXIL TGSM pointer phis are invalid)"
     ],
-    "expected": "PS: ~0.3 of 1.74 instructions per console instruction removed on the fast path (~17% PS VALU); CS ~10-15%; ceiling for all legacy emulation measured earlier ~2.9 ms",
-    "risks": "code size (slow clone out of line), latency hiding (check at first use, not at load), I-cache on 9-12k-instruction lighting PS"
+    "validation": "GPU test speculated_multiplies_match_the_console_on_the_gpu (zeros, inf, NaN, -0; exact); 80 hottest title shaders (32 CS, 27 PS, 12 MS, 9 VS) translate and pass dxv; 21879 sites, 16041 speculated in 1695 segments, 12257 NaN compares",
+    "offline_rga_32_hottest_cs": {
+      "ext10": "executed VALU -8.3%, all executed -2.4%, ms-weighted occupancy -3.4%, VGPR growth mean 9.2 max 27",
+      "probe2_plain_products_no_check_unsafe": "executed VALU -14.0%, occupancy -2.2%",
+      "probe1_empty_slow_block": "executed VALU -16.0%, occupancy -1.3%",
+      "reading": "checks and slow-block live ranges take about half of the attainable VALU saving; part of the VGPR growth comes from plain products themselves (it appears with no checks); SALU s_or per tested value offsets the all-instruction count"
+    },
+    "tools": "scratchpad isa_fast.py (executed path = static minus skip ranges after s_cmp_eq 0 + s_cbranch_scc1), sweep.sh; shader_census.py takes a trans_dir; emit_one must source scripts/emit_env.sh"
+  },
+  "memory_census_20261210": {
+    "run": "n152-mem (r6-m40-aq + LEILA_PROCESS_MEMORY=1, frame 23261, 23.7 fps)",
+    "process_private_mb": 43855,
+    "working_set_mb": 26835,
+    "split": "title private 10925 + all card memory charged to our commit (DXGI local 17101 + shared 11173; residual stable 4.3-4.7 GB over 12 samples while card memory grew 22.9->28.3 GB) + ours/driver CPU 4656 (heaps 1460, shaders 314, unexplained 2882)",
+    "outside_private": "title physical sections 8021 MB (pagefile-backed; system commit delta 8047); their 13 GB console views and host section windows are aliases",
+    "card_unexplained_mb": 2523,
+    "shared_not_ours_mb": 1490,
+    "mirrors": "9385 MB file views, 7600 discarded, ~1785 kept",
+    "largest_safely_reclaimable": "texture staging pool: 28x64 MB = 1792 MB, only grows (1280->1792), live peak 325 MB over the run; retire rule (>2 empty blocks) never fires because short-lived pieces pin every block; ~1.6 GB, no recurring frame work",
+    "not_safe": "parked texture blocks 1801 MB free+resting but fragmented across 51 blocks with live textures (needs moves)",
+    "recurring_frame_work_owner": "title-buffer host copies (4720 MB on card + 1785 kept mirrors): per frame 3.9 MB up in 158 ranges, 962 compared, 278 fetched, 1.9 ms waits, 4.3 ms copy-back, most of 22 ms prep"
   }
 }

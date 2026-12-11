@@ -1,0 +1,127 @@
+From 7d6b4ecd293696b2929a3eaf1a4b45392f887aec Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 11:53:50 -0700
+Subject: [PATCH 73/82] FidelityFX: list the upscaler versions the loader
+ offers; LEILA_FFX_UPSCALER_VERSION picks one
+
+The title ships FSR 4 INT8 (amd_fidelityfx_upscaler_xbox.dll 4.1.1, a 720p/1080p-input
+model); the PC loader chose provider 4.1.2 for native 3840x2160 input, and its card time is
+not timed (inside the title's lists). The loader's versions are now logged as (id, name) at
+start, and LEILA_FFX_UPSCALER_VERSION=<part of a name> chains an override-version header
+(ffx type 5) into context creation, so the upscaler's cost can be measured against another
+provider. Default unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-hle/src/modules/fidelityfx/pc.rs | 69 ++++++++++++++++++-
+ 1 file changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-hle/src/modules/fidelityfx/pc.rs b/crates/leila-hle/src/modules/fidelityfx/pc.rs
+index 22b1f70..55e905e 100644
+--- a/crates/leila-hle/src/modules/fidelityfx/pc.rs
++++ b/crates/leila-hle/src/modules/fidelityfx/pc.rs
+@@ -11,6 +11,7 @@ use windows_sys::Win32::System::LibraryLoader::{
+ 
+ const UPSCALER_DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
+ const GET_VERSIONS: u64 = 4;
++const OVERRIDE_VERSION: u64 = 5;
+ const GET_PROVIDER_VERSION: u64 = 6;
+ const QUERY_MEMORY_USAGE: u64 = 0x1_0009;
+ const NO_PROVIDER: u32 = 4;
+@@ -52,6 +53,24 @@ struct Api {
+ 
+ static API: OnceLock<Api> = OnceLock::new();
+ 
++/// The upscaler versions the loader offers on this device, as (id, name), and the one LEILA_FFX_UPSCALER_VERSION picks.
++static VERSIONS: OnceLock<(Vec<(u64, String)>, Option<u64>)> = OnceLock::new();
++
++#[repr(C)]
++struct OverrideVersion {
++    header: Header,
++    id: u64,
++}
++
++/// LEILA_FFX_UPSCALER_VERSION=<part of a version name>: the version whose name contains it (the loader's newest otherwise).
++fn chosen_version(versions: &[(u64, String)], asked: Option<&str>) -> Option<u64> {
++    let asked = asked?.trim();
++    if asked.is_empty() {
++        return None;
++    }
++    versions.iter().find(|(_, name)| name.contains(asked)).map(|&(id, _)| id)
++}
++
+ struct Context {
+     handle: Mutex<usize>,
+     created: Created,
+@@ -120,8 +139,35 @@ pub(super) fn init(dir: &Path) -> Result<(), String> {
+     if unsafe { (api.query)(null_mut(), &mut versions.header) } != OK || count == 0 {
+         return Err("the selected device exposes no PC FidelityFX upscaler".to_owned());
+     }
++    let mut ids = vec![0u64; count as usize];
++    let mut names: Vec<*const std::ffi::c_char> = vec![null(); count as usize];
++    versions.ids = ids.as_mut_ptr();
++    versions.names = names.as_mut_ptr();
++    let listed: Vec<(u64, String)> = if unsafe { (api.query)(null_mut(), &mut versions.header) } == OK {
++        ids.iter()
++            .zip(&names)
++            .map(|(&id, &name)| {
++                let name = if name.is_null() { "?".to_owned() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() };
++                (id, name)
++            })
++            .collect()
++    } else {
++        Vec::new()
++    };
++    let asked = std::env::var("LEILA_FFX_UPSCALER_VERSION").ok();
++    let chosen = chosen_version(&listed, asked.as_deref());
++    if asked.is_some() && chosen.is_none() {
++        tracing::warn!(asked = ?asked, "LEILA_FFX_UPSCALER_VERSION names no offered version; the loader's choice stands");
++    }
++    tracing::info!(
++        count,
++        dll = %path.display(),
++        versions = ?listed,
++        chosen = ?chosen,
++        "PC FidelityFX upscaling available"
++    );
++    let _ = VERSIONS.set((listed, chosen));
+     let _ = API.set(api);
+-    tracing::info!(count, dll = %path.display(), "PC FidelityFX upscaling available");
+     Ok(())
+ }
+ 
+@@ -153,6 +199,12 @@ pub(super) fn create(
+         backend.header.next = extension.next;
+     }
+     asked.header.next = &raw mut backend.header;
++    let mut version = OverrideVersion { header: Header { kind: OVERRIDE_VERSION, next: null_mut() }, id: 0 };
++    if let Some(id) = VERSIONS.get().and_then(|(_, chosen)| *chosen) {
++        version.id = id;
++        version.header.next = backend.header.next;
++        backend.header.next = &raw mut version.header;
++    }
+     let code = unsafe { (api.create)(context, &mut asked.header, memory) };
+     if code != OK || context.is_null() {
+         tracing::warn!(code, render = ?asked.max_render, output = ?asked.max_output, "PC FidelityFX context creation failed");
+@@ -316,3 +368,18 @@ pub(super) fn dispatch(slot: *mut *mut c_void, desc: *mut Header) -> Option<u32>
+         streamline::HostUpscaleStatus::Discarded => PARAMETER,
+     })
+ }
++
++#[cfg(test)]
++mod version_tests {
++    use super::chosen_version;
++
++    #[test]
++    fn a_version_is_picked_by_part_of_its_name() {
++        let offered = vec![(41, "4.1.2".to_owned()), (31, "3.1.5".to_owned())];
++        assert_eq!(chosen_version(&offered, Some("3.1")), Some(31));
++        assert_eq!(chosen_version(&offered, Some("4.1")), Some(41));
++        assert_eq!(chosen_version(&offered, Some("2.0")), None);
++        assert_eq!(chosen_version(&offered, None), None);
++        assert_eq!(chosen_version(&offered, Some(" ")), None);
++    }
++}
+-- 
+2.49.0.windows.1
+
