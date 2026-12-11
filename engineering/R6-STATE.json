@@ -243,6 +243,11 @@
       "name": "legacy-wave-greedy-extension",
       "source": "r6m legacy_wave.rs pre-b293ccb",
       "result": "extending segments greedily by any use outside the segment raised VGPRs (mean +9..+12) and cut occupancy on 7 of 32 hot CS; replaced by SSA liveness, per-value tests at definition and a min-cut recomputation"
+    },
+    {
+      "name": "legacy-wave-in-game",
+      "source": "r6m b293ccb (r6-m41-lw), plan125/126/n157/n158",
+      "result": "net negative at native 4K: 21.59 vs 21.88/22.20 FPS, card lists +0.8..0.9 ms, metered +2.2 ms (draw pipelines +1.07, compute neutral). Kept as opt-in (1cc5c75)."
     }
   ],
   "unresolved": [
@@ -253,7 +258,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Read plan125 (n153 lwA vs n154/n155 lwB vs n156 lwA, r6-m41-lw): if B gains, keep LEGACY_WAVE on and reduce check overhead (fewer tested values, fold tests) and VGPR growth; if neutral, record it and move to physical resource identity for title-buffer copies (the recurring 22 ms prep / 4.3 ms copy-back owner).",
+  "next_action": "Measure r6-m42-mv (r6m 9541d3b) against r6-m40-aq-equivalent default (r6m 1cc5c75 build) at native with separate warmed caches; if card time drops, keep and look at 39f0e9ae (ActivateRays) lane-read/swap/scratch growth next; then physical resource identity for title-buffer copies (22 ms prep / 4.3 ms copy-back owner).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -722,7 +727,8 @@
     "kernel": "compute 8bb272e763f76148 (two dispatches of [1,1,1], 1024 threads, list 6 of submission 4 in f111): coalesces a block allocator's free list (heap #39551 1.4 MB, 1024 bucket heads #39549); per-thread pointer chase, one dependent load per iteration in both console and gfx1100 code (RGA: 509 vs 313 instructions, no extra serial loads)",
     "replay_skip_ab": "rtE shaders, f111: 24.51/24.71 ms with it vs 23.19/23.26 without (-1.4 ms; 83 of 84 CUs idle meanwhile)",
     "consumers": "53af89c0 (list 11), 0aa79340 x2 (list 27, also single-group), 970c4fbb (list 39) bind the same heap; overlap needs per-dispatch read/write sets from descriptor contents (frame compiler), not a barrier drop",
-    "status": "open; needs dependency analysis"
+    "status": "open; needs dependency analysis",
+    "closed_20261210": "CS_DefragHeap_ProcessFreeRequests costs 0.01 ms a frame at native in the per-pipeline meter; the 1.4 ms seen earlier was a list-replay artifact. Closed."
   },
   "dx9_multiply_recheck_20261209": {
     "false_alarm": "546 V_MUL_DX9_ZERO_F32 in RGA output of d9978c76 lie after s_endpgm: embedded data disassembled as code; isa_sum.py now cuts at the last s_endpgm",
@@ -948,7 +954,23 @@
       "probe1_empty_slow_block": "executed VALU -16.0%, occupancy -1.3%",
       "reading": "checks and slow-block live ranges take about half of the attainable VALU saving; part of the VGPR growth comes from plain products themselves (it appears with no checks); SALU s_or per tested value offsets the all-instruction count"
     },
-    "tools": "scratchpad isa_fast.py (executed path = static minus skip ranges after s_cmp_eq 0 + s_cbranch_scc1), sweep.sh; shader_census.py takes a trans_dir; emit_one must source scripts/emit_env.sh"
+    "tools": "scratchpad isa_fast.py (executed path = static minus skip ranges after s_cmp_eq 0 + s_cbranch_scc1), sweep.sh; shader_census.py takes a trans_dir; emit_one must source scripts/emit_env.sh",
+    "in_game_20261210": {
+      "runs": "plan125/plan126, r6-m41-lw (b293ccb), native 3840x2160 DLAA, NOFG, separate warmed caches per arm",
+      "fps": {
+        "off_n153": 21.88,
+        "off_n156": 22.2,
+        "on_n155": 21.59,
+        "on_n154": "invalid (cold cache, world at 45 s)"
+      },
+      "card_lists_ms": {
+        "off_n153": 39.45,
+        "off_n156": 39.28,
+        "on_n155": 40.21
+      },
+      "per_pipeline_meter": "n157 on vs n158 off: +2.2 ms total. Compute -0.04 ms over 37 pipelines (2dc364df -0.10, 03c01507 -0.09, 34fb51b8 -0.07 keep occupancy; 8bbcbda6 +0.16, 776d835d +0.11, 922e1d0e +0.08, 5cf00dc3 +0.08, d9978c76 +0.07 are the offline occupancy losers). Draws +1.07 ms (TL_PS sheen +0.17, screen_space +0.16, clearcoat +0.10). Perfect per-pipeline choice would keep at most ~0.75 ms.",
+      "decision": "opt-in: r6m 1cc5c75 makes rdna::DEFAULT = ALL & !LEGACY_WAVE (15); LEILA_RDNA_FLOAT=31 turns it on"
+    }
   },
   "memory_census_20261210": {
     "run": "n152-mem (r6-m40-aq + LEILA_PROCESS_MEMORY=1, frame 23261, 23.7 fps)",
@@ -962,5 +984,21 @@
     "largest_safely_reclaimable": "texture staging pool: 28x64 MB = 1792 MB, only grows (1280->1792), live peak 325 MB over the run; retire rule (>2 empty blocks) never fires because short-lived pieces pin every block; ~1.6 GB, no recurring frame work",
     "not_safe": "parked texture blocks 1801 MB free+resting but fragmented across 51 blocks with live textures (needs moves)",
     "recurring_frame_work_owner": "title-buffer host copies (4720 MB on card + 1785 kept mirrors): per frame 3.9 MB up in 158 ranges, 962 compared, 278 fetched, 1.9 ms waits, 4.3 ms copy-back, most of 22 ms prep"
+  },
+  "translation_bloat_mix_20261210": {
+    "method": "opmix.py: time-weighted opcode delta, console disassembly vs RGA gfx1100 of our translation, 25 hot compute shaders, 9.12 ms a frame",
+    "valu_ratio": "PC VALU 1.95x console; DX9 multiplies explain ~0.38 of the 0.95 extra",
+    "other": "v_cndmask outside DX9 multiplies ~0.17, v_readfirstlane +0.071, v_cmp_eq_i32 +0.056, v_mov/v_swap ~0.07, scalar overhead; console special ops other than mul_legacy are small (rcp 0.019, cube ops 4x0.0009)",
+    "movrel": "7b2c3c1d (0.85 ms, VALU x2.32): +565 v_cmp_eq_i32 and ~580 v_cndmask from v_movrel lowered as 64-register select chains (the console uses a readfirstlane waterfall around v_movreld with M0 from a loop index)",
+    "activate_rays": "39f0e9ae (CS ActivateRays, 0.59 ms, VALU x3.16): readfirstlane 1989 -> 12483, v_swap +4332, v_readlane +2499, scratch_load_b128 spills; source construct not yet identified (no run-time-M0 movrel: the window lowering does not touch it)"
+  },
+  "movrel_window_20261210": {
+    "source": "r6m 9541d3b (tree dba68625a9c1), build r6-m42-mv",
+    "mechanism": "v_movrels/v_movreld/v_movrelsd with a run-time M0 over >= 8 registers go through an internal private [n+1 x i32] array (HLSL static array form): store the window, read/write the element at M0 (slot n when out of range: writes change nothing, reads give 0, as the select chains did), load the window back; exec-guarded writes select at the slot",
+    "probe": "HLSL [64 x i32] local or static array with run-time index on gfx1100: 7 v_movrel, no scratch, 74 VGPRs",
+    "coverage": "26 of 3913 corpus shaders (compute, pixel, mesh, vertex); all 26 pass dxv; hot ones: 7b2c3c1d 0.85 ms, mesh c89489af 0.24, vertex b3ba0ef9 0.20, vertex 4e35b816 0.17, compute 764ca63d 0.11",
+    "offline": "7b2c3c1d on gfx1100: VALU 3254 -> 1957, all instructions 4237 -> 2853, v_cmp_eq_i32 565 -> 21, VGPRs 120 -> 93, no scratch",
+    "validation": "permlane_tests::relative_moves_with_a_run_time_index_go_through_the_window on hardware and WARP (in-window, out-of-window, read==write indices)",
+    "in_game": "pending"
   }
 }
