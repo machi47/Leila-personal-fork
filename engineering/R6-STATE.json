@@ -263,7 +263,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Replay n164 (native capture, r6-m43-diag) with only 7b2c3c1d swapped to the old translation (replay/rtOld40) vs recorded; equal pictures -> keep the movrel window, record +6.3%; different -> find which one matches console semantics before keeping.",
+  "next_action": "Re-run plan129 (n165: native capture with LEILA_PAGE_BUFFERS=0, r6-m44-diag) once the user allows it after the memory-pressure stop; then replay n165 recorded vs --shaders replay/only7b-rtOld40 vs only7b-rtNew43 (confirm '1 of N pipelines made with shaders of the folder given'), compare picture blake3: equal -> keep the movrel window and record +6.3%; different -> find which matches console semantics before keeping. If the n165 replay also loses the device in make_descriptors, bisect make_descriptors per heap (count, kind, versions) with still_there after each heap.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1016,6 +1016,14 @@
     "console": "74594 instructions (333 KB), 49 VGPRs, no scratch, 1377 s_getpc/s_setpc far jumps (direct), 1989 readfirstlane",
     "translation": "DXIL reducible, 1620 blocks, 11 single-exit natural loops, joins with 222/217/179 predecessors (a decision tree whose leaves jump to shared exits)",
     "driver": "gfx1100 ISA 80698 instructions: 256 VGPRs, 1216 B scratch (4784 scratch loads), 12483 readfirstlane, 4754 s_cmp_eq/s_cbranch_scc1 chains over a state number held in a VGPR (values 1..0xa7), 4332 v_swap, 2507 v_readlane: the driver lowers the unstructured joins as a state machine; no other hot CS shows the pattern (cmp-chain <= 50)",
-    "next": "emit structured control flow for multi-exit decision regions (one exit selector per region) and check RGA; bounded by ~0.4 ms"
+    "next": "emit structured control flow for multi-exit decision regions (one exit selector per region) and check RGA; bounded by ~0.4 ms",
+    "unstructured_crossings": "forward edges leaving a branch region before its post-dominator (scratchpad crossing.py over DXIL): 39f0e9ae 7299 over 1257 branches; 5cf00dc3 48/145; 922e1d0e 2/405; 8bbcbda6 3/79; f0c91b4d 4/160 -> 39f0e9ae is the only heavily unstructured hot shader; a structurization pass is scoped to it first"
+  },
+  "movrel_validation_replay_20261210": {
+    "goal": "picture equality of the n164 native frame with 7b2c3c1d old (rtOld40) vs new (movrel window) translation",
+    "n164": "D:/Dev/leila-bench/rec/n164 (r6-m43-diag, LEILA_RECORD_AT=150, launcher defaults incl. LEILA_PAGE_BUFFERS=3): 56 submissions, 212 lists, 55840 resources, 1130 pipelines, 7400 MB; recorder notes CreateReservedResource (14) and UpdateTileMappings (28) unrecorded",
+    "result": "replay (r6-m43-diag and r6-m44-diag, also --buffers sysmem and --debug-layer) loses the device inside make_descriptors (CreateDescriptorHeap returns DXGI_ERROR_DEVICE_REMOVED); device is intact after resources and pipelines (still_there checks, r6m 5487cc6); f111 replays fine on the same card (188.58 ms) so the card is healthy",
+    "hypothesis": "page-buffer reserved resources/tile mappings are not recorded, so views over them are made against stand-ins; untested",
+    "n165": "re-record with LEILA_PAGE_BUFFERS=0 (plan129, r6-m44-diag) was stopped by the Claude Code memory-pressure reaper at the recording point; D:/Dev/leila-bench/rec/n165 is partial (6.6 GB, 4 files) and unusable"
   }
 }
