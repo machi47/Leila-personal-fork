@@ -1,0 +1,76 @@
+From eb1cca4ff1e745e2a5915a3a79b2e1d6b59ce3e3 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 14:15:43 -0700
+Subject: [PATCH 04/92] Size the HUD-less snapshot pool for the submission
+ depth; never generate without it
+
+Four snapshots were routinely all owned (copy -> submit -> present -> two
+in-flight FSR frames), so ~28% of gameplay frames had no HUD-less colour
+(137 of ~190 per interval) and generation was refused, resetting history.
+Generating without it instead (previous commit) warped the interface,
+letterbox and overlay and produced mismatched-input frames, so restore the
+refusal and remove the cause: default 12 snapshots (LEILA_FG_HUDLESS_SNAPSHOTS),
+counting omitted captures.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline.rs     | 11 ++++++++++-
+ crates/leila-gpu/src/streamline/fsr.rs | 12 +++++-------
+ 2 files changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline.rs b/crates/leila-gpu/src/streamline.rs
+index c561fb3..1c43691 100644
+--- a/crates/leila-gpu/src/streamline.rs
++++ b/crates/leila-gpu/src/streamline.rs
+@@ -2135,7 +2135,16 @@ fn fsr_hudless_texture(target: &ID3D12Resource) -> Option<Arc<HudlessSnapshot>>
+     let mut pool = lock(&POOL);
+     if let Some(slot) = pool.iter().find(|slot| Arc::strong_count(slot) == 1 && slot.description == description) { return Some(slot.clone()); }
+     pool.retain(|slot| Arc::strong_count(slot) > 1 || slot.description == description);
+-    if pool.len() >= 4 { once!(warn, "FSR HUD-less snapshots are occupied; this capture is omitted without reusing live pixels"); return None; }
++    // Each snapshot stays owned from its copy through submission, presentation and FSR's two
++    // in-flight frames; at Leila's submission depth four were routinely all occupied, so ~28% of
++    // frames had no HUD-less colour and generation either stopped or warped the interface.
++    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    let most = *MOST.get_or_init(|| std::env::var("LEILA_FG_HUDLESS_SNAPSHOTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(12).max(2));
++    if pool.len() >= most {
++        HUD_COUNTS[HUD_MISSING].fetch_add(1, Relaxed);
++        once!(warn, most, "FSR HUD-less snapshots are occupied; this capture is omitted without reusing live pixels");
++        return None;
++    }
+     let device = &crate::host::host()?.device;
+     let copy = texture(device, [description.Width as u32, description.Height], description.Format, D3D12_RESOURCE_FLAG_NONE, COPY_DEST).ok()?;
+     let slot = Arc::new(HudlessSnapshot { description, texture: copy });
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index fe573f2..d930f1f 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -773,8 +773,6 @@ pub(super) fn take_hudless(captures: &mut Vec<super::Copied>, shown: Option<usiz
+     ownership::take_capture(captures, shown, consumed, |capture| (capture.target, capture.input_id))
+ }
+ 
+-static HUDLESS_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+-
+ #[allow(clippy::too_many_arguments)]
+ pub(crate) fn before_present(
+     device: &ID3D12Device,
+@@ -845,12 +843,12 @@ pub(crate) fn before_present(
+     if fresh.is_some() && super::hudless_wanted() && hudless.is_none() {
+         static SAID: AtomicU64 = AtomicU64::new(0);
+         if SAID.fetch_add(1, Relaxed) % 60 == 0 {
+-            tracing::info!(input_id = ?input_id, host_frame, "FidelityFX HUD-less capture missing for this input, generating without it: {}", super::hudless_held(base.0));
++            tracing::info!(input_id = ?input_id, host_frame, "FidelityFX HUD-less capture missing for this input: {}", super::hudless_held(base.0));
+         }
+-        // Generate without the HUD-less colour rather than refusing: a refusal turns generation
+-        // off for this present and resets interpolation history, so the next frame starts over.
+-        // Without it FSR interpolates the finished image (HUD included) for this one frame.
+-        HUDLESS_FALLBACKS.fetch_add(1, Relaxed);
++        // Never interpolate without the matching HUD-less colour: the interface, letterbox and our
++        // overlay would be warped with the scene. Missing captures are prevented at the source
++        // (snapshot pool sized for the submission depth), not papered over here.
++        reason = Some("matching_hudless_color_unavailable"); fresh = None;
+     }
+     let mut copied_color = None;
+     if fresh.is_some() && async_requested() && hudless.is_some() && captured.as_ref().is_none_or(|copy| copy.owner.is_none()) {
+-- 
+2.49.0.windows.1
+

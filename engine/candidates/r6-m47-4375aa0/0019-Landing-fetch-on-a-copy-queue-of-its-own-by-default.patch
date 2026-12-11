@@ -1,0 +1,35 @@
+From b16db917d90d3f9249a69c19e64716f4d447eff3 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Mon, 7 Dec 2026 20:01:50 -0700
+Subject: [PATCH 19/92] Landing fetch on a copy queue of its own by default
+
+On the main queue the fetch of what shaders wrote ran behind every list sent since the flight:
+landing waited for the card to drain while the sender waited (256 lists in the air) for landing,
+leaving the card idle half the frame (RGP). Measured r67 against r66 (NOFG gameplay): copy-back
+34 -> 4.7 ms a frame, waits for the card 23 -> 4.3 ms, p95 frame 85 -> 63.5 ms, 19.5 -> 21.5 FPS.
+LEILA_RELAY_COPY=0 keeps the main queue.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index bbcfbf8..359448b 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -4310,7 +4310,10 @@ fn relay_exact() -> bool {
+ 
+ fn relay_copy() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+-    *ON.get_or_init(|| std::env::var_os("LEILA_RELAY_COPY").is_some_and(|v| v == "1"))
++    // The landing fetch on a copy queue of its own: on the main queue it ran behind every list sent
++        // since the flight, so landing waited for the card to drain while the sender waited for landing
++        // (measured: 34 ms of copy-back a frame, the card idle half the frame). LEILA_RELAY_COPY=0: main queue.
++        *ON.get_or_init(|| std::env::var_os("LEILA_RELAY_COPY").is_none_or(|v| v != "0"))
+ }
+ 
+ static RELAY_MOVED: std::sync::Condvar = std::sync::Condvar::new();
+-- 
+2.49.0.windows.1
+

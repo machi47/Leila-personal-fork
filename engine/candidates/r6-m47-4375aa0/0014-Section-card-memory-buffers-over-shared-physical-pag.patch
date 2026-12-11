@@ -1,0 +1,335 @@
+From 823f2f18a157b2dee81e8a222fab230799a6eafc Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 19:07:05 -0700
+Subject: [PATCH 14/92] Section card memory: buffers over shared physical pages
+ map onto one device-local home per section
+
+The title maps the same physical pages at several virtual addresses. A title buffer starting on a
+64 KB page whose pages are shown through more than one view now gets a reserved buffer whose tiles
+map onto its physical section's device-local memory (32 MB heaps per section, made on demand) at the
+pages' section offsets, so every alias shares the same GPU bytes. All existing coherence paths stay
+(landing, write watch, uploads); removing the now redundant ones is the next step.
+LEILA_SECTION_CARD=0 turns it off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host/traffic.rs |   1 +
+ crates/leila-gpu/src/inplace.rs      |   1 +
+ crates/leila-gpu/src/lib.rs          |   2 +
+ crates/leila-gpu/src/section_card.rs | 192 +++++++++++++++++++++++++++
+ crates/leila-gpu/src/shadow.rs       |  35 ++++-
+ 5 files changed, 229 insertions(+), 2 deletions(-)
+ create mode 100644 crates/leila-gpu/src/section_card.rs
+
+diff --git a/crates/leila-gpu/src/host/traffic.rs b/crates/leila-gpu/src/host/traffic.rs
+index 40bef25..8a45b18 100644
+--- a/crates/leila-gpu/src/host/traffic.rs
++++ b/crates/leila-gpu/src/host/traffic.rs
+@@ -33,6 +33,7 @@ pub(super) fn line(frames: f64) {
+     let mb = |b: u64| b as f64 / 1e6 / frames.max(1.0);
+     let sum = |way: usize| all.iter().map(|(_, m)| m.bytes[way]).sum::<u64>();
+     let only = |way: usize| all.iter().filter(|(_, m)| m.bytes[1 - way] == 0).map(|(_, m)| m.bytes[way]).sum::<u64>();
++    tracing::info!("{}", crate::section_card::line());
+     tracing::info!(
+         "landings in title memory looked at by refreshes per frame (LEILA_LAND_ECHO=0: sent up): {:.1} MB held already and left, \
+          {:.1} MB the title's too",
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index ddac080..85ada8e 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -532,6 +532,7 @@ static STATS_SECTIONS: AtomicU64 = AtomicU64::new(0);
+ 
+ pub fn title_memory_section_gone(section: usize) {
+     SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.0 != section);
++    crate::section_card::section_gone(section);
+     crate::alias_rt::section_gone(section);
+     crate::port::section_gone(section);
+     #[cfg(feature = "diagnostics")]
+diff --git a/crates/leila-gpu/src/lib.rs b/crates/leila-gpu/src/lib.rs
+index 39caa89..40b3bc8 100644
+--- a/crates/leila-gpu/src/lib.rs
++++ b/crates/leila-gpu/src/lib.rs
+@@ -241,6 +241,8 @@ pub mod stream_retire;
+ #[cfg(windows)]
+ mod shadow;
+ #[cfg(windows)]
++mod section_card;
++#[cfg(windows)]
+ mod tiles;
+ #[cfg(windows)]
+ mod pagebuf;
+diff --git a/crates/leila-gpu/src/section_card.rs b/crates/leila-gpu/src/section_card.rs
+new file mode 100644
+index 0000000..9674f17
+--- /dev/null
++++ b/crates/leila-gpu/src/section_card.rs
+@@ -0,0 +1,192 @@
++//! GPU memory owned per physical section of title memory.
++//!
++//! The title allocates physical pages (XMemAllocatePhysicalPages) and maps them, scattered, at several
++//! virtual addresses (XMemMapPhysicalPages). Leila used to give each virtual buffer its own card buffer, so
++//! a GPU write through one alias reached the others only through the CPU: landed into title memory,
++//! seen by the write watch, read back and sent up again by every other alias.
++//!
++//! Here each physical section gets device-local memory of its own (heaps of `CHUNK` bytes, made when a
++//! page in them is first needed). A title buffer whose pages are shown through more than one view is a
++//! reserved buffer whose 64 KB tiles map onto that memory at the pages' section offsets: the same
++//! mapping the title asked of the console. Every alias then reads and writes the same GPU bytes.
++//!
++//! Buffers only (no layouts or compression to reconcile). Section memory lives until the section goes
++//! and every buffer mapped onto it is gone (the buffers hold their heaps). LEILA_SECTION_CARD=0 is off.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Mutex, OnceLock};
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
++
++const TILE: u64 = 64 << 10;
++const CHUNK_TILES: u32 = 512;
++const CHUNK: u64 = TILE * CHUNK_TILES as u64;
++
++pub(crate) fn on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_SECTION_CARD").map_or(true, |v| v.trim() != "0"))
++}
++
++/// Section handle -> its chunks of device-local memory by chunk number.
++static SECTIONS: Mutex<Option<HashMap<usize, HashMap<u32, ID3D12Heap>>>> = Mutex::new(None);
++
++/// [buffers made, bytes, refused: unaligned, refused: not aliased or not one section, failed]
++pub(crate) static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
++pub(crate) const ST_MADE: usize = 0;
++pub(crate) const ST_BYTES: usize = 1;
++pub(crate) const ST_UNALIGNED: usize = 2;
++pub(crate) const ST_NOT_SHARED: usize = 3;
++pub(crate) const ST_FAILED: usize = 4;
++pub(crate) const ST_CHUNKS: usize = 5;
++
++/// A card buffer for a title buffer over shared physical pages, and the heaps its tiles are on.
++pub(crate) struct Home {
++    pub(crate) buffer: ID3D12Resource,
++    pub(crate) heaps: Vec<ID3D12Heap>,
++    pub(crate) section: usize,
++}
++
++pub(crate) fn section_gone(section: usize) {
++    if let Some(all) = SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
++        all.remove(&section);
++    }
++}
++
++/// The section memory for `start..start+len` if the range is eligible, else None (the caller makes an
++/// ordinary card buffer).
++pub(crate) fn home_for(device: &ID3D12Device, start: u64, len: u64) -> Option<Home> {
++    if !on() || len == 0 {
++        return None;
++    }
++    if start % TILE != 0 {
++        STATS[ST_UNALIGNED].fetch_add(len, Ordering::Relaxed);
++        return None;
++    }
++    let Some((section, _bytes, pages)) = crate::inplace::aliased_section_pages(start as usize, len as usize) else {
++        STATS[ST_NOT_SHARED].fetch_add(len, Ordering::Relaxed);
++        return None;
++    };
++    let tiles = len.div_ceil(TILE);
++    if pages.len() as u64 != tiles {
++        STATS[ST_NOT_SHARED].fetch_add(len, Ordering::Relaxed);
++        return None;
++    }
++    match make(device, section, &pages) {
++        Ok(home) => {
++            STATS[ST_MADE].fetch_add(1, Ordering::Relaxed);
++            STATS[ST_BYTES].fetch_add(tiles * TILE, Ordering::Relaxed);
++            let n = STATS[ST_MADE].load(Ordering::Relaxed);
++            if n <= 8 || n.is_power_of_two() {
++                tracing::info!(
++                    start = format_args!("{start:#x}"),
++                    len,
++                    section = format_args!("{section:#x}"),
++                    first_page = pages.first().copied(),
++                    buffers = n,
++                    mb = STATS[ST_BYTES].load(Ordering::Relaxed) >> 20,
++                    "section card memory: a title buffer over shared physical pages maps onto its section's memory"
++                );
++            }
++            Some(home)
++        }
++        Err(e) => {
++            STATS[ST_FAILED].fetch_add(len, Ordering::Relaxed);
++            crate::once!(warn, error = %e, "section card memory: could not map a buffer onto its section; ordinary card buffers are used");
++            None
++        }
++    }
++}
++
++fn make(device: &ID3D12Device, section: usize, pages: &[u32]) -> windows::core::Result<Home> {
++    let desc = D3D12_RESOURCE_DESC {
++        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++        Width: pages.len() as u64 * TILE,
++        Height: 1,
++        DepthOrArraySize: 1,
++        MipLevels: 1,
++        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
++        ..Default::default()
++    };
++    let mut made: Option<ID3D12Resource> = None;
++    unsafe { device.CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)? };
++    let buffer = made.ok_or_else(windows::core::Error::empty)?;
++    // Heaps for every chunk the pages fall in.
++    let mut by_chunk: Vec<(u32, Vec<(u32, u32)>)> = Vec::new();
++    for (tile, &page) in pages.iter().enumerate() {
++        let (chunk, within) = (page / CHUNK_TILES, page % CHUNK_TILES);
++        match by_chunk.iter_mut().find(|c| c.0 == chunk) {
++            Some(c) => c.1.push((tile as u32, within)),
++            None => by_chunk.push((chunk, vec![(tile as u32, within)])),
++        }
++    }
++    let mut heaps = Vec::with_capacity(by_chunk.len());
++    {
++        let mut all = SECTIONS.lock().unwrap_or_else(|e| e.into_inner());
++        let chunks = all.get_or_insert_with(HashMap::new).entry(section).or_default();
++        for (chunk, _) in &by_chunk {
++            let heap = match chunks.get(chunk) {
++                Some(heap) => heap.clone(),
++                None => {
++                    let heap_desc = D3D12_HEAP_DESC {
++                        SizeInBytes: CHUNK,
++                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
++                        Alignment: 0,
++                        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
++                    };
++                    let mut heap: Option<ID3D12Heap> = None;
++                    unsafe { device.CreateHeap(&heap_desc, &mut heap)? };
++                    let heap = heap.ok_or_else(windows::core::Error::empty)?;
++                    crate::host::name(&heap, || format!("section {section:#x} card memory, chunk {chunk}"));
++                    STATS[ST_CHUNKS].fetch_add(1, Ordering::Relaxed);
++                    chunks.insert(*chunk, heap.clone());
++                    heap
++                }
++            };
++            heaps.push(heap);
++        }
++    }
++    crate::host::with_copy_queue_sync(device, |queue| {
++        for ((_, tiles), heap) in by_chunk.iter().zip(&heaps) {
++            let coordinates: Vec<D3D12_TILED_RESOURCE_COORDINATE> =
++                tiles.iter().map(|&(tile, _)| D3D12_TILED_RESOURCE_COORDINATE { X: tile, Y: 0, Z: 0, Subresource: 0 }).collect();
++            let sizes = vec![D3D12_TILE_REGION_SIZE { NumTiles: 1, ..Default::default() }; tiles.len()];
++            let starts: Vec<u32> = tiles.iter().map(|&(_, within)| within).collect();
++            let counts = vec![1u32; tiles.len()];
++            let flags = vec![D3D12_TILE_RANGE_FLAG_NONE; tiles.len()];
++            unsafe {
++                queue.UpdateTileMappings(
++                    &buffer,
++                    coordinates.len() as u32,
++                    Some(coordinates.as_ptr()),
++                    Some(sizes.as_ptr()),
++                    heap,
++                    starts.len() as u32,
++                    Some(flags.as_ptr()),
++                    Some(starts.as_ptr()),
++                    Some(counts.as_ptr()),
++                    D3D12_TILE_MAPPING_FLAG_NONE,
++                );
++            }
++        }
++    })?;
++    crate::host::name(&buffer, || format!("title buffer on section {section:#x} card memory"));
++    Ok(Home { buffer, heaps, section })
++}
++
++pub(crate) fn line() -> String {
++    let s = |i: usize| STATS[i].load(Ordering::Relaxed);
++    format!(
++        "section card memory (LEILA_SECTION_CARD): {} title buffers over shared physical pages map onto their sections' memory ({} MB, {} chunks of {} MB); \
++         left as before: {} MB not starting on a 64 KB page, {} MB not shared or over several sections, {} MB failed",
++        s(ST_MADE),
++        s(ST_BYTES) >> 20,
++        s(ST_CHUNKS),
++        CHUNK >> 20,
++        s(ST_UNALIGNED) >> 20,
++        s(ST_NOT_SHARED) >> 20,
++        s(ST_FAILED) >> 20
++    )
++}
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index 6ab2d9d..5c26212 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -80,6 +80,8 @@ pub(crate) struct Shadow {
+     mapped: bool,
+     place: Option<ShadowPlacement>,
+     place_keep: Option<std::sync::Arc<crate::inplace::SectionView>>,
++    /// The device-local memory of the physical section this card buffer's tiles map onto (section_card).
++    homes: Vec<windows::Win32::Graphics::Direct3D12::ID3D12Heap>,
+     fallback: (u64, crate::residency::Fallback),
+     before_me: Mutex<Vec<std::sync::Weak<Shadow>>>,
+     taken_over: std::sync::atomic::AtomicBool,
+@@ -323,6 +325,15 @@ impl Drop for CardCpu {
+ 
+ type CardSide = (ID3D12Resource, bool);
+ 
++thread_local! {
++    /// The section-memory card buffer buffer_sides is to use for the buffer being made (section_card).
++    static SECTION_HOME: std::cell::RefCell<Option<ID3D12Resource>> = const { std::cell::RefCell::new(None) };
++}
++
++fn section_card_side(size: u64) -> Option<CardSide> {
++    SECTION_HOME.with_borrow_mut(Option::take).filter(|b| unsafe { b.GetDesc() }.Width >= size).map(|b| (b, true))
++}
++
+ fn buffer_sides(size: u64, make_card: fn(u64) -> Option<CardSide>, counted: &AtomicU64, direct: bool)
+     -> Option<(ID3D12Resource, *mut u8, Option<(CardCpu, bool)>)>
+ {
+@@ -6356,6 +6367,7 @@ impl Shadow {
+             mapped: false,
+             place: None,
+             place_keep: None,
++            homes: Vec::new(),
+             fallback: (0, crate::residency::Fallback::ViewCopy),
+             before_me: Mutex::default(),
+             taken_over: Default::default(),
+@@ -9510,7 +9522,18 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
+             entry.shadow = Some(shadow);
+             return BufferHit::Found(entry.shadow.clone());
+         }
+-        let Some((buffer, data, cpu)) = buffer_sides(size, card_for, &CARD_BYTES[0], false) else {
++        let home = (cards() && host().is_some_and(|h| h.card_ready()))
++            .then(|| host().and_then(|h| crate::section_card::home_for(&h.device, key.0, len)))
++            .flatten();
++        let made = match &home {
++            Some(home) => {
++                CARD_BYTES[0].fetch_add(size, Ordering::Relaxed);
++                SECTION_HOME.with_borrow_mut(|next| *next = Some(home.buffer.clone()));
++                buffer_sides(size, section_card_side, &CARD_BYTES[0], false)
++            }
++            None => buffer_sides(size, card_for, &CARD_BYTES[0], false),
++        };
++        let Some((buffer, data, cpu)) = made else {
+             return BufferHit::Found(None);
+         };
+         let card = cpu.map(|(staging, on_card)| {
+@@ -9562,7 +9585,15 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
+         }
+         let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
+         shadow.card = card;
+-        if shadow.card.as_ref().is_none_or(|c| c.paged.is_none())
++        let homed = home.is_some_and(|home| {
++            let ours = shadow.card.is_some() && windows::core::Interface::as_raw(&shadow.buffer) == windows::core::Interface::as_raw(&home.buffer);
++            if ours {
++                shadow.homes = home.heaps;
++            }
++            ours
++        });
++        if !homed
++            && shadow.card.as_ref().is_none_or(|c| c.paged.is_none())
+             && crate::residency::class_of(&shadow.buffer) != crate::residency::HeapClass::DeviceLocal
+         {
+             shadow.fallback = (size, admission.err().unwrap_or(crate::residency::Fallback::AllocationFailed));
+-- 
+2.49.0.windows.1
+

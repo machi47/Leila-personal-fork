@@ -1,0 +1,77 @@
+From ae326136fa2ebb05e6146ad44323f4681176c9f0 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Mon, 7 Dec 2026 20:24:32 -0700
+Subject: [PATCH 20/92] Offline translation matches the runtime's view
+ settings; isa_dump example prints a container's console machine code
+
+LEILA_HOST_RAW_VIEWS and LEILA_HOST_VIEW_LIMIT give `leila translate` the runtime's raw view twins and
+null slot, so translated DXIL can be compiled and compared offline (RGA) as the game runs it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/translate.rs              |  8 ++++++
+ crates/leila-shader/examples/isa_dump.rs | 33 ++++++++++++++++++++++++
+ 2 files changed, 41 insertions(+)
+ create mode 100644 crates/leila-shader/examples/isa_dump.rs
+
+diff --git a/apps/leila/src/translate.rs b/apps/leila/src/translate.rs
+index 776a066..2525ebe 100644
+--- a/apps/leila/src/translate.rs
++++ b/apps/leila/src/translate.rs
+@@ -241,6 +241,14 @@ pub fn run(
+         leila_shader::emit::set_host_max_wave(n);
+     }
+     leila_shader::emit::set_host_rdna(std::env::var_os("LEILA_HOST_RDNA").is_some_and(|v| v == "1"));
++    // The runtime's view settings (its log line "host view heaps hold N views; raw_twins"), so offline
++    // translation matches what the game runs: LEILA_HOST_RAW_VIEWS=first raw twin, LEILA_HOST_VIEW_LIMIT=null slot.
++    if let Some(n) = std::env::var("LEILA_HOST_RAW_VIEWS").ok().and_then(|v| v.parse().ok()) {
++        leila_shader::emit::set_raw_views(n);
++    }
++    if let Some(n) = std::env::var("LEILA_HOST_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
++        leila_shader::emit::set_view_heap_limit(n);
++    }
+     let dll = validate.then(Validator::default_path).flatten();
+     if validate {
+         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
+diff --git a/crates/leila-shader/examples/isa_dump.rs b/crates/leila-shader/examples/isa_dump.rs
+new file mode 100644
+index 0000000..62374b7
+--- /dev/null
++++ b/crates/leila-shader/examples/isa_dump.rs
+@@ -0,0 +1,33 @@
++//! Print the console machine code inside a title shader container (sp3 text), with a census.
++//! usage: isa_dump FILE.cdxil [--census]
++use leila_shader::{Container, FourCC, gfx10, native};
++
++fn main() {
++    let path = std::env::args().nth(1).expect("a container");
++    let census = std::env::args().any(|a| a == "--census");
++    let bytes = std::fs::read(&path).expect("read");
++    let container = Container::parse(&bytes).expect("container");
++    let part = container.part(FourCC::DXIL).or(container.part(FourCC::ACCC)).expect("no DXIL part").data;
++    for p in native::native_programs(part).expect("programs") {
++        let code = p.patched_code();
++        let insts = gfx10::decode(&code).expect("decode");
++        println!("; {:?} wave64={} vgprs={} instructions={} bytes={}", p.stage, p.wave64, p.vgprs, insts.len(), code.len());
++        if census {
++            let mut counts = std::collections::BTreeMap::<String, usize>::new();
++            for i in &insts {
++                let name = i.name().unwrap_or("?");
++                let key: String = name.split('_').take(2).collect::<Vec<_>>().join("_");
++                *counts.entry(key).or_default() += 1;
++            }
++            let mut v: Vec<_> = counts.into_iter().collect();
++            v.sort_by(|a, b| b.1.cmp(&a.1));
++            for (k, n) in v.iter().take(20) {
++                println!(";   {n:6} {k}");
++            }
++        } else {
++            for i in &insts {
++                println!("  {:6x}: {}", i.offset, i.text(p.wave64));
++            }
++        }
++    }
++}
+-- 
+2.49.0.windows.1
+

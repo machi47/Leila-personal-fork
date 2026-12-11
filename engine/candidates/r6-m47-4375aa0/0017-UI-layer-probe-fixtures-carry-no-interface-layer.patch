@@ -1,0 +1,40 @@
+From bf8e9f8fa1141f2c8170c85e988f39279f16ec3a Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 19:00:52 -0700
+Subject: [PATCH 17/92] UI layer: probe fixtures carry no interface layer
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/probe/fg.rs         | 2 +-
+ crates/leila-gpu/src/streamline/probe/fidelityfx.rs | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/probe/fg.rs b/crates/leila-gpu/src/streamline/probe/fg.rs
+index 6f29356..835a557 100644
+--- a/crates/leila-gpu/src/streamline/probe/fg.rs
++++ b/crates/leila-gpu/src/streamline/probe/fg.rs
+@@ -143,7 +143,7 @@ fn run(size: [u32; 2], frames: u32, lifecycle: bool, focus_wait: std::time::Dura
+             *lock(&SUBMITTED) = Some(Noted { id:NEXT_ID.fetch_add(1,Relaxed)+1,
+                 depth:Source::Fixed(fixture.depth.clone(),SHADER_READ),
+                 motion:Source::Fixed(fixture.motion.clone(),SHADER_READ),camera,frame_ms:16.7,view_space_to_meters:1.0,pose:None });
+-            lock(&HUD_SUBMITTED).push(Copied { id:frame,target:fixture.base.as_raw() as usize,texture:fixture.hud.clone(),input_id:0,owner:None });
++            lock(&HUD_SUBMITTED).push(Copied { id:frame,target:fixture.base.as_raw() as usize,texture:fixture.hud.clone(),input_id:0,owner:None,ui:false });
+             host.present_planes(&fixture.base, SHADER_READ, None, frame, false).ok_or("present/resize failed")?;
+             }
+             let presented = Instant::now();
+diff --git a/crates/leila-gpu/src/streamline/probe/fidelityfx.rs b/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
+index 02ccb12..239310c 100644
+--- a/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
++++ b/crates/leila-gpu/src/streamline/probe/fidelityfx.rs
+@@ -122,7 +122,7 @@ fn phase(host: &crate::host::Host, fixture: &mut Fixture, name: &str, mode: u32,
+                 motion: Source::Snapshot(fixture.inputs.clone(), 1), camera, frame_ms: 16.667, view_space_to_meters: 1.0,
+                 pose: Some(fsr::camera::Pose::LEGACY) });
+             lock(&HUD_SUBMITTED).push(Copied { id: *frame, target: fixture.base.as_raw() as usize,
+-                texture: fixture.hud.clone(), input_id: id, owner: None });
++                texture: fixture.hud.clone(), input_id: id, owner: None, ui: false });
+         }
+         let presenting = Instant::now();
+         host.present_planes(&fixture.base, SHADER_READ, None, *frame, movie).ok_or_else(|| format!("phase {name} round {round}: Present/resize refused"))?;
+-- 
+2.49.0.windows.1
+

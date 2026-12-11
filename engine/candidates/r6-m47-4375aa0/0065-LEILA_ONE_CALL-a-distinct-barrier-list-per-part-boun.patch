@@ -1,0 +1,126 @@
+From 9698080803cfb4d2244a7774ad9fb861f5896863 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 23:52:50 -0700
+Subject: [PATCH 65/92] LEILA_ONE_CALL: a distinct barrier list per part
+ boundary, reused only after its call completed
+
+n116/n117 lost the device (page faults) with one shared closed list standing several times in one call: AMD chains
+the lists of a call by patching each list's end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs | 84 +++++++++++++++++++++++-------------
+ 1 file changed, 53 insertions(+), 31 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index ffccc05..f661898 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -643,37 +643,54 @@ pub(crate) fn one_call() -> bool {
+     *ON.get_or_init(|| crate::switch::on("LEILA_ONE_CALL"))
+ }
+ 
+-fn part_barrier(device: &ID3D12Device) -> Option<ID3D12CommandList> {
+-    static LIST: OnceLock<Option<PartBarrier>> = OnceLock::new();
+-    LIST.get_or_init(|| unsafe {
+-        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
+-        let list: ID3D12GraphicsCommandList =
+-            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
+-        list.ResourceBarrier(&[
+-            D3D12_RESOURCE_BARRIER {
+-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+-                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
++/// A closed list holding only the part barriers, never in flight twice: AMD chains the lists of one call by patching
++/// each list's end, so one list may stand once in a call and only after its last call has completed (n116/n117 lost
++/// the device with one shared list). `done` is the fence value completed now, `after` the value signalled after the
++/// call it goes into.
++fn part_barrier(device: &ID3D12Device, done: u64, after: u64) -> Option<ID3D12CommandList> {
++    static RING: Mutex<Vec<(PartBarrier, u64)>> = Mutex::new(Vec::new());
++    let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some(entry) = ring.iter_mut().find(|e| e.1 <= done) {
++        entry.1 = after;
++        return Some(entry.0.1.clone());
++    }
++    if ring.len() >= 4096 {
++        return None;
++    }
++    let made = unsafe {
++        (|| {
++            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
++            let list: ID3D12GraphicsCommandList =
++                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
++            list.ResourceBarrier(&[
++                D3D12_RESOURCE_BARRIER {
++                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
++                    },
+                 },
+-            },
+-            D3D12_RESOURCE_BARRIER {
+-                Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+-                    Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+-                        pResourceBefore: std::mem::ManuallyDrop::new(None),
+-                        pResourceAfter: std::mem::ManuallyDrop::new(None),
+-                    }),
++                D3D12_RESOURCE_BARRIER {
++                    Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
++                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                        Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
++                            pResourceBefore: std::mem::ManuallyDrop::new(None),
++                            pResourceAfter: std::mem::ManuallyDrop::new(None),
++                        }),
++                    },
+                 },
+-            },
+-        ]);
+-        list.Close().ok()?;
++            ]);
++            list.Close().ok()?;
++            Some(PartBarrier(allocator, list.cast().ok()?))
++        })()
++    }?;
++    if ring.is_empty() {
+         tracing::info!("LEILA_ONE_CALL: joined parts of a submission go in one call, a barrier list between them");
+-        Some(PartBarrier(allocator, list.cast().ok()?))
+-    })
+-    .as_ref()
+-    .map(|p| p.1.clone())
++    }
++    let list = made.1.clone();
++    ring.push((made, after));
++    Some(list)
+ }
+ 
+ static ONE_CALL_STATS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+@@ -9493,13 +9510,18 @@ impl Host {
+             }
+             let signalled = {
+                 let _gpu_owned = crate::gpu_owned::arm(&batch.gpu_owned, *submitted);
+-                let barrier = (one_call() && !cuts.is_empty()).then(|| part_barrier(&self.device)).flatten();
+-                if let Some(barrier) = barrier {
++                let barriers: Option<Vec<ID3D12CommandList>> = (one_call() && !cuts.is_empty())
++                    .then(|| {
++                        let done = unsafe { self.fence.GetCompletedValue() };
++                        (0..cuts.len()).map(|_| part_barrier(&self.device, done, *submitted)).collect()
++                    })
++                    .flatten();
++                if let Some(barriers) = barriers {
+                     let mut joined = Vec::with_capacity(lists.len() + cuts.len());
+                     let mut from = 0;
+                     for (k, to) in cuts.iter().copied().chain([lists.len()]).enumerate() {
+                         if k > 0 {
+-                            joined.push(Some(barrier.clone()));
++                            joined.push(Some(barriers[k - 1].clone()));
+                         }
+                         joined.extend_from_slice(&lists[from..to]);
+                         from = to;
+-- 
+2.49.0.windows.1
+

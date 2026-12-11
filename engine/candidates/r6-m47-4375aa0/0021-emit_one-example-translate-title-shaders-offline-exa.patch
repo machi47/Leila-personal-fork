@@ -1,0 +1,53 @@
+From a7f0e2607673d86b53e97ce3e7ce447a531866f9 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 20:55:19 -0700
+Subject: [PATCH 21/92] emit_one example: translate title shaders offline
+ exactly as the runtime does
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/examples/emit_one.rs | 32 ++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+ create mode 100644 crates/leila-shader/examples/emit_one.rs
+
+diff --git a/crates/leila-shader/examples/emit_one.rs b/crates/leila-shader/examples/emit_one.rs
+new file mode 100644
+index 0000000..4c7ea78
+--- /dev/null
++++ b/crates/leila-shader/examples/emit_one.rs
+@@ -0,0 +1,32 @@
++//! Translate title shader containers exactly as the runtime does on an RDNA host (emit::translate under
++//! with_program, the runtime's host settings), writing each host DXIL as OUT/<hash16>.dxil.
++//! usage: emit_one OUT_DIR FILE.cdxil...   (host settings: LEILA_HOST_MAX_WAVE=64, raw views 1<<21)
++use leila_shader::emit;
++
++fn main() {
++    let mut args = std::env::args().skip(1);
++    let out = std::path::PathBuf::from(args.next().expect("an output folder"));
++    std::fs::create_dir_all(&out).expect("output folder");
++    let wave = std::env::var("LEILA_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
++    emit::set_host_max_wave(wave);
++    emit::set_host_rdna(std::env::var_os("LEILA_HOST_RDNA").is_none_or(|v| v != "0"));
++    let raw: u32 = std::env::var("LEILA_HOST_RAW_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 21);
++    emit::set_raw_views(raw);
++    emit::set_view_heap_limit(raw - 1);
++    let (mut made, mut failed) = (0, 0);
++    for path in args {
++        let bytes = std::fs::read(&path).expect("read");
++        let hash = blake3::hash(&bytes).to_hex();
++        match emit::with_program(&hash[..16], || emit::translate(&bytes)) {
++            Ok(shader) => {
++                std::fs::write(out.join(format!("{}.dxil", &hash[..16])), &shader.dxil).expect("write");
++                made += 1;
++            }
++            Err(e) => {
++                eprintln!("{path}: {e}");
++                failed += 1;
++            }
++        }
++    }
++    eprintln!("{made} translated, {failed} failed");
++}
+-- 
+2.49.0.windows.1
+

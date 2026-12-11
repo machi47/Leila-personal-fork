@@ -1,0 +1,170 @@
+From 1328686ffd334498b6208b6a17f5ebb8b2d78397 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 10:54:36 -0700
+Subject: [PATCH 71/92] Card meter: the title's lists by frame class (heavy vs
+ light frames)
+
+Frames alternate heavy/light at native (lag-1 autocorrelation -0.84; heavy 52.7 ms,
+light 25.2 ms of card time) and the excess did not grow with pixels in older builds.
+Each read pass of the always-on list meter is now weighed against the running mean
+of passes and its lists, by what they bind, go to a heavy or a light table. Every
+256 frames a report lists what the heavy frames add, largest first. No new GPU work.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/cardmeter.rs | 87 +++++++++++++++++++++++++++++++
+ 1 file changed, 87 insertions(+)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index 1165062..ab8348e 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -188,6 +188,12 @@ struct Meter {
+     stats_open: std::collections::HashSet<u32>,
+     stats_wanted: std::collections::HashSet<u32>,
+     pixels_by_pipeline: std::collections::HashMap<String, (u64, u64)>,
++    /// The title's lists read in this pass, by what they bind; merged into `by_class` once the pass is weighed.
++    pass_lists: std::collections::HashMap<String, (u64, u64)>,
++    /// Lists by what they bind, apart for frames heavier [1] and lighter [0] than the running mean, and those frames.
++    by_class: [std::collections::HashMap<String, (u64, u64)>; 2],
++    class_frames: [u64; 2],
++    pass_mean_us: f64,
+ }
+ 
+ unsafe impl Send for Meter {}
+@@ -250,6 +256,10 @@ fn make() -> Option<Meter> {
+             stats_open: Default::default(),
+             stats_wanted: Default::default(),
+             pixels_by_pipeline: Default::default(),
++            pass_lists: Default::default(),
++            by_class: Default::default(),
++            class_frames: [0; 2],
++            pass_mean_us: 0.0,
+             heap,
+             back,
+             mapped: mapped as usize,
+@@ -585,6 +595,54 @@ fn programs_listed() -> usize {
+     *N.get_or_init(|| std::env::var("LEILA_CARD_METER_PROGRAMS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(40))
+ }
+ 
++/// Weighs a read pass (one frame of the title's lists) against the running mean of passes: 1 = heavy, 0 = light.
++fn frame_class(mean_us: &mut f64, total_us: u64) -> usize {
++    let total = total_us as f64;
++    if *mean_us == 0.0 {
++        *mean_us = total;
++    }
++    let heavy = usize::from(total > *mean_us);
++    *mean_us += (total - *mean_us) * 0.05;
++    heavy
++}
++
++/// The title's lists by what they bind, frames heavier than the mean against lighter ones: what the heavy frames add.
++fn class_report_line(tables: [std::collections::HashMap<String, (u64, u64)>; 2], frames: [u64; 2]) {
++    let [light, heavy] = &tables;
++    let per = |t: &std::collections::HashMap<String, (u64, u64)>, f: u64| {
++        t.values().map(|&(_, us)| us).sum::<u64>() as f64 / 1e3 / f.max(1) as f64
++    };
++    let lists = |t: &std::collections::HashMap<String, (u64, u64)>, f: u64| {
++        t.values().map(|&(n, _)| n).sum::<u64>() as f64 / f.max(1) as f64
++    };
++    tracing::info!(
++        "card time of the title's lists by frame class: {} heavy frames {:.1} ms in {:.0} lists, {} light frames {:.1} ms in {:.0} lists;          what the heavy frames add, largest first",
++        frames[1],
++        per(heavy, frames[1]),
++        lists(heavy, frames[1]),
++        frames[0],
++        per(light, frames[0]),
++        lists(light, frames[0])
++    );
++    let mut names: Vec<&String> = heavy.keys().chain(light.keys()).collect();
++    names.sort_unstable();
++    names.dedup();
++    let mut rows: Vec<(f64, f64, f64, f64, f64, &String)> = names
++        .into_iter()
++        .map(|name| {
++            let (hn, hu) = heavy.get(name).copied().unwrap_or((0, 0));
++            let (ln, lu) = light.get(name).copied().unwrap_or((0, 0));
++            let h = hu as f64 / 1e3 / frames[1].max(1) as f64;
++            let l = lu as f64 / 1e3 / frames[0].max(1) as f64;
++            (h - l, h, l, hn as f64 / frames[1].max(1) as f64, ln as f64 / frames[0].max(1) as f64, name)
++        })
++        .collect();
++    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
++    for (diff, h, l, hn, ln, name) in rows.into_iter().take(24) {
++        tracing::info!("  heavy {h:6.2} ms in {hn:5.1} lists, light {l:6.2} ms in {ln:5.1} lists, added {diff:+6.2} ms: {name}");
++    }
++}
++
+ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, frames: f64) {
+     let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+     let mut rows: Vec<(String, (u64, u64, u64))> = table.into_iter().collect();
+@@ -810,6 +868,7 @@ pub(crate) fn collect() {
+     let mut called: Vec<(u64, u64, u64, bool)> = Vec::new();
+     let mut hot = None;
+     let mut list_report = None;
++    let mut class_report: Option<([std::collections::HashMap<String, (u64, u64)>; 2], [u64; 2])> = None;
+     let mut full_report = None;
+     let mut sample_report = None;
+     let mut completed = std::collections::HashMap::new();
+@@ -866,6 +925,9 @@ pub(crate) fn collect() {
+                     e.1 += 1;
+                 }
+                 if let Some(name) = m.names.get(&pair).cloned() {
++                    let e = m.pass_lists.entry(name.clone()).or_insert((0, 0));
++                    e.0 += 1;
++                    e.1 += us;
+                     let e = m.by_name.entry(name).or_insert((0, 0));
+                     e.0 += 1;
+                     e.1 += us;
+@@ -919,9 +981,24 @@ pub(crate) fn collect() {
+         }
+     }
+     m.frames += 1;
++    {
++        let pass = std::mem::take(&mut m.pass_lists);
++        let total: u64 = pass.values().map(|&(_, us)| us).sum();
++        let heavy = frame_class(&mut m.pass_mean_us, total);
++        m.class_frames[heavy] += 1;
++        let table = &mut m.by_class[heavy];
++        for (name, (n, us)) in pass {
++            let e = table.entry(name).or_insert((0, 0));
++            e.0 += n;
++            e.1 += us;
++        }
++    }
+     if m.frames >= 256 {
+         list_report = Some((std::mem::take(&mut m.by_name), m.frames as f64, m.tracker.coalesced()));
+         m.frames = 0;
++        if m.class_frames.iter().all(|&f| f >= 32) {
++            class_report = Some((std::mem::take(&mut m.by_class), std::mem::take(&mut m.class_frames)));
++        }
+     }
+     if pipelines() {
+         m.pipe_frames += 1;
+@@ -960,6 +1037,9 @@ pub(crate) fn collect() {
+             tracing::info!("  card {:6.2} ms a frame in {:5.1} lists: {name}", us as f64 / 1e3 / frames, n as f64 / frames);
+         }
+     }
++    if let Some((tables, frames)) = class_report {
++        class_report_line(tables, frames);
++    }
+     if let Some((table, frames, pixel_table)) = full_report {
+         pipeline_report(table, frames);
+         if let Some(table) = pixel_table { pixel_report(table, frames); }
+@@ -973,6 +1053,13 @@ pub(crate) fn collect() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn alternating_frames_are_told_apart() {
++        let mut mean = 0.0;
++        let classes: Vec<usize> = [40_000, 55_000, 24_000, 55_000, 24_000, 55_000, 24_000].iter().map(|&t| frame_class(&mut mean, t)).collect();
++        assert_eq!(&classes[1..], &[1, 0, 1, 0, 1, 0]);
++    }
++
+     #[test]
+     fn a_program_is_named_as_the_title_wrapped_it() {
+         let mut bytes = b"\0junk\0CS_ShadowRenderTiledCascades_1a2b3c4d_Wrapped\0more".to_vec();
+-- 
+2.49.0.windows.1
+

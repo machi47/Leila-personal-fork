@@ -1,0 +1,1067 @@
+From b293ccbf79cc755a2943b1ed9cb72676d959cc14 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 17:47:51 -0700
+Subject: [PATCH 82/92] Shader translation: speculate DX9 multiplies per wave
+ with a NaN check
+
+The RDNA form of a DX9 (legacy) multiply is select(min(|a|,|b|)==0, +0, a*b),
+three VALU more than a plain product. Plain products differ only where an
+operand is zero and the other infinite or NaN, which yields NaN. The new
+legacy_wave pass splits each block into segments between side effects, runs
+the plain products, tests every value that leaves the segment (or feeds a
+non-propagating instruction) once for NaN, ORs the tests over the quad where
+derivatives need it, and branches on waveAnyTrue to a slow block that
+recomputes the leaving values with the exact form. The values recomputed are
+chosen by a minimum vertex cut; segments that would keep too many values
+alive past the branch (LEILA_LEGACY_WAVE_EXT, default 16) are split, and
+segments that would return pointers or other non-numeric values are split at
+them (DXIL joins numbers only).
+
+Validated: the GPU test dispatches tagged multiplies with zeros, infinities,
+NaN and -0 on the hardware and matches the CPU reference exactly; the 80
+hottest title shaders (32 compute, 27 pixel, 12 mesh, 9 vertex) translate
+and pass dxv. Offline RGA on the 32 hottest compute shaders: executed VALU
+-8.3 %, ms-weighted occupancy -3.4 %.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/examples/emit_one.rs      |   2 +
+ crates/leila-shader/src/emit/bitcode.rs       |   5 +-
+ .../leila-shader/src/emit/bitcode/census.rs   |   2 +-
+ .../src/emit/bitcode/legacy_wave.rs           | 873 ++++++++++++++++++
+ crates/leila-shader/src/emit/bitcode/opt.rs   |   2 +-
+ crates/leila-shader/src/emit/lower.rs         |   4 +-
+ crates/leila-shader/src/emit/mod.rs           |  11 +-
+ crates/leila-shader/src/emit/shader.rs        |  11 +
+ 8 files changed, 905 insertions(+), 5 deletions(-)
+ create mode 100644 crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+
+diff --git a/crates/leila-shader/examples/emit_one.rs b/crates/leila-shader/examples/emit_one.rs
+index 5b19d62..a103022 100644
+--- a/crates/leila-shader/examples/emit_one.rs
++++ b/crates/leila-shader/examples/emit_one.rs
+@@ -39,4 +39,6 @@ fn main() {
+         }
+     }
+     eprintln!("{made} translated, {failed} failed");
++    let [sites, covered, segments, tests, saved] = emit::legacy_wave_totals();
++    eprintln!("legacy multiplies: {sites} sites, {covered} speculated in {segments} segments, {tests} NaN compares, {saved} instructions left out of fast paths");
+ }
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 5c31132..ce7abc9 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -1,6 +1,7 @@
+ use std::collections::{BTreeMap, HashMap};
+ 
+ pub mod census;
++pub mod legacy_wave;
+ pub mod opt;
+ #[cfg(test)]
+ mod native_half_tests;
+@@ -14,6 +15,8 @@ pub(crate) enum Tag {
+     Clamp,
+     Counter,
+     ViewMetadata,
++    /// A lowered DX9 multiply `select(zero test, +0, a * b)` ([`legacy_wave`]).
++    Legacy,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+@@ -501,7 +504,7 @@ impl Module {
+ 
+     pub fn tag(&mut self, v: V, tag: Tag) {
+         if let V::Inst(i) = v
+-            && (tag == Tag::ViewMetadata || census::enabled())
++            && (matches!(tag, Tag::ViewMetadata | Tag::Legacy) || census::enabled())
+         {
+             self.tags.insert(i, tag);
+         }
+diff --git a/crates/leila-shader/src/emit/bitcode/census.rs b/crates/leila-shader/src/emit/bitcode/census.rs
+index 45b9554..d98ef0c 100644
+--- a/crates/leila-shader/src/emit/bitcode/census.rs
++++ b/crates/leila-shader/src/emit/bitcode/census.rs
+@@ -202,7 +202,7 @@ impl Module {
+                     Some(Tag::Guard) => c.counts[k("guard_select")] += 1,
+                     Some(Tag::Clamp) => c.counts[k("clamp")] += 1,
+                     Some(Tag::Counter) => c.counts[k("loop_counter")] += 1,
+-                    Some(Tag::ViewMetadata) | None => {}
++                    Some(Tag::ViewMetadata | Tag::Legacy) | None => {}
+                 }
+                 let _ = V::Inst(i);
+             }
+diff --git a/crates/leila-shader/src/emit/bitcode/legacy_wave.rs b/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+new file mode 100644
+index 0000000..caf1e11
+--- /dev/null
++++ b/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+@@ -0,0 +1,873 @@
++//! Wave-speculated DX9 multiplies (`v_mul_legacy_f32`) on a host without the instruction.
++//!
++//! The RDNA lowering of a console multiply is `select(min(|a|, |b|) == 0, +0, a * b)` wherever neither operand is
++//! proven finite ([`Module::bounded`]): three vector instructions where the console has one, 21 % of the lighting
++//! shaders' console instructions and the largest single source of translated instructions the frame census found.
++//! The select differs from the plain product only when one operand is zero and the other infinite or NaN: the
++//! product is then NaN where the console gives +0 (a -0 product of finite operands is the plain multiply the static
++//! proof already writes).
++//!
++//! Each run of a block between side effects (a segment: no store, atomic, write, volatile load or void instruction)
++//! that holds such multiplies runs them as plain products. A value is tainted when it is a speculated product or a
++//! float operation that keeps a NaN operand NaN (add, sub, mul, div, select arm, fabs, sin, cos, exp, log, frc,
++//! sqrt, rsqrt, rounding, mad, dot, derivatives) of a tainted value, so a tainted value equals its exact value or is
++//! NaN. Tainted values that reach any other use (compare, min, max, saturate, conversion, bitcast, sample coordinate,
++//! any other call) or leave the segment are tested for NaN (`fcmp uno`, where each is made). If any lane of the wave
++//! saw one (any lane of its quad as well, in a pixel shader with derivatives, so helper lanes count), the wave
++//! branches to a block that recomputes, with the exact selects, every value of the segment that depends on a
++//! speculated product and leaves it; the values leaving are joined. Exact: when no tested value is NaN every
++//! dependent value equals its exact value, by induction over the segment (a tainted value is exact or NaN; a NaN
++//! reaching an untainted use or leaving is tested; so untainted uses and the values leaving see exact operands).
++//! What the recomputation needs it reads from the fast path or recomputes, by a minimum vertex cut over the values
++//! the fast path would otherwise keep in registers until the branch (`LEILA_LEGACY_WAVE_EXT`, default 16, splits a
++//! segment whose cut is larger).
++//!
++//! On with the RDNA float lowering: `LEILA_RDNA_FLOAT` bit 16 (`rdna::LEGACY_WAVE`).
++use std::collections::{HashMap, HashSet};
++use std::sync::atomic::{AtomicU64, Ordering};
++
++use super::opt::Effect;
++use super::{Attr, Bin, Cast, Const, Inst, Module, Op, Tag, Term, TypeDef, V, for_each_operand, pred, successors};
++
++/// The most values a recomputation may read from the fast path that the fast path no longer needs: each stays in a
++/// register until the end of the segment. Above it a segment is split at its middle multiply.
++pub(crate) fn extension_limit() -> usize {
++    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *LIMIT.get_or_init(|| std::env::var("LEILA_LEGACY_WAVE_EXT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(16))
++}
++
++/// Diagnostics builds only, never the title's output: `LEILA_LEGACY_WAVE_PROBE=1` leaves the recomputation empty,
++/// `=2` writes plain products with no test, to measure what the structure costs the host compiler.
++fn probe() -> u32 {
++    if !cfg!(feature = "diagnostics") {
++        return 0;
++    }
++    static PROBE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *PROBE.get_or_init(|| std::env::var("LEILA_LEGACY_WAVE_PROBE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
++}
++
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub(crate) struct Speculated {
++    pub sites: u32,
++    pub covered: u32,
++    pub segments: u32,
++    pub tests: u32,
++    pub saved: u32,
++}
++
++static TOTALS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
++
++/// Totals over every translation of the process: sites, sites speculated, segments, NaN compares, instructions the
++/// fast paths leave out.
++pub fn totals() -> [u64; 5] {
++    std::array::from_fn(|i| TOTALS[i].load(Ordering::Relaxed))
++}
++
++const PROPAGATING_UNARY: [u64; 16] = [6, 12, 13, 21, 22, 23, 24, 25, 26, 27, 28, 29, 83, 84, 85, 86];
++const DERIVATIVES: [u64; 9] = [60, 61, 64, 81, 83, 84, 85, 86, 255];
++
++struct Segment {
++    b: usize,
++    lo: usize,
++    hi: usize,
++}
++
++impl Module {
++    fn is_f32(&self, v: V) -> bool {
++        self.types[self.type_of(v).0 as usize] == TypeDef::Float
++    }
++
++    fn is_zero_const(&self, v: V) -> bool {
++        matches!(v, V::Const(c) if matches!(self.consts[c as usize].1, Const::Float(0 | 0x8000_0000)))
++    }
++
++    fn dx_call(&self, v: V, prefix: &str) -> Option<(u64, &[V])> {
++        let V::Inst(i) = v else { return None };
++        let Op::Call(f, args) = &self.insts[i as usize].op else { return None };
++        if !self.funcs[*f as usize].name.starts_with(prefix) {
++            return None;
++        }
++        let (_, code) = self.int_k(*args.first()?)?;
++        Some((code, &args[1..]))
++    }
++
++    /// The product of a lowered DX9 multiply `select(z, +0, a * b)` whose `z` is `a == 0`, `b == 0` or
++    /// `min(|a|, |b|) == 0`.
++    fn legacy_site(&self, i: u32) -> Option<V> {
++        let Op::Select(z, zero, m) = self.insts[i as usize].op else { return None };
++        if !self.is_zero_const(zero) || !self.is_f32(m) {
++            return None;
++        }
++        let V::Inst(mi) = m else { return None };
++        let Op::Bin(Bin::Mul, a, b) = self.insts[mi as usize].op else { return None };
++        let V::Inst(zi) = z else { return None };
++        let Op::Cmp(pred::OEQ, x, y) = self.insts[zi as usize].op else { return None };
++        let asked = match (self.is_zero_const(x), self.is_zero_const(y)) {
++            (false, true) => x,
++            (true, false) => y,
++            _ => return None,
++        };
++        if asked == a || asked == b {
++            return Some(m);
++        }
++        let (36, [p, q]) = self.dx_call(asked, "dx.op.binary.")? else { return None };
++        let abs = |v: V| match self.dx_call(v, "dx.op.unary.") {
++            Some((6, [x])) => Some(*x),
++            _ => None,
++        };
++        let (p, q) = (abs(*p)?, abs(*q)?);
++        ((p, q) == (a, b) || (p, q) == (b, a)).then_some(m)
++    }
++
++    /// Whether a NaN operand of this float instruction always gives a NaN result.
++    fn propagates(&self, i: u32) -> bool {
++        let inst = &self.insts[i as usize];
++        if self.types[inst.ty.0 as usize] != TypeDef::Float {
++            return false;
++        }
++        match &inst.op {
++            Op::Bin(Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv, ..) | Op::Select(..) => true,
++            Op::Call(..) => {
++                let v = V::Inst(i);
++                matches!(self.dx_call(v, "dx.op.unary.f32"), Some((code, _)) if PROPAGATING_UNARY.contains(&code))
++                    || matches!(self.dx_call(v, "dx.op.tertiary.f32"), Some((46, _)))
++                    || matches!(self.dx_call(v, "dx.op.dot"), Some((54..=56, _)))
++            }
++            _ => false,
++        }
++    }
++
++    fn is_boundary(&self, effects: &[Effect], i: u32) -> bool {
++        let inst = &self.insts[i as usize];
++        if self.is_void(inst.ty) {
++            return true;
++        }
++        match &inst.op {
++            Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) | Op::VolatileLoad(..) | Op::Phi(..) => true,
++            Op::Call(f, _) => effects[*f as usize] == Effect::Writes || self.funcs[*f as usize].attr == Some(Attr::NoDuplicate),
++            _ => false,
++        }
++    }
++
++    fn dx_function(&mut self, name: &str, attr: Attr, ret: super::Ty, params: &[super::Ty]) -> u32 {
++        let i32t = self.int(32);
++        let mut all = vec![i32t];
++        all.extend_from_slice(params);
++        let fty = self.func_ty(ret, all);
++        self.ptr(fty);
++        let V::Func(f) = self.function(name, fty, Some(attr), false) else { unreachable!() };
++        f
++    }
++
++    fn make(&mut self, ty: super::Ty, op: Op) -> u32 {
++        self.insts.push(Inst { ty, op });
++        self.insts.len() as u32 - 1
++    }
++
++    /// Speculates the DX9 multiplies tagged [`Tag::Legacy`]; `quads`: a pixel shader whose helper lanes feed
++    /// derivatives, so the test is widened over each quad.
++    pub(crate) fn legacy_wave(&mut self, pixel: bool) -> Speculated {
++        let mut stats = Speculated::default();
++        let reached = self.reached();
++        let effects = self.effects();
++        let mut sites: HashMap<u32, V> = HashMap::new();
++        let mut tagged: Vec<u32> = self.tags.iter().filter(|(_, t)| **t == Tag::Legacy).map(|(i, _)| *i).collect();
++        tagged.sort_unstable();
++        let placed: HashSet<u32> = (0..self.blocks.len())
++            .filter(|&b| reached[b])
++            .flat_map(|b| self.blocks[b].body.iter().copied())
++            .collect();
++        for i in tagged {
++            if placed.contains(&i)
++                && let Some(m) = self.legacy_site(i)
++            {
++                sites.insert(i, m);
++            }
++        }
++        stats.sites = sites.len() as u32;
++        if sites.is_empty() {
++            return stats;
++        }
++        let quads = pixel
++            && placed.iter().any(|&i| {
++                let Op::Call(f, args) = &self.insts[i as usize].op else { return false };
++                self.funcs[*f as usize].name.starts_with("dx.op.")
++                    && args.first().and_then(|&a| self.int_k(a)).is_some_and(|(_, c)| DERIVATIVES.contains(&c))
++            });
++        let blocks = self.blocks.len();
++        let live_out = self.live_out(&reached);
++        for b in (0..blocks).filter(|&b| reached[b]) {
++            let mut segments = Vec::new();
++            let mut lo = 0;
++            let body = self.blocks[b].body.clone();
++            for (k, &i) in body.iter().enumerate().chain(std::iter::once((body.len(), &u32::MAX))) {
++                if i != u32::MAX && !self.is_boundary(&effects, i) {
++                    continue;
++                }
++                if body[lo..k].iter().any(|i| sites.contains_key(i)) {
++                    segments.push(Segment { b, lo, hi: k });
++                }
++                lo = k + 1;
++            }
++            let mut created = Vec::new();
++            for seg in segments.into_iter().rev() {
++                self.speculate(seg, &sites, quads, &live_out[b], &mut created, &mut stats);
++            }
++        }
++        for (total, n) in TOTALS.iter().zip([stats.sites, stats.covered, stats.segments, stats.tests, stats.saved]) {
++            total.fetch_add(u64::from(n), Ordering::Relaxed);
++        }
++        stats
++    }
++
++    /// What the recomputation makes itself: the values that depend on a product and leave (they cannot be read: the
++    /// fast path's may differ), whatever the fast path does not compute, and of the rest the choice between reading
++    /// a value from the fast path (free when it is used after the segment anyway, else one value kept in a register
++    /// until the branch) and recomputing it from its operands, by a minimum vertex cut (max-flow over the values
++    /// the returned ones depend on). Returns the values to recompute and how many values the fast path must keep.
++    fn recomputed(
++        &self,
++        returned: &[u32],
++        pos: &HashMap<u32, usize>,
++        dep: &HashSet<u32>,
++        live: &HashSet<u32>,
++        beyond: &HashSet<u32>,
++    ) -> (HashSet<u32>, usize) {
++        const INF: u32 = 1 << 30;
++        let mut region: Vec<u32> = Vec::new();
++        let mut index: HashMap<u32, usize> = HashMap::new();
++        let mut outer: Vec<u32> = Vec::new();
++        let mut outer_index: HashMap<u32, usize> = HashMap::new();
++        let mut work = returned.to_vec();
++        while let Some(i) = work.pop() {
++            if index.contains_key(&i) {
++                continue;
++            }
++            index.insert(i, region.len());
++            region.push(i);
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = v {
++                    if pos.contains_key(&j) {
++                        if !index.contains_key(&j) {
++                            work.push(j);
++                        }
++                    } else if !outer_index.contains_key(&j) {
++                        outer_index.insert(j, outer.len());
++                        outer.push(j);
++                    }
++                }
++            });
++        }
++        let r = region.len();
++        let (source, sink) = (0usize, 1usize);
++        let hat = |k: usize| 2 + 2 * k;
++        let node = |k: usize| 3 + 2 * k;
++        let outer_hat = |k: usize| 2 + 2 * r + k;
++        let n = 2 + 2 * r + outer.len();
++        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
++        let mut to: Vec<usize> = Vec::new();
++        let mut cap: Vec<u32> = Vec::new();
++        let mut edge = |adj: &mut Vec<Vec<usize>>, u: usize, v: usize, c: u32| {
++            adj[u].push(to.len());
++            to.push(v);
++            cap.push(c);
++            adj[v].push(to.len());
++            to.push(u);
++            cap.push(0);
++        };
++        for &i in returned {
++            edge(&mut adj, source, node(index[&i]), INF);
++        }
++        for (k, &i) in region.iter().enumerate() {
++            let readable = live.contains(&i) && !dep.contains(&i);
++            let c = if !readable { INF } else if beyond.contains(&i) { 0 } else { 1 };
++            if c > 0 {
++                edge(&mut adj, hat(k), node(k), c);
++            }
++            let mut operands = Vec::new();
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = v {
++                    operands.push(j);
++                }
++            });
++            for j in operands {
++                let h = index.get(&j).map_or_else(|| outer_hat(outer_index[&j]), |&k| hat(k));
++                edge(&mut adj, node(k), h, INF);
++            }
++        }
++        for (k, &j) in outer.iter().enumerate() {
++            if !beyond.contains(&j) {
++                edge(&mut adj, outer_hat(k), sink, 1);
++            }
++        }
++        // Edmonds-Karp: the cut is at most the number of values, each augmentation carries at least one.
++        let mut flow = 0usize;
++        loop {
++            let mut via: Vec<Option<usize>> = vec![None; n];
++            let mut seen = vec![false; n];
++            seen[source] = true;
++            let mut queue = std::collections::VecDeque::from([source]);
++            while let Some(u) = queue.pop_front() {
++                if u == sink {
++                    break;
++                }
++                for &e in &adj[u] {
++                    if cap[e] > 0 && !seen[to[e]] {
++                        seen[to[e]] = true;
++                        via[to[e]] = Some(e);
++                        queue.push_back(to[e]);
++                    }
++                }
++            }
++            if !seen[sink] {
++                let cloned = region.iter().enumerate().filter(|(k, _)| seen[node(*k)]).map(|(_, &i)| i).collect();
++                return (cloned, flow);
++            }
++            let mut bottleneck = INF;
++            let mut v = sink;
++            while let Some(e) = via[v] {
++                bottleneck = bottleneck.min(cap[e]);
++                v = to[e ^ 1];
++            }
++            let mut v = sink;
++            while let Some(e) = via[v] {
++                cap[e] -= bottleneck;
++                cap[e ^ 1] += bottleneck;
++                v = to[e ^ 1];
++            }
++            flow += bottleneck as usize;
++            assert!(bottleneck < INF, "an unbounded cut");
++        }
++    }
++
++    /// The values live at the end of each block (SSA liveness: a phi's operand is live at the end of its block).
++    fn live_out(&self, reached: &[bool]) -> Vec<HashSet<u32>> {
++        let n = self.blocks.len();
++        let mut defs: Vec<HashSet<u32>> = vec![HashSet::new(); n];
++        let mut exposed: Vec<HashSet<u32>> = vec![HashSet::new(); n];
++        let mut from_phis: Vec<HashSet<u32>> = vec![HashSet::new(); n];
++        for b in (0..n).filter(|&b| reached[b]) {
++            let blk = &self.blocks[b];
++            defs[b].extend(blk.phis.iter().chain(&blk.body));
++            for &i in &blk.body {
++                for_each_operand(&self.insts[i as usize].op, |v| {
++                    if let V::Inst(j) = v
++                        && !defs[b].contains(&j)
++                    {
++                        exposed[b].insert(j);
++                    }
++                });
++            }
++            if let Some(Term::CondBr(V::Inst(j), ..)) = blk.term
++                && !defs[b].contains(&j)
++            {
++                exposed[b].insert(j);
++            }
++            for &i in &blk.phis {
++                if let Op::Phi(incoming) = &self.insts[i as usize].op {
++                    for &(v, from) in incoming {
++                        if let V::Inst(j) = v
++                            && from < n
++                        {
++                            from_phis[from].insert(j);
++                        }
++                    }
++                }
++            }
++        }
++        let mut live_in: Vec<HashSet<u32>> = vec![HashSet::new(); n];
++        let mut live_out: Vec<HashSet<u32>> = from_phis.clone();
++        let mut changed = true;
++        while changed {
++            changed = false;
++            for b in (0..n).rev().filter(|&b| reached[b]) {
++                let mut out = from_phis[b].clone();
++                for &t in successors(self.blocks[b].term).iter() {
++                    out.extend(live_in[t].iter().copied());
++                }
++                let mut inn = exposed[b].clone();
++                inn.extend(out.iter().copied().filter(|v| !defs[b].contains(v)));
++                if inn.len() != live_in[b].len() || out.len() != live_out[b].len() {
++                    changed = true;
++                }
++                live_in[b] = inn;
++                live_out[b] = out;
++            }
++        }
++        live_out
++    }
++
++    fn speculate(
++        &mut self,
++        seg: Segment,
++        sites: &HashMap<u32, V>,
++        quads: bool,
++        live_out: &HashSet<u32>,
++        created: &mut Vec<usize>,
++        stats: &mut Speculated,
++    ) {
++        let Segment { b, lo, hi } = seg;
++        let body: Vec<u32> = self.blocks[b].body[lo..hi].to_vec();
++        let pos: HashMap<u32, usize> = body.iter().enumerate().map(|(k, &i)| (i, k)).collect();
++        let fast = |v: V| match v {
++            V::Inst(i) => sites.get(&i).copied().unwrap_or(v),
++            _ => v,
++        };
++        let mut dep: HashSet<u32> = HashSet::new();
++        let mut taint: HashSet<u32> = HashSet::new();
++        let mut here = Vec::new();
++        for &i in &body {
++            if sites.contains_key(&i) {
++                here.push(i);
++                dep.insert(i);
++                taint.insert(i);
++                continue;
++            }
++            let mut d = false;
++            let mut t = false;
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = v {
++                    d |= dep.contains(&j);
++                    t |= taint.contains(&j);
++                }
++            });
++            if d {
++                dep.insert(i);
++            }
++            if t && self.propagates(i) {
++                taint.insert(i);
++            }
++        }
++        if here.is_empty() {
++            return;
++        }
++        // Values live after the segment: live out of the block, used later in it, or by blocks made for its later
++        // segments.
++        let mut beyond: HashSet<u32> = live_out.clone();
++        let note = |op: &Op, beyond: &mut HashSet<u32>| {
++            for_each_operand(op, |v| {
++                if let V::Inst(j) = v {
++                    beyond.insert(j);
++                }
++            })
++        };
++        let blk = &self.blocks[b];
++        for &i in &blk.body[hi..] {
++            note(&self.insts[i as usize].op, &mut beyond);
++        }
++        for &c in created.iter() {
++            let made = &self.blocks[c];
++            for &i in made.phis.iter().chain(&made.body) {
++                note(&self.insts[i as usize].op, &mut beyond);
++            }
++            if let Some(Term::CondBr(V::Inst(j), ..)) = made.term {
++                beyond.insert(j);
++            }
++        }
++        if let Some(Term::CondBr(V::Inst(j), ..)) = blk.term {
++            beyond.insert(j);
++        }
++        let leaving: Vec<u32> = body.iter().copied().filter(|i| beyond.contains(i)).collect();
++        // What the fast path computes: the values leaving, with products for the selects.
++        let mut live: HashSet<u32> = HashSet::new();
++        let mut work: Vec<u32> = Vec::new();
++        for &i in &leaving {
++            if let V::Inst(j) = fast(V::Inst(i))
++                && pos.contains_key(&j)
++                && live.insert(j)
++            {
++                work.push(j);
++            }
++        }
++        while let Some(i) = work.pop() {
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = fast(v)
++                    && pos.contains_key(&j)
++                    && live.insert(j)
++                {
++                    work.push(j);
++                }
++            });
++        }
++        // Tainted values to test: those leaving and those a live untainted use reads.
++        let mut tested: Vec<V> = Vec::new();
++        let mut seen: HashSet<V> = HashSet::new();
++        let mut test = |v: V, tested: &mut Vec<V>| {
++            if seen.insert(v) {
++                tested.push(v);
++            }
++        };
++        for &i in &leaving {
++            if taint.contains(&i) {
++                test(fast(V::Inst(i)), &mut tested);
++            }
++        }
++        for &i in &body {
++            if !live.contains(&i) || taint.contains(&i) {
++                continue;
++            }
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = v
++                    && taint.contains(&j)
++                {
++                    test(fast(v), &mut tested);
++                }
++            });
++        }
++        let saved = body
++            .iter()
++            .filter(|&&i| !live.contains(&i) && !matches!(self.dx_call(V::Inst(i), "dx.op.unary."), Some((6, _))))
++            .count();
++        let compares = tested.len();
++        let cost = compares + if quads { 6 } else { 0 } + 3;
++        // The recomputation: values that depend on a product and leave, and what they need, recomputed or read from
++        // the fast path so that the fewest values stay in registers until the branch.
++        let returned: Vec<u32> = leaving.iter().copied().filter(|i| dep.contains(i)).collect();
++        // DXIL joins numbers only: a pointer, handle or aggregate that depends on a product and leaves is left
++        // between two segments.
++        let numeric = |m: &Self, i: &u32| {
++            matches!(m.types[m.insts[*i as usize].ty.0 as usize], TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double)
++        };
++        if let Some(odd) = returned.iter().copied().filter(|i| !numeric(self, i)).min_by_key(|i| pos[i]) {
++            let at = pos[&odd];
++            self.speculate(Segment { b, lo: lo + at + 1, hi }, sites, quads, live_out, created, stats);
++            self.speculate(Segment { b, lo, hi: lo + at }, sites, quads, live_out, created, stats);
++            return;
++        }
++        let (cloned, reads) = self.recomputed(&returned, &pos, &dep, &live, &beyond);
++        if reads > extension_limit() && here.len() >= 2 {
++            let mid = pos[&here[here.len() / 2]];
++            self.speculate(Segment { b, lo: lo + mid, hi }, sites, quads, live_out, created, stats);
++            self.speculate(Segment { b, lo, hi: lo + mid }, sites, quads, live_out, created, stats);
++            return;
++        }
++        if returned.is_empty() || saved < cost + 4 && !tested.is_empty() {
++            return;
++        }
++        let probe = probe();
++        if tested.is_empty() || probe == 2 {
++            // No product reaches anything but other tainted values that nothing reads: the fast path is exact.
++            for &i in &body {
++                super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++            }
++            stats.covered += here.len() as u32;
++            stats.segments += 1;
++            stats.saved += saved as u32;
++            return;
++        }
++
++        // The recomputation block, from the original instructions.
++        let slow_block = self.new_block();
++        let join = self.new_block();
++        created.extend([slow_block, join]);
++        let mut slow: HashMap<u32, V> = HashMap::new();
++        let mut slow_body = Vec::new();
++        for &i in body.iter().filter(|i| cloned.contains(i) && probe != 1) {
++            let mut inst = self.insts[i as usize].clone();
++            super::opt::map_operands(&mut inst.op, |v| match v {
++                V::Inst(j) => slow.get(&j).copied().unwrap_or(v),
++                _ => v,
++            });
++            let c = self.make(inst.ty, inst.op);
++            slow.insert(i, V::Inst(c));
++            slow_body.push(c);
++        }
++        self.blocks[slow_block].body = slow_body;
++        self.blocks[slow_block].term = Some(Term::Br(join));
++
++        // The fast path: products for the selects, and the NaN tests where their second value is made.
++        let i1 = self.int(1);
++        let order: HashMap<V, usize> = tested
++            .iter()
++            .map(|&v| (v, match v { V::Inst(j) => pos.get(&j).copied().unwrap_or(0), _ => 0 }))
++            .collect();
++        let mut tested = tested;
++        tested.sort_by_key(|v| order[v]);
++        let mut after: HashMap<usize, Vec<u32>> = HashMap::new();
++        let mut any: Option<V> = None;
++        for &x in &tested {
++            let at = order[&x];
++            let u = self.make(i1, Op::Cmp(pred::UNO, x, x));
++            let mut list = vec![u];
++            let acc = match any {
++                None => V::Inst(u),
++                Some(a) => {
++                    let o = self.make(i1, Op::Bin(Bin::Or, a, V::Inst(u)));
++                    list.push(o);
++                    V::Inst(o)
++                }
++            };
++            any = Some(acc);
++            after.entry(at).or_default().extend(list);
++        }
++        for &i in &body {
++            super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++        }
++        let mut tail = Vec::new();
++        let mut flag = any.expect("a tested value");
++        if quads {
++            let i32t = self.int(32);
++            let i8t = self.int(8);
++            let quad = self.dx_function("dx.op.quadOp.i32", Attr::NoUnwind, i32t, &[i32t, i8t]);
++            let wide = self.make(i32t, Op::Cast(Cast::ZExt, flag));
++            tail.push(wide);
++            let mut all = V::Inst(wide);
++            for k in 0..3u8 {
++                let (code, dir) = (self.i32(123), self.i8(k));
++                let read = self.make(i32t, Op::Call(quad, vec![code, V::Inst(wide), dir]));
++                let o = self.make(i32t, Op::Bin(Bin::Or, all, V::Inst(read)));
++                tail.extend([read, o]);
++                all = V::Inst(o);
++            }
++            let zero = self.i32(0);
++            let c = self.make(i1, Op::Cmp(pred::NE, all, zero));
++            tail.push(c);
++            flag = V::Inst(c);
++        }
++        let any_true = self.dx_function("dx.op.waveAnyTrue", Attr::NoUnwind, i1, &[i1]);
++        let code = self.i32(113);
++        let branch = self.make(i1, Op::Call(any_true, vec![code, flag]));
++        tail.push(branch);
++
++        let old = std::mem::take(&mut self.blocks[b].body);
++        let mut front: Vec<u32> = old[..lo].to_vec();
++        for (k, &i) in body.iter().enumerate() {
++            front.push(i);
++            if let Some(list) = after.remove(&k) {
++                front.extend(list);
++            }
++        }
++        front.extend(tail);
++        let rest: Vec<u32> = old[hi..].to_vec();
++        let term = self.blocks[b].term.take();
++        self.blocks[b].body = front;
++        self.blocks[b].term = Some(Term::CondBr(V::Inst(branch), slow_block, join));
++
++        // The join: one phi for each value that depends on a product and leaves.
++        let mut joined: HashMap<u32, V> = HashMap::new();
++        let mut phis = Vec::new();
++        for &i in &returned {
++            let ty = self.insts[i as usize].ty;
++            let other = slow.get(&i).copied().unwrap_or_else(|| fast(V::Inst(i)));
++            let p = self.make(ty, Op::Phi(vec![(fast(V::Inst(i)), b), (other, slow_block)]));
++            joined.insert(i, V::Inst(p));
++            phis.push(p);
++        }
++        let new_phis: HashSet<u32> = phis.iter().copied().collect();
++        self.blocks[join].phis = phis;
++        self.blocks[join].body = rest;
++        self.blocks[join].term = term;
++        let swap = |v: V| match v {
++            V::Inst(j) => joined.get(&j).copied().unwrap_or(v),
++            _ => v,
++        };
++        let succs: Vec<usize> = successors(term).iter().copied().collect();
++        for bb in 0..self.blocks.len() {
++            if bb == slow_block {
++                continue;
++            }
++            let ids: Vec<u32> = if bb == b {
++                self.blocks[bb].phis.clone()
++            } else {
++                self.blocks[bb].phis.iter().chain(&self.blocks[bb].body).copied().collect()
++            };
++            for i in ids {
++                if new_phis.contains(&i) {
++                    continue;
++                }
++                let from_here = succs.contains(&bb);
++                if let Op::Phi(incoming) = &mut self.insts[i as usize].op {
++                    for (v, from) in incoming.iter_mut() {
++                        if *from == b && from_here {
++                            *v = swap(*v);
++                            *from = join;
++                        } else if *from != b {
++                            *v = swap(*v);
++                        }
++                    }
++                } else {
++                    super::opt::map_operands(&mut self.insts[i as usize].op, swap);
++                }
++            }
++            if bb != b
++                && let Some(Term::CondBr(c, t, f)) = self.blocks[bb].term
++            {
++                self.blocks[bb].term = Some(Term::CondBr(swap(c), t, f));
++            }
++        }
++        stats.covered += here.len() as u32;
++        stats.segments += 1;
++        stats.tests += compares as u32;
++        stats.saved += saved as u32;
++    }
++}
++
++#[cfg(all(test, windows))]
++mod tests {
++    use super::super::{Attr, Bin, Cast, Tag, Term, V, pred};
++    use crate::emit::host::{Dispatch, Host, Root, View};
++    use crate::emit::lower::TEST_RDNA;
++    use crate::emit::rdna;
++    use crate::emit::shader::Shader;
++    use crate::emit::{HostShader, with_shader_opt};
++    use crate::native::{HwStage, RootType};
++
++    const LANES: usize = 256;
++
++    fn legacy(a: f32, b: f32) -> f32 {
++        if a == 0.0 || b == 0.0 { 0.0 } else { a * b }
++    }
++
++    fn reference(x: f32, y: f32) -> [f32; 3] {
++        let min = |a: f32, b: f32| if a.is_nan() { b } else if b.is_nan() { a } else { a.min(b) };
++        let saturate = |a: f32| if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
++        let p = legacy(x, y);
++        let q = p + 1.0;
++        let r = legacy(q, x);
++        let s = min(r, 4.0);
++        let t = saturate(q);
++        let u = legacy(s, t) + r;
++        let w = legacy(u, y) * 0.5;
++        [u, w, p]
++    }
++
++    fn inputs() -> Vec<u32> {
++        let mut v = Vec::with_capacity(2 * LANES);
++        for i in 0..LANES {
++            let finite = |k: usize| 0.25 + (k % 13) as f32 * 0.75;
++            let (x, y) = match (i / 64, i % 7) {
++                (0, _) => (finite(i), -finite(i + 3)),
++                (1, 0) => (0.0, finite(i)),
++                (1, _) => (finite(i), finite(i + 5)),
++                (2, 0) => (0.0, f32::INFINITY),
++                (2, 3) => (f32::NAN, 0.0),
++                (2, _) => (finite(i), finite(i + 1)),
++                (_, 0) => (f32::NAN, finite(i)),
++                (_, 1) => (f32::INFINITY, 2.0),
++                (_, 2) => (-0.0, f32::NEG_INFINITY),
++                (_, _) => (finite(i), 1e30),
++            };
++            v.extend([x.to_bits(), y.to_bits()]);
++        }
++        v
++    }
++
++    fn site(s: &mut Shader, c: usize, a: V, b: V) -> V {
++        let f32t = s.t.f32;
++        let m = s.m.bin(c, Bin::Mul, a, b);
++        let (fa, fb) = (
++            s.op(c, "unary.f32", Attr::ReadNone, f32t, 6, &[a]),
++            s.op(c, "unary.f32", Attr::ReadNone, f32t, 6, &[b]),
++        );
++        let asked = s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[fa, fb]);
++        let zero = s.m.f32(0);
++        let z = s.m.cmp(c, pred::OEQ, asked, zero);
++        let v = s.m.select(c, z, zero, m);
++        s.m.tag(v, Tag::Legacy);
++        v
++    }
++
++    fn build(bits: u32) -> HostShader {
++        let old = TEST_RDNA.replace(Some(bits));
++        let dxil = with_shader_opt(super::super::opt::DEFAULT, || {
++            let mut s = Shader::new(false);
++            s.threads = Some([64, 1, 1]);
++            s.user_data = 4;
++            let (e, i32t, f32t) = (s.entry, s.t.i32, s.t.f32);
++            let (k0, k1, k3, k4, k8, k12) = (s.m.i32(0), s.m.i32(1), s.m.i32(3), s.m.i32(4), s.m.i32(8), s.m.i32(12));
++            let tid = s.op(e, "threadId.i32", Attr::ReadNone, i32t, 93, &[k0]);
++            let src = s.heap_handle(e, k0, false, false, (11, 0));
++            let dst = s.heap_handle(e, k1, false, false, (11 | 0x1000, 0));
++            let at = s.m.bin(e, Bin::Mul, tid, k8);
++            let (undef, two, all3) = (s.m.undef(i32t), s.m.i8(3), s.m.i8(7));
++            let res = s.t.res_ret;
++            let pair = s.op(e, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[src, at, undef, two, k4]);
++            let x = s.m.extract(e, pair, 0);
++            let y = s.m.extract(e, pair, 1);
++            let one = s.m.f32(1.0f32.to_bits());
++            let four = s.m.f32(4.0f32.to_bits());
++            let half = s.m.f32(0.5f32.to_bits());
++            let p = site(&mut s, e, x, y);
++            let q = s.m.bin(e, Bin::Add, p, one);
++            let r = site(&mut s, e, q, x);
++            let m = s.op(e, "binary.f32", Attr::ReadNone, f32t, 36, &[r, four]);
++            let t = s.op(e, "unary.f32", Attr::ReadNone, f32t, 7, &[q]);
++            let st = site(&mut s, e, m, t);
++            let u = s.m.bin(e, Bin::Add, st, r);
++            let uy = site(&mut s, e, u, y);
++            let w = s.m.bin(e, Bin::Mul, uy, half);
++            let out = s.m.bin(e, Bin::Mul, tid, k12);
++            let words: Vec<V> = [u, w, p].iter().map(|&v| s.m.cast(e, Cast::Bitcast, v, i32t)).collect();
++            s.op(
++                e,
++                "rawBufferStore.i32",
++                Attr::NoUnwind,
++                s.t.void,
++                140,
++                &[dst, out, undef, words[0], words[1], words[2], undef, all3, k4],
++            );
++            let _ = k3;
++            s.m.terminate(e, Term::Ret);
++            s.finish()
++        });
++        TEST_RDNA.set(old);
++        HostShader {
++            ray_queries: Default::default(),
++            stage: HwStage::Cs,
++            dxil,
++            user_data: (0..4)
++                .map(|d| crate::emit::UserData { index: d, slot: 0, root: RootType::Constants, dword: d })
++                .collect(),
++            samplers: Vec::new(),
++            static_samplers: Vec::new(),
++            root_cbvs: Vec::new(),
++            root_srvs: Vec::new(),
++            root_uavs: Vec::new(),
++            root_indexed_views: Vec::new(),
++        }
++    }
++
++    fn same(a: u32, b: u32) -> bool {
++        let (x, y) = (f32::from_bits(a), f32::from_bits(b));
++        a == b || x.is_nan() && y.is_nan() || x == 0.0 && y == 0.0
++    }
++
++    #[test]
++    fn speculated_multiplies_match_the_console_on_the_gpu() {
++        let before = super::totals();
++        let fast = build(rdna::ALL);
++        let after = super::totals();
++        assert!(after[2] > before[2], "no segment speculated: {before:?} -> {after:?}");
++        let exact = build(rdna::ALL & !rdna::LEGACY_WAVE);
++        if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
++            for s in [&fast, &exact] {
++                let mut copy = s.dxil.clone();
++                v.validate(&mut copy).expect("dxil.dll validation");
++            }
++        }
++        let host = match Host::new(false) {
++            Ok(h) => h,
++            Err(e) => {
++                eprintln!("no SM 6.6 hardware device; skipped ({e})");
++                return;
++            }
++        };
++        let data = inputs();
++        let run = |s: &HostShader| {
++            let (root, pso) = host.compute_pipeline(s).unwrap();
++            let views = [View::RawRange { data: &data, first: 0, count: data.len() as u32, uav: false }, View::RawUav(3 * LANES as u32)];
++            host.dispatch(&root, &pso, &Dispatch { roots: vec![(0, Root::Constants(vec![0; 4]))], views: &views, samplers: &[], groups: [(LANES / 64) as u32, 1, 1] })
++                .unwrap()
++                .remove(0)
++        };
++        let (got, want_exact) = (run(&fast), run(&exact));
++        for i in 0..LANES {
++            let (x, y) = (f32::from_bits(data[2 * i]), f32::from_bits(data[2 * i + 1]));
++            let want = reference(x, y).map(f32::to_bits);
++            for k in 0..3 {
++                assert!(same(got[3 * i + k], want[k]), "lane {i} value {k}: x {x} y {y}: speculated {:#010x} console {:#010x}", got[3 * i + k], want[k]);
++                assert!(same(want_exact[3 * i + k], want[k]), "lane {i} value {k}: exact form {:#010x} console {:#010x}", want_exact[3 * i + k], want[k]);
++            }
++        }
++    }
++}
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index f1fc6fe..3ae890a 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -279,7 +279,7 @@ fn resolve(repl: &[Option<V>], mut v: V) -> V {
+     v
+ }
+ 
+-fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
++pub(super) fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
+     match op {
+         Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
+             *a = f(*a);
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 86ecbe2..c6c1782 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -3941,7 +3941,9 @@ impl<'a> Lower<'a> {
+                 }
+             };
+             let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
+-            return self.s.m.select(c, z, zero, m);
++            let v = self.s.m.select(c, z, zero, m);
++            self.s.m.tag(v, Tag::Legacy);
++            return v;
+         }
+         let m = self.s.m.bin(c, Bin::Mul, a, b);
+         let zero = self.s.m.f32(0);
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index 76271c0..bb98ccd 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -64,6 +64,12 @@ use crate::native::{HwStage, NativeProgram, RootType};
+ use crate::{ShaderError, io, ir, resource, structure};
+ 
+ pub use bitcode::census;
++
++/// Totals of [`bitcode::legacy_wave`] over the process: sites, sites speculated, segments, NaN compares, instructions
++/// left out of the fast paths.
++pub fn legacy_wave_totals() -> [u64; 5] {
++    bitcode::legacy_wave::totals()
++}
+ pub use sampler::StaticSampler;
+ pub use lower::{host_settings, lds_clamped, lds_clamped_mesh, sampled_marks_on, set_host_max_wave, set_host_rdna, with_pixel_mask, with_program};
+ pub use rect::rect_list_gs;
+@@ -296,7 +302,9 @@ pub mod rdna {
+     pub const LEGACY: u32 = 2;
+     pub const MED3: u32 = 4;
+     pub const FRACT: u32 = 8;
+-    pub const ALL: u32 = 15;
++    /// Wave-speculated DX9 multiplies ([`super::bitcode::legacy_wave`]).
++    pub const LEGACY_WAVE: u32 = 16;
++    pub const ALL: u32 = 31;
+ }
+ 
+ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
+@@ -326,6 +334,7 @@ pub fn translation_fingerprint() -> Vec<u8> {
+     }
+     out.extend_from_slice(&lower::host_max_wave().to_le_bytes());
+     out.extend_from_slice(&lower::host_rdna().to_le_bytes());
++    out.extend_from_slice(&(bitcode::legacy_wave::extension_limit() as u32).to_le_bytes());
+     out.extend_from_slice(&shader::view_heap_limit().to_le_bytes());
+     out.extend_from_slice(&shader::raw_views().to_le_bytes());
+     out.extend_from_slice(&loop_limit().to_le_bytes());
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index a367941..a302757 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -659,6 +659,14 @@ impl Shader {
+         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+         if passes != 0 {
+             self.m.optimise(passes);
++            let rdna = super::lower::host_rdna();
++            let speculated = rdna & super::rdna::LEGACY != 0
++                && rdna & super::rdna::LEGACY_WAVE != 0
++                && passes & super::bitcode::opt::DEAD != 0
++                && self.m.legacy_wave(self.pixel).segments > 0;
++            if speculated {
++                self.m.optimise(super::bitcode::opt::DEAD);
++            }
+             let used = self.m.usage();
+             for (flag, used) in [
+                 (flags::ROVS, used.rovs),
+@@ -674,6 +682,9 @@ impl Shader {
+                     self.flags &= !flag;
+                 }
+             }
++            if speculated {
++                self.flags |= flags::WAVE_OPS;
++            }
+         }
+         if self.m.native_half_used() {
+             self.flags |= flags::LOW_PRECISION | flags::NATIVE_LOW_PRECISION;
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,155 @@
+From b127536ceaedf71efa4306182ec9ef986529cddf Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 21:45:37 -0700
+Subject: [PATCH 89/92] Replay: textures viewed in another same-size format are
+ made with those formats castable (our runtime's shared host textures);
+ per-heap device checks found R9G9B9E5 views of R32_UINT removing the device
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/play.rs | 94 ++++++++++++++++++++++++++++-
+ 1 file changed, 92 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 9e6034b..1860c93 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -11,6 +11,9 @@ use windows::Win32::Foundation::RECT;
+ use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_12_0, D3D_PRIMITIVE_TOPOLOGY};
+ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
++
++/// DXGI typeless formats: their views take any format of the family without a castable list.
++const TYPELESS: [u32; 22] = [1, 5, 9, 15, 19, 23, 27, 33, 39, 44, 48, 53, 60, 70, 73, 76, 79, 82, 90, 92, 94, 97];
+ use windows::Win32::Graphics::Dxgi::*;
+ use windows::core::Interface;
+ 
+@@ -856,6 +859,9 @@ impl Player {
+         }
+         let mut failed = 0;
+         let mut moves: BTreeMap<String, (u32, u64)> = BTreeMap::new();
++        let casts = self.view_casts();
++        let device10: Option<ID3D12Device10> = self.device.cast().ok();
++        let mut cast_made = 0usize;
+         for (index, r) in self.frame.resources.iter().enumerate() {
+             if lean.as_ref().is_some_and(|k| !k.contains(&r.id)) {
+                 continue;
+@@ -877,7 +883,51 @@ impl Player {
+                 unsafe { std::mem::transmute::<[u32; 5], D3D12_CLEAR_VALUE>(c) }
+             });
+             let clear = clear.as_ref().map(|c| c as *const _);
+-            let result = unsafe {
++            // A texture the title's views read in another format of the same size (our runtime's shared host
++            // textures, LEILA_ALIAS_SHARE) is made with those formats castable, as the runtime made it; without
++            // them the view is invalid and the device is removed.
++            let castable: Vec<DXGI_FORMAT> = casts.get(&r.id).map_or_else(Vec::new, |f| f.iter().map(|&f| DXGI_FORMAT(f as i32)).collect());
++            let d1 = D3D12_RESOURCE_DESC1 {
++                Dimension: desc.Dimension,
++                Alignment: desc.Alignment,
++                Width: desc.Width,
++                Height: desc.Height,
++                DepthOrArraySize: desc.DepthOrArraySize,
++                MipLevels: desc.MipLevels,
++                Format: desc.Format,
++                SampleDesc: desc.SampleDesc,
++                Layout: desc.Layout,
++                Flags: desc.Flags,
++                SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
++            };
++            let cast_with = device10.as_ref().filter(|_| !castable.is_empty() && !is_buffer);
++            let cast_result = cast_with.map(|d10| unsafe {
++                match &r.place {
++                    Place::Placed { heap, offset } => match self._heaps.get(heap) {
++                        Some(h) => d10.CreatePlacedResource2(h, *offset, &d1, D3D12_BARRIER_LAYOUT_COMMON, clear, Some(&castable), &mut made),
++                        None => Err(windows::core::Error::empty()),
++                    },
++                    Place::Committed { props: p, flags } => {
++                        let p = props(p, moved);
++                        d10.CreateCommittedResource3::<Option<&ID3D12ProtectedResourceSession>, ID3D12Resource>(
++                            &p,
++                            D3D12_HEAP_FLAGS(flags & !DROP),
++                            &d1,
++                            D3D12_BARRIER_LAYOUT_COMMON,
++                            clear,
++                            None,
++                            Some(&castable),
++                            &mut made,
++                        )
++                    }
++                    Place::BackBuffer {} => Err(windows::core::Error::empty()),
++                }
++            });
++            let cast_ok = matches!(cast_result, Some(Ok(()))) && made.is_some();
++            if let Some(Err(e)) = &cast_result {
++                tracing::warn!(id = r.id, error = %e, ?castable, "replay: castable texture not made; made without the casts");
++            }
++            let result = if cast_ok { Ok(()) } else { unsafe {
+                 match &r.place {
+                     Place::Placed { heap, offset } => match self._heaps.get(heap) {
+                         Some(h) => self.device.CreatePlacedResource(
+@@ -921,7 +971,10 @@ impl Player {
+                         )
+                     }
+                 }
+-            };
++            } };
++            if cast_ok {
++                cast_made += 1;
++            }
+             match (result, made) {
+                 (Ok(()), Some(res)) => {
+                     let va = if is_buffer {
+@@ -950,6 +1003,9 @@ impl Player {
+                 self.start.insert(r.id, r.state.clone());
+             }
+         }
++        if cast_made > 0 {
++            self.note(format!("{cast_made} textures made with the other formats their views read castable (our runtime's shared host textures)"));
++        }
+         if failed > 0 {
+             self.note(format!("{failed} resources could not be made again"));
+         }
+@@ -961,6 +1017,40 @@ impl Player {
+         Ok(())
+     }
+ 
++    /// Formats other than a typed texture's own that the frame's views (heap contents, views written during the
++    /// frame, targets and clears) give it.
++    fn view_casts(&self) -> HashMap<u32, std::collections::BTreeSet<u32>> {
++        let mut seen: HashMap<u32, std::collections::BTreeSet<u32>> = HashMap::new();
++        let mut note = |s: &Slot| {
++            if s.described != 0 && s.res != NONE && matches!(s.kind, slot::SRV | slot::UAV | slot::RTV | slot::DSV) {
++                let f = u32::from_le_bytes([s.desc[0], s.desc[1], s.desc[2], s.desc[3]]);
++                if f != 0 {
++                    seen.entry(s.res).or_default().insert(f);
++                }
++            }
++        };
++        for h in &self.frame.descriptor_heaps {
++            h.runs.iter().for_each(|r| note(&r.2));
++        }
++        for sub in &self.frame.submits {
++            sub.views.iter().for_each(|v| note(&v.2));
++        }
++        for c in self.commands.iter().flatten() {
++            match c {
++                Cmd::Targets { colors, depth } => colors.iter().chain(depth.iter()).for_each(&mut note),
++                Cmd::ClearTarget { view, .. } | Cmd::ClearDepth { view, .. } | Cmd::ClearUavFloat { view, .. } => note(view),
++                _ => {}
++            }
++        }
++        let own: HashMap<u32, u32> = self.frame.resources.iter().map(|r| (r.id, r.desc.format as u32)).collect();
++        seen.retain(|id, formats| {
++            let Some(&own) = own.get(id) else { return false };
++            formats.remove(&own);
++            !formats.is_empty() && !TYPELESS.contains(&own)
++        });
++        seen
++    }
++
+     fn make_pipelines(&mut self, shaders: Option<&Path>) -> Result<HashSet<u32>> {
+         for (id, blob) in &self.frame.roots {
+             if self.roots.contains_key(id) {
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,104 @@
+From de7683ea987cc351b7ab98d46f625d08448a42d6 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 13:28:31 -0700
+Subject: [PATCH 77/92] Async queue step 2: a compute host list names only
+ compute states
+
+two_queues::compute_state keeps the states a compute queue may name and turns the shader read of both
+stages into the non-pixel read alone; HostList::for_queue applies it in transition(), settle() and
+list::ensure_state, so the list's first/last states and the prelude that meets them agree. Inactive
+until two_queues::executes().
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs            |  9 +++++++--
+ crates/leila-gpu/src/host/two_queues.rs | 18 ++++++++++++++++++
+ crates/leila-gpu/src/list.rs            |  2 +-
+ 3 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 809b87d..5cba035 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -10580,6 +10580,11 @@ impl HostList {
+             || !self.states.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+     }
+ 
++    /// The state this list may name for a wanted state: on a compute list, only compute states.
++    pub(crate) fn for_queue(&self, state: u32) -> u32 {
++        if self.kind == two_queues::COMPUTE { two_queues::compute_state(state) } else { state }
++    }
++
+     pub(crate) fn transition(
+         &self,
+         resource: crate::object::This,
+@@ -10588,7 +10593,7 @@ impl HostList {
+         let copy = crate::resource::host_copy(resource)?;
+         let texture: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&copy.texture) };
+         let aliased = copy.aliased_rt.is_some().then(|| copy.clone());
+-        let wanted = legal_for(copy.flags(), wanted);
++        let wanted = legal_for(copy.flags(), self.for_queue(wanted));
+         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+         let out = match states.entry(std::sync::Arc::as_ptr(&copy) as usize) {
+             std::collections::hash_map::Entry::Vacant(v) => {
+@@ -10694,7 +10699,7 @@ impl HostList {
+     }
+ 
+     fn settle(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
+-        let wanted = legal_for(copy.flags(), wanted);
++        let wanted = legal_for(copy.flags(), self.for_queue(wanted));
+         self.changed_something();
+         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+         let before = match states.entry(std::sync::Arc::as_ptr(copy) as usize) {
+diff --git a/crates/leila-gpu/src/host/two_queues.rs b/crates/leila-gpu/src/host/two_queues.rs
+index 30374e5..56232ea 100644
+--- a/crates/leila-gpu/src/host/two_queues.rs
++++ b/crates/leila-gpu/src/host/two_queues.rs
+@@ -18,6 +18,13 @@ pub(crate) const NOW: u8 = 8;
+ pub(crate) const COMPUTE_STATES: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800 | 0x40_0000;
+ const PIXEL_READ: u32 = 0x80;
+ 
++/// The state a compute list names for a wanted state: the states a compute queue may name, the shader read of
++/// both stages becoming the non-pixel read alone; a state with none of them becomes COMMON.
++pub(crate) fn compute_state(state: u32) -> u32 {
++    let kept = state & COMPUTE_STATES;
++    if state & PIXEL_READ != 0 { kept | 0x40 } else { kept }
++}
++
+ pub(crate) fn holds_of(first: u32, last: u32) -> u8 {
+     let drawing = (first | last) & !COMPUTE_STATES;
+     if drawing == 0 {
+@@ -463,6 +470,17 @@ mod tests {
+         assert_eq!(after.value, 6);
+     }
+ 
++    #[test]
++    fn compute_lists_name_only_compute_states() {
++        assert_eq!(compute_state(0x40 | 0x80), 0x40);
++        assert_eq!(compute_state(0x80), 0x40);
++        assert_eq!(compute_state(0x8), 0x8);
++        assert_eq!(compute_state(0x400), 0x400);
++        assert_eq!(compute_state(0x1 | 0x40), 0x1 | 0x40);
++        assert_eq!(compute_state(0x4), 0);
++        assert_eq!(compute_state(0x20 | 0x40 | 0x80), 0x40);
++    }
++
+     #[test]
+     fn states_are_sorted_into_what_a_compute_list_may_name() {
+         assert_eq!(holds_of(0x8, 0x40), 0);
+diff --git a/crates/leila-gpu/src/list.rs b/crates/leila-gpu/src/list.rs
+index f652d5b..daca05e 100644
+--- a/crates/leila-gpu/src/list.rs
++++ b/crates/leila-gpu/src/list.rs
+@@ -1157,7 +1157,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) ->
+ pub(crate) fn ensure_state(list: &crate::host::HostList, resource: This, state: u32) {
+     use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES as State;
+     if let Some((texture, before)) = list.transition(resource, state) {
+-        let state = crate::host::legal_state(texture, state);
++        let state = crate::host::legal_state(texture, list.for_queue(state));
+         let barrier = crate::host::transition(texture, State(before as i32), State(state as i32));
+         unsafe { crate::barstat::rb(&list.list, &[barrier]) };
+     }
+-- 
+2.49.0.windows.1
+

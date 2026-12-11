@@ -1,0 +1,142 @@
+From e4573f9f2154d771a574e4b9e8111b840ccb202d Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 00:58:52 -0700
+Subject: [PATCH 68/92] Card empty time booked to the submission phase it
+ overlapped; late key switches join the key only when set
+
+Split::part also adds how much of each preparation phase the card spent with nothing queued (bench runs, card clock
+marks): n121 shows queue-empty time only in the light half of alternating heavy/light frames, while the heavy frame's
+submissions are prepared; this says which phase the card waits on.
+
+KEYED_WHEN_SET keeps every existing shader cache key valid (25f5210 had turned all cached translations away).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs         | 47 ++++++++++++++++++++++++++--
+ crates/leila-gpu/src/shader_cache.rs | 18 ++++++++---
+ 2 files changed, 57 insertions(+), 8 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 358efbd..88e6580 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -12246,15 +12246,37 @@ impl Drop for SubmissionTiming {
+     }
+ }
+ 
+-struct Split(std::cell::Cell<std::time::Instant>, &'static [std::sync::atomic::AtomicU64; 16]);
++/// A submission's preparation by phase: wall time in each, and (bench runs, where the card clock marks the queue
++/// empty) how much of each phase the card spent with nothing queued, i.e. waiting for this preparation.
++struct Split(
++    std::cell::Cell<std::time::Instant>,
++    &'static [std::sync::atomic::AtomicU64; 16],
++    std::cell::Cell<u64>,
++    &'static [std::sync::atomic::AtomicU64; 16],
++);
++
++static SPLIT_EMPTY: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
++static SEND_SPLIT_EMPTY: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+ 
+ impl Split {
+     fn begin() -> Split {
+-        Split(std::cell::Cell::new(std::time::Instant::now()), &SPLIT)
++        Split(std::cell::Cell::new(std::time::Instant::now()), &SPLIT, std::cell::Cell::new(now_us()), &SPLIT_EMPTY)
+     }
+ 
+     fn begin_sending() -> Split {
+-        Split(std::cell::Cell::new(std::time::Instant::now()), &SEND_SPLIT)
++        Split(std::cell::Cell::new(std::time::Instant::now()), &SEND_SPLIT, std::cell::Cell::new(now_us()), &SEND_SPLIT_EMPTY)
++    }
++
++    fn empty_part(&self, i: usize) {
++        let now = now_us();
++        let last = self.2.replace(now);
++        let idle = IDLE_SINCE_US.load(Ordering::Relaxed);
++        if idle != 0 {
++            let from = last.max(idle - 1);
++            if now > from {
++                self.3[i].fetch_add(now - from, Ordering::Relaxed);
++            }
++        }
+     }
+ 
+     fn so_far(&self) -> u64 {
+@@ -12264,10 +12286,29 @@ impl Split {
+     fn part(&self, i: usize) {
+         let now = std::time::Instant::now();
+         self.1[i].fetch_add((now - self.0.replace(now)).as_nanos() as u64, Ordering::Relaxed);
++        self.empty_part(i);
++    }
++}
++
++fn empty_split_line(frames: f64) {
++    const NAMES: [&str; 16] = [
++        "write watch", "under flights' writes", "lists' steps", "snapshots", "card copies", "sending", "6", "7",
++        "8", "9", "10", "submission lock", "planning card steps", "waiting for flights", "heaps' records", "end heaps",
++    ];
++    for (what, all) in [("preparing", &SPLIT_EMPTY), ("sending", &SEND_SPLIT_EMPTY)] {
++        let ms: Vec<f64> = all.iter().map(|a| a.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames).collect();
++        let sum: f64 = ms.iter().sum();
++        let parts: Vec<String> =
++            ms.iter().zip(NAMES).filter(|(ms, _)| **ms >= 0.01).map(|(ms, name)| format!("{name} {ms:.2}")).collect();
++        tracing::info!(
++            "card empty while the submitting thread was {what}, ms a frame by phase: {sum:.2} in all ({})",
++            parts.join(", ")
++        );
+     }
+ }
+ 
+ fn submit_split_line(frames: f64) {
++    empty_split_line(frames);
+     crate::askline::line(frames);
+     crate::memcalls::line(frames);
+     let ms: [f64; 16] = std::array::from_fn(|i| take(&SPLIT[i], &SPLIT_TAKEN[i]) as f64 / 1e6 / frames);
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index b564071..ed4f937 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -52,10 +52,12 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 70] = [
++/// Translator switches added to the key after it was settled: they join the key only when set, so adding one does
++/// not turn every cached translation away.
++const KEYED_WHEN_SET: [&str; 2] = ["LEILA_MESH_STATIC_COUNTS", "LEILA_EXIT_CAP_REPORT"];
++
++const KEYED: [&str; 68] = [
+     "LEILA_CEILING",
+-    "LEILA_MESH_STATIC_COUNTS",
+-    "LEILA_EXIT_CAP_REPORT",
+     "LEILA_I1_SELECT_LOGIC",
+     "LEILA_NATIVE_BITFIELD_EXTRACT",
+     "LEILA_PACKED_INTEGER_WRAP",
+@@ -163,6 +165,12 @@ fn build_with_native_half(config: leila_shader::emit::NativeHalfConfig) -> [u8;
+             bytes.extend_from_slice(name.as_bytes());
+             append_setting_value(&mut bytes, std::env::var_os(name).as_deref());
+         }
++        for name in KEYED_WHEN_SET {
++            if let Some(value) = std::env::var_os(name) {
++                bytes.extend_from_slice(name.as_bytes());
++                append_setting_value(&mut bytes, Some(&value));
++            }
++        }
+         if std::env::var_os("LEILA_BVH_MISS").is_some_and(|v| v == "1") || leila_shader::emit::hw_rt() {
+             bytes.extend_from_slice(if leila_shader::emit::bvh_miss() { b"rays miss every node\0".as_slice() } else { b"rays walk: the builder runs\0" });
+         }
+@@ -1218,10 +1226,10 @@ mod tests {
+         let unkeyed: Vec<&str> = read
+             .iter()
+             .copied()
+-            .filter(|s| !KEYED.contains(s) && !ELSEWHERE.contains(s) && !NOT_TRANSLATION.contains(s))
++            .filter(|s| !KEYED.contains(s) && !KEYED_WHEN_SET.contains(s) && !ELSEWHERE.contains(s) && !NOT_TRANSLATION.contains(s))
+             .collect();
+         assert!(unkeyed.is_empty(), "switches the translator reads that the shader cache's key leaves out: {unkeyed:?}");
+-        for name in KEYED.iter().chain(ELSEWHERE).chain(NOT_TRANSLATION) {
++        for name in KEYED.iter().chain(&KEYED_WHEN_SET).chain(ELSEWHERE).chain(NOT_TRANSLATION) {
+             assert!(read.contains(name), "{name} is not read by the translator any more");
+         }
+     }
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,346 @@
+From 51635cb50c38eb1caae0ac8e5aab74314290ae78 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 08:12:04 -0700
+Subject: [PATCH 44/92] Thin lists: append lists of only queries and barriers
+ to the list before them in their submission
+
+Each host list boundary costs the card ~3 us (replay f111, 1440p: --one-list -1.4 ms, --fold-tiny -0.87 ms, same
+picture f632418c). 359 of the 583 title lists of that frame hold only timestamp queries, resolves and barriers.
+
+The title's Close now hands the words so far to the translating threads but holds back the closing word until
+the submission. At submission, a list of only a Reset, queries and barriers that follows such a list hands its calls
+(without its Reset) to that list's recording ahead of the closing word, and takes no host list of its own; the
+order of every call on the card is unchanged. A list of that kind first in its submission is translated on its own
+as before. Lists translated at the call (bakes) close at once. A folded list submitted again without a Reset is
+written down afresh. LEILA_THIN_FOLD=0 restores the old behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/list/thin.rs | 239 ++++++++++++++++++++++++++----
+ 1 file changed, 209 insertions(+), 30 deletions(-)
+
+diff --git a/crates/leila-gpu/src/list/thin.rs b/crates/leila-gpu/src/list/thin.rs
+index b2a98df..77e2e61 100644
+--- a/crates/leila-gpu/src/list/thin.rs
++++ b/crates/leila-gpu/src/list/thin.rs
+@@ -53,6 +53,44 @@ pub(super) struct Front {
+     submitted: bool,
+     here: bool,
+     last: Option<usize>,
++    /// The title closed the list; its closing word waits for the submission (see `close_for_submit`).
++    close_at_submit: bool,
++    /// Closed holding only a Reset, queries and barriers, none of it handed to the threads yet.
++    tiny: bool,
++}
++
++/// A list of only queries and barriers (title GPU timing markers and sync points: 359 of the 583 lists of the
++/// f111 frame) is appended to the list before it in its submission instead of becoming a host list of its own.
++/// Each host list boundary costs the card ~3 us (replay f111: -0.87 ms with them appended). LEILA_THIN_FOLD=0: off.
++pub(crate) fn folds() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("LEILA_THIN_FOLD").is_none_or(|v| v != "0"))
++}
++
++/// [lists appended to the one before, lists of that kind first in their submission, closing words put at
++/// submission, appended lists submitted again unreset]
++static FOLDED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
++
++fn tiny_op(op: u64) -> bool {
++    op == BARRIER || op == BARRIER_GROUPS || op == Plain::END_QUERY as u64 || op == Plain::RESOLVE_QUERIES as u64
++}
++
++/// A stream of one Reset followed only by queries and barriers.
++fn tiny_stream(words: &[u64]) -> bool {
++    let mut i = 0;
++    while i < words.len() {
++        let op = words[i] & 0xffff;
++        if (i == 0 && op != RESET) || (i > 0 && !tiny_op(op)) {
++            return false;
++        }
++        i += 1 + (words[i] >> 16) as usize;
++    }
++    i > 0 && i == words.len()
++}
++
++/// The calls after the Reset that begins a stream.
++fn after_reset(words: &[u64]) -> &[u64] {
++    words.first().map_or(words, |&w| &words[(1 + (w >> 16) as usize).min(words.len())..])
+ }
+ 
+ impl Drop for Front {
+@@ -70,6 +108,8 @@ impl Front {
+         }
+         self.words.clear();
+         self.last = None;
++        self.close_at_submit = false;
++        self.tiny = false;
+     }
+ 
+     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
+@@ -175,21 +215,7 @@ impl Front {
+         let fresh = held(&WORDS).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
+         let words = std::mem::replace(&mut self.words, fresh);
+         self.last = None;
+-        CHUNKS.fetch_add(1, Relaxed);
+-        let schedule = {
+-            let mut inner = held(&recording.inner);
+-            inner.chunks.push_back(words);
+-            inner.handed += 1;
+-            !std::mem::replace(&mut inner.scheduled, true)
+-        };
+-        if schedule {
+-            {
+-                let mut ready = held(&READY);
+-                ready.push_back(recording.clone());
+-                crate::timeline::point("recording queued", std::sync::Arc::as_ptr(recording) as u64);
+-            }
+-            WORK.notify_one();
+-        }
++        Recording::push(recording, words);
+     }
+ 
+     fn close(&mut self) {
+@@ -200,6 +226,54 @@ impl Front {
+         self.closed = true;
+         self.hand_over();
+     }
++
++    /// The title's Close. The words so far go to the threads as before, but the closing word waits for the
++    /// submission, so that lists of only queries and barriers submitted right after this one can be appended to it
++    /// first. Such a list itself keeps its words until then. Lists translated at the call (bakes) close now.
++    fn close_for_submit(&mut self) {
++        if self.closed {
++            return;
++        }
++        if !folds() || self.here || self.recording.is_none() {
++            self.close();
++            return;
++        }
++        let handed = self.recording.as_ref().is_some_and(|r| held(&r.inner).handed != 0);
++        self.tiny = !handed && tiny_stream(&self.words);
++        if !self.tiny {
++            self.hand_over();
++        }
++        self.closed = true;
++        self.close_at_submit = true;
++    }
++
++    /// Puts the closing word `close_for_submit` held back (with a tiny list's own words before it).
++    fn close_now(&mut self) {
++        if !std::mem::take(&mut self.close_at_submit) {
++            return;
++        }
++        self.tiny = false;
++        self.closed = false;
++        self.close();
++        FOLDED[2].fetch_add(1, Relaxed);
++    }
++
++    /// Hands this tiny list's calls (all but its Reset) to `to`, ahead of `to`'s closing word; this list then
++    /// has nothing left to translate and never takes a host list.
++    fn fold_into(&mut self, to: &Arc<Recording>) {
++        let body = after_reset(&self.words).to_vec();
++        if !body.is_empty() {
++            Recording::push(to, body.clone());
++        }
++        self.words.clear();
++        self.last = None;
++        self.tiny = false;
++        self.close_at_submit = false;
++        if let Some(recording) = &self.recording {
++            recording.folded(body);
++        }
++        FOLDED[0].fetch_add(1, Relaxed);
++    }
+ }
+ 
+ static WORDS: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
+@@ -221,6 +295,8 @@ pub(crate) struct Recording {
+     done: AtomicBool,
+     moved: Condvar,
+     abandoned: AtomicBool,
++    /// The calls of a list appended to the one before it, kept in case the title submits it again unreset.
++    folded: Mutex<Option<Vec<u64>>>,
+ }
+ 
+ #[derive(Default)]
+@@ -247,6 +323,7 @@ impl Recording {
+             done: AtomicBool::new(false),
+             moved: Condvar::new(),
+             abandoned: AtomicBool::new(false),
++            folded: Mutex::new(None),
+         }
+     }
+ 
+@@ -265,6 +342,34 @@ impl Recording {
+         held(&self.inner).back as This
+     }
+ 
++    /// Queues a chunk of words for the threads, after the ones queued before it.
++    fn push(this: &Arc<Recording>, words: Vec<u64>) {
++        CHUNKS.fetch_add(1, Relaxed);
++        let schedule = {
++            let mut inner = held(&this.inner);
++            inner.chunks.push_back(words);
++            inner.handed += 1;
++            !std::mem::replace(&mut inner.scheduled, true)
++        };
++        if schedule {
++            {
++                let mut ready = held(&READY);
++                ready.push_back(this.clone());
++                crate::timeline::point("recording queued", Arc::as_ptr(this) as u64);
++            }
++            WORK.notify_one();
++        }
++    }
++
++    /// Its calls went into the list before it: nothing of its own is left to translate or run.
++    fn folded(&self, body: Vec<u64>) {
++        *held(&self.folded) = Some(body);
++        let inner = held(&self.inner);
++        self.done.store(true, Release);
++        self.moved.notify_all();
++        drop(inner);
++    }
++
+     fn run(&self) {
+         loop {
+             let (chunk, back) = {
+@@ -433,22 +538,54 @@ fn start() {
+ 
+ pub(crate) fn submitted(lists: &[This]) -> Arc<[Arc<Recording>]> {
+     let seq = crate::heap_twin::stamp();
+-    lists
+-        .iter()
+-        .filter(|l| !l.is_null())
+-        .filter_map(|&l| {
+-            let front = unsafe { &mut (*l.cast_mut().cast::<List>()).thin };
+-            front.close();
+-            front.submitted = true;
+-            let recording = front.recording.clone();
+-            if seq != 0
+-                && let Some(r) = &recording
+-            {
++    let mut recordings = Vec::with_capacity(lists.len());
++    // The last list of this submission whose closing word is still held back: lists of only queries and
++    // barriers that follow it are appended to it, in order, before that word.
++    let mut open: Option<This> = None;
++    for &l in lists.iter().filter(|l| !l.is_null()) {
++        let f = front(l);
++        if let Some((kind, body)) = f.recording.as_ref().and_then(|r| Some((r.kind, held(&r.folded).clone()?))) {
++            // Submitted again without a Reset after its calls went into another list: written down afresh.
++            f.begin(kind, std::ptr::null());
++            f.words.extend_from_slice(&body);
++            f.closed = true;
++            f.close_at_submit = true;
++            f.tiny = true;
++            FOLDED[3].fetch_add(1, Relaxed);
++        }
++        if f.tiny
++            && f.close_at_submit
++            && let Some(to) = open.and_then(|o| front(o).recording.clone())
++        {
++            f.fold_into(&to);
++            f.submitted = true;
++            continue;
++        }
++        if let Some(o) = open.take() {
++            front(o).close_now();
++        }
++        if f.close_at_submit {
++            if f.tiny {
++                FOLDED[1].fetch_add(1, Relaxed);
++                f.tiny = false;
++                f.hand_over();
++            }
++            open = Some(l);
++        } else {
++            f.close();
++        }
++        f.submitted = true;
++        if let Some(r) = &f.recording {
++            if seq != 0 {
+                 r.twin_seq.store(seq, std::sync::atomic::Ordering::SeqCst);
+             }
+-            recording
+-        })
+-        .collect()
++            recordings.push(r.clone());
++        }
++    }
++    if let Some(o) = open {
++        front(o).close_now();
++    }
++    recordings.into()
+ }
+ 
+ pub(crate) fn line(frames: f64) {
+@@ -469,6 +606,16 @@ pub(crate) fn line(frames: f64) {
+         in_order(),
+         REPEATS.swap(0, Relaxed) as f64 / frames
+     );
++    if folds() {
++        let f: Vec<f64> = FOLDED.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
++        tracing::info!(
++            "lists of only queries and barriers appended to the list before them per frame (LEILA_THIN_FOLD): {:.1}, {:.1} first in their submission, {:.2} submitted again unreset; closing words put at submission {:.1}",
++            f[0],
++            f[1],
++            f[3],
++            f[2]
++        );
++    }
+     #[cfg(feature = "diagnostics")]
+     if repeat::on() {
+         repeat::line(frames);
+@@ -678,7 +825,7 @@ pub(super) extern "system" fn clear_state(this: This, pipeline: This) {
+     put_clear_state(this, pipeline);
+ }
+ extern "system" fn list_close(this: This) -> HRESULT {
+-    front(this).close();
++    front(this).close_for_submit();
+     S_OK
+ }
+ extern "system" fn list_reset(this: This, allocator: This, pipeline: This) -> HRESULT {
+@@ -1380,6 +1527,38 @@ mod tests {
+         worker.join().unwrap();
+     }
+ 
++    #[test]
++    fn only_queries_and_barriers_after_a_reset_are_appended() {
++        let w = |op: u64, args: &[u64]| {
++            let mut v = vec![op | (args.len() as u64) << 16];
++            v.extend_from_slice(args);
++            v
++        };
++        let mut tiny = w(RESET, &[0]);
++        tiny.extend(w(Plain::END_QUERY as u64, &[1, 2, 3]));
++        tiny.extend(w(BARRIER, &[1, 9, 9, 9]));
++        tiny.extend(w(BARRIER_GROUPS, &[1u64 << 63]));
++        tiny.extend(w(Plain::RESOLVE_QUERIES as u64, &[1, 2, 3, 4, 5, 6]));
++        assert!(tiny_stream(&tiny));
++        assert_eq!(after_reset(&tiny), &tiny[2..]);
++        assert!(tiny_stream(&w(RESET, &[0])));
++        assert!(after_reset(&w(RESET, &[0])).is_empty());
++        let mut work = tiny.clone();
++        work.extend(w(Plain::DISPATCH as u64, &[1, 1, 1]));
++        assert!(!tiny_stream(&work));
++        let mut bound = tiny.clone();
++        bound.extend(w(HEAPS, &[1, 2]));
++        assert!(!tiny_stream(&bound));
++        assert!(!tiny_stream(&w(Plain::END_QUERY as u64, &[1, 2, 3])));
++        let mut cut = tiny.clone();
++        cut.pop();
++        assert!(!tiny_stream(&cut));
++        assert!(!tiny_stream(&[]));
++        for op in [Plain::BEGIN_QUERY as u64, Plain::SYNC as u64, UPLOAD, EXTERNAL, CLOSE, Plain::WRITE32 as u64] {
++            assert!(!tiny_op(op), "op {op}");
++        }
++    }
++
+     #[test]
+     fn every_recording_method_is_written_down() {
+         const NOTHING: [usize; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 33, 34, 73, 99, 124];
+-- 
+2.49.0.windows.1
+
