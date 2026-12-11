@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Paused: Claude Code stopped the plan129 capture and later the RGA batch for low system memory; restart either only when the user allows it. When allowed: run the uniform-branch unit tests (check-r6m, leila-shader), RGA 39f0e9ae alone with LEILA_RDNA_FLOAT=47 (run RGA compiles a few at a time, never all at once), then batch an in-game A/B of 15 vs 47 with the plan129 native capture (LEILA_PAGE_BUFFERS=0, r6-m47-diag or a rebuild with bit 32).",
+  "next_action": "Paused: Claude Code stopped the plan129 capture and later the RGA batch for low system memory; restart either only when the user allows it. When allowed: RGA 39f0e9ae alone with LEILA_RDNA_FLOAT=47 (run RGA compiles a few at a time, never all at once), then batch an in-game A/B of 15 vs 47 with the plan129 native capture (LEILA_PAGE_BUFFERS=0, r6-m47-diag or a rebuild with bit 32).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1036,7 +1036,7 @@
     },
     "uniform_branch_path": {
       "source": "r6m commit after 775f508: rdna::UNIFORM_BRANCH = 32 (opt-in, LEILA_RDNA_FLOAT=47); exit() wraps any Bool formula over Uniform/Constant atoms (not wide blocks) in waveReadLaneFirst",
-      "validation": "28 hot compute shaders translated with 15 and 47: dxv passes all 28; 26 change. Unit tests not yet run (valu_tests and legacy_wave tests use rdna::ALL, which now includes bit 32)",
+      "validation": "28 hot compute shaders translated with 15 and 47: dxv passes all 28; 26 change. leila-shader lib tests (r6m 4375aa0, D:/Dev/leila-out/ub-tests.log): 590 passed, 9 failed, the same 9 that fail on the base (test-base9.log); the tests that run with rdna::ALL (now including bit 32, hardware + WARP) pass",
       "rga_27_of_28": "neutral to slightly worse: VALU +1..+59 on most; 8cb27ccf VALU 1864->1991, v_swap 0->23, VGPR 84->72; 2dc364df VGPR 72->67; c89f7bd3 VGPR 70->66. No scratch anywhere in these 27",
       "missing": "39f0e9ae under the full path: the RGA batch was stopped by Claude Code for low system memory (it ran all 28 compiles at once). The single-atom probe on 39f0e9ae: v_swap 4975->1928, scratch 4635->3603, readfirstlane 13841->17842",
       "reading": "the gain is specific to the unstructured ray loop; elsewhere SC already treats these branches well. An in-game A/B is the only judge; if 39f0e9ae gains and others lose, the per-pipeline choice must come from measurement, not a rule"
