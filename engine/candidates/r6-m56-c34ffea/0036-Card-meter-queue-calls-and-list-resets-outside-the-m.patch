@@ -1,0 +1,78 @@
+From eaeb20dbe2327247dffde663a94ee3b965fa94e8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 22:19:01 -0700
+Subject: [PATCH 036/105] Card meter: queue calls and list resets outside the
+ meter's lock (per-queue order lock instead)
+
+The meter's one lock was held across ExecuteCommandLists, Signal and command list Reset. An
+ExecuteCommandLists that blocks while the card's queue is full kept every list thread's begin/end
+waiting, and the submitting thread waited behind the list threads in turn. n010 (native, timeline):
+~8 ms a frame of card idle charged to waits inside cardmeter reset/end/begin/execute.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/cardmeter.rs | 29 ++++++++++++++++++++++-------
+ 1 file changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index 53eca4e..45b601b 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -309,32 +309,47 @@ impl Meter {
+     }
+ }
+ 
+-/// Serialize bookkeeping with the actual submission and Signal, not merely
+-/// with each other. This adds no fence, GPU wait, or readback synchronization.
++/// The order a queue sees: its submissions and signals are noted in the order they reach it. Only a queue's own
++/// order matters (a span is read once a signal after its submission completes), so a lock of that queue's covers
++/// the call and its note. The meter's lock is held for the note alone: the list threads' begin and end never wait
++/// behind a queue call (an ExecuteCommandLists that blocks while the card's queue is full held it before, and the
++/// submitting thread waited behind the list threads in turn: n010, ~8 ms a frame of card idle charged to it).
++fn queue_order(queue: &ID3D12CommandQueue) -> std::sync::Arc<Mutex<()>> {
++    static ORDER: Mutex<Option<std::collections::HashMap<usize, std::sync::Arc<Mutex<()>>>>> = Mutex::new(None);
++    let mut all = ORDER.lock().unwrap_or_else(|e| e.into_inner());
++    all.get_or_insert_with(Default::default).entry(queue.as_raw() as usize).or_default().clone()
++}
++
++/// No fence, GPU wait, or readback synchronization is added.
+ pub(crate) fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
+     if !on() { unsafe { queue.ExecuteCommandLists(lists) }; return; }
+-    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    let order = queue_order(queue);
++    let _order = order.lock().unwrap_or_else(|e| e.into_inner());
+     unsafe { queue.ExecuteCommandLists(lists) };
++    let ids: Vec<usize> = lists.iter().flatten().filter_map(|list| identity(list).map(|p| p.0)).collect();
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+     if let Some(Some(m)) = meter.as_mut() {
+-        m.tracker.executed(queue.as_raw() as usize,
+-            lists.iter().flatten().filter_map(|list| identity(list).map(|p| p.0)), crate::queue::presented());
++        m.tracker.executed(queue.as_raw() as usize, ids.into_iter(), crate::queue::presented());
+     }
+ }
+ 
+ pub(crate) fn signal(queue: &ID3D12CommandQueue, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+     if !on() { return unsafe { queue.Signal(fence, value) }; }
+-    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
++    let order = queue_order(queue);
++    let _order = order.lock().unwrap_or_else(|e| e.into_inner());
+     unsafe { queue.Signal(fence, value)?; }
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+     if let Some(Some(m)) = meter.as_mut() {
+         m.tracker.signaled(queue.as_raw() as usize, fence.clone(), value);
+     }
+     Ok(())
+ }
+ 
++/// The list is reset outside the meter's lock; only forgetting its spans takes it.
+ pub(crate) fn reset(list: &ID3D12GraphicsCommandList, allocator: &ID3D12CommandAllocator) -> windows::core::Result<()> {
+     if !on() { return unsafe { list.Reset(allocator, None) }; }
+-    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+     unsafe { list.Reset(allocator, None)?; }
++    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+     if let Some(Some(m)) = meter.as_mut() { m.discard(list); }
+     Ok(())
+ }
+-- 
+2.49.0.windows.1
+

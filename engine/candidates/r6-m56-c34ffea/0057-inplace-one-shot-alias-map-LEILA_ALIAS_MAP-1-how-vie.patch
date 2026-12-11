@@ -1,0 +1,165 @@
+From f40617ce16c5933e00a6f08bef4e3b879f4dee45 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 19:21:40 -0700
+Subject: [PATCH 057/105] inplace: one-shot alias map (LEILA_ALIAS_MAP=1): how
+ views of one physical section relate, to pick the canonical representation
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs    |   1 +
+ crates/leila-gpu/src/inplace.rs | 120 ++++++++++++++++++++++++++++++++
+ 2 files changed, 121 insertions(+)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index e59b51c..a303550 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -704,6 +704,7 @@ fn idle_reclaim() -> bool {
+ fn sweep() {
+     crate::inplace::tick();
+     crate::shadow::share_report();
++    crate::inplace::alias_map_once();
+     static ON: OnceLock<bool> = OnceLock::new();
+     if !*ON.get_or_init(|| std::env::var_os("LEILA_SWEEP").is_none_or(|v| v != "0")) {
+         return;
+diff --git a/crates/leila-gpu/src/inplace.rs b/crates/leila-gpu/src/inplace.rs
+index e8abbe3..a4d26a6 100644
+--- a/crates/leila-gpu/src/inplace.rs
++++ b/crates/leila-gpu/src/inplace.rs
+@@ -633,6 +633,117 @@ pub(crate) fn shown_elsewhere_in(spans: impl IntoIterator<Item = (usize, usize)>
+ /// temporary vector for each physical page. The callback must only publish the
+ /// write: it must not map memory or re-enter this table. Unlike guard planning,
+ /// Like visit_other_views, with each 64 KB page of ours and the other view's page showing the same physical page.
++/// How two views of one physical section relate, for the alias map (`LEILA_ALIAS_MAP=1`).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Pair {
++    /// The same physical bytes, the same length.
++    Same,
++    /// One view's physical bytes inside the other's.
++    Inside,
++    /// Physical bytes in part shared.
++    Partial,
++}
++
++/// The relation of two views' physical ranges `[a, a + n)` and `[b, b + m)`, if they share bytes.
++pub(crate) fn pair_of(a: u64, n: u64, b: u64, m: u64) -> Option<(Pair, u64)> {
++    let (lo, hi) = (a.max(b), (a + n).min(b + m));
++    if lo >= hi {
++        return None;
++    }
++    let kind = if a == b && n == m {
++        Pair::Same
++    } else if (a >= b && a + n <= b + m) || (b >= a && b + m <= a + n) {
++        Pair::Inside
++    } else {
++        Pair::Partial
++    };
++    Some((kind, hi - lo))
++}
++
++/// Once, in gameplay (`LEILA_ALIAS_MAP=1`, at frame `LEILA_ALIAS_MAP_FRAME`, 3000 unless set): every section with
++/// views sharing physical bytes, how the views relate (same range, one inside another, partly shared; adjacent in
++/// the title's addresses, as a ring mapped twice would be), and how many bytes each relation shares. Decides the
++/// canonical representation of title memory seen through more than one address.
++pub(crate) fn alias_map_once() {
++    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    if !std::env::var_os("LEILA_ALIAS_MAP").is_some_and(|v| v == "1") {
++        return;
++    }
++    let at: u64 = std::env::var("LEILA_ALIAS_MAP_FRAME").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(3000);
++    if crate::frame::current() < at || DONE.swap(true, Ordering::Relaxed) {
++        return;
++    }
++    let v = views();
++    let mut by: BTreeMap<(usize, u64), Vec<(usize, usize, u64)>> = BTreeMap::new();
++    for (&base, &(bytes, section, offset)) in &v.views {
++        let p = v.physical_at(base, section);
++        by.entry((p.handle, p.generation)).or_default().push((base, bytes, offset));
++    }
++    let mut totals = [(0u64, 0u64); 3];
++    let (mut adjacent, mut adjacent_bytes) = (0u64, 0u64);
++    let mut detail: Vec<(u64, String)> = Vec::new();
++    let (mut sections, mut views_seen) = (0u64, 0u64);
++    for ((handle, generation), mut list) in by {
++        if list.len() < 2 {
++            continue;
++        }
++        list.sort_by_key(|&(_, _, offset)| offset);
++        let mut shared = 0u64;
++        let mut kinds = [0u64; 3];
++        for i in 0..list.len().min(4096) {
++            let (a_base, a_bytes, a_off) = list[i];
++            for &(b_base, b_bytes, b_off) in &list[i + 1..list.len().min(4096)] {
++                if b_off >= a_off + a_bytes as u64 {
++                    break;
++                }
++                let Some((kind, bytes)) = pair_of(a_off, a_bytes as u64, b_off, b_bytes as u64) else { continue };
++                let k = kind as usize;
++                totals[k].0 += 1;
++                totals[k].1 += bytes;
++                kinds[k] += 1;
++                shared += bytes;
++                if a_base + a_bytes == b_base || b_base + b_bytes == a_base {
++                    adjacent += 1;
++                    adjacent_bytes += bytes;
++                }
++            }
++        }
++        if shared == 0 {
++            continue;
++        }
++        sections += 1;
++        views_seen += list.len() as u64;
++        let mut line = format!(
++            "section {handle:#x} generation {generation}: {} views, {:.1} MB shared (same {}, inside {}, partial {}):",
++            list.len(),
++            shared as f64 / 1048576.0,
++            kinds[0],
++            kinds[1],
++            kinds[2]
++        );
++        for &(base, bytes, offset) in list.iter().take(8) {
++            line.push_str(&format!(" [{base:#x} +{:#x} at {offset:#x}]", bytes));
++        }
++        detail.push((shared, line));
++    }
++    drop(v);
++    detail.sort_by(|a, b| b.0.cmp(&a.0));
++    tracing::info!(
++        frame = crate::frame::current(),
++        "alias map (LEILA_ALIAS_MAP): {sections} sections with views sharing bytes, {views_seen} views; pairs sharing the          same range {} ({:.1} MB), one inside the other {} ({:.1} MB), partly {} ({:.1} MB); of all pairs {adjacent} next to          each other in the title's addresses ({:.1} MB)",
++        totals[0].0,
++        totals[0].1 as f64 / 1048576.0,
++        totals[1].0,
++        totals[1].1 as f64 / 1048576.0,
++        totals[2].0,
++        totals[2].1 as f64 / 1048576.0,
++        adjacent_bytes as f64 / 1048576.0
++    );
++    for (_, line) in detail.iter().take(40) {
++        tracing::info!("alias map: {line}");
++    }
++}
++
+ pub(crate) fn visit_view_pairs(start: usize, end: usize, mut visit: impl FnMut(usize, usize)) {
+     if start >= end
+         || PAGES_TWICE.load(Ordering::Acquire) == 0
+@@ -1791,6 +1902,15 @@ pub(crate) mod tests {
+         assert_eq!(stretch_in(&views, at + 7 * K64, K64), None, "the gap");
+     }
+ 
++    #[test]
++    fn pairs_of_physical_ranges_are_same_inside_partial_or_apart() {
++        assert_eq!(pair_of(0, 100, 0, 100), Some((Pair::Same, 100)));
++        assert_eq!(pair_of(0, 100, 10, 20), Some((Pair::Inside, 20)));
++        assert_eq!(pair_of(10, 20, 0, 100), Some((Pair::Inside, 20)));
++        assert_eq!(pair_of(0, 100, 50, 100), Some((Pair::Partial, 50)));
++        assert_eq!(pair_of(0, 100, 100, 10), None);
++    }
++
+     #[test]
+     fn a_shared_run_needs_one_live_generation_and_a_second_view() {
+         let _one = crate::watch::one_view_test();
+-- 
+2.49.0.windows.1
+

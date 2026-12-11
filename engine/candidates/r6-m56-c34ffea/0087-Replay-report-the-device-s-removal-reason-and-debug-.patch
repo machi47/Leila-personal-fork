@@ -1,0 +1,51 @@
+From 5487cc6954d563fc9ffb3ed83960c205bcc8a8e1 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 20:03:28 -0700
+Subject: [PATCH 087/105] Replay: report the device's removal reason and
+ debug-layer errors after each loading step
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/play.rs | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index dbb8d7f..18c1e52 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -610,11 +610,14 @@ impl Player {
+         };
+         let mut at = Instant::now();
+         player.make_resources(options.buffers, &options.only_buffers).context("creating replay resources")?;
++        player.still_there("resources")?;
+         step("resources", &mut at);
+         player.make_pipelines(options.shaders.as_deref()).context("creating replay pipelines")?;
+         player.check_commands()?;
++        player.still_there("pipelines")?;
+         step("pipelines", &mut at);
+         player.make_descriptors().context("creating replay descriptor heaps")?;
++        player.still_there("descriptor heaps")?;
+         step("descriptors", &mut at);
+         if let Err(error) = player.load_contents() {
+             if let Some(queue) = &player.info {
+@@ -3656,6 +3659,17 @@ fn log_replay_breadcrumbs(device: &ID3D12Device) {
+     }
+ }
+ 
++impl Player {
++    /// Fails with the device's removal reason and the debug layer's errors when the device was lost during `what`.
++    fn still_there(&self, what: &str) -> Result<()> {
++        let Err(reason) = (unsafe { self.device.GetDeviceRemovedReason() }) else {
++            return Ok(());
++        };
++        let messages = self.info.as_ref().map(debug_messages).unwrap_or_default();
++        anyhow::bail!("the device was lost while making the replay's {what}: {reason}; {} debug-layer errors: {}", messages.len(), messages.join(" | "))
++    }
++}
++
+ fn debug_messages(q: &ID3D12InfoQueue) -> Vec<String> {
+     let mut seen: BTreeMap<i32, (u32, String)> = BTreeMap::new();
+     unsafe {
+-- 
+2.49.0.windows.1
+

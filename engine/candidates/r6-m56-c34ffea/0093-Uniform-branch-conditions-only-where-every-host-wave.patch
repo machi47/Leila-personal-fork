@@ -1,0 +1,45 @@
+From 14e1af0ff6a8ac0b8dfbbf7a625a58562fc13e89 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 23:19:56 -0700
+Subject: [PATCH 093/105] Uniform branch conditions only where every host wave
+ lies inside one console wave
+
+A console wave of 32 without a declared host wave size may run in a host
+wave of 64, which would hold two console waves' scalar registers: reading
+the first lane there is not exact. 10 of the 28 hot compute shaders are
+excluded; the other 18 (ActivateRays included) are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/lower.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index c2f65f6..b3c3d7b 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -4029,6 +4029,13 @@ impl<'a> Lower<'a> {
+         true
+     }
+ 
++    /// Whether every host wave lies inside one console wave: a console wave of 64, or host waves fixed at 32. A
++    /// console wave of 32 in a host wave of 64 (no wave size declared, the driver's choice) would put two console
++    /// waves' scalar registers in one host wave.
++    fn host_wave_in_console_wave(&self) -> bool {
++        self.x.native.wave64 || self.s.wave_size == Some(32)
++    }
++
+     /// `x` (the same in every lane) through waveReadLaneFirst, so the driver's compiler knows it is uniform.
+     fn uniform_bit(&mut self, x: V) -> V {
+         let c = self.cur;
+@@ -13100,6 +13107,7 @@ impl<'a> Lower<'a> {
+                     }
+                 };
+                 let cond = if host_rdna() & super::rdna::UNIFORM_BRANCH != 0
++                    && self.host_wave_in_console_wave()
+                     && !self.x.st.wide.contains(&b)
+                     && self.uniform_formula(when)
+                 {
+-- 
+2.49.0.windows.1
+

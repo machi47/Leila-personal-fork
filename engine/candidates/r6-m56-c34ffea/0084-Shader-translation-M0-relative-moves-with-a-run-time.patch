@@ -1,0 +1,303 @@
+From 9541d3b77e7addcb0da2edd8d2931f91ee6fee52 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 18:58:31 -0700
+Subject: [PATCH 084/105] Shader translation: M0-relative moves with a run-time
+ index through a private array
+
+v_movrels/v_movreld/v_movrelsd whose M0 is not a constant were lowered as a
+compare and a select for every VGPR from the base to the end of the program's
+registers. Windows of 8 or more registers now go through an internal private
+array (an HLSL static array): the registers are stored, the element at M0
+(or a slot past the window, so out-of-range writes change nothing and reads
+give zero, as before) is read or written, and the window is loaded back.
+Exec-guarded writes select at the slot.
+
+26 of 3913 corpus shaders use it; all pass the DXIL validator. 7b2c3c1d
+(0.85 ms a frame at native) compiles to 1957 VALU instructions instead of
+3254 on gfx1100, 93 VGPRs instead of 120, no scratch. A hardware/WARP test
+checks reads, writes, in-window and out-of-window indices.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/bitcode.rs       | 16 +++-
+ crates/leila-shader/src/emit/lower.rs         | 96 +++++++++++++++++--
+ .../leila-shader/src/emit/permlane_tests.rs   | 78 +++++++++++++++
+ 3 files changed, 179 insertions(+), 11 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index ce7abc9..5bc4810 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -46,6 +46,8 @@ struct Global {
+     ptr: Ty,
+     space: u32,
+     init: Option<u32>,
++    /// A thread's own array (address space 0): internal, undefined at the start, written by the program.
++    private: bool,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+@@ -486,10 +488,22 @@ impl Module {
+             ptr,
+             space,
+             init: None,
++            private: false,
+         });
+         V::Global(self.globals.len() as u32 - 1)
+     }
+ 
++    /// A private array of the thread (what HLSL calls a static array): internal linkage, an undefined initial value.
++    pub fn private_global(&mut self, name: &str, ty: Ty) -> V {
++        let undef = self.constant(ty, Const::Undef);
++        let g = self.global(name, ty, 0);
++        if let (V::Global(n), V::Const(i)) = (g, undef) {
++            self.globals[n as usize].init = Some(i);
++            self.globals[n as usize].private = true;
++        }
++        g
++    }
++
+     pub fn constant_global(&mut self, name: &str, init: V) -> V {
+         let V::Const(i) = init else {
+             panic!("a global initialised with a non-constant")
+@@ -1023,7 +1037,7 @@ impl Module {
+         let first_const = (self.globals.len() + self.funcs.len()) as u64;
+         for g in &self.globals {
+             let (constant, init, linkage) = match g.init {
+-                Some(i) => (1, first_const + u64::from(i) + 1, 3),
++                Some(i) => (u64::from(!g.private), first_const + u64::from(i) + 1, 3),
+                 None => (0, 0, 0),
+             };
+             w.record(
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index c6c1782..84e806e 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -376,6 +376,8 @@ struct Lower<'a> {
+     strides: HashMap<(usize, Site, u8), V>,
+     view_slots: HashMap<V, viewstart::ViewSlot>,
+     view_bounds: HashMap<V, (V, V)>,
++    /// Private arrays holding a window of VGPRs for M0-relative moves with a run-time index, by (first register, length).
++    movrel_windows: HashMap<(u16, u32), V>,
+     edges: HashMap<(usize, usize), usize>,
+     exported: Vec<bool>,
+     rpo: Vec<usize>,
+@@ -694,6 +696,9 @@ pub(super) fn host_rdna() -> u32 {
+     if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) { super::rdna_float() } else { 0 }
+ }
+ 
++/// Relative moves over at least this many registers with a run-time M0 go through a private array.
++const MOVREL_WINDOW_MIN: u32 = 8;
++
+ pub(super) const FIRST_HALF: &str = "the first half of an interpolation";
+ 
+ thread_local! {
+@@ -1390,6 +1395,7 @@ impl<'a> Lower<'a> {
+             strides: HashMap::new(),
+             view_slots: HashMap::new(),
+             view_bounds: HashMap::new(),
++            movrel_windows: HashMap::new(),
+             edges: HashMap::new(),
+             exported: vec![false; p.blocks.len()],
+             rpo: vec![usize::MAX; p.blocks.len()],
+@@ -4735,6 +4741,38 @@ impl<'a> Lower<'a> {
+         self.write_placed(inst, reg, x, guard);
+     }
+ 
++    /// Fills the private array for the `n` VGPRs from `base` with their values before `inst`, a zero in the slot past
++    /// them, and returns the element `m0` selects (the slot past them when `m0` is outside the window, so a write there
++    /// changes no register and a read gives zero, as the select chains did).
++    fn movrel_window(&mut self, c: usize, inst: &Inst, base: u16, n: u32, m0: V) -> Result<V, &'static str> {
++        let array = match self.movrel_windows.get(&(base, n)) {
++            Some(&a) => a,
++            None => {
++                let i32_ty = self.s.t.i32;
++                let ty = self.s.m.array(n + 1, i32_ty);
++                let a = self.s.m.private_global(&format!("movrel.v{base}.{n}"), ty);
++                self.movrel_windows.insert((base, n), a);
++                a
++            }
++        };
++        for k in 0..n as u16 {
++            let x = match inst.read(Reg::V(base + k)) {
++                Some(o) => self.i32_of(o)?,
++                None => self.s.m.i32(0),
++            };
++            let at = self.s.m.i32(u32::from(k));
++            let p = self.s.m.element(c, array, at);
++            self.s.m.store(c, p, x);
++        }
++        let past = self.s.m.i32(n);
++        let p = self.s.m.element(c, array, past);
++        let zero = self.s.m.i32(0);
++        self.s.m.store(c, p, zero);
++        let inside = self.s.m.cmp(c, pred::IULT, m0, past);
++        let at = self.s.m.select(c, inside, m0, past);
++        Ok(self.s.m.element(c, array, at))
++    }
++
+     fn write_placed(&mut self, inst: &Inst, reg: Reg, x: V, guard: Option<V>) {
+         let Some(new) = inst.write(reg) else { return };
+         let keep = guard.is_some() && !(self.partial_active.is_none() && self.keep_free.contains(&new));
+@@ -8499,24 +8537,62 @@ impl<'a> Lower<'a> {
+                     return Err("an M0-relative move");
+                 };
+                 let indexed_src = name != "v_movreld_b32";
++                let window = |me: &Self, base: u16, write: bool| {
++                    (0..=(crate::ir::MAX_VGPRS - 1).saturating_sub(base))
++                        .take_while(|&k| {
++                            if write { inst.write(Reg::V(base + k)).is_some() } else { inst.read(Reg::V(base + k)).is_some() }
++                        })
++                        .count() as u32
++                        * u32::from(me.s.m.int_value(m0).is_none())
++                };
+                 let value = if indexed_src {
+-                    let mut r = self.s.m.i32(0);
+-                    for k in 0..=(crate::ir::MAX_VGPRS - 1).saturating_sub(sreg) {
+-                        let Some(x) = inst.read(Reg::V(sreg + k)) else {
+-                            break;
+-                        };
+-                        let x = self.i32_of(x)?;
+-                        let kk = self.s.m.i32(u32::from(k));
+-                        let is = self.s.m.cmp(c, pred::EQ, m0, kk);
+-                        r = self.s.m.select(c, is, x, r);
++                    let n = window(self, sreg, false);
++                    if n >= MOVREL_WINDOW_MIN {
++                        let slot = self.movrel_window(c, inst, sreg, n, m0)?;
++                        self.s.m.load(c, slot)
++                    } else {
++                        let mut r = self.s.m.i32(0);
++                        for k in 0..=(crate::ir::MAX_VGPRS - 1).saturating_sub(sreg) {
++                            let Some(x) = inst.read(Reg::V(sreg + k)) else {
++                                break;
++                            };
++                            let x = self.i32_of(x)?;
++                            let kk = self.s.m.i32(u32::from(k));
++                            let is = self.s.m.cmp(c, pred::EQ, m0, kk);
++                            r = self.s.m.select(c, is, x, r);
++                        }
++                        r
+                     }
+-                    r
+                 } else {
+                     s(self, 0)?
+                 };
+                 if name == "v_movrels_b32" {
+                     return int(self, value);
+                 }
++                let n = window(self, dreg, true);
++                if n >= MOVREL_WINDOW_MIN {
++                    // The window's registers go through a private array: stored, the one at M0 written, loaded back.
++                    // The driver keeps a small private array in registers, indexed by v_movrel in a loop over the
++                    // wave's distinct indices or folded away where unrolling makes the index known, instead of a
++                    // compare and a select for every register of the window (7b2c3c1d: 3254 VALU -> 1957 on gfx1100).
++                    let slot = self.movrel_window(c, inst, dreg, n, m0)?;
++                    let value = match guard {
++                        Some(g) => {
++                            let old = self.s.m.load(c, slot);
++                            self.s.m.select(c, g, value, old)
++                        }
++                        None => value,
++                    };
++                    self.s.m.store(c, slot, value);
++                    let array = self.movrel_windows[&(dreg, n)];
++                    for k in 0..n as u16 {
++                        let at = self.s.m.i32(u32::from(k));
++                        let p = self.s.m.element(c, array, at);
++                        let x = self.s.m.load(c, p);
++                        self.write_placed(inst, Reg::V(dreg + k), x, None);
++                    }
++                    return Ok(());
++                }
+                 for k in 0..=(crate::ir::MAX_VGPRS - 1).saturating_sub(dreg) {
+                     let Some(_) = inst.write(Reg::V(dreg + k)) else {
+                         break;
+diff --git a/crates/leila-shader/src/emit/permlane_tests.rs b/crates/leila-shader/src/emit/permlane_tests.rs
+index 05f89c8..f642c6c 100644
+--- a/crates/leila-shader/src/emit/permlane_tests.rs
++++ b/crates/leila-shader/src/emit/permlane_tests.rs
+@@ -248,3 +248,81 @@ fn permlane_rows_and_inactive_sources() {
+         eprintln!("no SM 6.6 device with 32-lane rows; GPU checks skipped");
+     }
+ }
++
++/// v_movreld/v_movrels with M0 from the root constants (a run-time index), over a window of 22 registers (v10..v31,
++/// of them v10..v29 written first): the lowering goes through a private array. A write past the window changes no
++/// register.
++fn movrel_native() -> NativeProgram {
++    let mov_k = |dst: u32| 0x7E00_0200 | dst << 17 | 255;
++    let smov = |dst: u32, src: u32| 0xBE80_0300 | dst << 16 | src;
++    let mut words = vec![
++        smov(5, 128),
++        0x3D << 26 | 0x02 << 18 | 8 << 6 | 2,
++        125 << 25,
++        0x340E_0082,
++    ];
++    for k in 0..20 {
++        words.extend([mov_k(10 + k), 0x100 + k]);
++    }
++    words.extend([
++        0x4A00_0000 | 1 << 17 | 255,
++        0x5000,
++        smov(124, 0),
++        0x7E00_0000 | 10 << 17 | 0x42 << 9 | 0x101,
++        smov(124, 1),
++        0x7E00_0000 | 6 << 17 | 0x43 << 9 | 0x10A,
++        0x38 << 26 | 0x1C << 18 | 1 << 12,
++        0x80 << 24 | 2 << 16 | 6 << 8 | 7,
++        0xBF81_0000,
++    ]);
++    let mut n = native(false, false, false, false, false);
++    n.vgprs = 32;
++    n.io = StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [64, 1, 1] });
++    n.code = words.iter().flat_map(|w| w.to_le_bytes()).collect();
++    n
++}
++
++#[test]
++fn relative_moves_with_a_run_time_index_go_through_the_window() {
++    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
++    let native = movrel_native();
++    let shader = lowered(&native, 32).expect("lower relative moves");
++    let mut ran = 0;
++    for (backend, warp) in [("hardware", false), ("WARP", true)] {
++        let Ok(host) = Host::new(warp) else {
++            eprintln!("no SM 6.6 {backend}; skipped");
++            continue;
++        };
++        ran += 1;
++        let (root, pso) = host.compute_pipeline(&shader).expect("relative move pipeline");
++        for (w, r) in [(3u32, 3u32), (3, 4), (0, 19), (19, 19), (25, 5), (21, 2), (7, 0), (21, 21)] {
++            let constants = [w, r, 0, 0];
++            let mut ud = vec![0; shader.user_data_dwords() as usize];
++            for u in &shader.user_data {
++                if u.root == RootType::Constants {
++                    ud[u.index as usize] = constants[u.dword as usize];
++                }
++            }
++            let out = host
++                .dispatch(
++                    &root,
++                    &pso,
++                    &Dispatch { roots: vec![(0, Root::Constants(ud))], views: &[View::RawUav(64)], samplers: &[], groups: [1, 1, 1] },
++                )
++                .expect("dispatch relative moves");
++            for t in 0..64u32 {
++                let want = if r == w && w < 22 {
++                    0x5000 + t
++                } else if r < 20 {
++                    0x100 + r
++                } else {
++                    0
++                };
++                assert_eq!(out[0][t as usize], want, "{backend} write {w} read {r} lane {t}");
++            }
++        }
++    }
++    if ran == 0 {
++        eprintln!("no SM 6.6 device; GPU checks skipped");
++    }
++}
+-- 
+2.49.0.windows.1
+

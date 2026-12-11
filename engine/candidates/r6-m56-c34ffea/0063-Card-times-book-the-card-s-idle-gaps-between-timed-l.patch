@@ -1,0 +1,189 @@
+From 5dba56b4f1214b1b8f52c6d2e618c61ee41bbb0d Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 23:16:42 -0700
+Subject: [PATCH 063/105] Card times: book the card's idle gaps between timed
+ lists by ExecuteCommandLists call (inside one call, between calls, across a
+ present)
+
+The meter's untimed ~3 ms a frame at native (busy 40.3 of 44.9 ms spanned, 1.5 ms of it with nothing queued) needs
+its location before the submission structure is changed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/cardmeter.rs            | 70 ++++++++++++++++++++
+ crates/leila-gpu/src/cardmeter/retirement.rs |  5 ++
+ 2 files changed, 75 insertions(+)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index 45b601b..f961f5b 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -97,9 +97,44 @@ struct Times {
+     queue: [(u64, u64); 4],
+     busy: u64,
+     spanned: u64,
++    /// Card time between timed lists while none ran: inside one ExecuteCommandLists call, between calls, and between
++    /// calls with a present between them (microseconds, count).
++    gaps: [(u64, u64); 3],
+     frames: u64,
+ }
+ 
++/// The ExecuteCommandLists call a timed pair ran in, and whether a present came before that call (LEILA_CARD_TIMES).
++static CALLS: AtomicU64 = AtomicU64::new(0);
++static CALL_PRESENT: AtomicU64 = AtomicU64::new(0);
++
++fn gap_ticks(spans: &mut [(u64, u64, u64, bool)]) -> [(u64, u64); 3] {
++    spans.sort_unstable_by_key(|s| (s.0, s.1));
++    let mut out = [(0u64, 0u64); 3];
++    let mut open: Option<(u64, u64)> = None;
++    for &(b, e, call, after_present) in spans.iter() {
++        if e <= b {
++            continue;
++        }
++        match open {
++            Some((end, last)) if b > end => {
++                let k = if call == last || call == 0 || last == 0 { 0 } else if after_present { 2 } else { 1 };
++                out[k].0 += b - end;
++                out[k].1 += 1;
++                open = Some((e, call));
++            }
++            Some((end, last)) => {
++                if e > end {
++                    open = Some((e, call));
++                } else {
++                    open = Some((end, last));
++                }
++            }
++            None => open = Some((e, call)),
++        }
++    }
++    out
++}
++
+ static TOTALS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+ static TAKEN: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+ 
+@@ -147,6 +182,7 @@ struct Meter {
+     frames: u64,
+     classes: std::collections::HashMap<u32, u8>,
+     queues: std::collections::HashMap<u32, u8>,
++    calls: std::collections::HashMap<u32, (u64, bool)>,
+     times: Times,
+     stats: Option<(ID3D12QueryHeap, ID3D12Resource, usize)>,
+     stats_open: std::collections::HashSet<u32>,
+@@ -227,6 +263,7 @@ fn make() -> Option<Meter> {
+             frames: 0,
+             classes: Default::default(),
+             queues: Default::default(),
++            calls: Default::default(),
+             times: Times::default(),
+             cmds: Default::default(),
+             pipe_frames: 0,
+@@ -298,6 +335,7 @@ impl Meter {
+         self.cmds.remove(&pair);
+         self.classes.remove(&pair);
+         self.queues.remove(&pair);
++        self.calls.remove(&pair);
+         self.stats_open.remove(&pair);
+         self.stats_wanted.remove(&pair);
+     }
+@@ -329,6 +367,16 @@ pub(crate) fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandL
+     let ids: Vec<usize> = lists.iter().flatten().filter_map(|list| identity(list).map(|p| p.0)).collect();
+     let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+     if let Some(Some(m)) = meter.as_mut() {
++        if times() {
++            let call = CALLS.fetch_add(1, Relaxed) + 1;
++            let presented = crate::queue::presented();
++            let after_present = CALL_PRESENT.swap(presented, Relaxed) != presented;
++            for &id in &ids {
++                for &pair in m.tracker.pairs_of(id) {
++                    m.calls.insert(pair, (call, after_present));
++                }
++            }
++        }
+         m.tracker.executed(queue.as_raw() as usize, ids.into_iter(), crate::queue::presented());
+     }
+ }
+@@ -703,6 +751,12 @@ fn report(t: &Times) {
+         ms(check_us),
+         ms(t.own[Own::Dlss as usize].0),
+     );
++    let [inside, between, presented] = t.gaps;
++    tracing::info!(
++        "  card times: the card between timed lists with none running: {:.2} ms a frame in {:.1} gaps inside one          ExecuteCommandLists call, {:.2} ms in {:.1} gaps between calls, {:.2} ms in {:.1} gaps between calls with a          present between them",
++        ms(inside.0), inside.1 as f64 / frames, ms(between.0), between.1 as f64 / frames, ms(presented.0),
++        presented.1 as f64 / frames
++    );
+     for (i, name) in PASS_NAMES.iter().enumerate() {
+         let (us, n) = t.pass[i];
+         tracing::info!("  card times: title's lists, {name}: {:6.2} ms a frame in {:6.1} lists", ms(us), n as f64 / frames);
+@@ -745,6 +799,7 @@ pub(crate) fn collect() {
+     };
+     let timing = times();
+     let mut spans: Vec<(u64, u64)> = Vec::new();
++    let mut called: Vec<(u64, u64, u64, bool)> = Vec::new();
+     let mut hot = None;
+     let mut list_report = None;
+     let mut full_report = None;
+@@ -756,6 +811,7 @@ pub(crate) fn collect() {
+     for (pair, disposition, released) in ready {
+         let Some(kind) = m.kinds[pair as usize] else { continue };
+         if disposition != Disposition::Read {
++            m.calls.remove(&pair);
+             UNREAD.fetch_add(1, Relaxed);
+             if released { m.forget(pair); }
+             continue;
+@@ -769,6 +825,10 @@ pub(crate) fn collect() {
+         let us = micros(begin, end, m.frequency);
+         if timing && !matches!(kind, Kind::Pipeline) && us > 0 {
+             spans.push((begin, end));
++            let (call, after_present) = m.calls.remove(&pair).unwrap_or((0, false));
++            called.push((begin, end, call, after_present));
++        } else if timing {
++            m.calls.remove(&pair);
+         }
+         match kind {
+             Kind::Sync => {
+@@ -838,6 +898,10 @@ pub(crate) fn collect() {
+     READ_UPTO.store(upto, Relaxed);
+     if timing {
+         let (busy, spanned) = union_ticks(&mut spans);
++        for (k, (ticks, n)) in gap_ticks(&mut called).into_iter().enumerate() {
++            m.times.gaps[k].0 += micros(0, ticks, m.frequency);
++            m.times.gaps[k].1 += n;
++        }
+         m.times.busy += micros(0, busy, m.frequency);
+         m.times.spanned += micros(0, spanned, m.frequency);
+         m.times.frames += 1;
+@@ -967,6 +1031,12 @@ mod tests {
+         assert_eq!(pass_class(&set(&["[compute 5c62]", "[vertex 1d7b, pixel 2b4c]"])), 3);
+     }
+ 
++    #[test]
++    fn gaps_are_booked_by_the_calls_around_them() {
++        let mut spans = vec![(0, 10, 1, false), (12, 20, 1, false), (25, 30, 2, false), (15, 24, 1, false), (40, 50, 3, true), (50, 55, 3, false)];
++        assert_eq!(gap_ticks(&mut spans), [(2, 1), (1, 1), (10, 1)]);
++    }
++
+     #[test]
+     fn the_union_counts_overlaps_once() {
+         let mut none: Vec<(u64, u64)> = Vec::new();
+diff --git a/crates/leila-gpu/src/cardmeter/retirement.rs b/crates/leila-gpu/src/cardmeter/retirement.rs
+index cdf91d9..d132be3 100644
+--- a/crates/leila-gpu/src/cardmeter/retirement.rs
++++ b/crates/leila-gpu/src/cardmeter/retirement.rs
+@@ -69,6 +69,11 @@ impl<F: Clone> Tracker<F> {
+         }
+     }
+ 
++    /// The query pairs of the recording a list holds now (LEILA_CARD_TIMES: tagging them with their execution).
++    pub(super) fn pairs_of(&self, list: usize) -> &[u32] {
++        self.active.get(&list).and_then(|id| self.recordings.get(id)).map_or(&[], |r| r.pairs.as_slice())
++    }
++
+     pub(super) fn executed(
+         &mut self,
+         queue: usize,
+-- 
+2.49.0.windows.1
+

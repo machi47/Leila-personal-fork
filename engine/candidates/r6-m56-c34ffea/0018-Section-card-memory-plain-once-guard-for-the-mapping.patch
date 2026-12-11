@@ -1,0 +1,28 @@
+From 14cbff4a0460861be38d4dfcc6564164f8ff39d2 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Mon, 7 Dec 2026 19:21:47 -0700
+Subject: [PATCH 018/105] Section card memory: plain once-guard for the mapping
+ failure warning
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/section_card.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/section_card.rs b/crates/leila-gpu/src/section_card.rs
+index d1ea3a7..4778b73 100644
+--- a/crates/leila-gpu/src/section_card.rs
++++ b/crates/leila-gpu/src/section_card.rs
+@@ -93,7 +93,8 @@ pub(crate) fn home_for(device: &ID3D12Device, start: u64, len: u64) -> Option<Ho
+         }
+         Err(e) => {
+             STATS[ST_FAILED].fetch_add(len, Ordering::Relaxed);
+-            crate::once!(warn, error = %e, "section card memory: could not map a buffer onto its section; ordinary card buffers are used");
++            static SAID: std::sync::Once = std::sync::Once::new();
++            SAID.call_once(|| tracing::warn!(error = %e, "section card memory: could not map a buffer onto its section; ordinary card buffers are used"));
+             None
+         }
+     }
+-- 
+2.49.0.windows.1
+

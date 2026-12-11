@@ -1,0 +1,64 @@
+From 4ec0643cbd9240910ebaaee387382e14ca74a47e Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 14:07:57 -0700
+Subject: [PATCH 081/105] Async queue: a host list's refreshed allocator has
+ the list's type
+
+allocator_refresh (allocator trimming) made a DIRECT allocator for every host list; the next Reset of a compute
+host list then failed (n149: 'The command allocator type does not match the command list type').
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 0138f3c..63d6cd7 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -2383,7 +2383,12 @@ pub(crate) fn allocator_trim() -> Option<u64> {
+ 
+ pub(crate) static ALLOCATOR_TRIMS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+ 
+-fn allocator_refresh(allocator: &mut ID3D12CommandAllocator, made: &mut u64, count: &std::sync::atomic::AtomicU64) -> bool {
++fn allocator_refresh(
++    allocator: &mut ID3D12CommandAllocator,
++    made: &mut u64,
++    count: &std::sync::atomic::AtomicU64,
++    ty: D3D12_COMMAND_LIST_TYPE,
++) -> bool {
+     let Some(secs) = allocator_trim() else {
+         return false;
+     };
+@@ -2394,8 +2399,7 @@ fn allocator_refresh(allocator: &mut ID3D12CommandAllocator, made: &mut u64, cou
+     let Some(host) = host() else {
+         return false;
+     };
+-    let fresh: windows::core::Result<ID3D12CommandAllocator> =
+-        unsafe { host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) };
++    let fresh: windows::core::Result<ID3D12CommandAllocator> = unsafe { host.device.CreateCommandAllocator(ty) };
+     match fresh {
+         Ok(fresh) => {
+             retire(std::mem::replace(allocator, fresh));
+@@ -10513,7 +10517,8 @@ impl HostList {
+         } else {
+             let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+             let (allocator, made) = &mut *allocator;
+-            let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[0]);
++            let ty = if self.kind == two_queues::COMPUTE { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { D3D12_COMMAND_LIST_TYPE_DIRECT };
++            let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[0], ty);
+             if !fresh && let Err(e) = unsafe { allocator.Reset() } {
+                 fail(format_args!("{}", reset_error("allocator", &e)));
+             }
+@@ -11147,7 +11152,7 @@ impl HostList {
+         let Some(((allocator, list), made)) = held.as_mut() else {
+             fail(format_args!("no host list for a state prelude"));
+         };
+-        let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[1]);
++        let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[1], D3D12_COMMAND_LIST_TYPE_DIRECT);
+         let record = |allocator: &ID3D12CommandAllocator, list: &ID3D12GraphicsCommandList, fresh: bool| unsafe {
+             (if fresh { Ok(()) } else { allocator.Reset() }).and_then(|()| {
+                 crate::cardmeter::reset(&list, allocator)?;
+-- 
+2.49.0.windows.1
+

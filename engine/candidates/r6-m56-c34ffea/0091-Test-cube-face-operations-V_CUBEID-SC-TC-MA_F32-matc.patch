@@ -1,0 +1,96 @@
+From 775f5085683c22e455c6f8debb35035c10fac3f4 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 22:33:28 -0700
+Subject: [PATCH 091/105] Test: cube face operations (V_CUBEID/SC/TC/MA_F32)
+ match the console definition on ties, signed zeros, infinities and NaN, on
+ hardware and WARP
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/valu_tests.rs | 73 ++++++++++++++++++++++
+ 1 file changed, 73 insertions(+)
+
+diff --git a/crates/leila-shader/src/emit/valu_tests.rs b/crates/leila-shader/src/emit/valu_tests.rs
+index 33a6c9f..1cf588d 100644
+--- a/crates/leila-shader/src/emit/valu_tests.rs
++++ b/crates/leila-shader/src/emit/valu_tests.rs
+@@ -4286,3 +4286,76 @@ fn phase_four_normalized_11_bit_loads_keep_every_exact_code() {
+         });
+     }
+ }
++
++
++/// The console's cube face operations (RDNA ISA V_CUBEID/SC/TC/MA_F32) on axis ties, signed zeros, infinities and
++/// NaN, against their definition.
++#[test]
++fn cube_face_operations_match_the_console_definition() {
++    fn reference(op: u16, x: f32, y: f32, z: f32) -> f32 {
++        let zmaj = z.abs() >= x.abs() && z.abs() >= y.abs();
++        let ymaj = y.abs() >= x.abs();
++        match op {
++            0x144 => {
++                if zmaj {
++                    if z < 0.0 { 5.0 } else { 4.0 }
++                } else if ymaj {
++                    if y < 0.0 { 3.0 } else { 2.0 }
++                } else if x < 0.0 {
++                    1.0
++                } else {
++                    0.0
++                }
++            }
++            0x145 => {
++                if zmaj {
++                    if z < 0.0 { -x } else { x }
++                } else if ymaj {
++                    x
++                } else if x < 0.0 {
++                    z
++                } else {
++                    -z
++                }
++            }
++            0x146 => {
++                if zmaj {
++                    -y
++                } else if ymaj {
++                    if y < 0.0 { -z } else { z }
++                } else {
++                    -y
++                }
++            }
++            _ => {
++                if zmaj {
++                    2.0 * z
++                } else if ymaj {
++                    2.0 * y
++                } else {
++                    2.0 * x
++                }
++            }
++        }
++    }
++    let values = [0.0f32, -0.0, 1.0, -1.0, 0.5, -2.0, 3.0, -3.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -7.25];
++    let mut cases = Vec::new();
++    for &x in &values {
++        for &y in &values {
++            for &z in &values {
++                cases.push([x.to_bits(), y.to_bits(), z.to_bits(), 0]);
++            }
++        }
++    }
++    for op in [0x144u16, 0x145, 0x146, 0x147] {
++        let [w0, w1] = vop3(op, 0, vgpr(1), vgpr(2), vgpr(3));
++        let shader = build_valu_cs(&[w0, w1]);
++        run_cases(&shader, &cases, |backend, i, inputs, got| {
++            let [x, y, z] = [f32::from_bits(inputs[0]), f32::from_bits(inputs[1]), f32::from_bits(inputs[2])];
++            let want = reference(op, x, y, z);
++            let got = f32::from_bits(got);
++            let ok = if want.is_nan() { got.is_nan() } else { got.to_bits() == want.to_bits() };
++            assert!(ok, "{backend}: op {op:#x} case {i} ({x:?}, {y:?}, {z:?}): got {got:?} ({:#x}), want {want:?} ({:#x})", got.to_bits(), want.to_bits());
++        });
++    }
++}
+-- 
+2.49.0.windows.1
+

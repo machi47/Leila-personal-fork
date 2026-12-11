@@ -1,0 +1,80 @@
+From dfa690c29a0409a245e16771d0f4b8ecabb2dfdf Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 11:47:57 -0700
+Subject: [PATCH 104/105] Shader tests: an M0-relative write under a narrowed
+ EXEC keeps the inactive lanes' registers
+
+v_cmpx narrows EXEC to threads below 40 before v_movreld, restored before
+v_movrels: exact on hardware under every LEILA_MOVREL_WINDOW mode.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../leila-shader/src/emit/permlane_tests.rs   | 29 ++++++++++++++-----
+ 1 file changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/permlane_tests.rs b/crates/leila-shader/src/emit/permlane_tests.rs
+index ff604f8..be19fb4 100644
+--- a/crates/leila-shader/src/emit/permlane_tests.rs
++++ b/crates/leila-shader/src/emit/permlane_tests.rs
+@@ -253,7 +253,9 @@ fn permlane_rows_and_inactive_sources() {
+ /// registers (v10..v31, of them v10..v29 written first). By default this goes through compares and selects (one index
+ /// for the wave); `LEILA_MOVREL_WINDOW=1` sends it through the private array. A write past the window changes no
+ /// register.
+-fn movrel_native() -> NativeProgram {
++/// With `below`, the write runs under EXEC narrowed to the threads below it (v_cmpx_gt_u32), restored before the
++/// read: the inactive lanes keep their registers.
++fn movrel_native_under(below: Option<u32>) -> NativeProgram {
+     let mov_k = |dst: u32| 0x7E00_0200 | dst << 17 | 255;
+     let smov = |dst: u32, src: u32| 0xBE80_0300 | dst << 16 | src;
+     let mut words = vec![
+@@ -265,11 +267,15 @@ fn movrel_native() -> NativeProgram {
+     for k in 0..20 {
+         words.extend([mov_k(10 + k), 0x100 + k]);
+     }
++    words.extend([0x4A00_0000 | 1 << 17 | 255, 0x5000]);
++    if let Some(n) = below {
++        words.extend([smov(20, 126), 0x7DA8_0000 | (128 + n)]); // s_mov_b32 s20, exec_lo; v_cmpx_gt_u32 n, v0
++    }
++    words.extend([smov(124, 0), 0x7E00_0000 | 10 << 17 | 0x42 << 9 | 0x101]);
++    if below.is_some() {
++        words.push(smov(126, 20)); // s_mov_b32 exec_lo, s20
++    }
+     words.extend([
+-        0x4A00_0000 | 1 << 17 | 255,
+-        0x5000,
+-        smov(124, 0),
+-        0x7E00_0000 | 10 << 17 | 0x42 << 9 | 0x101,
+         smov(124, 1),
+         0x7E00_0000 | 6 << 17 | 0x43 << 9 | 0x10A,
+         0x38 << 26 | 0x1C << 18 | 1 << 12,
+@@ -381,8 +387,17 @@ fn relative_moves_in_a_waterfall_move_each_lane_at_its_own_index() {
+ 
+ #[test]
+ fn relative_moves_with_a_run_time_index_are_exact() {
++    relative_moves_exact(None);
++}
++
++#[test]
++fn relative_moves_under_a_narrowed_exec_keep_inactive_lanes() {
++    relative_moves_exact(Some(40));
++}
++
++fn relative_moves_exact(below: Option<u32>) {
+     let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+-    let native = movrel_native();
++    let native = movrel_native_under(below);
+     let shader = lowered(&native, 32).expect("lower relative moves");
+     let mut ran = 0;
+     for (backend, warp) in [("hardware", false), ("WARP", true)] {
+@@ -408,7 +423,7 @@ fn relative_moves_with_a_run_time_index_are_exact() {
+                 )
+                 .expect("dispatch relative moves");
+             for t in 0..64u32 {
+-                let want = if r == w && w < 22 {
++                let want = if r == w && w < 22 && below.is_none_or(|n| t < n) {
+                     0x5000 + t
+                 } else if r < 20 {
+                     0x100 + r
+-- 
+2.49.0.windows.1
+

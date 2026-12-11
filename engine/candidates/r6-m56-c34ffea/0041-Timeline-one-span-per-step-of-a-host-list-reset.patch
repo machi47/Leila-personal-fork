@@ -1,0 +1,62 @@
+From 8721b04473d363fa4e8dbc015a432fd530bd1f3d Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 04:35:37 -0700
+Subject: [PATCH 041/105] Timeline: one span per step of a host list reset
+
+The native timeline (n010) put 9.3 ms a frame of the card's idle behind 'resetting a host list'; these spans say
+which step of the reset the chain waits in (no-ops outside diagnostics builds with LEILA_TIMELINE).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index a37da6c..47d71e9 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -10260,19 +10260,22 @@ impl HostList {
+         *self.indirect_run.lock().unwrap_or_else(|e| e.into_inner()) = None;
+         #[cfg(feature = "diagnostics")]
+         let started = std::time::Instant::now();
+-        let _resetting = crate::timeline::span("resetting a host list");
++        let mut _resetting = crate::timeline::span("resetting a host list");
+         self._alive.used();
+         crate::streamline::discard_pending(self.take_upscale());
+         crate::streamline::discard_pending_hudless(self.take_hudless());
++        _resetting.next("resetting a host list: refreshes still coming");
+         if let Some((_, coming)) = self.coming.lock().unwrap_or_else(|e| e.into_inner()).take() {
+             coming.wait();
+         }
++        _resetting.next("resetting a host list: read-backs and deferred work");
+         self.recycle_read_backs();
+         self.deferred().clear();
+         self.batch_args.lock().unwrap_or_else(|e| e.into_inner()).1 = 0;
+         if crate::query::enabled() {
+             *self.queries.lock().unwrap_or_else(|e| e.into_inner()) = crate::query::Recording::default();
+         }
++        _resetting.next("resetting a host list: states, twins, aliases");
+         self.states.lock().unwrap_or_else(|e| e.into_inner()).trim();
+         self.twins.lock().unwrap_or_else(|e| e.into_inner()).trim();
+         self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner()).clear();
+@@ -10288,6 +10291,7 @@ impl HostList {
+         }
+         #[cfg(feature = "diagnostics")]
+         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
++        _resetting.next("resetting a host list: scratch and argument buffers");
+         for scratch in [&self.scratch, &self.shared_scratch] {
+             let (chunks, shared) = {
+                 let mut s = scratch.lock().unwrap_or_else(|e| e.into_inner());
+@@ -10318,7 +10322,9 @@ impl HostList {
+         {
+             uav_pool::retire_uavs(vec![args]);
+         }
++        _resetting.next("resetting a host list: prelude given back");
+         self.give_prelude();
++        _resetting.next("resetting a host list: allocator and list reset");
+         if left_open {
+             FRESH_OPEN[1].fetch_add(1, Ordering::Relaxed);
+         } else {
+-- 
+2.49.0.windows.1
+

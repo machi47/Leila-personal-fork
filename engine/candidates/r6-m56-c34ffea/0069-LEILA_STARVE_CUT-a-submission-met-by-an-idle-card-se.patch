@@ -1,0 +1,105 @@
+From 5280162dc6b13fc1fe567ae241ef2a8c5832bef0 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 01:10:47 -0700
+Subject: [PATCH 069/105] LEILA_STARVE_CUT: a submission met by an idle card
+ sends its first lists on their own
+
+Heavy and light frames alternate at native 4K; in light frames the card runs dry ~5 ms while the heavy frame's first
+submission is prepared (n124: 1.8-2.9 ms a frame of card-empty time inside our preparation). The existing submission
+cut (execute_parts/split) gets a latency rule: with nothing in flight on the card (card clock fence,
+LEILA_STARVE_FLIGHTS), a submission longer than N lists is cut after N, so the card starts while the rest is prepared.
+Off by default until measured.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/host.rs | 53 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index 88e6580..0b96305 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -5469,6 +5469,26 @@ fn cut_waiting(runs: &[&HostList], parts: &[usize]) -> Option<usize> {
+     Some(cut)
+ }
+ 
++/// LEILA_STARVE_CUT=N (N lists, 0 or unset: off): a submission of more than N lists that comes to be prepared while
++/// the card has nothing in flight sends its first N lists on their own, so the card starts on them while the rest is
++/// prepared. n121/n124: alternating heavy (~54 ms) and light (~24 ms) frames; the card runs dry ~5 ms in each light
++/// frame while the heavy frame's first submission is prepared (1.8-2.9 ms a frame of card-empty time inside our
++/// preparation, mostly the lists' steps). LEILA_STARVE_FLIGHTS: in-flight sends counted as starving (default 0).
++fn starve_cut() -> (usize, u64) {
++    static ON: OnceLock<(usize, u64)> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let of = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
++        let n = of("LEILA_STARVE_CUT").unwrap_or(0) as usize;
++        let flights = of("LEILA_STARVE_FLIGHTS").unwrap_or(0);
++        if n > 0 {
++            tracing::info!(n, flights, "LEILA_STARVE_CUT: a submission met by an idle card sends its first lists on their own");
++        }
++        (n, flights)
++    })
++}
++
++static STARVE_CUTS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++
+ fn cut_waiting_on() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+     *ON.get_or_init(|| crate::switch::on("LEILA_CUT_WAITING"))
+@@ -6938,6 +6958,27 @@ impl Host {
+         }
+     }
+ 
++    /// Sends to the card not yet completed, by the card clock's fence; None without a clock.
++    fn card_in_flight(&self) -> Option<u64> {
++        let clock = self.card_clock()?;
++        let sent = clock.state.lock().unwrap_or_else(|e| e.into_inner()).0;
++        let done = unsafe { clock.fence.GetCompletedValue() };
++        (done != u64::MAX).then(|| sent.saturating_sub(done))
++    }
++
++    fn starving_cut(&self, runs: &[&HostList]) -> Option<usize> {
++        let (n, flights) = starve_cut();
++        if n == 0 || runs.len() <= n {
++            return None;
++        }
++        STARVE_CUTS[1].fetch_add(1, Ordering::Relaxed);
++        if self.card_in_flight()? > flights {
++            return None;
++        }
++        STARVE_CUTS[0].fetch_add(1, Ordering::Relaxed);
++        Some(n)
++    }
++
+     fn card_clock(&self) -> Option<&'static CardClock> {
+         static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
+         static WATCH: std::sync::Once = std::sync::Once::new();
+@@ -8554,7 +8595,10 @@ impl Host {
+         late_threads();
+         if let Some(cut) = {
+             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
+-            card_steps::cut_for(&runs).or_else(|| free_cut(&runs)).or_else(|| cut_waiting(&runs, parts))
++            card_steps::cut_for(&runs)
++                .or_else(|| free_cut(&runs))
++                .or_else(|| cut_waiting(&runs, parts))
++                .or_else(|| self.starving_cut(&runs))
+         } {
+             match split(lists, order, cut) {
+                 Ok([(lists, order), (more, behind)]) => {
+@@ -12305,6 +12349,13 @@ fn empty_split_line(frames: f64) {
+             parts.join(", ")
+         );
+     }
++    if starve_cut().0 > 0 {
++        let [cut, looked] = [0, 1].map(|i| STARVE_CUTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
++        tracing::info!(
++            "LEILA_STARVE_CUT={}: {cut:.2} submissions a frame cut for an idle card, of {looked:.2} long enough to cut",
++            starve_cut().0
++        );
++    }
+ }
+ 
+ fn submit_split_line(frames: f64) {
+-- 
+2.49.0.windows.1
+

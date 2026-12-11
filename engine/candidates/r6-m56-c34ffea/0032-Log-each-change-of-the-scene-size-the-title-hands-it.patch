@@ -1,0 +1,57 @@
+From af7dbb911e8b56d1d0a9ec98d357a5ae1f3063ac Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Tue, 8 Dec 2026 17:57:43 -0700
+Subject: [PATCH 032/105] Log each change of the scene size the title hands its
+ upscaler
+
+The launcher's resolution is a label: the size the title renders at is the
+render size of its upscale dispatches. The first one was logged once; a
+change (a dynamic resolution step) is now logged with the size before it
+(the first 64, then at powers of two). n002 (r6-m7-prod, 3840x2160 output,
+upscaler in its native mode, render-target heap 8000 MB, scene pool 1600 MB):
+first dispatch render [3840, 2160] output [3840, 2160], 22.86 FPS.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-hle/src/modules/fidelityfx.rs | 23 ++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/crates/leila-hle/src/modules/fidelityfx.rs b/crates/leila-hle/src/modules/fidelityfx.rs
+index 6c5ea87..b4a1676 100644
+--- a/crates/leila-hle/src/modules/fidelityfx.rs
++++ b/crates/leila-hle/src/modules/fidelityfx.rs
+@@ -345,8 +345,31 @@ fn first_dispatch(d: &DispatchUpscale, created: &Created) {
+     );
+ }
+ 
++/// The size the title renders its scene at, as it hands it to the upscaler each frame: a change is a dynamic
++/// resolution step (the scene's real size, not the launcher's label).
++fn note_render_size(render: [u32; 2], output: [u32; 2]) {
++    use std::sync::atomic::AtomicU64;
++    static LAST: AtomicU64 = AtomicU64::new(0);
++    static CHANGES: AtomicU64 = AtomicU64::new(0);
++    let packed = (u64::from(render[0]) << 32) | u64::from(render[1]);
++    let was = LAST.swap(packed, Relaxed);
++    if was != packed && was != 0 {
++        let n = CHANGES.fetch_add(1, Relaxed) + 1;
++        if n <= 64 || n.is_power_of_two() {
++            tracing::info!(
++                render = ?render,
++                output = ?output,
++                was = ?[(was >> 32) as u32, was as u32],
++                changes = n,
++                "FidelityFX: the title's render size changed (dynamic resolution)"
++            );
++        }
++    }
++}
++
+ fn upscale(d: &DispatchUpscale, created: &Created, context: usize) -> Upscale {
+     let output = if d.upscale_size == [0, 0] { created.max_output } else { d.upscale_size };
++    note_render_size(d.render_size, output);
+     Upscale {
+         context,
+         list: d.list.cast::<Object>().cast_const(),
+-- 
+2.49.0.windows.1
+

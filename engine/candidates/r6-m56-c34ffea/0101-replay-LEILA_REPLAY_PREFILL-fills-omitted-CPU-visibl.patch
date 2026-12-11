@@ -1,0 +1,97 @@
+From 1f41b9b6cd473107972758e96ade1da5a4d2b930 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 09:39:27 -0700
+Subject: [PATCH 101/105] replay: LEILA_REPLAY_PREFILL fills omitted
+ CPU-visible buffers with a word before an A/B walk
+
+A target that reads title memory the recorder left out (7b2c3c1d's viewport
+bounds) exits early on zeros, so --differ-target saw no output. With the
+word set, both translations run on the same (synthetic) inputs and their
+outputs are compared A against B; the later A-only pass still reports the
+dependence on missing contents.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/play/diverge.rs | 52 +++++++++++++++++++++
+ 1 file changed, 52 insertions(+)
+
+diff --git a/crates/leila-gpu/src/replay/play/diverge.rs b/crates/leila-gpu/src/replay/play/diverge.rs
+index 8d33af5..15e756e 100644
+--- a/crates/leila-gpu/src/replay/play/diverge.rs
++++ b/crates/leila-gpu/src/replay/play/diverge.rs
+@@ -123,6 +123,16 @@ fn changed_pieces(before: &[Vec<u64>], after: &[Vec<u64>]) -> HashSet<(usize, us
+ /// The byte `--differ-target` fills resources without captured contents with, for its second pass.
+ pub(super) const MISSING_FILL: u8 = 0xA5;
+ 
++/// `LEILA_REPLAY_PREFILL=<word>` (hex with 0x, or decimal): see [`Player::prefill_missing`].
++fn prefill_word() -> Option<u32> {
++    let v = std::env::var("LEILA_REPLAY_PREFILL").ok()?;
++    let v = v.trim();
++    match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
++        Some(hex) => u32::from_str_radix(hex, 16).ok(),
++        None => v.parse().ok(),
++    }
++}
++
+ impl Player {
+     pub fn diverge(&mut self, s: &Search, say: &mut dyn FnMut(String)) -> Result<()> {
+         let mut report = Report::default();
+@@ -282,6 +292,14 @@ impl Player {
+             }
+         };
+         self.restore(true)?;
++        if let Some(word) = prefill_word() {
++            let (filled, bytes) = self.prefill_missing(word)?;
++            say(format!(
++                "LEILA_REPLAY_PREFILL={word:#010x}: {filled} CPU-visible buffers without captured contents filled with that \
++                 word ({} MB) before the A/B walk; outputs that depend on them are compared A against B, not against the game",
++                bytes >> 20
++            ));
++        }
+         self.fresh = false;
+         let ids: Vec<u32> = self.masters.iter().map(|m| m.0).collect();
+         let reader = self.reader(&ids)?;
+@@ -454,6 +472,40 @@ impl Player {
+         Ok((filled, bytes + mapped_bytes, unfilled))
+     }
+ 
++    /// Fills the CPU-visible buffers the capture lists as omitted with one 32-bit word (`LEILA_REPLAY_PREFILL`), so a
++    /// target that reads title memory the recorder left out (viewport bounds, counts) runs on both translations.
++    fn prefill_missing(&mut self, word: u32) -> Result<(usize, u64)> {
++        let omitted = self.omitted();
++        let (mut filled, mut bytes) = (0usize, 0u64);
++        for r in &self.frame.resources {
++            if r.idle || !omitted.contains(&r.id) || r.desc.dimension != D3D12_RESOURCE_DIMENSION_BUFFER.0 {
++                continue;
++            }
++            let Some(o) = self.objects.get(&r.id) else {
++                continue;
++            };
++            let mut props = D3D12_HEAP_PROPERTIES::default();
++            if unsafe { o.res.GetHeapProperties(Some(&mut props), None) }.is_err() {
++                continue;
++            }
++            let cpu = props.Type == D3D12_HEAP_TYPE_UPLOAD
++                || (props.Type == D3D12_HEAP_TYPE_CUSTOM && props.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE);
++            if !cpu || props.Type == D3D12_HEAP_TYPE_READBACK {
++                continue;
++            }
++            let words = usize::try_from(r.desc.width / 4)?;
++            let mut data = std::ptr::null_mut();
++            unsafe {
++                o.res.Map(0, None, Some(&mut data)).context("mapping a buffer without captured contents")?;
++                std::slice::from_raw_parts_mut(data.cast::<u32>(), words).fill(word);
++                o.res.Unmap(0, None);
++            }
++            filled += 1;
++            bytes += r.desc.width;
++        }
++        Ok((filled, bytes))
++    }
++
+     /// [`Self::fill_missing`] for card resources: by copies, from the start states.
+     fn fill_missing_on_card(&mut self) -> Result<(Vec<u32>, u64, Vec<u32>)> {
+         let known: HashSet<u32> = self.frame.contents.iter().map(|c| c.res).collect();
+-- 
+2.49.0.windows.1
+

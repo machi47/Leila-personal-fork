@@ -1,0 +1,201 @@
+From ec9bfa0ee461f7857c28e5f4e09fb974dddd66dc Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 08:35:40 -0700
+Subject: [PATCH 046/105] Thin fold: lists that set state but draw nothing are
+ appended too; count what keeps short lists apart
+
+In game no list was appended (0.0 a frame, 200 closing words a frame put at submission): the title's timing
+and barrier lists also set state (heaps, signatures, pipelines), which the replay capture does not record. A list
+starts from none of the state of the one before it, so state set in a list that draws, dispatches and copies
+nothing is used by nothing; it is left out of what is appended. Pipeline syncs are appended like barriers. A list
+is appended only to one of its own kind. Lists of at most 64 words not appended are counted by their first call
+that is no query, barrier or state.
+
+Deferring the closing word alone (n065-n068, native, r6-m18-fold-prod 51635cb+8122921): 21.81/21.68 FPS vs
+control (LEILA_THIN_FOLD=0) 21.52/21.60, card lists 38.82/39.27 vs 39.61/39.28 ms: no cost.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/list/thin.rs | 91 +++++++++++++++++++++++++++----
+ 1 file changed, 79 insertions(+), 12 deletions(-)
+
+diff --git a/crates/leila-gpu/src/list/thin.rs b/crates/leila-gpu/src/list/thin.rs
+index 77e2e61..1a785b9 100644
+--- a/crates/leila-gpu/src/list/thin.rs
++++ b/crates/leila-gpu/src/list/thin.rs
+@@ -70,17 +70,34 @@ pub(crate) fn folds() -> bool {
+ /// [lists appended to the one before, lists of that kind first in their submission, closing words put at
+ /// submission, appended lists submitted again unreset]
+ static FOLDED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
++/// Lists of at most `SHORT` words held whole at their Close but not tiny, by the first call that made them so.
++static SHORT_KEPT: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
++const SHORT: usize = 64;
++
++/// The first call of a stream after its Reset that is neither a query, a barrier nor state.
++fn first_work(words: &[u64]) -> Option<u64> {
++    let mut i = 0;
++    while i < words.len() {
++        let op = words[i] & 0xffff;
++        if !(i == 0 && op == RESET) && !tiny_op(op) && !binds_only(op) {
++            return Some(op);
++        }
++        i += 1 + (words[i] >> 16) as usize;
++    }
++    None
++}
+ 
+ fn tiny_op(op: u64) -> bool {
+-    op == BARRIER || op == BARRIER_GROUPS || op == Plain::END_QUERY as u64 || op == Plain::RESOLVE_QUERIES as u64
++    waits(op) || op == Plain::END_QUERY as u64 || op == Plain::RESOLVE_QUERIES as u64
+ }
+ 
+-/// A stream of one Reset followed only by queries and barriers.
++/// A stream of one Reset followed only by queries, barriers and state. With nothing drawn, dispatched or copied, the
++/// state is used by nothing (a list starts from none of the one before it).
+ fn tiny_stream(words: &[u64]) -> bool {
+     let mut i = 0;
+     while i < words.len() {
+         let op = words[i] & 0xffff;
+-        if (i == 0 && op != RESET) || (i > 0 && !tiny_op(op)) {
++        if (i == 0 && op != RESET) || (i > 0 && !tiny_op(op) && !binds_only(op)) {
+             return false;
+         }
+         i += 1 + (words[i] >> 16) as usize;
+@@ -88,9 +105,17 @@ fn tiny_stream(words: &[u64]) -> bool {
+     i > 0 && i == words.len()
+ }
+ 
+-/// The calls after the Reset that begins a stream.
+-fn after_reset(words: &[u64]) -> &[u64] {
+-    words.first().map_or(words, |&w| &words[(1 + (w >> 16) as usize).min(words.len())..])
++/// The queries and barriers of a tiny stream: its Reset and state left out.
++fn tiny_body(words: &[u64]) -> Vec<u64> {
++    let (mut i, mut body) = (0, Vec::new());
++    while i < words.len() {
++        let end = (i + 1 + (words[i] >> 16) as usize).min(words.len());
++        if tiny_op(words[i] & 0xffff) {
++            body.extend_from_slice(&words[i..end]);
++        }
++        i = end;
++    }
++    body
+ }
+ 
+ impl Drop for Front {
+@@ -240,6 +265,13 @@ impl Front {
+         }
+         let handed = self.recording.as_ref().is_some_and(|r| held(&r.inner).handed != 0);
+         self.tiny = !handed && tiny_stream(&self.words);
++        if !self.tiny
++            && !handed
++            && self.words.len() <= SHORT
++            && let Some(op) = first_work(&self.words)
++        {
++            SHORT_KEPT[(op as usize).min(127)].fetch_add(1, Relaxed);
++        }
+         if !self.tiny {
+             self.hand_over();
+         }
+@@ -261,7 +293,7 @@ impl Front {
+     /// Hands this tiny list's calls (all but its Reset) to `to`, ahead of `to`'s closing word; this list then
+     /// has nothing left to translate and never takes a host list.
+     fn fold_into(&mut self, to: &Arc<Recording>) {
+-        let body = after_reset(&self.words).to_vec();
++        let body = tiny_body(&self.words);
+         if !body.is_empty() {
+             Recording::push(to, body.clone());
+         }
+@@ -556,6 +588,7 @@ pub(crate) fn submitted(lists: &[This]) -> Arc<[Arc<Recording>]> {
+         if f.tiny
+             && f.close_at_submit
+             && let Some(to) = open.and_then(|o| front(o).recording.clone())
++            && f.recording.as_ref().is_some_and(|r| r.kind == to.kind)
+         {
+             f.fold_into(&to);
+             f.submitted = true;
+@@ -615,6 +648,15 @@ pub(crate) fn line(frames: f64) {
+             f[3],
+             f[2]
+         );
++        let mut kept: Vec<(u64, usize)> =
++            SHORT_KEPT.iter().enumerate().map(|(op, n)| (n.swap(0, Relaxed), op)).filter(|&(n, _)| n > 0).collect();
++        kept.sort_unstable_by(|a, b| b.cmp(a));
++        let kept: Vec<String> =
++            kept.iter().take(6).map(|&(n, op)| format!("{} {:.1}", op_name(op as u64), n as f64 / frames)).collect();
++        tracing::info!(
++            "lists of at most {SHORT} words not appended, by their first call that is no query, barrier or state, per frame: {}",
++            kept.join(", ")
++        );
+     }
+     #[cfg(feature = "diagnostics")]
+     if repeat::on() {
+@@ -688,6 +730,12 @@ macro_rules! plain {
+             }
+             true
+         }
++        fn plain_name(op: u64) -> Option<&'static str> {
++            match op {
++                $(n if n == Plain::$op as u64 => Some(stringify!($op)),)*
++                _ => None,
++            }
++        }
+     };
+ }
+ 
+@@ -778,6 +826,15 @@ const CLEAR_DSV: u64 = after(15);
+ const COPY_TEXTURE: u64 = after(16);
+ const EXTERNAL: u64 = after(17);
+ 
++fn op_name(op: u64) -> &'static str {
++    const AFTER: [&str; 18] = [
++        "RESET", "CLOSE", "UPLOAD", "BARRIER", "BARRIER_GROUPS", "VIEWPORTS", "SCISSORS", "BLEND_FACTOR", "HEAPS",
++        "COMPUTE_CONSTANTS", "GRAPHICS_CONSTANTS", "INDEX_BUFFER", "VERTEX_BUFFERS", "TARGETS", "CLEAR_RTV",
++        "CLEAR_DSV", "COPY_TEXTURE", "EXTERNAL",
++    ];
++    plain_name(op).or_else(|| AFTER.get(op.checked_sub(RESET)? as usize).copied()).unwrap_or("?")
++}
++
+ pub(super) fn put_external(this: This, work: super::External) -> Result<(), super::External> {
+     if !wanted() || !on() {
+         return Err(work);
+@@ -1539,22 +1596,32 @@ mod tests {
+         tiny.extend(w(BARRIER, &[1, 9, 9, 9]));
+         tiny.extend(w(BARRIER_GROUPS, &[1u64 << 63]));
+         tiny.extend(w(Plain::RESOLVE_QUERIES as u64, &[1, 2, 3, 4, 5, 6]));
++        tiny.extend(w(Plain::SYNC as u64, &[1, 2, 3, 4]));
+         assert!(tiny_stream(&tiny));
+-        assert_eq!(after_reset(&tiny), &tiny[2..]);
++        assert_eq!(tiny_body(&tiny), &tiny[2..]);
+         assert!(tiny_stream(&w(RESET, &[0])));
+-        assert!(after_reset(&w(RESET, &[0])).is_empty());
++        assert!(tiny_body(&w(RESET, &[0])).is_empty());
+         let mut work = tiny.clone();
+         work.extend(w(Plain::DISPATCH as u64, &[1, 1, 1]));
+         assert!(!tiny_stream(&work));
+-        let mut bound = tiny.clone();
++        let mut bound = w(RESET, &[0]);
+         bound.extend(w(HEAPS, &[1, 2]));
+-        assert!(!tiny_stream(&bound));
++        bound.extend(w(Plain::END_QUERY as u64, &[1, 2, 3]));
++        bound.extend(w(Plain::SET_PIPELINE as u64, &[7]));
++        assert!(tiny_stream(&bound));
++        assert_eq!(tiny_body(&bound), w(Plain::END_QUERY as u64, &[1, 2, 3]));
+         assert!(!tiny_stream(&w(Plain::END_QUERY as u64, &[1, 2, 3])));
+         let mut cut = tiny.clone();
+         cut.pop();
+         assert!(!tiny_stream(&cut));
+         assert!(!tiny_stream(&[]));
+-        for op in [Plain::BEGIN_QUERY as u64, Plain::SYNC as u64, UPLOAD, EXTERNAL, CLOSE, Plain::WRITE32 as u64] {
++        assert_eq!(op_name(Plain::TOPOLOGY as u64), "TOPOLOGY");
++        assert_eq!(op_name(RESET), "RESET");
++        assert_eq!(op_name(EXTERNAL), "EXTERNAL");
++        assert_eq!(op_name(EXTERNAL + 1), "?");
++        assert_eq!(first_work(&work), Some(Plain::DISPATCH as u64));
++        assert_eq!(first_work(&bound), None);
++        for op in [Plain::BEGIN_QUERY as u64, UPLOAD, EXTERNAL, CLOSE, Plain::WRITE32 as u64, HEAPS] {
+             assert!(!tiny_op(op), "op {op}");
+         }
+     }
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,116 @@
+From c34ffea894bafca14587a28f3873d73a2707288c Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 12:16:36 -0700
+Subject: [PATCH 105/105] Shader translation: cube operations share the major
+ axis's signed value and one sign test
+
+v_cubeid/sc/tc/ma of one direction now select on the signed major value t
+and one test t < 0 (instead of a sign test per axis and per operation), so
+the driver computes those once per direction. Bit-exact against the console
+definition (cube_face_operations_match_the_console_definition, 1728 triples
+x 4 ops, hardware and WARP). RGA gfx1100 on the runtime translation:
+GenerateShadowMasks 5cf00dc3 VALU 8199 -> 8013, 0a5ecfee 7300 -> 7048
+(VGPR 192 -> 192, 161 -> 165, same occupancy).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/lower.rs | 63 +++++++++++++++------------
+ 1 file changed, 34 insertions(+), 29 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index af187b6..cf2cf24 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -8509,55 +8509,60 @@ impl<'a> Lower<'a> {
+                 Ok(())
+             }
+             "v_cubeid_f32" | "v_cubesc_f32" | "v_cubetc_f32" | "v_cubema_f32" => {
++                // The four operations of one direction (the console issues them together) share the major axis's
++                // signed value t and one sign test on it, so the driver's compiler computes those once and each
++                // operation is a few selects on shared masks (signs flipped by subtraction from -0, a pure flip).
+                 let (x, y, z) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
+                 let (ax, ay, az) = (self.unary(6, x), self.unary(6, y), self.unary(6, z));
+                 let zx = self.s.m.cmp(c, pred::OGE, az, ax);
+                 let zy = self.s.m.cmp(c, pred::OGE, az, ay);
+                 let zmaj = self.s.m.bin(c, Bin::And, zx, zy);
+                 let ymaj = self.s.m.cmp(c, pred::OGE, ay, ax);
++                let t = {
++                    let yx = self.s.m.select(c, ymaj, y, x);
++                    self.s.m.select(c, zmaj, z, yx)
++                };
+                 let zero = self.s.m.f32(0);
+-                let neg = |l: &mut Self, v: V| l.s.m.cmp(c, pred::OLT, v, zero);
++                let negt = self.s.m.cmp(c, pred::OLT, t, zero);
+                 let minus = |l: &mut Self, v: V| {
+                     let z = l.s.m.f32(0x8000_0000);
+                     l.s.m.bin(c, Bin::Sub, z, v)
+                 };
+-                let pick = |l: &mut Self, zv: V, yv: V, xv: V| {
+-                    let t = l.s.m.select(c, ymaj, yv, xv);
+-                    l.s.m.select(c, zmaj, zv, t)
++                let only_y = |l: &mut Self| {
++                    let t = l.s.m.bool(true);
++                    let not_z = l.s.m.bin(c, Bin::Xor, zmaj, t);
++                    l.s.m.bin(c, Bin::And, ymaj, not_z)
+                 };
++                let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
+                 let r = match name {
+                     "v_cubeid_f32" => {
+-                        let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
+-                        let (nz, ny, nx) = (neg(self, z), neg(self, y), neg(self, x));
+-                        let (f5, f4, f3, f2, f1, f0) = (
+-                            k(self, 5.0),
+-                            k(self, 4.0),
+-                            k(self, 3.0),
+-                            k(self, 2.0),
+-                            k(self, 1.0),
+-                            k(self, 0.0),
+-                        );
+-                        let zf = self.s.m.select(c, nz, f5, f4);
+-                        let yf = self.s.m.select(c, ny, f3, f2);
+-                        let xf = self.s.m.select(c, nx, f1, f0);
+-                        pick(self, zf, yf, xf)
++                        // 4, 2 or 0 by the major axis, one more where its value is negative.
++                        let (f4, f2, f1) = (k(self, 4.0), k(self, 2.0), k(self, 1.0));
++                        let yf = self.s.m.select(c, ymaj, f2, zero);
++                        let face = self.s.m.select(c, zmaj, f4, yf);
++                        let one = self.s.m.select(c, negt, f1, zero);
++                        self.s.m.bin(c, Bin::Add, face, one)
+                     }
+                     "v_cubesc_f32" => {
+-                        let (nz, nx) = (neg(self, z), neg(self, x));
+-                        let (mx, mz) = (minus(self, x), minus(self, z));
+-                        let zf = self.s.m.select(c, nz, mx, x);
+-                        let xf = self.s.m.select(c, nx, z, mz);
+-                        pick(self, zf, x, xf)
++                        // z major: x, x major: -z, each flipped where the major value is negative; y major: x.
++                        let y_only = only_y(self);
++                        let mz = minus(self, z);
++                        let a = self.s.m.select(c, zmaj, x, mz);
++                        let ma = minus(self, a);
++                        let signed = self.s.m.select(c, negt, ma, a);
++                        self.s.m.select(c, y_only, x, signed)
+                     }
+                     "v_cubetc_f32" => {
+-                        let ny = neg(self, y);
+-                        let (my, mz) = (minus(self, y), minus(self, z));
+-                        let yf = self.s.m.select(c, ny, mz, z);
+-                        pick(self, my, yf, my)
++                        // y major: z, flipped where y is negative; otherwise -y.
++                        let y_only = only_y(self);
++                        let my = minus(self, y);
++                        let b = self.s.m.select(c, y_only, z, my);
++                        let flip = self.s.m.bin(c, Bin::And, y_only, negt);
++                        let mb = minus(self, b);
++                        self.s.m.select(c, flip, mb, b)
+                     }
+                     _ => {
+-                        let t = pick(self, z, y, x);
+-                        let two = self.s.m.f32(2.0f32.to_bits());
++                        let two = k(self, 2.0);
+                         self.s.m.bin(c, Bin::Mul, t, two)
+                     }
+                 };
+-- 
+2.49.0.windows.1
+
