@@ -248,6 +248,11 @@
       "name": "legacy-wave-in-game",
       "source": "r6m b293ccb (r6-m41-lw), plan125/126/n157/n158",
       "result": "net negative at native 4K: 21.59 vs 21.88/22.20 FPS, card lists +0.8..0.9 ms, metered +2.2 ms (draw pipelines +1.07, compute neutral). Kept as opt-in (1cc5c75)."
+    },
+    {
+      "name": "per-block-heap-handles",
+      "source": "r6m 547f72f (reverted in 2785ad3)",
+      "result": "re-making annotateHandle(createHandleFromHeap) in each using block (39f0e9ae: 126 -> 457 handle calls in DXIL) gives byte-identical gfx1100 ISA on 8 hot CS: the AMD compiler re-merges handles; descriptor placement in DXIL cannot relieve 39f0e9ae (256 VGPRs, 5107 scratch ops, 102 SGPRs vs console 49 VGPRs)"
     }
   ],
   "unresolved": [
@@ -258,7 +263,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Measure r6-m42-mv (r6m 9541d3b) against r6-m40-aq-equivalent default (r6m 1cc5c75 build) at native with separate warmed caches; if card time drops, keep and look at 39f0e9ae (ActivateRays) lane-read/swap/scratch growth next; then physical resource identity for title-buffer copies (22 ms prep / 4.3 ms copy-back owner).",
+  "next_action": "Replay n164 (native capture, r6-m43-diag) with only 7b2c3c1d swapped to the old translation (replay/rtOld40) vs recorded; equal pictures -> keep the movrel window, record +6.3%; different -> find which one matches console semantics before keeping.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -999,6 +1004,18 @@
     "coverage": "26 of 3913 corpus shaders (compute, pixel, mesh, vertex); all 26 pass dxv; hot ones: 7b2c3c1d 0.85 ms, mesh c89489af 0.24, vertex b3ba0ef9 0.20, vertex 4e35b816 0.17, compute 764ca63d 0.11",
     "offline": "7b2c3c1d on gfx1100: VALU 3254 -> 1957, all instructions 4237 -> 2853, v_cmp_eq_i32 565 -> 21, VGPRs 120 -> 93, no scratch",
     "validation": "permlane_tests::relative_moves_with_a_run_time_index_go_through_the_window on hardware and WARP (in-window, out-of-window, read==write indices)",
-    "in_game": "pending"
+    "in_game": {
+      "plan127": "r6-m42-mv (BC31FA6C) vs r6-m41-lw (C78B9081), both LEILA_RDNA_FLOAT=15, separate warmed caches: B n160 23.26 / n162 23.12 FPS (warm-up 23.49), card lists 37.09/37.15 ms; A n159 21.70 / n161 21.94 FPS, card 40.15/40.06 ms: +1.37 FPS (+6.3%), card -3.0 ms",
+      "meter": "n163 (B meter) vs n158 (A meter): 7b2c3c1d 0.88 ms -> below the 0.15 ms top-60 cutoff; CS_GenerateShadowMasks_Checkerboard 5cf00dc3 scene-dependent 1.7-2.0 -> 0.33 ms in A (n157/n158) but flat 0.29-0.32 in B; untouched 39f0e9ae moved 0.59 -> 0.83 (meter times move with concurrent work)",
+      "correctness": "OPEN: is the 5cf00dc3 change overlap or a different 7b2c3c1d output? f111 replay cannot test it (old capture root signatures refuse both retranslations of 7b2c3c1d, pipeline 1436); fresh native capture n164 with r6-m43-diag (tree a6d02cd4) recorded for an old-vs-new 7b2c3c1d picture comparison",
+      "status": "kept on in r6m (9541d3b) pending the n164 replay comparison"
+    }
+  },
+  "activate_rays_20261210": {
+    "shader": "39f0e9ae CS_ScreenProbes_ActivateRays, 0.57 ms native, threads [32,1,1], WaveSize 32",
+    "console": "74594 instructions (333 KB), 49 VGPRs, no scratch, 1377 s_getpc/s_setpc far jumps (direct), 1989 readfirstlane",
+    "translation": "DXIL reducible, 1620 blocks, 11 single-exit natural loops, joins with 222/217/179 predecessors (a decision tree whose leaves jump to shared exits)",
+    "driver": "gfx1100 ISA 80698 instructions: 256 VGPRs, 1216 B scratch (4784 scratch loads), 12483 readfirstlane, 4754 s_cmp_eq/s_cbranch_scc1 chains over a state number held in a VGPR (values 1..0xa7), 4332 v_swap, 2507 v_readlane: the driver lowers the unstructured joins as a state machine; no other hot CS shows the pattern (cmp-chain <= 50)",
+    "next": "emit structured control flow for multi-exit decision regions (one exit selector per region) and check RGA; bounded by ~0.4 ms"
   }
 }
