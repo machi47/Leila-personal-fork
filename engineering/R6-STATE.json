@@ -263,7 +263,7 @@
     }
   ],
   "current_milestone": "Native card time: identify and remove the every-other-frame card work (heavy 52.7 / light 25.2 ms, resolution-independent in older builds), measured by the frame-class list meter (r6m 1328686). M12 translator idioms closed at the measured bounds (DX9 multiply, i1 selects: neutral).",
-  "next_action": "Re-run plan129 (n165: native capture with LEILA_PAGE_BUFFERS=0, r6-m44-diag) once the user allows it after the memory-pressure stop; then replay n165 recorded vs --shaders replay/only7b-rtOld40 vs only7b-rtNew43 (confirm '1 of N pipelines made with shaders of the folder given'), compare picture blake3: equal -> keep the movrel window and record +6.3%; different -> find which matches console semantics before keeping. If the n165 replay also loses the device in make_descriptors, bisect make_descriptors per heap (count, kind, versions) with still_there after each heap.",
+  "next_action": "Make native capture n164 replayable (device removed inside make_descriptors; log heap id/count/kind/versions and check the device after each heap's views and each shader-visible version, with --debug-layer); then port replay --differ (leila-r6rec-mv 2b066f1..) to r6m and run it on n164 with only7b-rtOld40 vs recorded to check 7b2c3c1d with real data. Do not re-run plan129 (memory-pressure stop) unless the user allows it.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -837,7 +837,8 @@
       "alias share (R9G9B9E5 casting, +4.5 %)",
       "mesh output counts (exact; neutral)",
       "defragmenter runs (correctness)",
-      "shader cache key fix (25f5210)"
+      "shader cache key fix (25f5210)",
+      "movrel window (run-time M0 through a private array, +6.3 % native, plan127; correctness-qualified by f111 --differ, 7b2c3c1d data check pending a native replay)"
     ],
     "neutral_activated": [
       "Anti-Lag takeover (n088-n091, opt-in; reopen only for a distinct mechanism)",
@@ -1024,6 +1025,14 @@
     "n164": "D:/Dev/leila-bench/rec/n164 (r6-m43-diag, LEILA_RECORD_AT=150, launcher defaults incl. LEILA_PAGE_BUFFERS=3): 56 submissions, 212 lists, 55840 resources, 1130 pipelines, 7400 MB; recorder notes CreateReservedResource (14) and UpdateTileMappings (28) unrecorded",
     "result": "replay (r6-m43-diag and r6-m44-diag, also --buffers sysmem and --debug-layer) loses the device inside make_descriptors (CreateDescriptorHeap returns DXGI_ERROR_DEVICE_REMOVED); device is intact after resources and pipelines (still_there checks, r6m 5487cc6); f111 replays fine on the same card (188.58 ms) so the card is healthy",
     "hypothesis": "page-buffer reserved resources/tile mappings are not recorded, so views over them are made against stand-ins; untested",
-    "n165": "re-record with LEILA_PAGE_BUFFERS=0 (plan129, r6-m44-diag) was stopped by the Claude Code memory-pressure reaper at the recording point; D:/Dev/leila-bench/rec/n165 is partial (6.6 GB, 4 files) and unusable"
+    "n165": "re-record with LEILA_PAGE_BUFFERS=0 (plan129, r6-m44-diag) was stopped by the Claude Code memory-pressure reaper at the recording point; D:/Dev/leila-bench/rec/n165 is partial (6.6 GB, 4 files) and unusable",
+    "f111_route": {
+      "method": "worktree D:/Dev/leila-r6rec-mv = f111 recording source e5b62d0 + its replay-bound patch (7865342) + movrel window cherry-pick (e3d835a); r6-rec-base / r6-rec-mv retranslate f111 (--view-limit 2097151 --raw-views 2097152, play translation env): 996 shaders, exactly 8 differ (11eeb27c 4edee813 5d627391 764ca63d 7b2c3c1d 95988cc1 98bd9f9a b8f3f797), 867 of 905 pipelines accepted in both arms",
+      "pictures": "recorded, all-base and all-mv replays: identical blake3 f632418c; but --skip-shader of 7b2c3c1d/764ca63d/4edee813/11eeb27c also leaves f632418c, so the picture does not test them",
+      "differ_tool": "replay --differ (worktree commits 2b066f1..): each command with a changed pipeline runs alone from inputs kept after one run of what precedes it, A (base), B (window), A, A; written pieces (64 KB, 1741 frame-written resources, 3.9 GB) compared",
+      "result": "31 lists, 132 commands: 0 different, 0 varying between A runs; 13 commands write compared bytes (4edee813 4x57 pieces, 95988cc1 9x1 piece) and are exact; 119 change nothing compared in f111 (7b2c3c1d 2, 764ca63d 54 indirect, 11eeb27c, b8f3f797, 5d627391, 2fa687db/98bd9f9a): f111 is 1440p with near-zero indirect counts",
+      "null_control": "list-level A/B (whole lists 167/456) showed 1-6 differing pieces in title buffers #45735/#45770 for both B=window and B=identical baseline: run-to-run nondeterminism of other commands in those lists, removed by per-command isolation",
+      "verdict": "correctness-qualified: hardware+WARP focused test, exact on every observable write in f111; 7b2c3c1d itself not exercised with data by f111 -> confirm on a native capture (n164 replay fix)"
+    }
   }
 }
