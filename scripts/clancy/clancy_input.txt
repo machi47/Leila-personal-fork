@@ -1,0 +1,26 @@
+# Clancy bench input (pad slot 0). h<seconds>: since the title was given input (the end of the pipeline hold).
+# A (= our Enter) every 4 s for 64 s; then X (= our Space) held 3 s eight times 12 s apart, as drive.py does.
+h2 press A 250
+h6 press A 250
+h10 press A 250
+h14 press A 250
+h18 press A 250
+h22 press A 250
+h26 press A 250
+h30 press A 250
+h34 press A 250
+h38 press A 250
+h42 press A 250
+h46 press A 250
+h50 press A 250
+h54 press A 250
+h58 press A 250
+h62 press A 250
+h86 press X 3000
+h98 press X 3000
+h110 press X 3000
+h122 press X 3000
+h134 press X 3000
+h146 press X 3000
+h158 press X 3000
+h170 press X 3000

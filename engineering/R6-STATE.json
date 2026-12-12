@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Mesh census: D:/Dev/leila-out/ms_census.py on scratchpad bloat/w4 (9 hottest mesh+pixel pairs of i2, translated in w4/emit; f841ad74+6695d7f5 fails standalone signature linking, skip) -> look for LDS staging / output-write bloat like our runtime b50d3bf found. Then: d16 native samples (on-card d16 rounding test first), opaque-bound rolled loops for fd465200/03c01507 if mesh shows nothing.",
+  "next_action": "Remaining translation excess is spread thin (no program > 0.8 ms; DX9 product closed; mesh fusion and list merging measured out). Next: (1) descriptor chain in hot compute/mesh: measure its cost first with an offline A/B of one program (RGA + a GPU microbench of the slot-table read vs root constant) before any runtime change; (2) per-pass cost ranking of the frame by render phase (card-window phases) against the console-scaled estimate to find passes the host runs disproportionately slowly; all comparisons ABAB on the same window (scripts/clancy/clancy_ab.ps1, clancy_analyze.py --world 66).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1397,7 +1397,7 @@
         "verdict": "kept: default CLANCY_AMD_FLOAT=13 on AMD"
       }
     },
-    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS -> 27.42 (76dff52) -> 29.01 (4009ed4 SPLIT) -> 29.37 (4f8fd9d f16 nearest)",
+    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS -> 27.42 (76dff52) -> 29.01 (4009ed4 SPLIT) -> 29.25 untimed same-window (4f8fd9d f16 nearest; 29.37 was a shifted window) -> f3556d5 d16 toward zero: ABAB timed +1.1% (28.47 -> 28.77 mean)",
     "uniform_branch_hint_20261212": {
       "tried": "Clancy translator: at a branch the whole console wave takes one way (emit/alike.rs together[b], compute, host wave within one console wave), the condition read through WaveReadLaneFirst so AMD's compiler sees a uniform branch. Form 1: single SCC atom only; form 2: any condition alike at b",
       "finding": "not divergence: Clancy's current 39f0e9ae compiles (gfx1100) with only 14 execz branches and 43 EXEC writes - AMD's compiler already treats the scalar branches as uniform. Its bloat is 25,782 v_readfirstlane + edge copies: every leaf of the decision tree ends in ~30 copies (readfirstlane, v_dual_mov, a rotation of s_mov) for the phis of shared joins with 200+ predecessors = scalar-register pressure/coalescing",
@@ -1504,15 +1504,43 @@
         "l1_cold": "29.10 FPS, world at 451 s, shots clean, no device errors",
         "l2_timed": "28.82 FPS (i2 28.29); 659fe9ca pair 0.280 -> 0.189 ms, 71883e40 0.213 -> 0.151, draws 9.45 -> 9.16, compute 17.51 -> 17.36",
         "l3_untimed": "29.37 FPS p95 41.1 (i3 29.01 p95 41.2): +1.2%"
-      }
+      },
+      "correction_20261212": "l3 29.37 was on window 98-198 s, i3 on 92-192 s (bench stop by 5 s poll). Same window (--world 66): untimed i3 29.01 -> l3 29.25 (+0.8%), timed i2 28.29 -> l2 28.81 (+1.8%), m-series below."
     },
     "rejected_this_segment_20261212b": [
       "compute colour clears: 32 a frame with draining barriers, inside \"list start\" (0.85 ms timed); fast vs slow not separable from the capture without per-event scraping: unverified, parked",
       "memory refresh preludes: 0.3 MB / 0.1 ms copies a frame on Clancy (already near zero): not a lever",
       "rolled loops via an opaque trip bound: <= 0.2 ms (console_loops_unrolled_20261212), not started",
-      "mesh output counts: neutral on our old runtime (mesh_output_counts_20261209), not repeated"
-    ]
+      "mesh output counts: neutral on our old runtime (mesh_output_counts_20261209), not repeated",
+      "merging the title lists of one submission: <= ~0.4 ms (list_boundaries_20261212)",
+      "mesh-stage FMad fusion: driver never fuses there (mesh_fusion_20261212)",
+      "depth twins layer 0.29 ms/frame: title writes depth/stencil as UAV (illegal on D3D12 depth formats); copy bandwidth only, bounded",
+      "RT structure builds 0.44 ms: Clancy already updates in place (ALLOW_UPDATE/PERFORM_UPDATE)"
+    ],
+    "d16_toward_zero_20261212": {
+      "what": "clancy f3556d5: d16 results (image sample/load, typed buffer load as halves) rounded toward zero (Lower::f16_bits rtz; native host: fptrunc, which AMD folds into image_sample d16)",
+      "proof": "tests/d16_samples.rs on the RX 7900 XT, 4,194,304 f32 values per path through R32_FLOAT views read as half (hardware image_sample_lz d16, image_load d16, buffer_load_d16_format_x, no ALU conversion): point samples 2,020,282 / bilinear 2,157,592 / image loads 2,020,282 / typed buffer loads 2,020,282 differ from nearest even, every one the toward-zero value, 0 other. Console RDNA2 assumed to round as RDNA3 (not testable here); Mesa RADV leaves the d16 rounding undefined (nir_opt_16bit_tex_image rounding_mode_undef, 25.1).",
+      "rga": "pixel 659fe9ca 2463 -> 1756 (VGPR 64 -> 59), pixel 59b1ba49 2592 -> 1938 (79 -> 74), mesh b0c25c47 2200 -> 2039; 659fe9ca: all 16 samples now image_sample* d16",
+      "runs": {
+        "m1_cold": "world at 123 s, 29.58 FPS (end-anchored), shots clean, no errors",
+        "m2_m3": "single timed/untimed runs inside noise (+-1%) on the same window: m2 28.99 vs l2 28.81, m3 28.96 vs l3 29.25",
+        "ab_series": "n1 4f8fd9d 28.59 | n2 f3556d5 28.93 | n3 4f8fd9d 28.34 | n4 f3556d5 28.61 (timed, same window): +1.1% both pairs; card-window: 4e35b816+659fe9ca 0.149 -> 0.109, c89489af+59b1ba49 0.131 -> 0.103 ms/frame (both pairs), untouched programs +-0.04 ms"
+      },
+      "verdict": "kept; candidate engine/candidates/clancy-r6-f3556d5"
+    },
+    "measurement_method_20261212": {
+      "window": "compare runs only on the same scene time: clancy_analyze.py --world 66 (100 s from 66 s after the metrics world frame); end-anchored windows drifted 6 s between runs and moved FPS by ~1%",
+      "bench": "scripts/clancy/clancy_bench.ps1 stops on the metrics clock (world frame + WorldS) and copies every card-time report to card-times/<metrics ms>.csv; clancy_analyze.py --world writes card-window.csv (frame-weighted over the window)",
+      "noise": "single-run FPS noise ~+-1% even on the same window (draws/frame 3036-3087); per-program card time noise ~+-0.04 ms; changes below ~1% need ABAB (scripts/clancy/clancy_ab.ps1)"
+    },
+    "list_boundaries_20261212": "tests/list_boundaries.rs (clancy 077ab47): 3072 dispatches + UAV barrier every 4, as 1/24/192/768 lists of one ExecuteCommandLists, 2 timestamps: +1.0-2.3 us a boundary. Clancy records one host list per title list (list.rs, decision 0007), ~208 a frame: <= ~0.4 ms; merging needs deferred recording on the submit thread. Rejected as a lever.",
+    "mesh_fusion_20261212": "AMD gfx1100 never forms v_fma in the mesh stage from DXIL: RGA probes (DXC ms_6_5) mad(), fast-flagged a*b+c, constant operands, byte-converted operands, position-only and attribute-only all 0 fused (4 mul + 4 add); the same mad in a vertex shader fuses (4 v_fma). Clancy mesh programs: 0 fused of 141 FMad (fd08d25a); a6a6702e 98 fused (unpacked normals, form not reproduced). Confirms mesh_output_counts_20261209 dead end; not a lever (~0.1 ms).",
+    "mesh_census_20261212": {
+      "tool": "scripts/clancy/ms_census.py (mesh+pixel pairs; root signature from the DXIL resource table, ranges of both stages merged)",
+      "set": "9 hottest mesh+pixel pairs of i2 (w4), f841ad74+6695d7f5 skipped (signature linking offline)",
+      "ratios": "mesh 2.2-3.4x console instructions: fillers (s_delay_alu), DX9 product, unfused multiply-adds (mesh stage), descriptor chain (slot table read + driver heap fetch + offset max: s_buffer_load_b32 +119..+263, s_max_u32 up to +191), output staging through LDS (ds_store/ds_load ~50, closed: mesh output path), attribute ring buffer_store (RDNA3 hardware path)"
+    }
   },
   "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",
-  "current_candidate": "engine/candidates/clancy-r6-4f8fd9d (base 2aa5066 + 17 patches)"
+  "current_candidate": "engine/candidates/clancy-r6-f3556d5 (base 2aa5066 + 19 patches; runtime = f3556d5)"
 }
