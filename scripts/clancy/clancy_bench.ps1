@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Label,
     [int]$WorldS = 240,
     [int]$MaxS = 4200,
+    [int]$NoWorldS = 240,
     [switch]$Capture,
     [string]$Script = 'D:\Dev\leila-out\clancy_input.txt',
     [string]$SetList = '',
@@ -96,6 +97,7 @@ while (-not $p.HasExited) {
         elseif (Test-Path "$run\shots\now") { Remove-Item -Force "$run\shots\now" }
     }
     if ($worldMs -and $nowMs -and ($nowMs - $worldMs) -ge 1000 * $WorldS) { 'stopping after world time (metrics clock)' | Add-Content "$run\bench.log"; Stop-Process -Id $p.Id -Force; break }
+    if ($null -eq $worldMs -and ((Get-Date) - $started).TotalSeconds -ge $NoWorldS) { "no world after $NoWorldS s: stopping (stuck loading)" | Add-Content "$run\bench.log"; Stop-Process -Id $p.Id -Force; break }
     if (((Get-Date) - $started).TotalSeconds -ge $MaxS) { 'stopping at the time limit' | Add-Content "$run\bench.log"; Stop-Process -Id $p.Id -Force; break }
 }
 Start-Sleep -Seconds 3

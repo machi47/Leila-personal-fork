@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Per-pass roofline map at native 4K (clancy_reference_20261211.budget_4k_20261212.next): top programs by card time (card-window.csv of a timed run), their dispatch sizes and RGA instruction mixes, utilisation of ALU / texture / memory -> rank passes by headroom; then equal-output rewrites of the passes with the most headroom (shader-replace path) or work reuse where a pass is at a limit. Descriptor depth parked (1-2 %).",
+  "next_action": "GPA per-pass counters in clancy (crates/clancy-gpu/src/gpa.rs, ported from leila-r6m replay/counters.rs): wire start/open/begin_list/mark/end_list/frame, build, one native run with a trigger file at world+66 s, single-pass counter sets (FetchSize,WriteSize,MemUnitBusy,TexUnitBusy,CSBusy, then L0/L2 hit, CSThreadsLaunched): energy per pass = bytes + executed work; rank passes by joules, then cut there.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1556,6 +1556,25 @@
       "parity_estimate": "console cost scaled to native 4K on this card ~34 ms (hardware_ceiling_estimate); measured f3556d5 34.5 ms (29.0 FPS): at parity within the estimate's precision",
       "implication": "removing all remaining compatibility overhead (generously 15-20 %) gives ~35 FPS; 60 needs the title's own GPU work at native 4K cut ~2x at equal output: lighting 12.84, post 6.45 (FSR 2.94), water 3.79, g-buffer opaque 1.28, RT structures 0.68 ms of 34.5",
       "next": "per-pass roofline map at native 4K (threads, executed ALU/texture/memory per program, card time -> utilisation) to separate passes far below the card's limits (equal-output rewrite can halve) from passes at a limit (need less work: reuse across frames, skipping invisible work)"
+    },
+    "frame_structure_20261212": {
+      "runs": "n4-ab-f35 (native 3840x2160, f3556d5, card times) vs q1-f35-quality (same build, CLANCY_UPSCALER_SCALE=quality ~1440p internal, FSR to 4K, card times); same scene window (--world 66), 3087 vs 3006 draws/frame",
+      "fps": "native 28.61 (35.0 ms), ~1440p 42.46 (23.6 ms); Series X 30 at ~1440p: this card is 1.4x the console at its resolution",
+      "queues": "all title work on the graphics queue (compute queue 0.00 ms); graphics queue 35.3-35.7 ms/frame native, 22.2-23.2 at 1440p",
+      "idle": "between lists 2.49 + list starts 0.83 + timestamp read-backs 0.33 = ~3.7 ms/frame (the between-lists sub-rows are a breakdown, not additive)",
+      "two_resolution_model": "per pass cost = fixed + per-pixel (2.25x pixels): native card work 31.5 ms = fixed 12.3 (small passes 6.7, layer/FSR 3.3, large passes 2.3) + per-pixel 19.2; reproduces 1440p (20.8 vs 20.7 measured)",
+      "pass_size": "2072 pipelines: 1711 under 10 us/frame = 2.56 ms (x1.11 4K/1440p), 10-30 us 3.17 ms (x1.27), 30-100 us 6.64 (x1.53), 100-300 us 7.74 (x1.97), >300 us 7.03 (x1.94)",
+      "barriers_rgp_j1": "939 barriers in the captured native frame; RGP drain time 0.69 ms total (median barrier 1.8 us); barrier drains are not where the fixed cost goes",
+      "console_check": "fixed work latency-bound (gains ~clock 1.3-1.4x) + per-pixel at 1440p on a ~half-throughput console ~ 16 + 17 = ~33 ms = 30 FPS: the model accounts for the console frame",
+      "tools": "leila-out/pass_map.py (named pass map from saved .cdxil entry-point names; shaders-r6 corpus uses clancy hashes), sensors_window.py, gpuclock.py",
+      "corrections": "1.27x native/quality ratio from c13/c14 was menus (runs never stayed in the world): void. Gaps 8.4 ms was double counted: ~3.7 ms."
+    },
+    "power_bound_20261212": {
+      "run": "s2-f35-watts (f3556d5 native 4K, card times off, gpuclock.py 100 ms with the corrected sensor): 28.46 FPS, 0 errors",
+      "window": "power 334 W mean, 348 median, 361 p95 (max 487 spike); gfx clock 2500 MHz mean (p5 2107, p50 2574); memory 2487 MHz; activity 95 %",
+      "reading": "the card runs at its power ceiling (~350-360 W, as the old runtime logged 363 W): energy per frame sets FPS; overlap/occupancy do not buy time (consistent with the old async overlap result); instructions and bytes cut do",
+      "sensor_fix": "ADL PMLOG id 52 is a percentage (17-20 idle, pinned at 100 under a full arithmetic load), not watts; id 73 is watts (235-257 W under that load). gpuclock.py read 52 as power until 2026-12-12; plan73 board_w came from another sampler.",
+      "s1_mislabel": "s1-f35-sensors \"power\" 92 W was id 52 (percent): void"
     }
   },
   "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",

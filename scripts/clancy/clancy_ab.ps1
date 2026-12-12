@@ -14,5 +14,9 @@ for ($k = 0; $k -lt $Labels.Count; $k++) {
     Copy-Item $exe $bin -Force
     & D:\Dev\leila-out\clancy_bench.ps1 -Label $Labels[$k] -WorldS $WorldS -MaxS 1500 -SetList $SetList -Exe $bin | Select-Object -Last 1
     "$($Labels[$k]) done with $exe"
+    $rd = "D:\Dev\clancy-bench\runs\$($Labels[$k])"
+    if (-not (Select-String -Path "$rd\bench.log" -Pattern 'world at' -Quiet -ErrorAction SilentlyContinue) -or (Select-String -Path "$rd\stderr.log" -Pattern 'device removed' -Quiet -ErrorAction SilentlyContinue)) {
+        "$($Labels[$k]): no world or the device was removed: stopped the series"; break
+    }
 }
 Copy-Item $B $bin -Force
