@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "1) Check Get-Process clancy, game_scarlett_master (the owner may be playing the frozen play build). 2) Copy D:/Dev/clancy/target/release/clancy.exe (clancy 4f8fd9d content, built as CLANCY_COMMIT=nearest; rebuild with CLANCY_COMMIT=4f8fd9d) to r6/bin (NOT play/bin); cold run -Capture (new shader keys), then timed run (659fe9ca pair, 71883e40 ms) and untimed run vs i3 29.01 FPS; push candidate clancy-r6-4f8fd9d and #10 comment. 3) Owner decision pending on deleting ~75 GB of old-runtime data (leila-bench rec/runs/caches, leila-out r6-m*-diag, leila-r6m, leila-target-r6m; keep leila-bench/rec/f111). 4) Next levers: d16 native sample (test host d16 rounding = RNE on the card first), scalar buffer load combining with a provable no-wrap bound, compute colour clears (32/frame with drains).",
+  "next_action": "Mesh census: D:/Dev/leila-out/ms_census.py on scratchpad bloat/w4 (9 hottest mesh+pixel pairs of i2, translated in w4/emit; f841ad74+6695d7f5 fails standalone signature linking, skip) -> look for LDS staging / output-write bloat like our runtime b50d3bf found. Then: d16 native samples (on-card d16 rounding test first), opaque-bound rolled loops for fd465200/03c01507 if mesh shows nothing.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1397,7 +1397,7 @@
         "verdict": "kept: default CLANCY_AMD_FLOAT=13 on AMD"
       }
     },
-    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS",
+    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS -> 27.42 (76dff52) -> 29.01 (4009ed4 SPLIT) -> 29.37 (4f8fd9d f16 nearest)",
     "uniform_branch_hint_20261212": {
       "tried": "Clancy translator: at a branch the whole console wave takes one way (emit/alike.rs together[b], compute, host wave within one console wave), the condition read through WaveReadLaneFirst so AMD's compiler sees a uniform branch. Form 1: single SCC atom only; form 2: any condition alike at b",
       "finding": "not divergence: Clancy's current 39f0e9ae compiles (gfx1100) with only 14 execz branches and 43 EXEC writes - AMD's compiler already treats the scalar branches as uniform. Its bloat is 25,782 v_readfirstlane + edge copies: every leaf of the decision tree ends in ~30 copies (readfirstlane, v_dual_mov, a rotation of s_mov) for the phis of shared joins with 200+ predecessors = scalar-register pressure/coalescing",
@@ -1499,9 +1499,20 @@
       "proof": "tests/native_float_forms.rs nearest_even_through_an_f32_sum_is_the_form_on_the_bits: 0 of 2^32 differ on the RX 7900 XT; lib tests 175 pass",
       "rga": "659fe9ca PS 4016 -> 2463 instructions, VGPR 92 -> 64; 71883e40 CS 5858 -> 4963, VGPR 69 -> 58; 2f03a2df -2.6%; lighting PS -0.7%",
       "source_of_conversions": "659fe9ca: 61 of 88 conversions narrow d16 texture samples (console image_sample d16); a native half sample (sample.f16) would remove them if the host's d16 rounding is nearest even - untested, parked (~0.05-0.1 ms)",
-      "status": "not yet measured in game (needs a cold start: new shader keys)"
-    }
+      "status": "measured, kept: candidate engine/candidates/clancy-r6-4f8fd9d",
+      "runs": {
+        "l1_cold": "29.10 FPS, world at 451 s, shots clean, no device errors",
+        "l2_timed": "28.82 FPS (i2 28.29); 659fe9ca pair 0.280 -> 0.189 ms, 71883e40 0.213 -> 0.151, draws 9.45 -> 9.16, compute 17.51 -> 17.36",
+        "l3_untimed": "29.37 FPS p95 41.1 (i3 29.01 p95 41.2): +1.2%"
+      }
+    },
+    "rejected_this_segment_20261212b": [
+      "compute colour clears: 32 a frame with draining barriers, inside \"list start\" (0.85 ms timed); fast vs slow not separable from the capture without per-event scraping: unverified, parked",
+      "memory refresh preludes: 0.3 MB / 0.1 ms copies a frame on Clancy (already near zero): not a lever",
+      "rolled loops via an opaque trip bound: <= 0.2 ms (console_loops_unrolled_20261212), not started",
+      "mesh output counts: neutral on our old runtime (mesh_output_counts_20261209), not repeated"
+    ]
   },
   "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",
-  "current_candidate": "engine/candidates/clancy-r6-4009ed4 (base 2aa5066 + 15 patches)"
+  "current_candidate": "engine/candidates/clancy-r6-4f8fd9d (base 2aa5066 + 17 patches)"
 }

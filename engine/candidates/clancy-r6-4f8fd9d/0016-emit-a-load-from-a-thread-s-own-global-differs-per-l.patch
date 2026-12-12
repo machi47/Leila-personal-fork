@@ -1,0 +1,66 @@
+From 0e9bfd0dbeb783128ddd42959e228a8a88779f35 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 09:59:29 -0700
+Subject: [PATCH 16/17] emit: a load from a thread's own global differs per
+ lane (divergence)
+
+Module::divergence took a load to be the same in every lane when its address
+is. That holds for group-shared memory and constant tables, Clancy's only
+globals today, but not for a global of address space 0 without an
+initialiser (DXIL's spelling of a thread's own array). A load from one,
+traced through GEPs and casts, now counts as each lane's own, so the
+copies of shared tails (SPLIT) stay exact if such arrays come. No
+translation changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-shader/src/emit/bitcode/opt.rs | 22 ++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/crates/clancy-shader/src/emit/bitcode/opt.rs b/crates/clancy-shader/src/emit/bitcode/opt.rs
+index 27a0b65..70fa240 100644
+--- a/crates/clancy-shader/src/emit/bitcode/opt.rs
++++ b/crates/clancy-shader/src/emit/bitcode/opt.rs
+@@ -4352,6 +4352,24 @@ impl Module {
+         loops
+     }
+ 
++    /// Whether `p` points into a global of each thread's own: address space 0 and no
++    /// initialiser (Clancy's globals are group-shared memory and constant tables).
++    fn own_place(&self, mut p: V) -> bool {
++        loop {
++            match p {
++                V::Global(g) => {
++                    let g = &self.globals[g as usize];
++                    return g.space == 0 && g.init.is_none();
++                }
++                V::Inst(i) => match &self.insts[i as usize].op {
++                    Op::Gep(_, base, _) | Op::Cast(_, base) => p = *base,
++                    _ => return true,
++                },
++                _ => return true,
++            }
++        }
++    }
++
+     /// Which instruction results may differ between lanes that run them together, and which
+     /// blocks lanes may reach on different paths: those after a branch on such a value, up to
+     /// and with the block where its paths meet, and every block of a loop such a branch leaves
+@@ -4378,6 +4396,9 @@ impl Module {
+                     let differs = match &self.insts[i as usize].op {
+                         Op::Phi(inc) => block[b] || inc.iter().any(|x| is(&value, x.0)),
+                         Op::AtomicRmw(..) | Op::CmpXchg(..) => true,
++                        // a thread's own array (a global of no address space that is not a
++                        // constant table) holds what each lane stored
++                        Op::Load(p) if self.own_place(*p) => true,
+                         Op::Call(f, args) => match call_lanes(&self.funcs[*f as usize].name) {
+                             Lanes::Uniform => false,
+                             Lanes::Operands => args.iter().any(|&a| is(&value, a)),
+@@ -4622,3 +4643,4 @@ impl Module {
+         nb
+     }
+ }
++
+-- 
+2.49.0.windows.1
+
