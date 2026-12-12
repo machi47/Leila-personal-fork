@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Bind-time descriptor tables (descriptor_depth_20261212.plan): first read clancy-gpu draw.rs table_lists/heap code for a CPU-only descriptor source and the per-draw list writer, and pipeline/host.rs root-signature building; implement for compute programs first (fixed-address SRV/UAV views), RGA the hot CS (87df9971, 940c2635, 2dc364df) for the removed s_buffer_load chain, build, cold run with shots, ABAB timed on the same window (scripts/clancy/clancy_ab.ps1).",
+  "next_action": "Per-pass roofline map at native 4K (clancy_reference_20261211.budget_4k_20261212.next): top programs by card time (card-window.csv of a timed run), their dispatch sizes and RGA instruction mixes, utilisation of ALU / texture / memory -> rank passes by headroom; then equal-output rewrites of the passes with the most headroom (shader-replace path) or work reuse where a pass is at a limit. Descriptor depth parked (1-2 %).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1546,7 +1546,16 @@
       "probe": "clancy tests/slot_table_reads.rs (RX 7900 XT, 8 raw buffers, 2048 groups of 64): with a UAV barrier after each dispatch (the frame has ~940 barriers): root constants 15.90/15.89/19.05 us, slot table 15.72/16.14/19.25, descriptor table 15.28/15.70/18.76 at 0/64/512 multiply-adds: slot table +0.44..0.49 us a dispatch over a descriptor table; without barriers +0..0.4 us (ALU-heavy dispatches expose it, memory-bound do not)",
       "estimate": "~940 post-barrier dispatches/draws a frame x ~0.45 us = ~0.4 ms; up to ~0.8 ms with the rest; 1-2.5 % FPS",
       "plan": "bind-time descriptor tables for fixed-address descriptors (Lower::fixed_descriptor_address): translator emits createHandleFromBinding over a per-table-parameter register range (index = byte offset / 32) and records the ranges in HostShader; the host root signature gets one descriptor table per such parameter; per draw/dispatch the host copies the slots its list already resolves into a contiguous shader-visible range (CopyDescriptorsSimple needs a CPU-only source heap: check whether Clancy keeps one) and binds it; dynamic-offset descriptors and replacement shaders keep the slot lists",
-      "status": "measured probe; implementation not started"
+      "status": "measured probe; implementation not started",
+      "in_game": "SLOT_READ_TWICE (one more dependent list read per table descriptor, measurement build): first form read the wrong word for CONSTANTS_IN_HEAP words (bit 31) -> page fault (o2/o4 device removed); exact form (select on 0x7FFFFFFE) changes every program, so its first run compiles all ~1736 kept pipelines cold while CLANCY_PIPELINE_HOLD=all holds the title (>4 min at 8 workers); stopped. Parked: the lever is ~1-2 % at most and the 4K budget (budget_4k_20261212) needs ~2x."
+    },
+    "budget_4k_20261212": {
+      "console": "Series X 52 CU RDNA2 1.825 GHz: 12.15 TFLOPS, 560 GB/s; the title at ~1440p (3.69 MP) 30 FPS",
+      "target": "3840x2160 (8.29 MP) at 60 FPS: 4.5x the console pixel rate",
+      "host": "RX 7900 XT 84 CU: 21.5-25.8 TFLOPS single-issue (1.8-2.1x console), 800 GB/s + 80 MB cache (1.43x DRAM)",
+      "parity_estimate": "console cost scaled to native 4K on this card ~34 ms (hardware_ceiling_estimate); measured f3556d5 34.5 ms (29.0 FPS): at parity within the estimate's precision",
+      "implication": "removing all remaining compatibility overhead (generously 15-20 %) gives ~35 FPS; 60 needs the title's own GPU work at native 4K cut ~2x at equal output: lighting 12.84, post 6.45 (FSR 2.94), water 3.79, g-buffer opaque 1.28, RT structures 0.68 ms of 34.5",
+      "next": "per-pass roofline map at native 4K (threads, executed ALU/texture/memory per program, card time -> utilisation) to separate passes far below the card's limits (equal-output rewrite can halve) from passes at a limit (need less work: reuse across frames, skipping invisible work)"
     }
   },
   "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",
