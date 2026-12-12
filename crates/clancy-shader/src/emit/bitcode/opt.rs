@@ -4352,6 +4352,24 @@ impl Module {
         loops
     }
 
+    /// Whether `p` points into a global of each thread's own: address space 0 and no
+    /// initialiser (Clancy's globals are group-shared memory and constant tables).
+    fn own_place(&self, mut p: V) -> bool {
+        loop {
+            match p {
+                V::Global(g) => {
+                    let g = &self.globals[g as usize];
+                    return g.space == 0 && g.init.is_none();
+                }
+                V::Inst(i) => match &self.insts[i as usize].op {
+                    Op::Gep(_, base, _) | Op::Cast(_, base) => p = *base,
+                    _ => return true,
+                },
+                _ => return true,
+            }
+        }
+    }
+
     /// Which instruction results may differ between lanes that run them together, and which
     /// blocks lanes may reach on different paths: those after a branch on such a value, up to
     /// and with the block where its paths meet, and every block of a loop such a branch leaves
@@ -4378,6 +4396,9 @@ impl Module {
                     let differs = match &self.insts[i as usize].op {
                         Op::Phi(inc) => block[b] || inc.iter().any(|x| is(&value, x.0)),
                         Op::AtomicRmw(..) | Op::CmpXchg(..) => true,
+                        // a thread's own array (a global of no address space that is not a
+                        // constant table) holds what each lane stored
+                        Op::Load(p) if self.own_place(*p) => true,
                         Op::Call(f, args) => match call_lanes(&self.funcs[*f as usize].name) {
                             Lanes::Uniform => false,
                             Lanes::Operands => args.iter().any(|&a| is(&value, a)),
@@ -4622,3 +4643,4 @@ impl Module {
         nb
     }
 }
+
