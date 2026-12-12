@@ -1250,5 +1250,12 @@
     "why_idle": "card empty while our submitting thread prepares is unchanged (2.2-2.8 ms); the extra idle is outside marked submit work. Window-read marking ran on every draw (about 14 GB of view ranges a frame) and winreads::frame_end folded the marks of every touched window on the title's presenting thread each frame.",
     "fix": "r6m 0097c8c: reads marked on one frame in LEILA_WINDOW_READS_EVERY (default 5), frames counted where marked; the cache's heat and the report divide by marked frames. Measured on r6-m59 in plan145.",
     "scale": "Placing every window tile the native workload reads on the card bounds at about 0.9 ms of card time (the residual PC-memory reads after mode 4 are ~30 MB a frame by coverage). Window placement is not an 8 ms mechanism at the current workload; the remaining frame is card execution (~38-39 ms, 92-95% busy) plus a submit thread whose 'card copies' phase is driver back-pressure (n122)."
+  },
+  "external_vodka_20261211": {
+    "source": "https://github.com/skuza-oss/vodka (GPL-3.0, larp/LarpCity-derived, NVIDIA-only; head 88d765f7 2026-12-11). Kerosene's list of active runtimes: VIctory, foxhound, darner, larp, Ocean Drive, Vodka.",
+    "claims": "RTX 3070, Series S preset, 1920x1080 DLSS Quality, HW RT on: city median 30.4 FPS (v0.4.0) vs LarpCity 25.4; later versions ~33 FPS median. Mostly CPU-side work (lists/frame 152.5 -> 78, submission fast paths, PGO/LTO); not native 4K and not card-bound like our native runs.",
+    "gpu_mechanism": "shaders/replace: 115 hand-optimized HLSL rewrites of title programs compiled by DXC instead of console-ISA translation, on a larp-style interface (ud b0, t252/t253 space1 tables, ResourceDescriptorHeap). Five are in our native hot list: 34fb51b8 (2.18 ms native), 940c2635 (0.64), 2dc364df (0.55), f0c91b4d (0.50), 6697dff1. The 34fb51b8 rewrite lists algorithmic changes (skips 5 history/AO gathers when disoccluded, branchless taps, reloads removed): not established as exact.",
+    "evaluation_plan": "Local only (title-derived code stays off the fork): adapt one rewrite (34fb51b8) to our binding interface, compare against our translation with replay --compare on the n171 capture (pixel-exact or bounded difference), RGA gfx1100, then a leave-in ABBA. Port only rewrites that pass the compare.",
+    "also_noted": "OceanDrive LDS barrier elision + wave/load opts were reverted in vodka (d29b40a8); its RT fixes are LarpCity ports (#2004 meshlet bounds, NaN/Inf BLAS sanitize)"
   }
 }
