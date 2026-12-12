@@ -2887,7 +2887,7 @@ fn create() -> windows::core::Result<Host> {
         clancy_shader::emit::set_host_rdna2(rdna2);
         // The console's 16-bit float results as the host's half operations: on AMD cards with
         // native 16-bit operations (exact there for every input, clancy-shader
-        // tests/f16_native_round.rs); `CLANCY_NATIVE_HALF=0` keeps the f32 forms, `=1` asks for
+        // tests/native_float_forms.rs); `CLANCY_NATIVE_HALF=0` keeps the f32 forms, `=1` asks for
         // them on any card with the operations.
         let native16 = {
             let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
@@ -2905,6 +2905,12 @@ fn create() -> windows::core::Result<Host> {
             };
         tracing::info!(native16, native_half, "host device: 16-bit float results as native half operations (CLANCY_NATIVE_HALF)");
         clancy_shader::emit::set_native_half(native_half);
+        if is_amd {
+            tracing::info!(
+                bits = clancy_shader::emit::host_float_bits(),
+                "host device: AMD float forms (CLANCY_AMD_FLOAT: 1 FMax/FMin, 4 med3 clamp, 8 one zero test of a DX9 product)"
+            );
+        }
         if is_amd {
             let driver = adapter
                 .as_ref()

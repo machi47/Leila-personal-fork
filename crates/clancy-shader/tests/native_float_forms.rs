@@ -6,8 +6,12 @@
 //!   (what `valu16_op` and `packed16` emit, exact for these three);
 //! - half fused multiply-adds (FMad) on 2^32 drawn triples against the f32 FMad narrowed.
 //!
+//! - the host's FMax/FMin on signed zeros against the hardware's order (-0 below +0, RDNA2
+//!   `v_max_f32`/`v_min_f32`/`v_med3_f32`), which `Lower::max_min` and `Lower::med3` add around
+//!   them: two variable zeros, a constant zero, and a clamp to constant bounds.
+//!
 //! Needs DXC (`DXC`, a dxc.exe that signs) and a D3D12 card with native 16-bit operations:
-//! `cargo test --release -p clancy-shader --features host --test f16_native_round -- --ignored --nocapture`
+//! `cargo test --release -p clancy-shader --features host --test native_float_forms -- --ignored --nocapture`
 //! Each test prints its counts; the first mismatching inputs follow.
 
 use clancy_shader::emit::host::Host;
@@ -316,4 +320,36 @@ void each(uint x) {
 "#);
     report("half FMad against the exact single rounding", &w, ["(f32 form off, native right)", "-", "native off"]);
     assert_eq!(w[0], 0, "the native half FMad is not the single rounding");
+}
+
+/// Signed zeros through the host's FMax and FMin: the hardware orders -0 below +0, so a
+/// maximum is +0 unless both are -0 and a minimum -0 unless both are +0; a clamp to [0, 1]
+/// (the median of three with constant bounds) gives +0 for -0.
+#[test]
+#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
+fn host_max_min_order_signed_zeros_as_the_hardware() {
+    let w = run(r#"
+void each(uint x) {
+    if (x >= 4) {
+        return;
+    }
+    // Zeros the compiler cannot see: read back from the result buffer's untouched tail.
+    uint pad = result.Load(4092);
+    float a = asfloat(((x & 1) << 31) | pad), b = asfloat(((x & 2) << 30) | pad);
+    uint ia = asuint(a), ib = asuint(b);
+    uint want_max = ia & ib, want_min = ia | ib;
+    uint m = asuint(max(a, b)), n = asuint(min(a, b));
+    if (m != want_max) { miss(x, m, want_max, 0); }
+    if (n != want_min) { miss(x | 0x10, n, want_min, 0); }
+    uint mp = asuint(max(a, 0.0f)), mn = asuint(max(a, -0.0f)), np = asuint(min(a, 0.0f)), nn = asuint(min(a, -0.0f));
+    if (mp != (ia & 0)) { miss(x | 0x20, mp, ia & 0, 1); }
+    if (mn != ia) { miss(x | 0x30, mn, ia, 1); }
+    if (np != ia) { miss(x | 0x40, np, ia, 1); }
+    if (nn != (ia | 0x80000000)) { miss(x | 0x50, nn, ia | 0x80000000, 1); }
+    uint clamped = asuint(min(max(a, 0.0f), 1.0f));
+    if (clamped != 0) { miss(x | 0x60, clamped, 0, 2); }
+}
+"#);
+    report("signed zeros through FMax/FMin", &w, ["two variables", "a constant zero", "clamp to [0, 1]"]);
+    assert_eq!(w[0], 0, "the host's FMax/FMin do not order signed zeros as the hardware");
 }

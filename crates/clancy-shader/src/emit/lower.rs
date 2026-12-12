@@ -2522,7 +2522,7 @@ static NATIVE_HALF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Tells the translator that the host's native 16-bit float operations (DXIL `half`) do what the
 /// console's FP16 ALU does: sums, differences and products rounded once to nearest even, fused
 /// multiply-adds rounded once, denormals kept, and a float-to-half conversion that rounds toward
-/// zero. `tests/f16_native_round.rs` checks it on the card, for every input where there are 2^32
+/// zero. `tests/native_float_forms.rs` checks it on the card, for every input where there are 2^32
 /// (an RX 7900 XT: all exact; a signalling NaN in stays signalling, where the f32 forms quiet it).
 /// The f16 results are then the host's operations in place of an f32 operation and a rounding
 /// done on the bits (`Lower::f16_bits`, ~40 instructions each).
@@ -2768,8 +2768,32 @@ pub fn host_float_bits() -> u32 {
             }
         }).unwrap_or(0)
     });
-    resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
+    resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)) | amd_float_bits()
 }
+
+/// The float forms taken on an AMD host (`CLANCY_AMD_FLOAT`, a bitmask as `CLANCY_HOST_FLOAT`'s,
+/// and bit 3: one zero test for both factors of a DX9 product, [`Lower::legacy_mul`]); 0 on
+/// other hosts. Each is the console's result on the card: bit 3 for any host (the minimum
+/// skips a NaN, so NaN * 0 still gives 0); bits 0 and 2 where the host's FMax/FMin order -0
+/// below +0 as the hardware does (`tests/native_float_forms.rs`).
+fn amd_float_bits() -> u32 {
+    if !host_is_amd() {
+        return 0;
+    }
+    static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        std::env::var("CLANCY_AMD_FLOAT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1101)
+    })
+}
+
+/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: all three, each exact on an RX 7900 XT
+/// (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the hardware with
+/// two variables, a constant zero and a clamp to constant bounds). Offline (RGA gfx1100, the 18
+/// heaviest native compute programs): 3.1 % fewer instructions weighted by their card time.
+const AMD_FLOAT_DEFAULT: u32 = 0b1101;
 
 #[cfg(test)]
 thread_local! {
@@ -6189,7 +6213,7 @@ impl<'a> Lower<'a> {
         // check only the non-constant factor when one factor is a finite non-zero constant;
         // for two dynamic operands fall through to the 2-compare baseline instead of emitting
         // FAbs + FAbs + FMin + OEQ (which bloats DXIL without helping).
-        if host_float_bits() & 2 != 0 {
+        if host_float_bits() & 0b1010 != 0 {
             let nonzero_normal = |x: V| self.s.m.float_k(x).is_some_and(|k| k.is_normal());
             let asked = if nonzero_normal(a) {
                 Some(b)
@@ -6202,6 +6226,16 @@ impl<'a> Lower<'a> {
                 let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
                 return self.s.m.select(c, z, zero, m);
             }
+        }
+        // One zero test for both factors (bit 3, AMD): `min(|a|, |b|) == 0` is `a == 0 || b == 0`
+        // (the minimum skips a NaN, so a NaN beside a zero gives the zero); AMD's compiler keeps
+        // the two compares and their union apart in every product.
+        if host_float_bits() & 8 != 0 {
+            let fa = self.unary(6, a);
+            let fb = self.unary(6, b);
+            let least = self.binary(36, fa, fb);
+            let z = self.s.m.cmp(c, pred::OEQ, least, zero);
+            return self.s.m.select(c, z, zero, m);
         }
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
