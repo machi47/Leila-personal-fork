@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "DX9 product form probe (scratchpad dx9probe/run_probe.sh: does AMD emit v_mul_dx9_zero_f32 for any exact select form); then remaining pixel/compute bloat: per-descriptor table-slot lookups, 24-bit multiply masks, 39f0e9ae join copies.",
+  "next_action": "clancy uncommitted on 76dff52: legacy_mul with a finite non-zero constant factor k as one FMad k*x+0 (AMD float bit 4; exact for every x: zero x gives -0/+0 + +0 = +0, inf/NaN as the legacy product, else one rounding). Run tests/native_float_forms.rs constant_dx9_product_is_one_multiply_add on the card, RGA census vs emit-cfl2, then runs i1/i2/i3. Then: both-factors-finite range analysis (fma(a,b,+0) is exact when both factors are finite) for vector x vector DX9 products.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1435,6 +1435,23 @@
         "reading": "card time fell about in proportion to the instructions removed (-4% instructions, -3.8% graphics queue): these programs are issue/energy bound on a power-limited card, so exact instruction removal is the lever",
         "verdict": "kept; candidate engine/candidates/clancy-r6-5a1aa75"
       }
+    },
+    "dx9_product_20261212": {
+      "census": "14 hot programs, 7401 console DX9 products: vector x vector 54% (4 VALU, floor), constant x vector 16% (3), scalar x vector 15% (4), x*x 11% (already the plain product, same_fsrc), scalar x scalar 1.6%, constant x scalar 1.3%. DX9 products are ~69% of the extra VALU of the lighting pixel programs after 5a1aa75",
+      "probe": "scratchpad dx9probe: 7 exact HLSL forms through dxc + RGA gfx1100: AMD never emits v_mul_dx9_zero_f32/v_mul_legacy_f32; the floor in DXIL is compare+select",
+      "rejected_scalar_factor_form": "a factor in an SGPR tested on its own (2-compare form, shared compare): v_min -121 but the shared compare masks stay live -> SGPR spills (v_readlane +144 in 48e74d16, +214 in 8cb27ccf); pixel +1..3% instructions. Removed.",
+      "modifier_push": "output modifiers (omod, clamp) of a pick between +0 and a value applied to the value (exact: they keep +0): AMD folds the clamp into the multiply; separate clamps 43 -> 1 in 48e74d16"
+    },
+    "fixed_place_descriptors_20261212": {
+      "what": "clancy 76dff52: Lower::fixed_descriptor_address relaxed to the address analysis (table/heap parameter + constants, no dynamic term, no register offset; the base traced through s_mov copies, e.g. s78 = s9, s79 = 0 in g-buffer 6318f669); applied to heap indices and to table_constants (constant views); plus write_f pushes omod/clamp inside a pick between +0 and a value (DX9 products: separate clamps 43 -> 1 in 48e74d16)",
+      "offline": "first-lane reads (DXIL waveReadLaneFirst): 48e74d16 49 -> 18, 01999631 53 -> 17, 6318f669 77 -> 13, 6695d7f5 135 -> 58; RGA lighting PS vs 5a1aa75 -3.6..-4.3% instructions (VALU -3.2..-3.6%); compute -0.2%",
+      "why_safe": "console pixel programs are wave32 and the host runs them wave64 (two console waves per host wave): a table address from user data plus constants is the same for both console waves and helper lanes, so the first-lane read changes nothing; AMD compiles such indices as scalars (no waterfall: instruction counts fell)",
+      "runs": {
+        "h1_cold": "world at 821 s, 28.48 FPS in the cold window, shots clean (office, close face), no device errors",
+        "h2_timed": "27.14 FPS; program time 30.45 (g2) -> 28.03 ms/frame; eb85ee57 0.755 -> 0.392, 6318f669 0.463 -> 0.378, 39f0e9ae 1.274 -> 1.115",
+        "h3_untimed": "27.42 FPS, p95 44.0 ms (g3 26.98, p95 44.5): +1.6%"
+      },
+      "verdict": "kept; candidate engine/candidates/clancy-r6-76dff52"
     }
   },
   "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)",
