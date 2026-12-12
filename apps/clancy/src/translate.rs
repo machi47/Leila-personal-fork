@@ -196,6 +196,11 @@ pub fn run(
     if amd {
         clancy_shader::emit::set_host_amd(true);
     }
+    // `CLANCY_NATIVE_HALF=1`: 16-bit float results as native half operations, as the runtime
+    // makes them on a card that has them exactly (AMD).
+    if std::env::var("CLANCY_NATIVE_HALF").is_ok_and(|v| v.trim() == "1") {
+        clancy_shader::emit::set_native_half(true);
+    }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

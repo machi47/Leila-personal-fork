@@ -2885,6 +2885,26 @@ fn create() -> windows::core::Result<Host> {
         };
         let rdna2 = is_amd && crate::amdgen::rdna2_workarounds(generation, byte_offset_views);
         clancy_shader::emit::set_host_rdna2(rdna2);
+        // The console's 16-bit float results as the host's half operations: on AMD cards with
+        // native 16-bit operations (exact there for every input, clancy-shader
+        // tests/f16_native_round.rs); `CLANCY_NATIVE_HALF=0` keeps the f32 forms, `=1` asks for
+        // them on any card with the operations.
+        let native16 = {
+            let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+            device
+                .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
+                .is_ok()
+                && o4.Native16BitShaderOpsSupported.as_bool()
+        };
+        let asked = std::env::var("CLANCY_NATIVE_HALF").ok().map(|v| v.trim().to_owned());
+        let native_half = native16
+            && match asked.as_deref() {
+                Some("0") => false,
+                Some("1") => true,
+                _ => is_amd,
+            };
+        tracing::info!(native16, native_half, "host device: 16-bit float results as native half operations (CLANCY_NATIVE_HALF)");
+        clancy_shader::emit::set_native_half(native_half);
         if is_amd {
             let driver = adapter
                 .as_ref()

@@ -2517,6 +2517,24 @@ pub fn bvh_fences_enabled() -> bool {
 
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static NATIVE_HALF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator that the host's native 16-bit float operations (DXIL `half`) do what the
+/// console's FP16 ALU does: sums, differences and products rounded once to nearest even, fused
+/// multiply-adds rounded once, denormals kept, and a float-to-half conversion that rounds toward
+/// zero. `tests/f16_native_round.rs` checks it on the card, for every input where there are 2^32
+/// (an RX 7900 XT: all exact; a signalling NaN in stays signalling, where the f32 forms quiet it).
+/// The f16 results are then the host's operations in place of an f32 operation and a rounding
+/// done on the bits (`Lower::f16_bits`, ~40 instructions each).
+pub fn set_native_half(on: bool) {
+    NATIVE_HALF.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_native_half`] said the host's half operations are the console's.
+pub(super) fn native_half() -> bool {
+    NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Tells the translator whether the host GPU is AMD RDNA 2 under Windows: an RX 6000 card by its
 /// PCI device id, or an AMD card the host's table does not know whose driver reports no byte
 /// offset views (`D3D12_OPTIONS22`), which every RDNA 2 card that lost the device did. An RX 7000
@@ -5872,6 +5890,64 @@ impl<'a> Lower<'a> {
         self.f16_bits(f, rtz)
     }
 
+    /// Whether this 16-bit float result is the host's half operation ([`native_half`]): where
+    /// MODE rounds them to nearest even (toward zero keeps the f32 form and its rounding).
+    fn half_native(&self) -> bool {
+        native_half() && self.mode16 != Some(3)
+    }
+
+    /// The low 16 bits of `x` (an i32) as a half, its sign bit cleared (`abs`) then flipped
+    /// (`neg`) as the hardware's source modifiers do.
+    fn as_half(&mut self, x: V, abs: bool, neg: bool) -> V {
+        let c = self.cur;
+        let mut x = x;
+        if abs {
+            let m = self.s.m.i32(0x7FFF);
+            x = self.s.m.bin(c, Bin::And, x, m);
+        }
+        if neg {
+            let m = self.s.m.i32(0x8000);
+            x = self.s.m.bin(c, Bin::Xor, x, m);
+        }
+        self.s.flags |= flags::NATIVE_16;
+        let i16t = self.s.m.int(16);
+        let t = self.s.m.cast(c, Cast::Trunc, x, i16t);
+        let ht = self.s.m.half();
+        self.s.m.cast(c, Cast::Bitcast, t, ht)
+    }
+
+    /// A half's bits in the low 16 bits of an i32, the high 16 zero.
+    fn half_bits(&mut self, h: V) -> V {
+        let c = self.cur;
+        let i16t = self.s.m.int(16);
+        let t = self.s.m.cast(c, Cast::Bitcast, h, i16t);
+        self.s.m.cast(c, Cast::ZExt, t, self.s.t.i32)
+    }
+
+    /// Source `k` of a 16-bit float operation as a half, with its abs/neg modifiers.
+    fn half_hsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        let Fields::Valu(v) = &inst.fields else {
+            unreachable!()
+        };
+        let h = self.half_src(inst, k)?;
+        Ok(self.as_half(h, v.abs >> k & 1 != 0, v.neg >> k & 1 != 0))
+    }
+
+    /// A half result clamped to [0, 1] as the clamp bit does (NaN gives 0), when `clamp`.
+    fn half_clamp(&mut self, h: V, clamp: bool) -> V {
+        if !clamp {
+            return h;
+        }
+        let ht = self.s.m.half();
+        self.s.op(self.cur, "unary.f16", Attr::ReadNone, ht, 7, &[h])
+    }
+
+    /// The fused multiply-add of three halves, rounded once.
+    fn half_fma(&mut self, a: V, b: V, c: V) -> V {
+        let ht = self.s.m.half();
+        self.s.op(self.cur, "tertiary.f16", Attr::ReadNone, ht, 46, &[a, b, c])
+    }
+
     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
     /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
@@ -5879,6 +5955,14 @@ impl<'a> Lower<'a> {
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
+        if rtz && native_half() {
+            // The host's conversion rounds toward zero, NaNs and denormals as here
+            // ([`native_half`]).
+            self.s.flags |= flags::NATIVE_16;
+            let ht = self.s.m.half();
+            let h = self.s.m.cast(c, Cast::FpTrunc, f, ht);
+            return self.half_bits(h);
+        }
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));
@@ -12605,6 +12689,42 @@ impl<'a> Lower<'a> {
             let f = self.fsrc(inst, 0)?;
             return float_result(self, f);
         }
+        // The host's half operations, rounded once as the console's ([`native_half`]); the
+        // output modifier keeps the f32 form.
+        if self.half_native()
+            && v.omod == 0
+            && matches!(name, "v_add_f16" | "v_sub_f16" | "v_subrev_f16" | "v_mul_f16" | "v_fma_f16" | "v_fmac_f16")
+        {
+            let (a, b) = (self.half_hsrc(inst, 0)?, self.half_hsrc(inst, 1)?);
+            let r = match name {
+                "v_add_f16" => self.s.m.bin(c, Bin::Add, a, b),
+                "v_sub_f16" => self.s.m.bin(c, Bin::Sub, a, b),
+                "v_subrev_f16" => self.s.m.bin(c, Bin::Sub, b, a),
+                "v_mul_f16" => self.s.m.bin(c, Bin::Mul, a, b),
+                "v_fma_f16" => {
+                    let acc = self.half_hsrc(inst, 2)?;
+                    self.half_fma(a, b, acc)
+                }
+                _ => {
+                    // The accumulator is the destination's half that is written.
+                    let Some(Operand::Vector { reg, .. }) = v.dst else {
+                        return Err("an accumulator");
+                    };
+                    let x = self.i32_of(inst.read(Reg::V(reg)).ok_or("an accumulator")?)?;
+                    let x = if v.opsel >> 3 & 1 != 0 {
+                        let k16 = self.s.m.i32(16);
+                        self.s.m.bin(c, Bin::LShr, x, k16)
+                    } else {
+                        x
+                    };
+                    let acc = self.as_half(x, false, false);
+                    self.half_fma(a, b, acc)
+                }
+            };
+            let r = self.half_clamp(r, v.clamp);
+            let h = self.half_bits(r);
+            return self.write_half(inst, h, guard);
+        }
         if float2.contains(&name) {
             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
             let r = match name {
@@ -12897,8 +13017,26 @@ impl<'a> Lower<'a> {
         }
         let c = self.cur;
         let f32t = self.s.t.f32;
+        // The host's half operations, rounded once as the console's ([`native_half`]).
+        let native = self.half_native() && v.omod == 0 && matches!(op, "add_f16" | "mul_f16" | "fma_f16");
         let mut halves = Vec::new();
         for high in [false, true] {
+            if native {
+                let neg = if high { v.neg_hi } else { v.neg };
+                let mut xs = Vec::new();
+                for k in 0..n {
+                    let h = self.packed_src(inst, k, high, float)?;
+                    xs.push(self.as_half(h, false, neg >> k & 1 != 0));
+                }
+                let r = match op {
+                    "add_f16" => self.s.m.bin(c, Bin::Add, xs[0], xs[1]),
+                    "mul_f16" => self.s.m.bin(c, Bin::Mul, xs[0], xs[1]),
+                    _ => self.half_fma(xs[0], xs[1], xs[2]),
+                };
+                let r = self.half_clamp(r, v.clamp);
+                halves.push(self.half_bits(r));
+                continue;
+            }
             let mut xs = Vec::new();
             for k in 0..n {
                 let h = self.packed_src(inst, k, high, float)?;
