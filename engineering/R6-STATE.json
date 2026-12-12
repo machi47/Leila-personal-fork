@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Read d1-d3: shots vs c25, per-program card ms of f8425d3c/71883e40/3d002bca/f753697c vs c20, FPS vs c21; then next translation-bloat source (03c01507 8.8x with 253 legacy muls, 8cb27ccf 4.5x, 2dc364df 3x) with RGA per-class diff.",
+  "next_action": "DX9 product form probe (scratchpad dx9probe/run_probe.sh: does AMD emit v_mul_dx9_zero_f32 for any exact select form); then remaining pixel/compute bloat: per-descriptor table-slot lookups, 24-bit multiply masks, 39f0e9ae join copies.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1397,7 +1397,45 @@
         "verdict": "kept: default CLANCY_AMD_FLOAT=13 on AMD"
       }
     },
-    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS"
+    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS",
+    "uniform_branch_hint_20261212": {
+      "tried": "Clancy translator: at a branch the whole console wave takes one way (emit/alike.rs together[b], compute, host wave within one console wave), the condition read through WaveReadLaneFirst so AMD's compiler sees a uniform branch. Form 1: single SCC atom only; form 2: any condition alike at b",
+      "finding": "not divergence: Clancy's current 39f0e9ae compiles (gfx1100) with only 14 execz branches and 43 EXEC writes - AMD's compiler already treats the scalar branches as uniform. Its bloat is 25,782 v_readfirstlane + edge copies: every leaf of the decision tree ends in ~30 copies (readfirstlane, v_dual_mov, a rotation of s_mov) for the phis of shared joins with 200+ predecessors = scalar-register pressure/coalescing",
+      "result": "form 1: 39f0e9ae 102,777 -> 121,713 instructions, scratch ops 2,793 -> 9,668; other 16 hot CS +0.7% ms-weighted (never better). form 2: AMD dx12_backend reached 49.6 GB working set compiling 39f0e9ae after 9 min (killed) - would hang pipeline creation in game",
+      "verdict": "rejected, code removed (not committed). Do not retry branch-uniformity hints on Clancy DXIL; the 39f0 lever, if any, is the join shape (fewer phis at the big joins), bounded by its 1.3 ms"
+    },
+    "opcode_census_20261212": "RGA gfx1100 per-opcode, 17 hot CS (not 39f0), current translation: the DX9 product (console v_mul_legacy_f32 = 12.4% of console instructions) compiles to v_min(|a|,|b|) + v_cmp_neq + v_mul + v_cndmask (4 VALU, RDNA3's v_mul_dx9_zero_f32 not reachable from DXIL); static ratios inflated by AMD loop unrolling (fd465200, f8425d3c), so rank forms by A/B of the same program, not absolute ratios. Tool: D:/Dev/leila-out/bloat_census.py (CENSUS_KEEP_ISA=dir keeps ISA; writes ops-console.csv / ops-<emit>.csv), scratchpad opdiff.py",
+    "timing_runs_note": "CLANCY_CARD_TIMES=1 runs put every submission on the graphics queue (compute queue 0 ms); untimed runs run the title's compute queues on the host compute queue (async compute exists)",
+    "pixel_census_20261212": {
+      "tool": "D:/Dev/leila-out/ps_census.py <work> <emit> <ps:vs>... (RGA dx12 gfx1100 graphics pipeline: VS+PS blobs, root signature from both ResBinds, .gpso with RT formats from the PS output signature)",
+      "programs": "full-screen lighting PS 48e74d16 01999631 21e71a82 a944b2f7 e3bcc531 (VS 25ebc920): console 3035-4474 instructions, 96-144 VGPRs wave32; translated 2.3-2.5x, 187-217 VGPRs (6-8 waves/SIMD vs console 7-10)",
+      "dx9_product": "v_mul_legacy_f32 = 21% of console instructions; ~16k of the ~24.8k added instructions in the 5 programs (v_min + v_cmp_neq + v_mul + v_cndmask each; 24% constant-factor 3-op form). Exact floor for two unknown operands; operand producers are general arithmetic (legacy chains, sgpr, fma, rsq, rcp) - a value-range proof would cover little",
+      "first_lane_reads": "DXIL 134-205 waveReadLaneFirst per lighting PS, each ~8 ISA instructions in a pixel program (first non-helper lane: s_ctz exec, 64-bit lane mask, v_cmp_ne_u64, v_cndmask, v_readfirstlane); ~85% from heap_first_lane (AMD: every non-constant pixel heap index read from the first lane, a helper-lane fault fix), ~15% console v_readfirstlane",
+      "change": "clancy commit after 0d7f61f: own value for lane_uniform v_readfirstlane sources in every program (CLANCY_OWN_FIRST_READS); pixel heap index at a fixed table place (input table pointer + constants, no dynamic term) skips the first-lane read (CLANCY_FIXED_HEAP_INDICES). Offline: lighting PS waveReadLaneFirst 136->49 (48e74d16), 165->53, 157->49, 134->47, 147->50; RGA instructions -5.1..-6.7%; a944b2f7 VGPR 217->245 (6 waves either way). Runs f1 cold/f2 times/f3 notimes",
+      "clancy_commit": "3a0effc",
+      "result": {
+        "f1_cold": "world at 893 s (AMD driver rebuilt pipelines for the new keys); shots clean (office woman green cardigan, close face)",
+        "f2_times_vs_e2": "25.63 vs 25.43 FPS; graphics queue 32.83 -> 32.43 ms/frame (-0.40); lighting 15.01 -> 14.61; 48e74d16 draws 0.824 -> 0.679 ms; 8cb27ccf 0.358 -> 0.317; g-buffer opaque 1.55 -> 1.43",
+        "f3_notimes_vs_e3": "25.75 vs 25.74 FPS (flat within run noise; e4 25.61); p95 46.9 vs 47.3",
+        "verdict": "kept (exact, card -0.4 ms in timed runs)"
+      }
+    },
+    "gpu_engine_counters": "rejected as a measure: Windows '\\GPU Engine(*)\\Running Time' attributes only copy-engine time to the clancy pid (3D/compute absent, likely hardware GPU scheduling); e4 25.61 FPS warm untimed (e3 25.74)",
+    "address_paths_20261212": {
+      "what": "exact address-path forms in the clancy translator (after 3a0effc): (1) a buffer offset/index clamp to 0x7fffffc0 is left out where the module proves the offset never passes it (bitcode.rs Module::bound_u32: constants, shifts, masks, UMin, non-wrapping sums, selects) - e.g. the table-slot lookups (addr>>5)<<2 and the shift table UMin(i,2^21-1)<<2; (2) Lower::shifted (an offset through a view that begins early) as UMax(off, off+shift) instead of add+compare+select (identity tested); (3) on Windows AMD, raw byte offsets through views (not root descriptors) keep no clamp: D3D12 bounds a raw access by its view (CLANCY_VIEW_OFFSET_CLAMP=1 restores). Element indices (68/69/atomics) keep the clamp (a host may scale them by the stride in 32 bits).",
+      "offline": "offset clamps per program in DXIL: lighting PS 208-527 -> 0, hot CS 74-256 -> 0-4 (f22a76fc keeps 37 through root views)",
+      "rga": "gfx1100, vs 3a0effc emit (ops-emit-ofr2 vs ops-emit-addr, fillers excluded): hot compute -4.1% instructions, -4.8% VALU ms-weighted (2dc364df -6.6%, 5cf00dc3 -4.4%, f0c91b4d -6.7%, 39f0 VALU -5.8%); lighting PS 6970->6676 (48e74d16), 9754->9355, 8060->7724, 7242->6967 (a944b2f7 VGPR 245->218), 8440->8129",
+      "tool_note": "bloat_census.py writes WORK_DIR/census-<emit>.csv itself (census.csv is stale); compare ops-<emit>.csv files",
+      "runs": "g1-addr-cold (shots), g2-addr-times vs f2, g3-addr-notimes vs f3",
+      "clancy_commit": "5a1aa75",
+      "result": {
+        "g1_cold": "world at 868 s (pipelines rebuilt once); shots clean (office woman, close face)",
+        "g2_times_vs_f2": "26.66 vs 25.63 FPS; graphics queue 32.43 -> 31.18 ms/frame (-1.24); lighting 14.61 -> 14.04, water 3.19 -> 3.00, g-buffer opaque 1.43 -> 1.29; 2dc364df 0.888 -> 0.815, 5cf00dc3 0.720 -> 0.654, RT builds 0.68 -> 0.62",
+        "g3_notimes_vs_f3": "26.98 vs 25.75 FPS (+4.8%), p95 44.5 vs 46.9 ms",
+        "reading": "card time fell about in proportion to the instructions removed (-4% instructions, -3.8% graphics queue): these programs are issue/energy bound on a power-limited card, so exact instruction removal is the lever",
+        "verdict": "kept; candidate engine/candidates/clancy-r6-5a1aa75"
+      }
+    }
   },
   "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)",
   "current_candidate": "engine/candidates/clancy-r6-a86c24c (base 2aa5066 + 8 patches)"

@@ -1,0 +1,139 @@
+From 0078ece6be7a8471876761105f1a72c7c8dfec72 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Fri, 11 Dec 2026 22:13:15 -0700
+Subject: [PATCH 06/12] Indirect dispatches in four parts: FinalGather asks
+ 259,200 groups at 2160p (past two parts' 131,070, so three quarters of the
+ screen's indirect light stayed stale: streaks and ghosts in native pictures);
+ the face relocation and heat haze pass (126,720 at 2160p) executed in parts;
+ diagnostics name every program executed as made past 65,535
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/draw.rs     | 14 ++++++++++--
+ crates/clancy-gpu/src/indirect.rs | 38 +++++++++++++++++++++++++++----
+ 2 files changed, 45 insertions(+), 7 deletions(-)
+
+diff --git a/crates/clancy-gpu/src/draw.rs b/crates/clancy-gpu/src/draw.rs
+index 352dbb2..10645e2 100644
+--- a/crates/clancy-gpu/src/draw.rs
++++ b/crates/clancy-gpu/src/draw.rs
+@@ -7153,7 +7153,10 @@ impl State {
+             #[cfg(feature = "diagnostics")]
+             let checked = exempt.is_some() && {
+                 let tag = p.stages.first().and_then(|s| u32::from_str_radix(s.shader.hash.get(..8)?, 16).ok());
+-                crate::indirect::record_check(list, (&bounded, at), tag.unwrap_or(u32::MAX))
++                // A program already named is not checked again: the check keeps
++                // one tag a list (the largest), so the next one shows.
++                !tag.is_some_and(crate::indirect::exempt_named)
++                    && crate::indirect::record_check(list, (&bounded, at), tag.unwrap_or(u32::MAX))
+             };
+             #[cfg(not(feature = "diagnostics"))]
+             let checked = false;
+@@ -7299,7 +7302,7 @@ fn split_report(frames: f64) {
+         "  indirect dispatches of programs that take their first group's number, per frame: {:.1} executed as the \
+          title made them ({cpu:.1} bounded by the CPU's caps, {writer:.1} by their writer's groups, {screen:.1} by \
+          the screen's tiles, {unread:.1} with no bound read and nothing read that passes the limit); {split:.1} \
+-         executed in two parts through our clamp pass ({} programs), by program, most first: {}",
++         executed in parts through our clamp pass ({} programs), by program, most first: {}",
+         cpu + writer + screen + unread,
+         by.len(),
+         most.join(", "),
+@@ -7313,6 +7316,13 @@ fn split_report(frames: f64) {
+         over as f64 / frames,
+         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
+     );
++    if over != 0 && tag != 0 {
++        crate::indirect::exempt_name(tag as u32, largest);
++    }
++    let named = crate::indirect::exempt_names();
++    if !named.is_empty() {
++        tracing::debug!("  indirect programs named past 65,535 groups since the start (tag: most groups in x of its window): {named}");
++    }
+ }
+ 
+ /// Where a compute pipeline's program takes the number of its first thread
+diff --git a/crates/clancy-gpu/src/indirect.rs b/crates/clancy-gpu/src/indirect.rs
+index 2114066..96adb5a 100644
+--- a/crates/clancy-gpu/src/indirect.rs
++++ b/crates/clancy-gpu/src/indirect.rs
+@@ -69,7 +69,7 @@ static const uint BUDGET = 1u << 27;
+ static const uint MOST_DRAW = 1u << 23;
+ // Groups of one dispatch; more run empty.
+ static const uint GROUPS = 1u << 20;
+-static const uint SPLIT = 2;
++static const uint SPLIT = 4;
+ // Each group charges the budget once: the costs of its records go here,
+ // one thread charges their sum, saturating as each record would in lane
+ // order, and every thread then reads whether its own record fitted. A
+@@ -444,7 +444,7 @@ fn validate_layout(
+ 
+ /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
+ /// and the bytes between them.
+-pub(crate) const SPLIT: u32 = 2;
++pub(crate) const SPLIT: u32 = 4;
+ pub(crate) const PART: u32 = 65_535;
+ pub(crate) const PART_BYTES: u64 = 12;
+ 
+@@ -458,7 +458,10 @@ pub(crate) const PART_BYTES: u64 = 12;
+ /// console runs 115,200 groups in one dispatch (the title's final
+ /// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
+ /// to what the host runs, the tiles at the bottom of the screen kept what
+-/// they showed before. The scratch buffer, and where in it the records are.
++/// they showed before. At 3840x2160 the gather asks 259,200 (240 x 135
++/// tiles), past two parts: four (262,140), or three quarters of the
++/// screen's indirect light stayed as it was (streaks and ghosts of what
++/// moved, in native pictures). The scratch buffer, and where in it the records are.
+ pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
+     let spec = (2, 12, 1);
+     validate_layout(spec, src.1, None)?;
+@@ -506,13 +509,14 @@ const OVER: &[&str] = &[
+     "0ea6fac38d096770", // DenoiseShadowMaskLDSPacked: by content
+     "1c8165626a581de4", // ResolveToGBufferTiled_0: 73,747 at 2160p (executed as made, past the host's 65,535)
+     "1f1fbd86759b3da2", // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
+-    "2dc364df5d3278b8", // FinalGather_0_1_1_0: 115,200 at 1440p
++    "2dc364df5d3278b8", // FinalGather_0_1_1_0: 115,200 at 1440p, 259,200 at 2160p
+     "34992f2b65a789a5", // TemporalResolve1_Alpha: 129,600 at 2160p
+     "54bcc8478432ba15", // ResolveToGBufferTiled_7: as _0
+     "559d9f0184e15fe3", // TraceShadowRays_Checkerboard: by content
+     "71883e40620a567a", // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
++    "731a39171b568298", // face relocation and heat haze: 126,720 at 2160p
+     "738350c1a01b713a", // ResolveToGBufferTiled_3: as _0
+-    "940c2635dc1312f4", // FinalGather_1_1_1_0: 115,200 at 1440p
++    "940c2635dc1312f4", // FinalGather_1_1_1_0: 115,200 at 1440p, 259,200 at 2160p
+     "a83a0864ccef9b67", // ResolveToGBufferTiled_2: as _0
+     "b96880482a17f632", // ProjDecalReduceClassification_Vectorized
+     "c4183d3cbee28e8e", // ProjDecalResolve_Vectorized
+@@ -669,6 +673,30 @@ pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource,
+ pub(crate) static EXEMPT_ASKED: [std::sync::atomic::AtomicU64; 3] =
+     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+ 
++/// Diagnostics: the programs [`EXEMPT_ASKED`] has named (tag, the most
++/// groups in x of the report that named it), checked no more.
++#[cfg(feature = "diagnostics")]
++static EXEMPT_NAMED: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
++
++#[cfg(feature = "diagnostics")]
++pub(crate) fn exempt_named(tag: u32) -> bool {
++    EXEMPT_NAMED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|n| n.0 == tag)
++}
++
++#[cfg(feature = "diagnostics")]
++pub(crate) fn exempt_name(tag: u32, largest: u64) {
++    let mut named = EXEMPT_NAMED.lock().unwrap_or_else(|e| e.into_inner());
++    if !named.iter().any(|n| n.0 == tag) {
++        named.push((tag, largest));
++    }
++}
++
++#[cfg(feature = "diagnostics")]
++pub(crate) fn exempt_names() -> String {
++    let named = EXEMPT_NAMED.lock().unwrap_or_else(|e| e.into_inner());
++    named.iter().map(|(t, x)| format!("{t:08x}: {x}")).collect::<Vec<_>>().join(", ")
++}
++
+ /// The clamp into `list`'s scratch buffer `dst` from `at` bytes on, a place
+ /// no earlier clamp of the recording wrote (`HostList::indirect_slot`):
+ /// the scratch stays common, nothing orders the clamp's write after earlier
+-- 
+2.49.0.windows.1
+

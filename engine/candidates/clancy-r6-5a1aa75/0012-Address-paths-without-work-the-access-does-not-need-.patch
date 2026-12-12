@@ -1,0 +1,263 @@
+From 5a1aa7517d462cf78f087bc56a6fa49c61737c86 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 03:51:04 -0700
+Subject: [PATCH 12/12] Address paths without work the access does not need: an
+ offset clamp to 0x7fffffc0 is left out where the module proves the offset
+ stays below it (Module::bound_u32: constants, shifts, masks, UMin, sums that
+ cannot wrap, selects; the table-slot and shift-table lookups); an offset
+ through a view that begins early as UMax(off, off + shift), the compare and
+ select it replaces (tested for 2^16 x 78 pairs and the edges); on Windows AMD
+ a raw byte offset through a view keeps no clamp, D3D12 bounding the access by
+ the view (CLANCY_VIEW_OFFSET_CLAMP=1 keeps it; element indices and root views
+ keep theirs). RGA gfx1100: hot compute -4.1% instructions (-4.8% VALU,
+ ms-weighted), lighting pixel programs -4..-5%
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-shader/src/emit/bitcode.rs | 46 +++++++++++++
+ crates/clancy-shader/src/emit/key.rs     |  1 +
+ crates/clancy-shader/src/emit/lower.rs   | 20 +++++-
+ crates/clancy-shader/src/emit/shader.rs  | 88 ++++++++++++++++++++++--
+ 4 files changed, 148 insertions(+), 7 deletions(-)
+
+diff --git a/crates/clancy-shader/src/emit/bitcode.rs b/crates/clancy-shader/src/emit/bitcode.rs
+index 8767490..1266451 100644
+--- a/crates/clancy-shader/src/emit/bitcode.rs
++++ b/crates/clancy-shader/src/emit/bitcode.rs
+@@ -435,6 +435,52 @@ impl Module {
+         }
+     }
+ 
++    /// The greatest value the 32-bit integer `v` can hold, read as unsigned, from how it is
++    /// made (constants, shifts by constants, masks, `UMin`, sums that cannot wrap, selects);
++    /// `None` where nothing smaller than 2^32 - 1 is known.
++    pub fn bound_u32(&self, v: V) -> Option<u32> {
++        self.bound_at(v, 8)
++    }
++
++    fn bound_at(&self, v: V, depth: u32) -> Option<u32> {
++        let k = |x: V| self.int_value(x).map(|x| x as u32);
++        match v {
++            V::Const(_) => k(v),
++            V::Inst(i) if depth > 0 => {
++                let b = |x: V| self.bound_at(x, depth - 1);
++                match &self.insts[i as usize].op {
++                    Op::Bin(Bin::Shl, a, s) => {
++                        let (a, s) = (b(*a)?, k(*s)?);
++                        (s < 32 && a <= u32::MAX >> s).then(|| a << s)
++                    }
++                    Op::Bin(Bin::LShr, a, s) => {
++                        let s = k(*s)?;
++                        (s < 32).then(|| b(*a).unwrap_or(u32::MAX) >> s)
++                    }
++                    Op::Bin(Bin::And, a, m) => match (b(*a), b(*m)) {
++                        (Some(x), Some(y)) => Some(x.min(y)),
++                        (x, y) => x.or(y),
++                    },
++                    Op::Bin(Bin::URem, _, m) => k(*m).filter(|&m| m > 0).map(|m| m - 1),
++                    Op::Bin(Bin::Add, a, c) => b(*a)?.checked_add(b(*c)?),
++                    Op::Select(_, t, f) => Some(b(*t)?.max(b(*f)?)),
++                    Op::Call(f, args)
++                        if self.funcs[*f as usize].name == "dx.op.binary.i32"
++                            && args.len() == 3
++                            && self.int_value(args[0]) == Some(40) =>
++                    {
++                        match (b(args[1]), b(args[2])) {
++                            (Some(x), Some(y)) => Some(x.min(y)),
++                            (x, y) => x.or(y),
++                        }
++                    }
++                    _ => None,
++                }
++            }
++            _ => None,
++        }
++    }
++
+     /// The value of an f32 constant (unwrapping `bitcast` from `i32`); `None` for anything else.
+     pub fn float_k(&self, mut v: V) -> Option<f32> {
+         loop {
+diff --git a/crates/clancy-shader/src/emit/key.rs b/crates/clancy-shader/src/emit/key.rs
+index abe5a02..e3d466c 100644
+--- a/crates/clancy-shader/src/emit/key.rs
++++ b/crates/clancy-shader/src/emit/key.rs
+@@ -86,6 +86,7 @@ pub fn host_settings() -> String {
+     put("native_half", &flag(lower::native_half()));
+     put("own_first_reads", &flag(lower::own_first_reads()));
+     put("fixed_heap_indices", &flag(lower::fixed_heap_indices()));
++    put("view_offsets_bounded", &flag(lower::view_offsets_bounded()));
+     put("wine", &flag(super::on_wine()));
+     put("float", &lower::host_float_bits());
+     put("view_heap", &super::view_heap_limit());
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index 168945f..b62e095 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -2537,6 +2537,16 @@ pub(super) fn native_half() -> bool {
+     NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
+ }
+ 
++/// Whether buffer accesses through views leave their offsets as the program computes them
++/// ([`super::shader::Shader::op`]): on an AMD host under Windows, unless
++/// `CLANCY_VIEW_OFFSET_CLAMP=1` (every offset below 2 GiB, as for vkd3d-proton on NVIDIA, which
++/// does not bound an access by its view). One instruction an access fewer.
++pub(super) fn view_offsets_bounded() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let asked = *ON.get_or_init(|| std::env::var("CLANCY_VIEW_OFFSET_CLAMP").ok().as_deref().map(str::trim) != Some("1"));
++    asked && host_is_amd() && !super::on_wine()
++}
++
+ /// Whether a pixel program's heap index read at a fixed place of a table
+ /// ([`Lower::fixed_descriptor_address`]) skips [`heap_first_lane`]'s first-lane read
+ /// (`CLANCY_FIXED_HEAP_INDICES=0`: read as every other index). Every lane, helper lanes too,
+@@ -11029,11 +11039,17 @@ impl<'a> Lower<'a> {
+     /// sum passes 2^32. An offset of 2^32 - 4, say (an element below index
+     /// 0), lies outside the console's view and outside the host's, and must
+     /// not wrap onto the bytes the host's view has before the console's.
++    ///
++    /// As `UMax(off, off + shift)`: the sum is below `off` exactly where it wrapped (one
++    /// operation fewer than a compare and a select).
+     fn shifted(&mut self, off: V, shift: V) -> V {
+         let c = self.cur;
+         let biased = self.s.m.bin(c, Bin::Add, off, shift);
+-        let wrapped = self.s.m.cmp(c, pred::IULT, biased, shift);
+-        self.s.m.select(c, wrapped, off, biased)
++        if self.s.m.bound_u32(off).zip(self.s.m.bound_u32(shift)).is_some_and(|(o, s)| o.checked_add(s).is_some()) {
++            return biased;
++        }
++        let i32t = self.s.t.i32;
++        self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[off, biased])
+     }
+ 
+     /// The heap index of a descriptor that may differ between lanes,
+diff --git a/crates/clancy-shader/src/emit/shader.rs b/crates/clancy-shader/src/emit/shader.rs
+index 5692369..bdc1350 100644
+--- a/crates/clancy-shader/src/emit/shader.rs
++++ b/crates/clancy-shader/src/emit/shader.rs
+@@ -520,15 +520,29 @@ impl Shader {
+         // is bounded as before.
+         let mut bounded_stack = [V::Const(0); 16];
+         let bounded_heap: Vec<V>;
++        // On AMD under Windows a view bounds a raw access in the card (D3D12: a read past a
++        // view gives 0, a write is dropped), its byte offset compared unsigned with the view's
++        // size: a wrapped offset reads 0 there as on the console, and an offset past 2 GiB
++        // inside a larger view (title memory's) reads its own bytes. A root descriptor (no size)
++        // keeps the bound, and so do element indices (68, 69, the atomics' coordinate: a host
++        // may scale one by the stride in 32 bits) ([`super::lower::view_offsets_bounded`]).
++        let clamp = matches!(opcode, 139 | 140 | 68 | 69 | 79 | 78)
++            && !(matches!(opcode, 139 | 140)
++                && super::lower::view_offsets_bounded()
++                && args.first().is_some_and(|h| !self.root_srvs.iter().chain(&self.root_uavs).any(|r| r.1 == *h)));
+         let args = match opcode {
+             // rawBufferLoad, rawBufferStore: bytes. bufferLoad, bufferStore:
+             // elements of at most 16 bytes. atomicCompareExchange, atomicBinOp:
+             // the first coordinate.
+-            139 | 140 | 68 | 69 | 79 | 78 => {
++            139 | 140 | 68 | 69 | 79 | 78 if clamp => {
+                 let at = if opcode == 78 { 2 } else { 1 };
+                 let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
+                 let i32t = self.t.i32;
+-                if args.len() > at && self.m.type_of(args[at]) == i32t {
++                // An offset made so that it stays at or below the bound needs no bound.
++                if args.len() > at
++                    && self.m.type_of(args[at]) == i32t
++                    && self.m.bound_u32(args[at]).is_none_or(|b| b > most)
++                {
+                     let last = self.m.i32(most);
+                     let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[args[at], last]);
+                     if args.len() <= bounded_stack.len() {
+@@ -1482,9 +1496,18 @@ mod tests {
+         let i32t = s.t.i32;
+         let res_ret = s.t.res_ret;
+         let voidt = s.t.void;
+-        let mut acc = zero;
++        // A loaded seed: offsets made of it have no bound the module knows, so `op` clamps them.
++        // (offset 0: within every bound, so `op` leaves it as it is)
++        let seed = if use_fast {
++            s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, zero, undef, mask, four])
++        } else {
++            slow_op(&mut s, b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, zero, undef, mask, four])
++        };
++        let seed = s.m.extract(b, seed, 0);
++        let mut acc = s.m.cast(b, super::super::bitcode::Cast::Bitcast, seed, i32t);
+         for step in 0..16u32 {
+-            let off = s.m.i32(step * 4);
++            let k = s.m.i32(step * 4);
++            let off = s.m.bin(b, Bin::Add, acc, k);
+             let loaded = if use_fast {
+                 s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, off, undef, mask, four])
+             } else {
+@@ -1500,7 +1523,8 @@ mod tests {
+             };
+             acc = s.m.bin(b, Bin::Add, sum, one);
+         }
+-        let store_off = s.m.i32(64);
++        let k64 = s.m.i32(64);
++        let store_off = s.m.bin(b, Bin::Add, acc, k64);
+         if use_fast {
+             s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h_uav, store_off, undef, acc, acc, acc, acc, mask, four]);
+         } else {
+@@ -1516,6 +1540,60 @@ mod tests {
+     fn shader_op_fast_path_matches_slow_path_bit_exact() {
+         assert_eq!(build_shader(true), build_shader(false));
+     }
++
++    /// `Lower::shifted`'s `UMax(off, off + shift)` is its compare and select: the sum is
++    /// below `off` exactly where it wrapped past 2^32.
++    #[test]
++    fn a_shifted_offset_as_an_unsigned_max_is_the_select() {
++        let edges = [0u32, 1, 3, 4, 12, 15, 16, 900, 0x7fff_ffc0, 0x7fff_ffff, 0x8000_0000, 0xffff_fff0, 0xffff_fffc, u32::MAX];
++        let mut x = 0x9e37_79b9u32;
++        let mut more = Vec::new();
++        for _ in 0..4096 {
++            x ^= x << 13;
++            x ^= x >> 17;
++            x ^= x << 5;
++            more.push(x);
++        }
++        for &off in edges.iter().chain(&more) {
++            for &shift in edges.iter().chain(more.iter().take(64)) {
++                let biased = off.wrapping_add(shift);
++                let select = if biased < shift { off } else { biased };
++                assert_eq!(off.max(biased), select, "off {off:#x} shift {shift:#x}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_value_bound_follows_how_the_value_is_made() {
++        let mut s = Shader::new(false);
++        let b = s.entry;
++        let h = s.root_srv_handle(0);
++        let (zero, four) = (s.m.i32(0), s.m.i32(4));
++        let undef = s.m.undef(s.t.i32);
++        let mask = s.m.i8(1);
++        let res_ret = s.t.res_ret;
++        let loaded = slow_op(&mut s, b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h, zero, undef, mask, four]);
++        let i32t = s.t.i32;
++        let x = s.m.extract(b, loaded, 0);
++        let x = s.m.cast(b, super::super::bitcode::Cast::Bitcast, x, i32t);
++        let (k2, k5, k_last) = (s.m.i32(2), s.m.i32(5), s.m.i32((1 << 21) - 1));
++        let slot = slow_op(&mut s, b, "binary.i32", Attr::ReadNone, i32t, 40, &[x, k_last]);
++        let byte = s.m.bin(b, Bin::Shl, slot, k2);
++        assert_eq!(s.m.bound_u32(byte), Some(((1 << 21) - 1) * 4));
++        let dword = s.m.bin(b, Bin::LShr, x, k5);
++        let table = s.m.bin(b, Bin::Shl, dword, k2);
++        assert_eq!(s.m.bound_u32(table), Some((u32::MAX >> 5) << 2));
++        let sum = s.m.bin(b, Bin::Add, table, byte);
++        assert_eq!(s.m.bound_u32(sum), Some((u32::MAX >> 5) * 4 + ((1 << 21) - 1) * 4));
++        assert_eq!(s.m.bound_u32(x), None);
++        let wraps = s.m.bin(b, Bin::Add, x, four);
++        assert_eq!(s.m.bound_u32(wraps), None);
++        let big = s.m.i32(0xffff_fff0);
++        let past = s.m.bin(b, Bin::Add, table, big);
++        assert_eq!(s.m.bound_u32(past), None, "a sum that can wrap has no bound");
++        let shifted_out = s.m.bin(b, Bin::Shl, x, k2);
++        assert_eq!(s.m.bound_u32(shifted_out), None);
++    }
+ }
+ 
+ #[cfg(test)]
+-- 
+2.49.0.windows.1
+

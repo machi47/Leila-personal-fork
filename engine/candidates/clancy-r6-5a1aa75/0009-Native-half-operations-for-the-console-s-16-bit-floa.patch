@@ -1,0 +1,665 @@
+From de37ff2c4edd8d563b139ef5e8d9fdaea6b508aa Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Fri, 11 Dec 2026 23:38:43 -0700
+Subject: [PATCH 09/12] Native half operations for the console's 16-bit float
+ results on AMD: half sums, differences, products and fused multiply-adds
+ (scalar and packed) and toward-zero conversions as DXIL half operations in
+ place of an f32 operation and a rounding on the bits (~40 instructions each);
+ exact on an RX 7900 XT for every input (tests/f16_native_round.rs, 2^32
+ each); CLANCY_NATIVE_HALF=0 keeps the f32 forms
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/clancy/src/translate.rs                  |   5 +
+ crates/clancy-gpu/src/host.rs                 |  20 ++
+ crates/clancy-shader/src/emit/bitcode.rs      |   7 +
+ crates/clancy-shader/src/emit/key.rs          |   1 +
+ crates/clancy-shader/src/emit/lower.rs        | 138 ++++++++
+ crates/clancy-shader/src/emit/mod.rs          |   2 +-
+ crates/clancy-shader/src/emit/shader.rs       |   6 +
+ .../clancy-shader/tests/f16_native_round.rs   | 319 ++++++++++++++++++
+ 8 files changed, 497 insertions(+), 1 deletion(-)
+ create mode 100644 crates/clancy-shader/tests/f16_native_round.rs
+
+diff --git a/apps/clancy/src/translate.rs b/apps/clancy/src/translate.rs
+index d35edc6..7f23380 100644
+--- a/apps/clancy/src/translate.rs
++++ b/apps/clancy/src/translate.rs
+@@ -196,6 +196,11 @@ pub fn run(
+     if amd {
+         clancy_shader::emit::set_host_amd(true);
+     }
++    // `CLANCY_NATIVE_HALF=1`: 16-bit float results as native half operations, as the runtime
++    // makes them on a card that has them exactly (AMD).
++    if std::env::var("CLANCY_NATIVE_HALF").is_ok_and(|v| v.trim() == "1") {
++        clancy_shader::emit::set_native_half(true);
++    }
+     let dll = validate.then(Validator::default_path).flatten();
+     if validate {
+         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
+diff --git a/crates/clancy-gpu/src/host.rs b/crates/clancy-gpu/src/host.rs
+index 3ae871c..509d1eb 100644
+--- a/crates/clancy-gpu/src/host.rs
++++ b/crates/clancy-gpu/src/host.rs
+@@ -2885,6 +2885,26 @@ fn create() -> windows::core::Result<Host> {
+         };
+         let rdna2 = is_amd && crate::amdgen::rdna2_workarounds(generation, byte_offset_views);
+         clancy_shader::emit::set_host_rdna2(rdna2);
++        // The console's 16-bit float results as the host's half operations: on AMD cards with
++        // native 16-bit operations (exact there for every input, clancy-shader
++        // tests/f16_native_round.rs); `CLANCY_NATIVE_HALF=0` keeps the f32 forms, `=1` asks for
++        // them on any card with the operations.
++        let native16 = {
++            let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
++            device
++                .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
++                .is_ok()
++                && o4.Native16BitShaderOpsSupported.as_bool()
++        };
++        let asked = std::env::var("CLANCY_NATIVE_HALF").ok().map(|v| v.trim().to_owned());
++        let native_half = native16
++            && match asked.as_deref() {
++                Some("0") => false,
++                Some("1") => true,
++                _ => is_amd,
++            };
++        tracing::info!(native16, native_half, "host device: 16-bit float results as native half operations (CLANCY_NATIVE_HALF)");
++        clancy_shader::emit::set_native_half(native_half);
+         if is_amd {
+             let driver = adapter
+                 .as_ref()
+diff --git a/crates/clancy-shader/src/emit/bitcode.rs b/crates/clancy-shader/src/emit/bitcode.rs
+index cba00b2..8767490 100644
+--- a/crates/clancy-shader/src/emit/bitcode.rs
++++ b/crates/clancy-shader/src/emit/bitcode.rs
+@@ -90,6 +90,8 @@ pub(crate) struct Ty(u32);
+ enum TypeDef {
+     Void,
+     Int(u32),
++    /// `half` (native 16-bit float operations).
++    Half,
+     Float,
+     Double,
+     /// Pointee and address space.
+@@ -169,6 +171,7 @@ pub(crate) enum Cast {
+     FpToSi = 4,
+     UiToFp = 5,
+     SiToFp = 6,
++    FpTrunc = 7,
+     Bitcast = 11,
+ }
+ 
+@@ -353,6 +356,9 @@ impl Module {
+     pub fn double(&mut self) -> Ty {
+         self.ty(TypeDef::Double)
+     }
++    pub fn half(&mut self) -> Ty {
++        self.ty(TypeDef::Half)
++    }
+     pub fn ptr(&mut self, to: Ty) -> Ty {
+         self.ty(TypeDef::Ptr(to, 0))
+     }
+@@ -1220,6 +1226,7 @@ impl Module {
+                 TypeDef::Void => w.record(2, &[]),
+                 TypeDef::Float => w.record(3, &[]),
+                 TypeDef::Double => w.record(4, &[]),
++                TypeDef::Half => w.record(10, &[]),
+                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
+                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
+                 TypeDef::Array(n, e) => w.record(11, &[u64::from(*n), u64::from(e.0)]),
+diff --git a/crates/clancy-shader/src/emit/key.rs b/crates/clancy-shader/src/emit/key.rs
+index c8b8b79..a0f47d3 100644
+--- a/crates/clancy-shader/src/emit/key.rs
++++ b/crates/clancy-shader/src/emit/key.rs
+@@ -83,6 +83,7 @@ pub fn host_settings() -> String {
+     put("amd", &flag(lower::host_is_amd()));
+     put("rdna2", &flag(lower::host_rdna2()));
+     put("nvidia", &flag(lower::host_nvidia()));
++    put("native_half", &flag(lower::native_half()));
+     put("wine", &flag(super::on_wine()));
+     put("float", &lower::host_float_bits());
+     put("view_heap", &super::view_heap_limit());
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index 7620e0b..91aa44b 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -2517,6 +2517,24 @@ pub fn bvh_fences_enabled() -> bool {
+ 
+ static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
++static NATIVE_HALF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// Tells the translator that the host's native 16-bit float operations (DXIL `half`) do what the
++/// console's FP16 ALU does: sums, differences and products rounded once to nearest even, fused
++/// multiply-adds rounded once, denormals kept, and a float-to-half conversion that rounds toward
++/// zero. `tests/f16_native_round.rs` checks it on the card, for every input where there are 2^32
++/// (an RX 7900 XT: all exact; a signalling NaN in stays signalling, where the f32 forms quiet it).
++/// The f16 results are then the host's operations in place of an f32 operation and a rounding
++/// done on the bits (`Lower::f16_bits`, ~40 instructions each).
++pub fn set_native_half(on: bool) {
++    NATIVE_HALF.store(on, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// Whether [`set_native_half`] said the host's half operations are the console's.
++pub(super) fn native_half() -> bool {
++    NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
++}
++
+ /// Tells the translator whether the host GPU is AMD RDNA 2 under Windows: an RX 6000 card by its
+ /// PCI device id, or an AMD card the host's table does not know whose driver reports no byte
+ /// offset views (`D3D12_OPTIONS22`), which every RDNA 2 card that lost the device did. An RX 7000
+@@ -5872,6 +5890,64 @@ impl<'a> Lower<'a> {
+         self.f16_bits(f, rtz)
+     }
+ 
++    /// Whether this 16-bit float result is the host's half operation ([`native_half`]): where
++    /// MODE rounds them to nearest even (toward zero keeps the f32 form and its rounding).
++    fn half_native(&self) -> bool {
++        native_half() && self.mode16 != Some(3)
++    }
++
++    /// The low 16 bits of `x` (an i32) as a half, its sign bit cleared (`abs`) then flipped
++    /// (`neg`) as the hardware's source modifiers do.
++    fn as_half(&mut self, x: V, abs: bool, neg: bool) -> V {
++        let c = self.cur;
++        let mut x = x;
++        if abs {
++            let m = self.s.m.i32(0x7FFF);
++            x = self.s.m.bin(c, Bin::And, x, m);
++        }
++        if neg {
++            let m = self.s.m.i32(0x8000);
++            x = self.s.m.bin(c, Bin::Xor, x, m);
++        }
++        self.s.flags |= flags::NATIVE_16;
++        let i16t = self.s.m.int(16);
++        let t = self.s.m.cast(c, Cast::Trunc, x, i16t);
++        let ht = self.s.m.half();
++        self.s.m.cast(c, Cast::Bitcast, t, ht)
++    }
++
++    /// A half's bits in the low 16 bits of an i32, the high 16 zero.
++    fn half_bits(&mut self, h: V) -> V {
++        let c = self.cur;
++        let i16t = self.s.m.int(16);
++        let t = self.s.m.cast(c, Cast::Bitcast, h, i16t);
++        self.s.m.cast(c, Cast::ZExt, t, self.s.t.i32)
++    }
++
++    /// Source `k` of a 16-bit float operation as a half, with its abs/neg modifiers.
++    fn half_hsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
++        let Fields::Valu(v) = &inst.fields else {
++            unreachable!()
++        };
++        let h = self.half_src(inst, k)?;
++        Ok(self.as_half(h, v.abs >> k & 1 != 0, v.neg >> k & 1 != 0))
++    }
++
++    /// A half result clamped to [0, 1] as the clamp bit does (NaN gives 0), when `clamp`.
++    fn half_clamp(&mut self, h: V, clamp: bool) -> V {
++        if !clamp {
++            return h;
++        }
++        let ht = self.s.m.half();
++        self.s.op(self.cur, "unary.f16", Attr::ReadNone, ht, 7, &[h])
++    }
++
++    /// The fused multiply-add of three halves, rounded once.
++    fn half_fma(&mut self, a: V, b: V, c: V) -> V {
++        let ht = self.s.m.half();
++        self.s.op(self.cur, "tertiary.f16", Attr::ReadNone, ht, 46, &[a, b, c])
++    }
++
+     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
+     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
+     /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
+@@ -5879,6 +5955,14 @@ impl<'a> Lower<'a> {
+     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
+     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+         let c = self.cur;
++        if rtz && native_half() {
++            // The host's conversion rounds toward zero, NaNs and denormals as here
++            // ([`native_half`]).
++            self.s.flags |= flags::NATIVE_16;
++            let ht = self.s.m.half();
++            let h = self.s.m.cast(c, Cast::FpTrunc, f, ht);
++            return self.half_bits(h);
++        }
+         let x = self.as_int(f);
+         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));
+@@ -12605,6 +12689,42 @@ impl<'a> Lower<'a> {
+             let f = self.fsrc(inst, 0)?;
+             return float_result(self, f);
+         }
++        // The host's half operations, rounded once as the console's ([`native_half`]); the
++        // output modifier keeps the f32 form.
++        if self.half_native()
++            && v.omod == 0
++            && matches!(name, "v_add_f16" | "v_sub_f16" | "v_subrev_f16" | "v_mul_f16" | "v_fma_f16" | "v_fmac_f16")
++        {
++            let (a, b) = (self.half_hsrc(inst, 0)?, self.half_hsrc(inst, 1)?);
++            let r = match name {
++                "v_add_f16" => self.s.m.bin(c, Bin::Add, a, b),
++                "v_sub_f16" => self.s.m.bin(c, Bin::Sub, a, b),
++                "v_subrev_f16" => self.s.m.bin(c, Bin::Sub, b, a),
++                "v_mul_f16" => self.s.m.bin(c, Bin::Mul, a, b),
++                "v_fma_f16" => {
++                    let acc = self.half_hsrc(inst, 2)?;
++                    self.half_fma(a, b, acc)
++                }
++                _ => {
++                    // The accumulator is the destination's half that is written.
++                    let Some(Operand::Vector { reg, .. }) = v.dst else {
++                        return Err("an accumulator");
++                    };
++                    let x = self.i32_of(inst.read(Reg::V(reg)).ok_or("an accumulator")?)?;
++                    let x = if v.opsel >> 3 & 1 != 0 {
++                        let k16 = self.s.m.i32(16);
++                        self.s.m.bin(c, Bin::LShr, x, k16)
++                    } else {
++                        x
++                    };
++                    let acc = self.as_half(x, false, false);
++                    self.half_fma(a, b, acc)
++                }
++            };
++            let r = self.half_clamp(r, v.clamp);
++            let h = self.half_bits(r);
++            return self.write_half(inst, h, guard);
++        }
+         if float2.contains(&name) {
+             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
+             let r = match name {
+@@ -12897,8 +13017,26 @@ impl<'a> Lower<'a> {
+         }
+         let c = self.cur;
+         let f32t = self.s.t.f32;
++        // The host's half operations, rounded once as the console's ([`native_half`]).
++        let native = self.half_native() && v.omod == 0 && matches!(op, "add_f16" | "mul_f16" | "fma_f16");
+         let mut halves = Vec::new();
+         for high in [false, true] {
++            if native {
++                let neg = if high { v.neg_hi } else { v.neg };
++                let mut xs = Vec::new();
++                for k in 0..n {
++                    let h = self.packed_src(inst, k, high, float)?;
++                    xs.push(self.as_half(h, false, neg >> k & 1 != 0));
++                }
++                let r = match op {
++                    "add_f16" => self.s.m.bin(c, Bin::Add, xs[0], xs[1]),
++                    "mul_f16" => self.s.m.bin(c, Bin::Mul, xs[0], xs[1]),
++                    _ => self.half_fma(xs[0], xs[1], xs[2]),
++                };
++                let r = self.half_clamp(r, v.clamp);
++                halves.push(self.half_bits(r));
++                continue;
++            }
+             let mut xs = Vec::new();
+             for k in 0..n {
+                 let h = self.packed_src(inst, k, high, float)?;
+diff --git a/crates/clancy-shader/src/emit/mod.rs b/crates/clancy-shader/src/emit/mod.rs
+index f950e4e..6af58b0 100644
+--- a/crates/clancy-shader/src/emit/mod.rs
++++ b/crates/clancy-shader/src/emit/mod.rs
+@@ -135,7 +135,7 @@ pub fn host_is_amd_now() -> bool {
+ 
+ pub use lower::{
+     bvh_fences_enabled, coherent_views_enabled, heap_first_lane, heap_first_lane_enabled, heap_nonuniform_programs,
+-    host_float_bits, host_nvidia, host_uses_wave32, quad_live_on, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2,
++    host_float_bits, host_nvidia, host_uses_wave32, quad_live_on, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2, set_native_half,
+ };
+ pub use rect::rect_list_gs;
+ pub use shader::{
+diff --git a/crates/clancy-shader/src/emit/shader.rs b/crates/clancy-shader/src/emit/shader.rs
+index efb7440..39f324a 100644
+--- a/crates/clancy-shader/src/emit/shader.rs
++++ b/crates/clancy-shader/src/emit/shader.rs
+@@ -240,6 +240,9 @@ pub(crate) mod flags {
+     pub const ROVS: u64 = 1 << 18;
+     pub const RESOURCE_HEAP: u64 = 1 << 30;
+     pub const SAMPLER_HEAP: u64 = 1 << 31;
++    /// Native 16-bit types (`half` operations): LowPrecisionPresent and UseNativeLowPrecision,
++    /// as DXC sets them with `-enable-16bit-types`; `SFI0` NativeLowPrecision.
++    pub const NATIVE_16: u64 = 1 << 5 | 1 << 23;
+ }
+ 
+ pub(crate) struct Types {
+@@ -1271,6 +1274,9 @@ impl Shader {
+         if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
+             features |= 0x10_0000;
+         }
++        if self.flags & flags::NATIVE_16 != 0 {
++            features |= 0x4_0000;
++        }
+         let sfi0 = features.to_le_bytes();
+         let isg1 = container::signature(&self.inputs, true);
+         let osg1 = container::signature(&self.outputs, false);
+diff --git a/crates/clancy-shader/tests/f16_native_round.rs b/crates/clancy-shader/tests/f16_native_round.rs
+new file mode 100644
+index 0000000..d4fa797
+--- /dev/null
++++ b/crates/clancy-shader/tests/f16_native_round.rs
+@@ -0,0 +1,319 @@
++//! The host's native 16-bit float operations (DXIL `half`, native 16-bit types) against the
++//! translator's exact forms, on the GPU, over every input where there are 2^32 of them:
++//! - the conversion `fptrunc float to half` against `Lower::f16_bits` toward zero (the
++//!   console's `v_cvt_pkrtz_f16_f32`) and to nearest even (`v_cvt_f16_f32` by default);
++//! - half sums, differences and products against the f32 operation narrowed to nearest even
++//!   (what `valu16_op` and `packed16` emit, exact for these three);
++//! - half fused multiply-adds (FMad) on 2^32 drawn triples against the f32 FMad narrowed.
++//!
++//! Needs DXC (`DXC`, a dxc.exe that signs) and a D3D12 card with native 16-bit operations:
++//! `cargo test --release -p clancy-shader --features host --test f16_native_round -- --ignored --nocapture`
++//! Each test prints its counts; the first mismatching inputs follow.
++
++use clancy_shader::emit::host::Host;
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::*;
++use windows::core::Interface;
++
++/// `Lower::f16_bits`, statement for statement, both roundings; `cbuffer` `base` is the first
++/// input of a dispatch; each thread takes 64 inputs from `first`.
++const COMMON: &str = r#"
++#define RS "RootConstants(num32BitConstants=1, b0), UAV(u0)"
++cbuffer C : register(b0) { uint base; }
++RWByteAddressBuffer result : register(u0);
++
++uint narrow(uint x, bool rtz) {
++    uint sign = (x >> 16) & 0x8000;
++    uint a = x & 0x7FFFFFFF;
++    uint rebased = a - 0x38000000;
++    uint normal;
++    if (rtz) {
++        normal = rebased >> 13;
++    } else {
++        uint lsb = (rebased >> 13) & 1;
++        normal = (rebased + 0xFFF + lsb) >> 13;
++    }
++    normal = normal >= 0x7C00 ? (rtz ? 0x7BFF : 0x7C00) : normal;
++    normal = a == 0x7F800000 ? 0x7C00 : normal;
++    uint e = a >> 23;
++    uint s = 126 - e;
++    s = s > 31 ? 31 : s;
++    uint mant = (a & 0x7FFFFF) | 0x800000;
++    mant = e == 0 ? 0 : mant;
++    uint q = mant >> s;
++    uint den = q;
++    if (!rtz) {
++        uint s1 = s - 1;
++        uint halfbit = (mant >> s1) & 1;
++        uint below = (1u << s1) - 1;
++        uint rest = (mant & below) != 0 ? 1 : 0;
++        den = q + (halfbit & (rest | (q & 1)));
++    }
++    uint r = a < 0x38800000 ? den : normal;
++    uint nan = ((a >> 13) & 0x3FF) | 0x7E00;
++    r = a > 0x7F800000 ? nan : r;
++    return r | sign;
++}
++
++// A mismatch of input `x` (a 32-bit pattern), class `k` (0-2: words 1-3 count them).
++void miss(uint x, uint native, uint want, uint k) {
++    uint at;
++    result.InterlockedAdd(0, 1, at);
++    result.InterlockedAdd(4 + 4 * k, 1);
++    if (at < 16) {
++        result.Store3(16 + at * 12, uint3(x, native, want));
++    }
++}
++
++half h(uint bits) { return asfloat16((uint16_t)bits); }
++uint b(half x) { return (uint)asuint16(x); }
++
++// Whether a half is a NaN or an infinity.
++bool special(uint x) { return (x & 0x7C00) == 0x7C00; }
++
++// a * c + d of three finite halves, exactly, rounded once to nearest even: the product is exact
++// in f64 (22 bits), the sum's rounding error is recovered (TwoSum) and decides a tie it hides.
++uint fma_exact(uint a, uint c, uint d) {
++    double p = (double)f16tof32(a) * (double)f16tof32(c);
++    double q = (double)f16tof32(d);
++    double s = p + q;
++    double bb = s - p;
++    double err = (p - (s - bb)) + (q - bb);
++    uint lo, hi;
++    asuint(s, lo, hi);
++    uint sign = (hi >> 16) & 0x8000;
++    uint E = (hi >> 20) & 0x7FF;
++    if (E == 0) {
++        return sign;
++    }
++    uint64_t S = (((uint64_t)(hi & 0xFFFFF)) << 32) | (uint64_t)lo | (1ull << 52);
++    int e = (int)E - 1023;
++    int qx = max(e - 10, -24);
++    int k = qx - (e - 52);
++    if (k >= 64) {
++        return sign;
++    }
++    uint64_t n = S >> k;
++    uint64_t rem = S & ((1ull << k) - 1);
++    uint64_t halfv = 1ull << (k - 1);
++    bool up = rem > halfv || (rem == halfv && (n & 1) != 0);
++    if (rem == halfv && err != 0) {
++        up = (err > 0) == (s > 0);
++    }
++    n += up ? 1 : 0;
++    uint bits = e < -14 ? (uint)n : (uint)(((e + 15) << 10) + (int)n - 1024);
++    bits = bits >= 0x7C00 ? 0x7C00 : bits;
++    return bits | sign;
++}
++
++uint mix(uint x) {
++    x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16;
++    return x;
++}
++"#;
++
++/// Runs `body` (HLSL: `void each(uint x)` and anything it needs, after [`COMMON`]) over the
++/// 2^32 inputs; the result buffer's words: mismatches, three classes, then up to 16 of
++/// (input, native, wanted).
++fn run(body: &str) -> Vec<u32> {
++    let source = format!(
++        "{COMMON}\n{body}\n[RootSignature(RS)]\n[numthreads(256, 1, 1)]\nvoid main(uint3 g : SV_GroupID, uint t : SV_GroupIndex) {{\n    uint first = base + ((g.y * 1024 + g.x) * 256 + t) * 64;\n    for (uint k = 0; k < 64; k++) {{ each(first + k); }}\n}}\n"
++    );
++    let dxc = std::env::var("DXC").expect("DXC: a dxc.exe");
++    let dir = std::env::temp_dir().join(format!("clancy-f16-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let src = dir.join("f16.hlsl");
++    let out = dir.join("f16.cso");
++    std::fs::write(&src, source).unwrap();
++    let made = std::process::Command::new(&dxc)
++        .args(["-T", "cs_6_6", "-E", "main", "-enable-16bit-types", "-O3", "-Fo"])
++        .arg(&out)
++        .arg(&src)
++        .output()
++        .unwrap();
++    assert!(made.status.success(), "dxc: {}", String::from_utf8_lossy(&made.stderr));
++    let blob = std::fs::read(&out).unwrap();
++    let _ = std::fs::remove_file(&src);
++    let _ = std::fs::remove_file(&out);
++    let _ = std::fs::remove_dir(&dir);
++    let host = Host::new().unwrap();
++    let d = &host.device;
++    let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
++    // SAFETY: the structure is the one the feature names, and lives through the call.
++    unsafe { d.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32) }
++        .unwrap();
++    assert!(o4.Native16BitShaderOpsSupported.as_bool(), "the card has no native 16-bit operations");
++    // SAFETY: plain D3D12 object creation from initialized descriptions; every object lives
++    // until the fence says the GPU is done with it.
++    unsafe {
++        let root: ID3D12RootSignature = d.CreateRootSignature(0, &blob).unwrap();
++        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
++            pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
++            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: blob.as_ptr().cast(), BytecodeLength: blob.len() },
++            ..Default::default()
++        };
++        let pso: ID3D12PipelineState = d.CreateComputePipelineState(&desc).unwrap();
++        let _ = std::mem::ManuallyDrop::into_inner(desc.pRootSignature);
++        let buffer = |heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES, flags: D3D12_RESOURCE_FLAGS| {
++            let props = D3D12_HEAP_PROPERTIES { Type: heap, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
++            let desc = D3D12_RESOURCE_DESC {
++                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++                Width: 4096,
++                Height: 1,
++                DepthOrArraySize: 1,
++                MipLevels: 1,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++                Flags: flags,
++                ..Default::default()
++            };
++            let mut r: Option<ID3D12Resource> = None;
++            d.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut r).unwrap();
++            r.unwrap()
++        };
++        let uav = buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
++        let readback = buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
++        let queue: ID3D12CommandQueue = d
++            .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
++            .unwrap();
++        let allocator: ID3D12CommandAllocator = d.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
++        let list: ID3D12GraphicsCommandList = d.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, &pso).unwrap();
++        list.SetComputeRootSignature(&root);
++        list.SetComputeRootUnorderedAccessView(1, uav.GetGPUVirtualAddress());
++        // 2^32 inputs: four dispatches of 2^30 (1024 x 64 groups of 256 threads, 64 inputs each).
++        for part in 0u32..4 {
++            list.SetComputeRoot32BitConstant(0, part << 30, 0);
++            list.Dispatch(1024, 64, 1);
++            let barrier = D3D12_RESOURCE_BARRIER {
++                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++                Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
++                        pResource: std::mem::ManuallyDrop::new(Some(uav.clone())),
++                    }),
++                },
++                ..Default::default()
++            };
++            list.ResourceBarrier(&[barrier]);
++        }
++        let to_copy = D3D12_RESOURCE_BARRIER {
++            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
++            Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
++                    pResource: std::mem::ManuallyDrop::new(Some(uav.clone())),
++                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
++                    StateBefore: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
++                    StateAfter: D3D12_RESOURCE_STATE_COPY_SOURCE,
++                }),
++            },
++            ..Default::default()
++        };
++        list.ResourceBarrier(&[to_copy]);
++        list.CopyResource(&readback, &uav);
++        list.Close().unwrap();
++        let fence: ID3D12Fence = d.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
++        let start = std::time::Instant::now();
++        queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
++        queue.Signal(&fence, 1).unwrap();
++        while fence.GetCompletedValue() == 0 {
++            assert!(start.elapsed().as_secs() < 120, "the GPU did not finish");
++            std::thread::sleep(std::time::Duration::from_millis(5));
++        }
++        let mut p = std::ptr::null_mut();
++        readback.Map(0, None, Some(&mut p)).unwrap();
++        std::slice::from_raw_parts(p.cast::<u32>(), 1024).to_vec()
++    }
++}
++
++fn report(what: &str, w: &[u32], classes: [&str; 3]) {
++    println!(
++        "{what}: {} of 2^32 differ ({}: {}, {}: {}, {}: {})",
++        w[0], classes[0], w[1], classes[1], w[2], classes[2], w[3]
++    );
++    for i in 0..w[0].min(16) as usize {
++        let e = &w[4 + 3 * i..7 + 3 * i];
++        println!("  input {:#010x}: native {:#06x}, exact {:#06x}", e[0], e[1], e[2]);
++    }
++}
++
++/// AMD's native conversion rounds toward zero (D3D lets a conversion do so): it is exactly
++/// the console's `v_cvt_pkrtz_f16_f32`, and not its `v_cvt_f16_f32` at nearest even.
++#[test]
++#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
++fn native_conversion_is_the_toward_zero_form() {
++    let w = run(r#"
++void each(uint x) {
++    uint native = b((half)asfloat(x));
++    uint rtz = narrow(x, true);
++    if (native != rtz) {
++        miss(x, native, rtz, native == narrow(x, false) ? 0 : (isnan(asfloat(x)) ? 1 : 2));
++    }
++}
++"#);
++    report("conversion against the toward-zero form", &w, ["is nearest even", "NaN", "other"]);
++    assert_eq!(w[0], 0, "the native conversion is not the toward-zero form");
++}
++
++#[test]
++#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
++fn native_conversion_against_nearest_even() {
++    let w = run(r#"
++void each(uint x) {
++    uint native = b((half)asfloat(x));
++    uint rne = narrow(x, false);
++    if (native != rne) {
++        miss(x, native, rne, native == narrow(x, true) ? 0 : 2);
++    }
++}
++"#);
++    report("conversion against the nearest-even form", &w, ["is toward zero", "-", "other"]);
++}
++
++/// Every pair of halves: sum, difference and product, native against f32 narrowed. Exact for
++/// every result of two non-NaN halves; with a NaN in, the native operation keeps a signalling
++/// NaN as it is where the f32 form quiets it (counted apart, not asserted).
++#[test]
++#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
++fn native_half_arithmetic_is_the_exact_form() {
++    let w = run(r#"
++void each(uint x) {
++    uint a = x & 0xFFFF, c = x >> 16;
++    precise float fa = f16tof32(a), fc = f16tof32(c);
++    precise float s = fa + fc, d = fa - fc, p = fa * fc;
++    uint ns = b(h(a) + h(c)), nd = b(h(a) - h(c)), np = b(h(a) * h(c));
++    uint es = narrow(asuint(s), false), ed = narrow(asuint(d), false), ep = narrow(asuint(p), false);
++    bool nan_in = isnan(fa) || isnan(fc);
++    bool quiet_only = nan_in && (ns | 0x200) == (es | 0x200) && (nd | 0x200) == (ed | 0x200) && (np | 0x200) == (ep | 0x200);
++    if (ns != es || nd != ed || np != ep) {
++        miss(x, ns != es ? ns : (nd != ed ? nd : np), ns != es ? es : (nd != ed ? ed : ep), !nan_in ? 2 : (quiet_only ? 0 : 1));
++    }
++}
++"#);
++    report("half arithmetic against f32 narrowed", &w, ["a NaN in, quiet bit only", "a NaN in, other", "no NaN in"]);
++    assert_eq!(w[3], 0, "native half arithmetic differs on non-NaN inputs");
++}
++
++/// 2^32 drawn triples of finite halves: the half FMad against the exact fused result rounded
++/// once ([`fma_exact`] in the HLSL), and the translator's f32 FMad narrowed against both.
++#[test]
++#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
++fn native_half_fma_is_the_single_rounding() {
++    let w = run(r#"
++void each(uint x) {
++    uint r1 = mix(x), r2 = mix(x ^ 0x9e3779b9);
++    uint a = r1 & 0xFFFF, c = r1 >> 16, d = r2 & 0xFFFF;
++    if (special(a) || special(c) || special(d)) {
++        return;
++    }
++    uint native = b(mad(h(a), h(c), h(d)));
++    uint exact = fma_exact(a, c, d);
++    uint f32form = narrow(asuint(mad(f16tof32(a), f16tof32(c), f16tof32(d))), false);
++    if (native != exact) {
++        miss(r1, native, exact, 2);
++    } else if (f32form != exact) {
++        result.InterlockedAdd(4, 1);
++    }
++}
++"#);
++    report("half FMad against the exact single rounding", &w, ["(f32 form off, native right)", "-", "native off"]);
++    assert_eq!(w[0], 0, "the native half FMad is not the single rounding");
++}
+-- 
+2.49.0.windows.1
+
