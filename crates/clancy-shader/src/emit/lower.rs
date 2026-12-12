@@ -14981,9 +14981,12 @@ impl<'a> Lower<'a> {
                 }
             };
             xs.push(if *d16 {
-                // shortcut: d16 results are taken as floats, rounded to nearest even by
-                // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
-                self.f16_bits(x, false)
+                // The memory unit rounds d16 results toward zero, not as MODE says: measured
+                // on an RDNA3 card for samples (point and bilinear), image loads and typed
+                // buffer loads (tests/d16_samples.rs); the console's RDNA2 unit is taken to
+                // round as its successor does.
+                // shortcut: integer formats would keep 16 bits.
+                self.f16_bits(x, true)
             } else {
                 self.as_int(x)
             });
@@ -15615,8 +15618,8 @@ impl<'a> Lower<'a> {
                         let low = self.s.m.i32(0xffff);
                         self.s.m.bin(c, Bin::And, f, low)
                     } else {
-                        // (rounded to nearest even by the memory unit, as image d16 data)
-                        let h = self.f16_bits(f, false);
+                        // (rounded toward zero by the memory unit, as image d16 data)
+                        let h = self.f16_bits(f, true);
                         match integer {
                             Some((int, _)) => {
                                 let bits = self.as_int(f);
