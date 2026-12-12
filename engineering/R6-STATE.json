@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Remaining translation excess is spread thin (no program > 0.8 ms; DX9 product closed; mesh fusion and list merging measured out). Next: (1) descriptor chain in hot compute/mesh: measure its cost first with an offline A/B of one program (RGA + a GPU microbench of the slot-table read vs root constant) before any runtime change; (2) per-pass cost ranking of the frame by render phase (card-window phases) against the console-scaled estimate to find passes the host runs disproportionately slowly; all comparisons ABAB on the same window (scripts/clancy/clancy_ab.ps1, clancy_analyze.py --world 66).",
+  "next_action": "Bind-time descriptor tables (descriptor_depth_20261212.plan): first read clancy-gpu draw.rs table_lists/heap code for a CPU-only descriptor source and the per-draw list writer, and pipeline/host.rs root-signature building; implement for compute programs first (fixed-address SRV/UAV views), RGA the hot CS (87df9971, 940c2635, 2dc364df) for the removed s_buffer_load chain, build, cold run with shots, ABAB timed on the same window (scripts/clancy/clancy_ab.ps1).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1539,6 +1539,14 @@
       "tool": "scripts/clancy/ms_census.py (mesh+pixel pairs; root signature from the DXIL resource table, ranges of both stages merged)",
       "set": "9 hottest mesh+pixel pairs of i2 (w4), f841ad74+6695d7f5 skipped (signature linking offline)",
       "ratios": "mesh 2.2-3.4x console instructions: fillers (s_delay_alu), DX9 product, unfused multiply-adds (mesh stage), descriptor chain (slot table read + driver heap fetch + offset max: s_buffer_load_b32 +119..+263, s_max_u32 up to +191), output staging through LDS (ds_store/ds_load ~50, closed: mesh output path), attribute ring buffer_store (RDNA3 hardware path)"
+    },
+    "descriptor_depth_20261212": {
+      "what": "the translation reaches every table descriptor through a slot list: user-data offset -> rawBufferLoad of t252 space1 (heap index) -> driver heap descriptor load -> data; the console: user-data pointer -> descriptor load -> data (one dependent scalar load fewer)",
+      "counts": "87df9971: 68 slot-table loads, 68 heap handles (too many for root constants: 64-DWORD root signature)",
+      "probe": "clancy tests/slot_table_reads.rs (RX 7900 XT, 8 raw buffers, 2048 groups of 64): with a UAV barrier after each dispatch (the frame has ~940 barriers): root constants 15.90/15.89/19.05 us, slot table 15.72/16.14/19.25, descriptor table 15.28/15.70/18.76 at 0/64/512 multiply-adds: slot table +0.44..0.49 us a dispatch over a descriptor table; without barriers +0..0.4 us (ALU-heavy dispatches expose it, memory-bound do not)",
+      "estimate": "~940 post-barrier dispatches/draws a frame x ~0.45 us = ~0.4 ms; up to ~0.8 ms with the rest; 1-2.5 % FPS",
+      "plan": "bind-time descriptor tables for fixed-address descriptors (Lower::fixed_descriptor_address): translator emits createHandleFromBinding over a per-table-parameter register range (index = byte offset / 32) and records the ranges in HostShader; the host root signature gets one descriptor table per such parameter; per draw/dispatch the host copies the slots its list already resolves into a contiguous shader-visible range (CopyDescriptorsSimple needs a CPU-only source heap: check whether Clancy keeps one) and binds it; dynamic-offset descriptors and replacement shaders keep the slot lists",
+      "status": "measured probe; implementation not started"
     }
   },
   "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",
