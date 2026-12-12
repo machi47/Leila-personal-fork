@@ -1,0 +1,63 @@
+From 1aefdb70788f73ce4b428c13477bf00778241d6e Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Fri, 11 Dec 2026 21:36:38 -0700
+Subject: [PATCH 3/8] Native render: the title's FidelityFX mode native and
+ render scale 1 inside frame_upscaler_fsr_render_size, as our runtime's
+ prepare_upscaler
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/clancy/src/heap_budget.rs | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/apps/clancy/src/heap_budget.rs b/apps/clancy/src/heap_budget.rs
+index 231e9bb..48b9807 100644
+--- a/apps/clancy/src/heap_budget.rs
++++ b/apps/clancy/src/heap_budget.rs
+@@ -214,10 +214,43 @@ pub(crate) fn apply(image: &mut PreparedImage, series_x: bool, images: std::path
+         } else {
+             println!("resolution     the title's temporal scene scale is not the stock 2/3; left as it is");
+         }
++        // `frame_upscaler_fsr_render_size` (+0x28EF680, detoured by `hooks::fsr_render_size` at its first 5 bytes) also
++        // stores the FidelityFX mode on the title's upscaler object and loads the scale it renders at: stock Quality (1)
++        // and 2/3. The detour replaces only the width and height it returns, so at a native render the object still
++        // said Quality and what the title derives from it worked at 2/3 of the frame. As our runtime's native path
++        // (`native_1440p::prepare_upscaler`, mode DLAA): mode 0 stored, and the scaled load reading a literal of 1.
++        match native_sizing(image) {
++            Ok(()) => {
++                println!("resolution     the title's FidelityFX mode native (0) and render scale 1 (stock Quality, 2/3)");
++                images = folder_with(&images, "ffxnative")?;
++            }
++            Err(e) => println!("resolution     the title's FidelityFX mode left as it is: {e:#}"),
++        }
+     }
+     Ok(images)
+ }
+ 
++const UPSCALER_SIZING: u32 = 0x028e_f69a;
++const STOCK_UPSCALER_SIZING: &str = "2ae2ac102d12ca003cb218413ef018e4dba68fc2003654a30c1743e13a820ffd";
++const NATIVE_LOAD: u32 = 0x028e_f6a8;
++const STOCK_NATIVE_LOAD: &str = "2579c24601d173b086a8136edf54ffd82720e6bf186f9139274bb09a45ddadf5";
++const SCALED_LOAD: u32 = 0x028e_f6b2;
++const STOCK_SCALED_LOAD: &str = "e218882c95d2e16163a409d55b3451519414eb87c4d6220785dc09852d4e14f4";
++
++/// The title's FidelityFX mode and render scale for a native render (our runtime's `prepare_upscaler` for DLAA).
++fn native_sizing(image: &mut PreparedImage) -> Result<()> {
++    anyhow::ensure!(same(&field::<14>(image, UPSCALER_SIZING)?[..], STOCK_UPSCALER_SIZING), "unexpected upscaler render size selection");
++    anyhow::ensure!(same(&field::<10>(image, NATIVE_LOAD)?[..], STOCK_NATIVE_LOAD), "unexpected upscaler native scale load");
++    anyhow::ensure!(same(&field::<8>(image, SCALED_LOAD)?[..], STOCK_SCALED_LOAD), "unexpected upscaler scaled load");
++    // mov eax, 0 (FidelityFX native AA); mov [r14+0x90], eax; jmp +10 (past the stock mode's own store).
++    *field::<14>(image, UPSCALER_SIZING)? = [0xb8, 0, 0, 0, 0, 0x41, 0x89, 0x86, 0x90, 0, 0, 0, 0xeb, 0x0a];
++    let literal = NATIVE_LOAD + 4;
++    *field::<4>(image, literal)? = 1.0f32.to_le_bytes();
++    let displacement = literal as i32 - (SCALED_LOAD as i32 + 8);
++    *field::<4>(image, SCALED_LOAD + 4)? = displacement.to_le_bytes();
++    Ok(())
++}
++
+ /// The title's temporal scene scale, an `f32` of 2/3 in the retail build (our runtime's `native_1440p::TEMPORAL_SCALE`).
+ const TEMPORAL_SCALE: u32 = 0x028f_1e7e;
+ 
+-- 
+2.49.0.windows.1
+

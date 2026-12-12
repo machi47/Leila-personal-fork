@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "1) Commit state + export r6-clancy as patches into the fork (engineering/clancy-patches), post issue #10 checkpoint. 2) Performance at native: GPU 35.6 ms in programs is the bound (needs 16.7 ms for 60); top programs from c17 card-times; p95 102 ms spikes at scene changes. 3) Port candidates (minixs cold_skip/cullfirst, ReVIctory core_rt) after measuring where native time goes.",
+  "next_action": "Clancy translation bloat census on the hottest native programs: offline `clancy translate --list` with CLANCY_EMIT_DUMP for each top program's console code, RGA gfx1100 (concurrency 1, never during runs) -> translated ISA instructions, VGPRs, scratch vs console vector instructions/VGPRs; weight by c17/c18 native ms; then attack the dominant bloat source in the translator (first suspect: scalar values written in divergent regions becoming per-lane, 39f0e9ae 26,692 v_readfirstlane / 256 VGPRs vs console 49).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1309,7 +1309,42 @@
         "between_lists_ms": 2.5,
         "vram_used_mb": 14106
       }
+    },
+    "native_bound_20261211": {
+      "tracy_c18": "Tracy 0.14.1 capture (D:/Dev/tools/tracy-0.14.1, clancy --profile tracy --features tracy), native no FG, 20 s: the title submit+present thread spends 95% inside DXGI swap chain Present (mean 38.3 ms), 5% in its ExecuteCommandLists (7.5 a frame, all within ~2 ms after the present returns). Graphics queue busy 36-42 ms of 40-42 ms frames: native is GPU-bound. The diag build showed 14 ms/frame of card idle only because diagnostics make it CPU-bound.",
+      "fps_c18_tracy_nofg": 23.72,
+      "async_compute_c19": "CLANCY_SUBRENDER_WORKERS=5 (clancy then leaves the title async compute switch on; with 6-8 workers it patches it off for track-slot room): title puts 2.2-3.3 ms/frame (70 programs) on its compute queues vs 36-41 ms graphics; FPS 22.96. Clancy runs them on a second DIRECT queue (queues.rs COMPUTE_TYPE), which AMD serializes on the one graphics ring; a real compute queue could overlap at most ~2.5 ms (~6%). Deferred: needs compute-legal barrier routing.",
+      "other_bounded_levers": "between-lists GPU gaps ~1.6-2.5 ms + list starts ~0.7 ms (206 lists/frame); FSR native AA 2.9 ms (stage replaceable by the title own temporal pass = quality decision); FG 2.75 ms + copies 0.5 ms at native (FG excluded from goal but costs rendered fps: c17 20.9 with FG vs ~23 without).",
+      "hardware_ceiling_estimate": "Series X (52 CU RDNA2 1.825 GHz, 560 GB/s) runs this content near 1440p at 30 fps; 7900 XT is ~1.4x (bandwidth) to ~2.1x (texture/ALU) of it. Scaling console cost to 3840x2160 on this card gives ~34 ms; measured 36-41 ms. Translation overhead is therefore small; 60 rendered at native needs the GPU work itself roughly halved (pass replacement producing the same results), not compatibility-stage removal.",
+      "card_times_overhead": "c20 CLANCY_CARD_TIMES=1 23.16 FPS vs c21 =0 23.75 (native, no FG, release): timing costs ~2.5%; between-list gaps mostly real. Clean native baseline: 23.75 FPS."
+    },
+    "fg_modes_20261211": {
+      "runs": "native 3840x2160, FG 2x, CLANCY_CARD_TIMES=0, release cf. clancy r6-clancy",
+      "c22_own_pacer": {
+        "fps": 20.92,
+        "frame_ms_p95": 104.5
+      },
+      "c23_amd_swapchain": {
+        "fps": 21.7,
+        "frame_ms_p95": 54.7,
+        "shown_per_s_mean": 43.1
+      },
+      "c24_amd_swapchain_async": {
+        "fps": 21.67,
+        "frame_ms_p95": 54.0,
+        "shown_per_s_mean": 43.3
+      },
+      "reading": "AMD's FG swap chain (CLANCY_FSR_FG_PROXY) halves rendered frame-time p95 and +3.7% FPS vs clancy's own pacer; async interpolation (allowAsyncWorkloads, new CLANCY_FSR_FG_ASYNC) engaged but no gain: the card runs at its power limit (~90% activity), so overlap shares one power budget. Same reason makes title async compute (<=2.5 ms) a weak lever.",
+      "decision": "AMD swap chain default when FG asked on AMD (clancy a86c24c); c25 verify: 21.96 FPS, p95 53.8, shots clean (woman face, boat)",
+      "presentmon": "PresentMon 2.6.1 wrote no CSV without elevation (user in Performance Log Users; still empty); use clancy counters",
+      "c25_default": {
+        "fps": 21.96,
+        "frame_ms_p95": 53.8,
+        "shown_per_s_mean": 44.2,
+        "build": "a86c24c"
+      }
     }
   },
-  "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)"
+  "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)",
+  "current_candidate": "engine/candidates/clancy-r6-a86c24c (base 2aa5066 + 8 patches)"
 }
