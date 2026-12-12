@@ -11,6 +11,7 @@ mod copyback;
 mod fetch;
 mod fgtools;
 mod header;
+mod heap_budget;
 mod heap_events;
 mod hooks;
 mod host_name;

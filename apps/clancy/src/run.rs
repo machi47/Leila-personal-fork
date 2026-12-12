@@ -24,7 +24,7 @@ pub fn run(
     clancy_hle::modules::lifecycle::wait_for_previous();
     let cfg = clancy_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let prepared = clancy_loader::prepare(&original).with_context(|| format!("reading the game: {}", exe.display()))?;
+    let mut prepared = clancy_loader::prepare(&original).with_context(|| format!("reading the game: {}", exe.display()))?;
     let original_hash = prepared.original_hash;
     let hash = prepared.original_hash.to_hex();
     let build = clancy_game::identify(&hash);
@@ -54,6 +54,9 @@ pub fn run(
         keep.as_deref(),
     ));
     let images = cfg.cache_subdir("images")?;
+    // Native 3840x2160 rendering on Series X: the title's render-target heap and scene pool made big enough
+    // (ported from our runtime's heap_budget; the stock table is sized for the console's own render sizes).
+    let images = crate::heap_budget::apply(&mut prepared, !matches!(console, Some(Console::SeriesS)), images)?;
     clancy_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
     // Our replacement shaders, before the title starts.
     clancy_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
