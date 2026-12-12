@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "Select and implement a material native-4K critical-path improvement. First resolve issue #9's explicitly untested GPU page-placement path using the existing mode-4 cache; do not treat its benefit as established. The allocator/movrel-qualification milestone is complete.",
-  "next_action": "At the next safe checkpoint preserve in-flight work, read issue #9, and qualify the existing mode-4 GPU-local page cache on the current native workload: identify expensive consumers of direct windows using existing evidence, verify actual local admission and coherence, then make one matched native comparison. If inactive, distinguish missing candidates from a correct or defective residency gate before changing policy. Do not build another cache or launch a cap sweep. Use the result to choose one substantial mechanism or a small explicit combination of nonoverlapping savings toward approximately 8.42 ms less whole-frame time (+5 FPS from 22). Selected-pixel DX9 speculation remains secondary unless its additional affected-time mechanism is demonstrated; preserve any already-running result.",
+  "next_action": "Run plan145w (r6-m59 warm 15/143/mode-4 with screenshots) then plan145 (n203-n208: 15 mode 3 / 15 mode 4 / 143). If mode 4 with sampled reads keeps the -0.86 ms card saving without the +1 ms idle, make it the launcher default (play.rs LEILA_PAGE_BUFFERS) after a picture check; record 143's whole-frame result. Then pick the next card-time mechanism by measured per-pass time (card meter) and issue #10's producer-fed backing comparison.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1175,5 +1175,80 @@
     "decision_rule": "A substantial mechanism or a small explicitly additive set can meet the material target. Do not add overlapping CPU/GPU times. Smaller prerequisites must name the larger mechanism they unlock. No 8-14 ms exact saving has been established, and no exhaustive hardware ceiling has been established.",
     "quality_limit": "Current approximately 22 FPS native benchmarks omit RT work; they are not the required maximum-quality performance baseline.",
     "next_result": "Existing checkpoint: mechanism, actual activation/consumer coverage, native timing/quality, implementation or scoped rejection. No new reporting framework."
+  },
+  "legacy_whole_20261211": {
+    "what": "Speculation of DX9 multiplies (v_mul_legacy) over a whole program, then over side-effect-free single-entry/single-exit regions: clone the region (exact), the original multiplies plainly (fast); values reaching a non-arithmetic use or a use after the region are tested where made, acc = mad(v, z, acc); waveAnyTrue(isnan(acc)) (quad-widened in pixel shaders with derivatives) at the region end branches to the exact clone; joins by phis. Opt-in LEILA_RDNA_FLOAT bit 64 (=79 with DEFAULT 15).",
+    "source": "D:/Dev/leila-r6m crates/leila-shader/src/emit/bitcode/legacy_whole.rs; whole-program commit bf3fb18 (tree eb3e6be2), region generalization uncommitted at time of writing",
+    "rga_1cd9bc63_tiled_lighting_ps": {
+      "exact_15": "5095 VALU, 174 VGPR, 92 SGPR",
+      "plain_products_no_test_no_copy": "3509 VALU, 173 VGPR",
+      "test_per_product_fcmp_uno_or": "4898 VALU fast; with copy 218 VGPR (rejected)",
+      "sink_tests_forms_no_copy": {
+        "mad(v,0,acc)": "3531 VALU: driver folds mad(v,0,acc) to acc (tests gone; unsafe)",
+        "acc += v*0": "4313 VALU (2 per test)",
+        "acc += v - v": "3526 VALU: driver folds v - v to 0 even with no fast-math flags (tests gone; unsafe)",
+        "flag |= fcmp uno v,v": "4522 VALU (2.8 per test: v_cmp_class + v_cndmask + v_or3)",
+        "acc += v": "3988 VALU (1.3 per test) but cancellable by driver algebra (t + -t)",
+        "mad(v, z, acc), z = waveActiveBit(and, parity) & waveActiveBit(and, ~parity)": "4010 VALU, 175 VGPR: chosen"
+      },
+      "copy_vgpr": "exact clone without opaque inputs 223-225 VGPR (driver CSE keeps fast values for the clone); inputs ORed with z in the clone: 183-186 VGPR",
+      "tests": "364 NaN tests for 545 multiplies"
+    },
+    "driver_facts": [
+      "AMD DX12 compiler folds dx.op.FMad(v, 0.0, acc) -> acc and fsub(v, v) -> 0 on DXIL with no fast-math flags; keeps fmul(v, 0.0) and fcmp uno.",
+      "Exact clone computations equal to dominating fast ones get CSE'd, extending live ranges across the fast region; ORing per-lane inputs with an opaque uniform zero prevents it."
+    ],
+    "coverage_whole_program": "hot CS (25): 2 speculated (03c01507 208 sites, 57724872 90 sites); 13 refused for side effects outside the last block, 10 for several returns -> region generalization.",
+    "region_version": {
+      "what": "regions between side effects (single entry/exit via post-dominators, up to 8 per program), clone after the region end, tests mad(v, 2^-100 opaque, acc)",
+      "in_game_whole_program_v1": "plan142 r6-m57 (tree eb3e6be2): n195 15 22.18 FPS card 39.05 | n196 79 21.35/39.26 (not warm) | n197 79 21.35/41.07 | n198 15 22.22/39.12 -> +2 ms card, regression",
+      "fixes_measured_rga": {
+        "opaque_zero_from_ballot": "waveActiveBit reductions gave whole-wave registers at the top: 57724872 fast path 45 -> 98 VGPR; ballot(odd lanes) & 0x55555555 instead",
+        "accumulator_phis_only_at_joins": "a phi in a block that only jumps on made the driver join edges behind per-lane flags: 57724872 p79 98 -> 47 VGPR, 8cb27ccf 172 -> 79, 39f0e9ae fast VALU 60689 -> 25592"
+      },
+      "copy_cost_unresolved": "e79 VGPR still above e15 on 12 of 25 hot CS (occupancy loss model gfx1100 granule 24/12, 1536/768): 5cf00dc3 192->256, bc6ca78d 144->169, f0c91b4d 68->90, 0a5ecfee 165->248, 7b2c3c1d 214->254, d9978c76 120->143, 57724872 45->53, 8bbcbda6/bba90b2f 144->168, 6697dff1 213->256, fd465200 47->53",
+      "rejected_probes": {
+        "no_perturbation(6)": "f0c91b4d 136, 2dc364df 115 VGPR: driver CSE, worse",
+        "perturb_only_inputs_not_read_after(7)": "worse (120)",
+        "inputs_replaced_by_uniform_stand_ins(8)": "-7..-10 VGPR but overstated: clone becomes partly scalar",
+        "rematerialize_inputs_in_copy": "worse: f0c91b4d 90->108, fd465200 53->63",
+        "lane_mask_tests(9)": "same VGPR, +5-10% VALU",
+        "join_every_value_read_after": "no change, bc6ca78d 169->193",
+        "read_shared_values_from_fast_region": "no change"
+      },
+      "verdict": "post-hoc speculation pays a copy that the AMD compiler allocates registers for across the whole program; replaced by legacy_uniform (decision before the copy)"
+    }
+  },
+  "legacy_uniform_20261211": {
+    "what": "DX9 multiplies (v_mul_legacy) whose operand is uniform over the dispatch/draw/group run plain behind one entry test. If an operand is a normal finite nonzero number, legacy(a,s) == a*s for every a. The pass re-reads those operands at the entry (each load address + an opaque zero so the AMD compiler cannot merge it with the program's own load and keep it live), tests their exponent fields (bits<<1 - 0x01000000 <u 0xFE000000) on the scalar unit, and branches for the whole group to a copy with plain products or to the unchanged program. Constant operands become plain in place. Opt-in LEILA_RDNA_FLOAT bit 128 (=143 with DEFAULT 15).",
+    "source": "r6m 5cec43f (tree 56af81eb) crates/leila-shader/src/emit/bitcode/legacy_uniform.rs, build r6-m58 exe EAEB6645; stage fix r6m 0097c8c",
+    "uniform_operands": "constants, handles, group id, cbuffer loads on the always-executed path, read-only raw/typed buffer loads (in the runtime's title-memory raw-view window or always executed) that no side effect can precede or in programs that write no buffers, textureLoad at such addresses, Bin/Cmp/Cast/Extract/Select/pure dx math of uniform values, phi webs with one non-phi source",
+    "why_not_region_speculation": "legacy_whole (bit 64) speculates after the fact and keeps an exact copy the AMD compiler allocates registers for; the uniform test decides before either copy runs, so neither keeps values for the other",
+    "rga_gfx1100_exact_vs_copy_taken": {
+      "34fb51b8 CS_ScreenProbes_TemporalResolve": "VALU 1552 -> 1432 (40 plain), VGPR 69 -> 69 combined",
+      "bc6ca78d": "3029 -> 2673 (118 plain), VGPR 144 -> 144",
+      "8bbcbda6": "3634 -> 3079 (174 plain), VGPR 144 -> 155 combined",
+      "bba90b2f": "3071 -> 2697 (124), 144",
+      "03c01507": "1831 -> 1510 (115), 60",
+      "577248728": "1190 -> 1056 (38), 45 -> 45 with offset loads (59 without the offset: the driver kept entry loads live)",
+      "940c2635": "2639 -> 2512 (44), 80 -> 72",
+      "2dc364df": "2116 -> 1996 (40), 72 -> 73",
+      "5cf00dc3": "8646 -> 8482 (15), 192",
+      "f0c91b4d": "3547 -> 3464 (24), 68",
+      "0a5ecfee": "7048 -> 7025 (14), 165 -> 161",
+      "pixel TL_PS 1cd9bc63 / 78a7a69c": "93 plain each; combined VGPR 174 / 213 unchanged; remaining pixel blocker select(isHelperLane, x, waveReadLaneFirst(x)) (565 sites), tile values not computable at entry"
+    },
+    "tests": "legacy_wave::tests::uniform_operand_copies_match_the_console_on_the_gpu (256 lanes, pairs normal/0/-0/inf/NaN/3e38); valu_tests 67 pass (2 cost checks fail before and after the change, pre-existing)",
+    "in_game": "r6-m58 m58-u143-warm: the card hung in a DispatchMesh while the world loaded (DXGI 0x887A0006, breadcrumb op 42). Cause: the copy duplicated SetMeshOutputCounts in mesh programs; dxv rejects them ('cannot be called multiple times', 'Non-Dominating SetMeshOutputCounts call'). r6m 0097c8c copies compute and pixel programs only. Corpus gate (scratchpad validate_corpus.sh, all 2870 console programs of shaders-r6 at RDNA_FLOAT=143 through emit_one + dxv): 0 failures; 295 of 713 compute and 1058 of 1343 pixel programs copied, 0 of 485 mesh / 329 vertex. In-game measurement pending on r6-m59 (plan145)."
+  },
+  "page_cache_mode4_20261211": {
+    "question": "issue #9: does the existing GPU-local page cache (LEILA_PAGE_BUFFERS=4, hotpages.rs) admit window tiles that native consumers read, and does it reduce whole-frame time?",
+    "coherence": "GPU tests on the RX 7900 XT with LEILA_PAGE_BUFFERS=4 (shadow::page_buffer_tests, --include-ignored): a_hot_page_moves_to_the_card_and_back_byte_exact_in_mode_four (promotion, CPU writes into a hot tile sent, demotion, CPU write while cold, re-promotion with a write) and the mode-3 round trip (a window leaving the direct path after a shader write) pass byte-exact",
+    "windows_mode3_n194": "1171 direct windows (7432 MB whole, 3374 MB of tiles in host WRITE_BACK memory); 609 more windows on the card (window-mapped 3034 MB + window 714 MB); DXGI local 17.75 of 18.81 GB budget",
+    "activation_n200": "396 MB of window tiles on the card (6340 tiles; room 9832, textures not waiting, 0 refused); descriptor-coverage reads a frame: hot pages 251 MB, PC memory 32.5 MB (mode 3 warm run: ~264 MB from PC memory). Coverage, an upper bound, not measured traffic.",
+    "abba_plan144": "r6-m58 (tree 56af81eb), native 4K DLAA NOFG, RT off (561 RT dispatches left out), RDNA_FLOAT=15: mode 3 n199 22.36 FPS / card lists 39.02 ms / card idle 2.32; mode 4 n200 22.25 / 38.11 / 3.39; mode 4 n201 22.02 / 38.37 / 3.40; mode 3 n202 22.19 / 39.17 / 2.49. Card work -0.86 ms (both B below both A), card idle +1.0 ms (both), FPS neutral (-0.14).",
+    "why_idle": "card empty while our submitting thread prepares is unchanged (2.2-2.8 ms); the extra idle is outside marked submit work. Window-read marking ran on every draw (about 14 GB of view ranges a frame) and winreads::frame_end folded the marks of every touched window on the title's presenting thread each frame.",
+    "fix": "r6m 0097c8c: reads marked on one frame in LEILA_WINDOW_READS_EVERY (default 5), frames counted where marked; the cache's heat and the report divide by marked frames. Measured on r6-m59 in plan145.",
+    "scale": "Placing every window tile the native workload reads on the card bounds at about 0.9 ms of card time (the residual PC-memory reads after mode 4 are ~30 MB a frame by coverage). Window placement is not an 8 ms mechanism at the current workload; the remaining frame is card execution (~38-39 ms, 92-95% busy) plus a submit thread whose 'card copies' phase is driver back-pressure (n122)."
   }
 }
