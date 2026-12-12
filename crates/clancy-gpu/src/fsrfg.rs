@@ -254,10 +254,22 @@ struct WaitForPresents {
 /// `FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION` (4.0.0).
 const SWAP_CHAIN_VERSION: u32 = 4 << 22;
 
-/// AMD's swap chain was asked for (`CLANCY_FSR_FG_PROXY=1`).
+/// AMD's swap chain is wanted: `CLANCY_FSR_FG_PROXY=1`, or, without the switch, frame
+/// generation asked for at the start (`CLANCY_FRAME_GENERATION` other than off) on an AMD
+/// card. Native 3840x2160 with 2x (c22 against c23, c24): the layer's own pacer 20.9 frames a
+/// second with frame times of 104 ms at the 95th percentile, AMD's 21.7 with 54 ms.
+/// `CLANCY_FSR_FG_PROXY=0` keeps the layer's pacer.
 pub(crate) fn proxy_asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("CLANCY_FSR_FG_PROXY").is_ok_and(|v| v.trim() == "1"))
+    *ASKED.get_or_init(|| match std::env::var("CLANCY_FSR_FG_PROXY").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => {
+            let generating = std::env::var("CLANCY_FRAME_GENERATION")
+                .is_ok_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "off" | "0" | "1x" | "none"));
+            generating && crate::host::host().is_some_and(|h| h.is_amd())
+        }
+    })
 }
 
 /// `CLANCY_FSR_FG_ASYNC` (on unless `0`): under AMD's swap chain ([`proxy_asked`]) the
