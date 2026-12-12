@@ -2537,6 +2537,16 @@ pub(super) fn native_half() -> bool {
     NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether buffer accesses through views leave their offsets as the program computes them
+/// ([`super::shader::Shader::op`]): on an AMD host under Windows, unless
+/// `CLANCY_VIEW_OFFSET_CLAMP=1` (every offset below 2 GiB, as for vkd3d-proton on NVIDIA, which
+/// does not bound an access by its view). One instruction an access fewer.
+pub(super) fn view_offsets_bounded() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let asked = *ON.get_or_init(|| std::env::var("CLANCY_VIEW_OFFSET_CLAMP").ok().as_deref().map(str::trim) != Some("1"));
+    asked && host_is_amd() && !super::on_wine()
+}
+
 /// Whether a pixel program's heap index read at a fixed place of a table
 /// ([`Lower::fixed_descriptor_address`]) skips [`heap_first_lane`]'s first-lane read
 /// (`CLANCY_FIXED_HEAP_INDICES=0`: read as every other index). Every lane, helper lanes too,
@@ -11029,11 +11039,17 @@ impl<'a> Lower<'a> {
     /// sum passes 2^32. An offset of 2^32 - 4, say (an element below index
     /// 0), lies outside the console's view and outside the host's, and must
     /// not wrap onto the bytes the host's view has before the console's.
+    ///
+    /// As `UMax(off, off + shift)`: the sum is below `off` exactly where it wrapped (one
+    /// operation fewer than a compare and a select).
     fn shifted(&mut self, off: V, shift: V) -> V {
         let c = self.cur;
         let biased = self.s.m.bin(c, Bin::Add, off, shift);
-        let wrapped = self.s.m.cmp(c, pred::IULT, biased, shift);
-        self.s.m.select(c, wrapped, off, biased)
+        if self.s.m.bound_u32(off).zip(self.s.m.bound_u32(shift)).is_some_and(|(o, s)| o.checked_add(s).is_some()) {
+            return biased;
+        }
+        let i32t = self.s.t.i32;
+        self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[off, biased])
     }
 
     /// The heap index of a descriptor that may differ between lanes,

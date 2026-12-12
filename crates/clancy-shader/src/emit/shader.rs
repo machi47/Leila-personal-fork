@@ -520,15 +520,29 @@ impl Shader {
         // is bounded as before.
         let mut bounded_stack = [V::Const(0); 16];
         let bounded_heap: Vec<V>;
+        // On AMD under Windows a view bounds a raw access in the card (D3D12: a read past a
+        // view gives 0, a write is dropped), its byte offset compared unsigned with the view's
+        // size: a wrapped offset reads 0 there as on the console, and an offset past 2 GiB
+        // inside a larger view (title memory's) reads its own bytes. A root descriptor (no size)
+        // keeps the bound, and so do element indices (68, 69, the atomics' coordinate: a host
+        // may scale one by the stride in 32 bits) ([`super::lower::view_offsets_bounded`]).
+        let clamp = matches!(opcode, 139 | 140 | 68 | 69 | 79 | 78)
+            && !(matches!(opcode, 139 | 140)
+                && super::lower::view_offsets_bounded()
+                && args.first().is_some_and(|h| !self.root_srvs.iter().chain(&self.root_uavs).any(|r| r.1 == *h)));
         let args = match opcode {
             // rawBufferLoad, rawBufferStore: bytes. bufferLoad, bufferStore:
             // elements of at most 16 bytes. atomicCompareExchange, atomicBinOp:
             // the first coordinate.
-            139 | 140 | 68 | 69 | 79 | 78 => {
+            139 | 140 | 68 | 69 | 79 | 78 if clamp => {
                 let at = if opcode == 78 { 2 } else { 1 };
                 let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
                 let i32t = self.t.i32;
-                if args.len() > at && self.m.type_of(args[at]) == i32t {
+                // An offset made so that it stays at or below the bound needs no bound.
+                if args.len() > at
+                    && self.m.type_of(args[at]) == i32t
+                    && self.m.bound_u32(args[at]).is_none_or(|b| b > most)
+                {
                     let last = self.m.i32(most);
                     let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[args[at], last]);
                     if args.len() <= bounded_stack.len() {
@@ -1482,9 +1496,18 @@ mod tests {
         let i32t = s.t.i32;
         let res_ret = s.t.res_ret;
         let voidt = s.t.void;
-        let mut acc = zero;
+        // A loaded seed: offsets made of it have no bound the module knows, so `op` clamps them.
+        // (offset 0: within every bound, so `op` leaves it as it is)
+        let seed = if use_fast {
+            s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, zero, undef, mask, four])
+        } else {
+            slow_op(&mut s, b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, zero, undef, mask, four])
+        };
+        let seed = s.m.extract(b, seed, 0);
+        let mut acc = s.m.cast(b, super::super::bitcode::Cast::Bitcast, seed, i32t);
         for step in 0..16u32 {
-            let off = s.m.i32(step * 4);
+            let k = s.m.i32(step * 4);
+            let off = s.m.bin(b, Bin::Add, acc, k);
             let loaded = if use_fast {
                 s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, off, undef, mask, four])
             } else {
@@ -1500,7 +1523,8 @@ mod tests {
             };
             acc = s.m.bin(b, Bin::Add, sum, one);
         }
-        let store_off = s.m.i32(64);
+        let k64 = s.m.i32(64);
+        let store_off = s.m.bin(b, Bin::Add, acc, k64);
         if use_fast {
             s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h_uav, store_off, undef, acc, acc, acc, acc, mask, four]);
         } else {
@@ -1515,6 +1539,60 @@ mod tests {
     #[test]
     fn shader_op_fast_path_matches_slow_path_bit_exact() {
         assert_eq!(build_shader(true), build_shader(false));
+    }
+
+    /// `Lower::shifted`'s `UMax(off, off + shift)` is its compare and select: the sum is
+    /// below `off` exactly where it wrapped past 2^32.
+    #[test]
+    fn a_shifted_offset_as_an_unsigned_max_is_the_select() {
+        let edges = [0u32, 1, 3, 4, 12, 15, 16, 900, 0x7fff_ffc0, 0x7fff_ffff, 0x8000_0000, 0xffff_fff0, 0xffff_fffc, u32::MAX];
+        let mut x = 0x9e37_79b9u32;
+        let mut more = Vec::new();
+        for _ in 0..4096 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            more.push(x);
+        }
+        for &off in edges.iter().chain(&more) {
+            for &shift in edges.iter().chain(more.iter().take(64)) {
+                let biased = off.wrapping_add(shift);
+                let select = if biased < shift { off } else { biased };
+                assert_eq!(off.max(biased), select, "off {off:#x} shift {shift:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_bound_follows_how_the_value_is_made() {
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let h = s.root_srv_handle(0);
+        let (zero, four) = (s.m.i32(0), s.m.i32(4));
+        let undef = s.m.undef(s.t.i32);
+        let mask = s.m.i8(1);
+        let res_ret = s.t.res_ret;
+        let loaded = slow_op(&mut s, b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h, zero, undef, mask, four]);
+        let i32t = s.t.i32;
+        let x = s.m.extract(b, loaded, 0);
+        let x = s.m.cast(b, super::super::bitcode::Cast::Bitcast, x, i32t);
+        let (k2, k5, k_last) = (s.m.i32(2), s.m.i32(5), s.m.i32((1 << 21) - 1));
+        let slot = slow_op(&mut s, b, "binary.i32", Attr::ReadNone, i32t, 40, &[x, k_last]);
+        let byte = s.m.bin(b, Bin::Shl, slot, k2);
+        assert_eq!(s.m.bound_u32(byte), Some(((1 << 21) - 1) * 4));
+        let dword = s.m.bin(b, Bin::LShr, x, k5);
+        let table = s.m.bin(b, Bin::Shl, dword, k2);
+        assert_eq!(s.m.bound_u32(table), Some((u32::MAX >> 5) << 2));
+        let sum = s.m.bin(b, Bin::Add, table, byte);
+        assert_eq!(s.m.bound_u32(sum), Some((u32::MAX >> 5) * 4 + ((1 << 21) - 1) * 4));
+        assert_eq!(s.m.bound_u32(x), None);
+        let wraps = s.m.bin(b, Bin::Add, x, four);
+        assert_eq!(s.m.bound_u32(wraps), None);
+        let big = s.m.i32(0xffff_fff0);
+        let past = s.m.bin(b, Bin::Add, table, big);
+        assert_eq!(s.m.bound_u32(past), None, "a sum that can wrap has no bound");
+        let shifted_out = s.m.bin(b, Bin::Shl, x, k2);
+        assert_eq!(s.m.bound_u32(shifted_out), None);
     }
 }
 

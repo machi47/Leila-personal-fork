@@ -435,6 +435,52 @@ impl Module {
         }
     }
 
+    /// The greatest value the 32-bit integer `v` can hold, read as unsigned, from how it is
+    /// made (constants, shifts by constants, masks, `UMin`, sums that cannot wrap, selects);
+    /// `None` where nothing smaller than 2^32 - 1 is known.
+    pub fn bound_u32(&self, v: V) -> Option<u32> {
+        self.bound_at(v, 8)
+    }
+
+    fn bound_at(&self, v: V, depth: u32) -> Option<u32> {
+        let k = |x: V| self.int_value(x).map(|x| x as u32);
+        match v {
+            V::Const(_) => k(v),
+            V::Inst(i) if depth > 0 => {
+                let b = |x: V| self.bound_at(x, depth - 1);
+                match &self.insts[i as usize].op {
+                    Op::Bin(Bin::Shl, a, s) => {
+                        let (a, s) = (b(*a)?, k(*s)?);
+                        (s < 32 && a <= u32::MAX >> s).then(|| a << s)
+                    }
+                    Op::Bin(Bin::LShr, a, s) => {
+                        let s = k(*s)?;
+                        (s < 32).then(|| b(*a).unwrap_or(u32::MAX) >> s)
+                    }
+                    Op::Bin(Bin::And, a, m) => match (b(*a), b(*m)) {
+                        (Some(x), Some(y)) => Some(x.min(y)),
+                        (x, y) => x.or(y),
+                    },
+                    Op::Bin(Bin::URem, _, m) => k(*m).filter(|&m| m > 0).map(|m| m - 1),
+                    Op::Bin(Bin::Add, a, c) => b(*a)?.checked_add(b(*c)?),
+                    Op::Select(_, t, f) => Some(b(*t)?.max(b(*f)?)),
+                    Op::Call(f, args)
+                        if self.funcs[*f as usize].name == "dx.op.binary.i32"
+                            && args.len() == 3
+                            && self.int_value(args[0]) == Some(40) =>
+                    {
+                        match (b(args[1]), b(args[2])) {
+                            (Some(x), Some(y)) => Some(x.min(y)),
+                            (x, y) => x.or(y),
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The value of an f32 constant (unwrapping `bitcast` from `i32`); `None` for anything else.
     pub fn float_k(&self, mut v: V) -> Option<f32> {
         loop {
