@@ -1,0 +1,51 @@
+From 7fa6866dcb76165f37b9a4d4c00ef8e53cf99d68 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Fri, 11 Dec 2026 22:52:01 -0700
+Subject: [PATCH 07/10] FSR frame generation under AMD's swap chain: the
+ generation as its asynchronous workload (CLANCY_FSR_FG_ASYNC, on unless 0)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/fsrfg.rs | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/crates/clancy-gpu/src/fsrfg.rs b/crates/clancy-gpu/src/fsrfg.rs
+index 52b2734..612828e 100644
+--- a/crates/clancy-gpu/src/fsrfg.rs
++++ b/crates/clancy-gpu/src/fsrfg.rs
+@@ -260,6 +260,20 @@ pub(crate) fn proxy_asked() -> bool {
+     *ASKED.get_or_init(|| std::env::var("CLANCY_FSR_FG_PROXY").is_ok_and(|v| v.trim() == "1"))
+ }
+ 
++/// `CLANCY_FSR_FG_ASYNC` (on unless `0`): under AMD's swap chain ([`proxy_asked`]) the
++/// generation runs as its asynchronous workload, on its compute queue, not on the graphics queue
++/// behind the title's frame.
++pub(crate) fn async_asked() -> bool {
++    static ASKED: OnceLock<bool> = OnceLock::new();
++    *ASKED.get_or_init(|| {
++        let on = std::env::var("CLANCY_FSR_FG_ASYNC").map_or(true, |v| v.trim() != "0");
++        if proxy_asked() {
++            tracing::info!(on, "FSR frame generation: under AMD's swap chain, generation on its asynchronous compute queue (CLANCY_FSR_FG_ASYNC)");
++        }
++        on
++    })
++}
++
+ /// The context of AMD's swap chain, once [`wrap`] made it (0: none). Kept
+ /// for the run: it owns the swap chain the layer presents to.
+ static SWAP_CONTEXT: AtomicUsize = AtomicUsize::new(0);
+@@ -683,7 +697,10 @@ impl Context {
+             generation_callback: if onto { generation_callback as *const c_void } else { std::ptr::null() },
+             generation_callback_context: if onto { self.handle } else { std::ptr::null_mut() },
+             enabled: true,
+-            allow_async: false,
++            // Under AMD's swap chain the generation is recorded through the callback on the list
++            // it gives (compute work only: `generation_callback`), which with this set is one of
++            // its asynchronous compute queue, beside the title's next frame on the graphics queue.
++            allow_async: onto && async_asked(),
+             hudless: f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ)),
+             flags: own_flags,
+             only_generated: false,
+-- 
+2.49.0.windows.1
+

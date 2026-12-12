@@ -1,0 +1,177 @@
+From 0d7f61f6eb86e0545c129496e259932e67ef9959 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 00:03:55 -0700
+Subject: [PATCH 10/10] AMD float forms: FMax/FMin without the signed-zero
+ fix-up, the median of three with constant bounds as a clamp, and one zero
+ test (min(|a|,|b|) == 0) for a DX9 product (CLANCY_AMD_FLOAT, default 13 on
+ AMD); the host's FMax/FMin order signed zeros as the hardware on an RX 7900
+ XT (tests/native_float_forms.rs, renamed from f16_native_round.rs)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/host.rs                 |  8 +++-
+ crates/clancy-shader/src/emit/lower.rs        | 40 +++++++++++++++++--
+ ..._native_round.rs => native_float_forms.rs} | 38 +++++++++++++++++-
+ 3 files changed, 81 insertions(+), 5 deletions(-)
+ rename crates/clancy-shader/tests/{f16_native_round.rs => native_float_forms.rs} (88%)
+
+diff --git a/crates/clancy-gpu/src/host.rs b/crates/clancy-gpu/src/host.rs
+index 509d1eb..ed62165 100644
+--- a/crates/clancy-gpu/src/host.rs
++++ b/crates/clancy-gpu/src/host.rs
+@@ -2887,7 +2887,7 @@ fn create() -> windows::core::Result<Host> {
+         clancy_shader::emit::set_host_rdna2(rdna2);
+         // The console's 16-bit float results as the host's half operations: on AMD cards with
+         // native 16-bit operations (exact there for every input, clancy-shader
+-        // tests/f16_native_round.rs); `CLANCY_NATIVE_HALF=0` keeps the f32 forms, `=1` asks for
++        // tests/native_float_forms.rs); `CLANCY_NATIVE_HALF=0` keeps the f32 forms, `=1` asks for
+         // them on any card with the operations.
+         let native16 = {
+             let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+@@ -2905,6 +2905,12 @@ fn create() -> windows::core::Result<Host> {
+             };
+         tracing::info!(native16, native_half, "host device: 16-bit float results as native half operations (CLANCY_NATIVE_HALF)");
+         clancy_shader::emit::set_native_half(native_half);
++        if is_amd {
++            tracing::info!(
++                bits = clancy_shader::emit::host_float_bits(),
++                "host device: AMD float forms (CLANCY_AMD_FLOAT: 1 FMax/FMin, 4 med3 clamp, 8 one zero test of a DX9 product)"
++            );
++        }
+         if is_amd {
+             let driver = adapter
+                 .as_ref()
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index 91aa44b..dde2450 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -2522,7 +2522,7 @@ static NATIVE_HALF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
+ /// Tells the translator that the host's native 16-bit float operations (DXIL `half`) do what the
+ /// console's FP16 ALU does: sums, differences and products rounded once to nearest even, fused
+ /// multiply-adds rounded once, denormals kept, and a float-to-half conversion that rounds toward
+-/// zero. `tests/f16_native_round.rs` checks it on the card, for every input where there are 2^32
++/// zero. `tests/native_float_forms.rs` checks it on the card, for every input where there are 2^32
+ /// (an RX 7900 XT: all exact; a signalling NaN in stays signalling, where the f32 forms quiet it).
+ /// The f16 results are then the host's operations in place of an f32 operation and a rounding
+ /// done on the bits (`Lower::f16_bits`, ~40 instructions each).
+@@ -2768,9 +2768,33 @@ pub fn host_float_bits() -> u32 {
+             }
+         }).unwrap_or(0)
+     });
+-    resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
++    resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)) | amd_float_bits()
+ }
+ 
++/// The float forms taken on an AMD host (`CLANCY_AMD_FLOAT`, a bitmask as `CLANCY_HOST_FLOAT`'s,
++/// and bit 3: one zero test for both factors of a DX9 product, [`Lower::legacy_mul`]); 0 on
++/// other hosts. Each is the console's result on the card: bit 3 for any host (the minimum
++/// skips a NaN, so NaN * 0 still gives 0); bits 0 and 2 where the host's FMax/FMin order -0
++/// below +0 as the hardware does (`tests/native_float_forms.rs`).
++fn amd_float_bits() -> u32 {
++    if !host_is_amd() {
++        return 0;
++    }
++    static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *ASKED.get_or_init(|| {
++        std::env::var("CLANCY_AMD_FLOAT")
++            .ok()
++            .and_then(|v| v.trim().parse::<u32>().ok())
++            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1101)
++    })
++}
++
++/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: all three, each exact on an RX 7900 XT
++/// (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the hardware with
++/// two variables, a constant zero and a clamp to constant bounds). Offline (RGA gfx1100, the 18
++/// heaviest native compute programs): 3.1 % fewer instructions weighted by their card time.
++const AMD_FLOAT_DEFAULT: u32 = 0b1101;
++
+ #[cfg(test)]
+ thread_local! {
+     /// For tests on this thread: [`host_uses_wave32`] as if the host's widest wave were 32
+@@ -6189,7 +6213,7 @@ impl<'a> Lower<'a> {
+         // check only the non-constant factor when one factor is a finite non-zero constant;
+         // for two dynamic operands fall through to the 2-compare baseline instead of emitting
+         // FAbs + FAbs + FMin + OEQ (which bloats DXIL without helping).
+-        if host_float_bits() & 2 != 0 {
++        if host_float_bits() & 0b1010 != 0 {
+             let nonzero_normal = |x: V| self.s.m.float_k(x).is_some_and(|k| k.is_normal());
+             let asked = if nonzero_normal(a) {
+                 Some(b)
+@@ -6203,6 +6227,16 @@ impl<'a> Lower<'a> {
+                 return self.s.m.select(c, z, zero, m);
+             }
+         }
++        // One zero test for both factors (bit 3, AMD): `min(|a|, |b|) == 0` is `a == 0 || b == 0`
++        // (the minimum skips a NaN, so a NaN beside a zero gives the zero); AMD's compiler keeps
++        // the two compares and their union apart in every product.
++        if host_float_bits() & 8 != 0 {
++            let fa = self.unary(6, a);
++            let fb = self.unary(6, b);
++            let least = self.binary(36, fa, fb);
++            let z = self.s.m.cmp(c, pred::OEQ, least, zero);
++            return self.s.m.select(c, z, zero, m);
++        }
+         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
+         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
+         let z = self.s.m.bin(c, Bin::Or, az, bz);
+diff --git a/crates/clancy-shader/tests/f16_native_round.rs b/crates/clancy-shader/tests/native_float_forms.rs
+similarity index 88%
+rename from crates/clancy-shader/tests/f16_native_round.rs
+rename to crates/clancy-shader/tests/native_float_forms.rs
+index d4fa797..f6289bb 100644
+--- a/crates/clancy-shader/tests/f16_native_round.rs
++++ b/crates/clancy-shader/tests/native_float_forms.rs
+@@ -6,8 +6,12 @@
+ //!   (what `valu16_op` and `packed16` emit, exact for these three);
+ //! - half fused multiply-adds (FMad) on 2^32 drawn triples against the f32 FMad narrowed.
+ //!
++//! - the host's FMax/FMin on signed zeros against the hardware's order (-0 below +0, RDNA2
++//!   `v_max_f32`/`v_min_f32`/`v_med3_f32`), which `Lower::max_min` and `Lower::med3` add around
++//!   them: two variable zeros, a constant zero, and a clamp to constant bounds.
++//!
+ //! Needs DXC (`DXC`, a dxc.exe that signs) and a D3D12 card with native 16-bit operations:
+-//! `cargo test --release -p clancy-shader --features host --test f16_native_round -- --ignored --nocapture`
++//! `cargo test --release -p clancy-shader --features host --test native_float_forms -- --ignored --nocapture`
+ //! Each test prints its counts; the first mismatching inputs follow.
+ 
+ use clancy_shader::emit::host::Host;
+@@ -317,3 +321,35 @@ void each(uint x) {
+     report("half FMad against the exact single rounding", &w, ["(f32 form off, native right)", "-", "native off"]);
+     assert_eq!(w[0], 0, "the native half FMad is not the single rounding");
+ }
++
++/// Signed zeros through the host's FMax and FMin: the hardware orders -0 below +0, so a
++/// maximum is +0 unless both are -0 and a minimum -0 unless both are +0; a clamp to [0, 1]
++/// (the median of three with constant bounds) gives +0 for -0.
++#[test]
++#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
++fn host_max_min_order_signed_zeros_as_the_hardware() {
++    let w = run(r#"
++void each(uint x) {
++    if (x >= 4) {
++        return;
++    }
++    // Zeros the compiler cannot see: read back from the result buffer's untouched tail.
++    uint pad = result.Load(4092);
++    float a = asfloat(((x & 1) << 31) | pad), b = asfloat(((x & 2) << 30) | pad);
++    uint ia = asuint(a), ib = asuint(b);
++    uint want_max = ia & ib, want_min = ia | ib;
++    uint m = asuint(max(a, b)), n = asuint(min(a, b));
++    if (m != want_max) { miss(x, m, want_max, 0); }
++    if (n != want_min) { miss(x | 0x10, n, want_min, 0); }
++    uint mp = asuint(max(a, 0.0f)), mn = asuint(max(a, -0.0f)), np = asuint(min(a, 0.0f)), nn = asuint(min(a, -0.0f));
++    if (mp != (ia & 0)) { miss(x | 0x20, mp, ia & 0, 1); }
++    if (mn != ia) { miss(x | 0x30, mn, ia, 1); }
++    if (np != ia) { miss(x | 0x40, np, ia, 1); }
++    if (nn != (ia | 0x80000000)) { miss(x | 0x50, nn, ia | 0x80000000, 1); }
++    uint clamped = asuint(min(max(a, 0.0f), 1.0f));
++    if (clamped != 0) { miss(x | 0x60, clamped, 0, 2); }
++}
++"#);
++    report("signed zeros through FMax/FMin", &w, ["two variables", "a constant zero", "clamp to [0, 1]"]);
++    assert_eq!(w[0], 0, "the host's FMax/FMin do not order signed zeros as the hardware");
++}
+-- 
+2.49.0.windows.1
+

@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Clancy translation bloat census on the hottest native programs: offline `clancy translate --list` with CLANCY_EMIT_DUMP for each top program's console code, RGA gfx1100 (concurrency 1, never during runs) -> translated ISA instructions, VGPRs, scratch vs console vector instructions/VGPRs; weight by c17/c18 native ms; then attack the dominant bloat source in the translator (first suspect: scalar values written in divergent regions becoming per-lane, 39f0e9ae 26,692 v_readfirstlane / 256 VGPRs vs console 49).",
+  "next_action": "Read d1-d3: shots vs c25, per-program card ms of f8425d3c/71883e40/3d002bca/f753697c vs c20, FPS vs c21; then next translation-bloat source (03c01507 8.8x with 253 legacy muls, 8cb27ccf 4.5x, 2dc364df 3x) with RGA per-class diff.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1343,7 +1343,61 @@
         "shown_per_s_mean": 44.2,
         "build": "a86c24c"
       }
-    }
+    },
+    "translation_bloat_census_20261211": {
+      "tool": "leila-out/bloat_census.py (clancy shader-info --disasm console classes vs RGA gfx1100 of `clancy translate --list` CLANCY_EMIT_DUMP, CLANCY_HOST_AMD=1 CLANCY_HOST_MAX_WAVE=64; root signature from each DXIL ResBind)",
+      "set": "18 hottest native compute programs (c17+c20 card times, 63 reports)",
+      "static_ratio_translated_over_console": {
+        "39f0e9ae": 1.28,
+        "2dc364df": 2.96,
+        "5cf00dc3": 2.28,
+        "34fb51b8": 2.45,
+        "71883e40": 9.73,
+        "f8425d3c": 142.1,
+        "fd465200": 54.0,
+        "03c01507": 8.8,
+        "3d002bca": 14.5,
+        "f753697c": 14.5
+      },
+      "caveat": "static counts: fd465200 163 vs 7 console branches = host unrolling, not executed bloat; s_delay_alu filler is RDNA3-only",
+      "finding": "clancy computes every console f16 result as f32 op + exact rounding on the bits (Lower::f16_bits, ~40 instructions): f8425d3c (packed f16 math) 555 -> 78,845 instructions"
+    },
+    "native_half_20261211": {
+      "clancy_commit": "de37ff2",
+      "proof": "crates/clancy-shader/tests/f16_native_round.rs on RX 7900 XT: fptrunc float->half == exact toward-zero form for all 2^32 f32 (AMD conversion rounds toward zero, NOT nearest even: 2,231,337,984 differ from RNE); half add/sub/mul == f32-op+RNE narrow for all 2^32 pairs without NaN input (NaN in: only quiet bit differs, 131,864,572); half FMad == exact single rounding (f64 product + TwoSum + integer RNE) on 2^32 drawn finite triples, 0 differ; the f32 FMad form was off on 149,372",
+      "emitted": "v_add/sub/subrev/mul/fma/fmac_f16 and v_pk_add/mul/fma_f16 as half fadd/fsub/fmul/FMad.f16 (+Saturate.f16 for clamp) where MODE rounds nearest even and omod is 0; v_cvt_pkrtz_f16_f32 and MODE-toward-zero narrowing as fptrunc; flags LowPrecisionPresent|UseNativeLowPrecision, SFI0 0x40000; key setting native_half",
+      "kept_f32_forms": "v_cvt_f16_f32 at nearest even (conversion is toward zero on AMD), v_fma_mix*, min/max, rcp/sqrt/etc, omod",
+      "static_effect_rga": {
+        "f8425d3c": "78,845 -> 3,221",
+        "71883e40": "14,455 -> 6,200 (VGPR 77->69)",
+        "3d002bca": "3,616 -> 1,262",
+        "f753697c": "3,615 -> 1,261"
+      },
+      "validation": "dxc 2026_11_26 dxil.dll validator: same results as without (2 pre-existing signature mismatches 6695d7f5 PS, f841ad74 MS)",
+      "runs": "d1-nh-cold (warm-up + shots), d2-nh-times (per-program vs c20), d3-nh-notimes (FPS vs c21 23.75)",
+      "result": {
+        "d1_cold": "world at 387 s (full retranslation); shots clean (office, face)",
+        "d2_times": "23.98 FPS (CLANCY_CARD_TIMES=1); f8425d3c 0.447 -> below report threshold, 71883e40 0.479 -> 0.077, 3d002bca 0.216 -> below, f753697c 0.209 -> below: ~1.2 ms/frame of card time removed",
+        "d3_notimes": "24.45 FPS (c21 23.75, but c20/c21 drew ~1945 draws/frame vs ~3100 in d2/d3 and c22-c25: different scene state, so the FPS delta is indicative only)"
+      }
+    },
+    "amd_float_forms_20261212": {
+      "what": "clancy gates its exact host float forms to NVIDIA (host_float_bits: bit0 FMax/FMin without the -0<+0 fix-up (~5 ops per max/min), bit1 constant-factor DX9 product, bit2 med3 constant clamp (~14 -> 2 ops)); new CLANCY_AMD_FLOAT bitmask (bit3: DX9 product zero test as min(|a|,|b|)==0, exact on any host since minNum skips NaN)",
+      "gate": "bits 0/2 need the host FMax/FMin to order signed zeros as RDNA2 hardware: GPU test host_max_min_order_signed_zeros_as_the_hardware in tests/native_float_forms.rs (pending, after runs)",
+      "targets": "FinalGather 2dc364df: console 282 v_mul_legacy of 1901, translation 329 fcmp oeq + 203 or + 100 FMax/FMin with fix-up; 03c01507 253 legacy muls",
+      "plan": "GPU zero test -> set AMD_FLOAT_DEFAULT -> offline RGA census vs native-half-only -> one cold run with both translator changes",
+      "gpu_test": "host_max_min_order_signed_zeros_as_the_hardware: 0 differ (two variables, constant zero, clamp to [0,1]) -> bits 0/2 exact on AMD",
+      "offline_rga": "vs native-half only, 18 hottest compute: bits 5 -> 0.990, bits 13 -> 0.969 ms-weighted instructions; 39f0e9ae 95,673 -> 102,777 (salu/v_math noise in a spilling 256-VGPR program, scratch ops 2,872 -> 2,793); fd465200 +12% (more unrolling)",
+      "runs": "e1-af-cold (shots), e2-af-times vs d2, e3-af-notimes vs d3; default CLANCY_AMD_FLOAT=13",
+      "clancy_commit": "0d7f61f",
+      "result": {
+        "e1_cold": "world at 983 s: AMD driver rebuilt ~69,600 pipelines (cold rebuild; d1 reused 70,876 from disk) - one-time; shots clean (office, face)",
+        "e2_times_vs_d2": "25.43 vs 23.98 FPS; graphics queue 34.52 -> 32.83 ms/frame (-1.69); lighting 15.94 -> 15.01, post 6.00 -> 5.75, water 3.37 -> 3.15; gains spread over every heavy program (5cf00dc3 -0.06, 8cb27ccf -0.09, fd465200 -0.08 despite +12% static)",
+        "e3_notimes_vs_d3": "25.74 vs 24.45 FPS (+5.3%), p95 47.3 vs 49.5 ms, same ~3100 draws/frame",
+        "verdict": "kept: default CLANCY_AMD_FLOAT=13 on AMD"
+      }
+    },
+    "native_4k_progress": "native 3840x2160 no FG, card times off: c21 23.75 -> d3 (native half) 24.45 -> e3 (AMD float forms) 25.74 FPS"
   },
   "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)",
   "current_candidate": "engine/candidates/clancy-r6-a86c24c (base 2aa5066 + 8 patches)"
