@@ -1484,8 +1484,24 @@
     },
     "between_lists_clancy_20261212": "h2 card times: between lists 1.77 ms/frame (not 5): 1.13 ms in ~208 gaps between lists of one submission (~5 us each), 0.62 ms submissions sent and not begun, 0.34 ms the meter's own timestamp read-backs (timed runs only)",
     "async_compute_20261212": "clancy queues.rs: the title's four compute queues run on one host queue of type DIRECT (COMPUTE_TYPE), time-sliced with graphics on AMD. Not a lever in the bench scene: h2 card times put 32.85 ms/frame on the graphics queue and 0.00 ms (0 kinds) on the compute queue: the title submits no async compute there.",
-    "scalar_buffer_loads_20261212": "clancy lowers s_buffer_load_dwordxN from a raw view as N one-dword rawBufferLoads (lower.rs ~9431/9493); 2dc364df: 130 s_buffer_load_b32 on gfx1100 vs 45 console scalar buffer loads. One load per 4 dwords is exact only where no per-dword address wraps past 2^32 (the shifted() unsigned-max guard); most offsets come from loaded values with no bound. Parked: ~4% of one program."
+    "scalar_buffer_loads_20261212": "clancy lowers s_buffer_load_dwordxN from a raw view as N one-dword rawBufferLoads (lower.rs ~9431/9493); 2dc364df: 130 s_buffer_load_b32 on gfx1100 vs 45 console scalar buffer loads. One load per 4 dwords is exact only where no per-dword address wraps past 2^32 (the shifted() unsigned-max guard); most offsets come from loaded values with no bound. Parked: ~4% of one program.",
+    "rgp_clancy_20261212": {
+      "capture": "j1 (native 3840x2160 no FG, CARD_TIMES=0, clancy 4009ed4, 29.10 FPS under the profiler) D:/Dev/clancy-bench/rgp/j1.rgp (local); tools leila-out/clancy_rgp.py (capture after 'world at'), rgp_pane3.py (pane text by one click, cursor restored), scratchpad rgp_gaps.py",
+      "targets": "compression ON for every full-size target (R16G16_FLOAT, D32S8 x2, RGBA8 x7, R32G32_UINT, RGBA16F, R32_UINT at 3840x2160); only a 1024x1024 R8G8_UNORM off: no DCC/HTILE loss on Clancy",
+      "barriers": "939 a frame; layout transitions few and microseconds (4.7-42 us sub-ranges); 32 compute colour clears with before/after barriers; driver Content-Aware Sharpening post pass present (driver setting, not ours)",
+      "idle": "queue events: 2686 command buffers in 261 ms, idle 13.2 ms in 75 gaps of which 8.2 ms in the first 10 ms (capture start); steady state ~2% idle. The frame is shader work; list boundaries do not idle the queue",
+      "pipelines": "tiled lighting PS pipelines 190-192 VGPRs, each ~2.9 ms overlapped (indirect DrawInstanced(1530) and many zero-count draws)",
+      "fsr": "the 2.94 ms FSR stage is the title's own FidelityFX call passed to the PC FSR 3.1 runtime (native AA): the title's algorithm, not a compatibility stage"
+    },
+    "f16_nearest_20261212": {
+      "clancy_commit": "4f8fd9d (r6-clancy)",
+      "what": "Lower::f16_nearest: nearest-even f32->f16 in 19 DXIL operations (was 45): normal halves rebased and rounded on the bits, denormal halves as |f|+0.5 through the host's f32 sum, infinity from 65536, NaN quieted with payload top",
+      "proof": "tests/native_float_forms.rs nearest_even_through_an_f32_sum_is_the_form_on_the_bits: 0 of 2^32 differ on the RX 7900 XT; lib tests 175 pass",
+      "rga": "659fe9ca PS 4016 -> 2463 instructions, VGPR 92 -> 64; 71883e40 CS 5858 -> 4963, VGPR 69 -> 58; 2f03a2df -2.6%; lighting PS -0.7%",
+      "source_of_conversions": "659fe9ca: 61 of 88 conversions narrow d16 texture samples (console image_sample d16); a native half sample (sample.f16) would remove them if the host's d16 rounding is nearest even - untested, parked (~0.05-0.1 ms)",
+      "status": "not yet measured in game (needs a cold start: new shader keys)"
+    }
   },
-  "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)",
+  "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",
   "current_candidate": "engine/candidates/clancy-r6-4009ed4 (base 2aa5066 + 15 patches)"
 }
