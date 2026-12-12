@@ -202,8 +202,24 @@ pub(crate) fn apply(image: &mut PreparedImage, series_x: bool, images: std::path
             Err(e) => println!("memory         the scene pool was not made bigger: {e:#}"),
         }
     }
+    if native {
+        // The title's temporal scene scale (stock 2/3, the console's render size over its output) sizes its jitter,
+        // history and motion vectors. A 16:9 output keeps it (`hooks::ultrawide_output` sets it for wider ones only), so
+        // at a native render the temporal passes worked at 2/3 of the frame: smeared, drifting and burned-in pictures.
+        let scale = field::<4>(image, TEMPORAL_SCALE)?;
+        if *scale == (2.0f32 / 3.0).to_le_bytes() {
+            *scale = 1.0f32.to_le_bytes();
+            println!("resolution     the title's temporal scene scale 1 (stock 2/3) for the native render");
+            images = folder_with(&images, "temporal1")?;
+        } else {
+            println!("resolution     the title's temporal scene scale is not the stock 2/3; left as it is");
+        }
+    }
     Ok(images)
 }
+
+/// The title's temporal scene scale, an `f32` of 2/3 in the retail build (our runtime's `native_1440p::TEMPORAL_SCALE`).
+const TEMPORAL_SCALE: u32 = 0x028f_1e7e;
 
 /// A patched image is written to a folder of its own beside the stock one's.
 fn folder_with(images: &std::path::Path, suffix: &str) -> Result<std::path::PathBuf> {
