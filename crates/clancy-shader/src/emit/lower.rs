@@ -6268,6 +6268,10 @@ impl<'a> Lower<'a> {
                 None
             };
             if let Some(asked) = asked {
+                // Not `k × x + 0` as one FMad, exact in IEEE arithmetic: on an RX 7900 XT the
+                // host's FMad keeps a denormal `x` where its compare and multiply flush it, and
+                // gives +0 for a product that flushes to -0 (`tests/native_float_forms.rs`,
+                // `constant_dx9_product_as_one_multiply_add_is_not_exact_on_the_host`).
                 let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
                 return self.s.m.select(c, z, zero, m);
             }

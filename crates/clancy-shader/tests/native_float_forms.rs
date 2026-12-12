@@ -8,7 +8,9 @@
 //!
 //! - the host's FMax/FMin on signed zeros against the hardware's order (-0 below +0, RDNA2
 //!   `v_max_f32`/`v_min_f32`/`v_med3_f32`), which `Lower::max_min` and `Lower::med3` add around
-//!   them: two variable zeros, a constant zero, and a clamp to constant bounds.
+//!   them: two variable zeros, a constant zero, and a clamp to constant bounds;
+//! - a DX9 product with a finite non-zero constant factor as one f32 FMad, `k × x + 0`, against
+//!   the compare and select form `Lower::legacy_mul` keeps, for every f32 `x` (not exact here).
 //!
 //! Needs DXC (`DXC`, a dxc.exe that signs) and a D3D12 card with native 16-bit operations:
 //! `cargo test --release -p clancy-shader --features host --test native_float_forms -- --ignored --nocapture`
@@ -352,4 +354,34 @@ void each(uint x) {
 "#);
     report("signed zeros through FMax/FMin", &w, ["two variables", "a constant zero", "clamp to [0, 1]"]);
     assert_eq!(w[0], 0, "the host's FMax/FMin do not order signed zeros as the hardware");
+}
+
+/// Why `Lower::legacy_mul` keeps a compare and a select for a DX9 product (`0 × anything = +0`)
+/// with a finite non-zero constant factor `k`: one FMad `k × x + 0` is that product in IEEE
+/// arithmetic, but not on an RX 7900 XT, against `x == 0 ? 0 : k × x`, over every f32 `x` and
+/// constants whose products round to denormals, to zero and past the largest float. Measured
+/// 2026-12-12: 16,777,215 denormal `x` (the compare reads them as 0, the FMad keeps them:
+/// -1 × 0x000f0000 gives 0x800f0000) and 1,176,256,512 products that flush to -0 in the multiply
+/// and give +0 through the FMad; no NaN differs. Reports the counts; asserts that they differ, so
+/// a host where the form becomes exact shows up here.
+#[test]
+#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
+fn constant_dx9_product_as_one_multiply_add_is_not_exact_on_the_host() {
+    let w = run(r#"
+static const float K[8] = { 0.5f, 2.0f, -1.0f, 3.0f, -0.0001f, 1.17549435e-38f, 3.0e38f, -65504.0f };
+void each(uint x) {
+    float v = asfloat(x);
+    [unroll] for (uint i = 0; i < 8; i++) {
+        precise float fused = mad(K[i], v, 0.0f);
+        precise float p = K[i] * v;
+        precise float picked = v == 0.0f ? 0.0f : p;
+        uint n = asuint(fused), e = asuint(picked);
+        if (n != e) {
+            miss(x, n, e, isnan(v) ? 1 : (v == 0.0f ? 0 : 2));
+        }
+    }
+}
+"#);
+    report("constant DX9 product as one FMad", &w, ["a zero x (denormal)", "a NaN x", "other"]);
+    assert_ne!(w[1] + w[3], 0, "k × x + 0 is the DX9 product on this host: Lower::legacy_mul could use it");
 }
