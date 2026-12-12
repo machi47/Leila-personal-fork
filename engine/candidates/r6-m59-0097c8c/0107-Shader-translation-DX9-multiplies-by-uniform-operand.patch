@@ -1,0 +1,2652 @@
+From 5cec43f1d576a0ebcd9558aba13314c86a296947 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 17:05:58 -0700
+Subject: [PATCH 107/108] Shader translation: DX9 multiplies by uniform
+ operands run plain behind one entry test (LEILA_RDNA_FLOAT bit 128)
+
+A lowered DX9 multiply whose operand is the same for every thread of the
+dispatch, draw or group (constants, handles, the group id, constant
+buffers, read-only buffers in the runtime's raw-view window and textures
+read at such addresses, through registers carried unchanged across joins)
+equals its plain product whenever that operand is a normal finite number.
+legacy_uniform reads those operands again at the entry (each load's
+address offset by an opaque zero, so the host compiler cannot merge it
+with the program's own and keep it live), tests their exponent fields on
+the scalar unit and branches, the same way for the whole group, to a copy
+of the program in which their products are plain, or to the program as
+it was. Neither copy keeps anything for the other.
+
+RGA gfx1100, exact (15) -> copy taken (probe 1) VALU, combined VGPR:
+34fb51b8 1552 -> 1432 (40 plain), 69 -> 69; bc6ca78d 3029 -> 2673 (118),
+144 -> 144; 03c01507 1831 -> 1510 (115), 60 -> 60; 577248728 1190 -> 1056
+(38), 45 -> 45; 2dc364df 2116 -> 1996, 72 -> 73; 8bbcbda6 3634 -> 3079
+(174), 144 -> 155. Tiled-lighting pixel 1cd9bc63 / 78a7a69c: 93 plain
+each, VGPR 174 / 213 unchanged.
+
+Also: region speculation for bit 64 (regions between side effects, tests
+mad(v, 2^-100, acc) with phis only where values meet, the opaque zero from
+a ballot); it still costs VGPRs for its exact copy on 12 of 25 hot compute
+programs and stays opt-in. WAVE_OPS is declared only when wave operations
+are used. GPU tests: the uniform copy matches the console for seven
+operand pairs (normal, zero, -0, infinities, NaN, 3e38) over 256 lanes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/examples/emit_one.rs      |    6 +-
+ crates/leila-shader/src/emit/bitcode.rs       |    1 +
+ .../src/emit/bitcode/legacy_uniform.rs        |  754 ++++++++++
+ .../src/emit/bitcode/legacy_wave.rs           |  211 ++-
+ .../src/emit/bitcode/legacy_whole.rs          | 1265 +++++++++++++----
+ crates/leila-shader/src/emit/mod.rs           |   12 +-
+ crates/leila-shader/src/emit/shader.rs        |   14 +-
+ 7 files changed, 1931 insertions(+), 332 deletions(-)
+ create mode 100644 crates/leila-shader/src/emit/bitcode/legacy_uniform.rs
+
+diff --git a/crates/leila-shader/examples/emit_one.rs b/crates/leila-shader/examples/emit_one.rs
+index 8a25bf9..aa2eab6 100644
+--- a/crates/leila-shader/examples/emit_one.rs
++++ b/crates/leila-shader/examples/emit_one.rs
+@@ -41,6 +41,8 @@ fn main() {
+     eprintln!("{made} translated, {failed} failed");
+     let [sites, covered, segments, tests, saved] = emit::legacy_wave_totals();
+     eprintln!("legacy multiplies: {sites} sites, {covered} speculated in {segments} segments, {tests} NaN compares, {saved} instructions left out of fast paths");
+-    let [programs, plain, tests, joined, few, returns, effects, joins] = emit::legacy_whole_totals();
+-    eprintln!("whole programs: {programs} speculated, {plain} multiplies plain, {tests} NaN tests, {joined} values joined; refused: {few} few, {returns} returns, {effects} side effects, {joins} joins");
++    let [copied, plain_u, operands, too_few, barriers] = emit::legacy_uniform_totals();
++    eprintln!("legacy uniform: {copied} programs copied, {plain_u} multiplies plain, {operands} operands tested; {too_few} programs with too few, {barriers} copied with barriers");
++    let [programs, regions, plain, tests, joined, few, joins, _] = emit::legacy_whole_totals();
++    eprintln!("legacy regions: {programs} programs, {regions} regions, {plain} multiplies plain, {tests} NaN tests, {joined} values joined; {few} programs without a region, {joins} regions refused for joins");
+ }
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index f0f7acd..d46d595 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -1,6 +1,7 @@
+ use std::collections::{BTreeMap, HashMap};
+ 
+ pub mod census;
++pub mod legacy_uniform;
+ pub mod legacy_wave;
+ pub mod legacy_whole;
+ pub mod opt;
+diff --git a/crates/leila-shader/src/emit/bitcode/legacy_uniform.rs b/crates/leila-shader/src/emit/bitcode/legacy_uniform.rs
+new file mode 100644
+index 0000000..9dcbec9
+--- /dev/null
++++ b/crates/leila-shader/src/emit/bitcode/legacy_uniform.rs
+@@ -0,0 +1,754 @@
++//! DX9 multiplies by uniform operands: one test at the program's entry instead of a zero test at each.
++//!
++//! A lowered DX9 multiply ([`Tag::Legacy`], `select(zero test, +0, a * b)`) whose operand `s` is the same for every
++//! thread of the dispatch, draw or thread group (made from constants, resource handles, the group's id, constant
++//! buffers and read-only buffers and textures read at such addresses, through registers carried unchanged) is its plain product `a * s` whenever `s` is finite and not zero, whatever `a` is: a zero `a`
++//! gives a zero (the sign is already accepted), an infinite `a` an infinity as in DX9, a NaN `a` NaN as in DX9. So
++//! the program computes those operands once at its entry, tests that each is a normal finite number (on the scalar
++//! unit, from its exponent bits), and branches, the same way for every thread, to a copy of itself in
++//! which those products are plain, or to the program as it was. Neither copy keeps anything for the other: the
++//! registers are those of the larger, which is the exact one.
++
++use std::collections::{HashMap, HashSet};
++use std::sync::atomic::{AtomicU64, Ordering};
++
++use super::opt::Effect;
++use super::{Attr, Bin, Const, Module, Op, Tag, Term, V, for_each_operand, pred, successors};
++
++/// Handle operations: createHandle, annotateHandle, createHandleFromBinding, createHandleFromHeap.
++const HANDLES: [u64; 4] = [57, 216, 217, 218];
++/// cbufferLoad, cbufferLoadLegacy.
++const CONSTANT_LOADS: [u64; 2] = [58, 59];
++/// bufferLoad, rawBufferLoad.
++const BUFFER_LOADS: [u64; 2] = [68, 139];
++/// bufferStore, bufferUpdateCounter, atomicBinOp, atomicCompareExchange, rawBufferStore.
++const BUFFER_WRITES: [u64; 5] = [69, 70, 78, 79, 140];
++/// textureLoad.
++const TEXTURE_LOAD: u64 = 66;
++/// groupId.
++const GROUP_ID: u64 = 94;
++/// The UAV bit of an annotated handle's first property word.
++const UAV: i64 = 0x1000;
++
++/// DXIL operations whose result is a function of their operands alone (not of the thread, lane or wave).
++fn pure_math(name: &str) -> bool {
++    let name = name.strip_prefix("dx.op.").unwrap_or(name);
++    [
++        "unary.",
++        "unaryBits.",
++        "binary.",
++        "binaryWithCarry",
++        "binaryWithTwoOuts",
++        "tertiary.",
++        "quaternary.",
++        "dot2.",
++        "dot3.",
++        "dot4.",
++        "isSpecialFloat.",
++        "legacyF32ToF16",
++        "legacyF16ToF32",
++        "makeDouble",
++        "splitDouble",
++        "bitcast",
++    ]
++    .iter()
++    .any(|p| name.starts_with(p))
++}
++
++fn probe() -> u32 {
++    if !cfg!(feature = "diagnostics") {
++        return 0;
++    }
++    static PROBE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *PROBE.get_or_init(|| {
++        std::env::var("LEILA_LEGACY_UNIFORM_PROBE")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(0)
++    })
++}
++
++/// At least this many multiplies made plain, or the program is left as it is (`LEILA_LEGACY_UNIFORM_MIN`).
++fn min_sites() -> usize {
++    static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *MIN.get_or_init(|| {
++        std::env::var("LEILA_LEGACY_UNIFORM_MIN")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(4)
++    })
++}
++
++static TOTALS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
++
++/// Totals over every translation of the process: programs copied, multiplies made plain, operands tested, programs
++/// with too few such multiplies, programs copied with their barriers.
++pub fn totals() -> [u64; 5] {
++    std::array::from_fn(|i| TOTALS[i].load(Ordering::Relaxed))
++}
++
++#[derive(Debug, Default, Clone, Copy)]
++pub(crate) struct Uniform {
++    /// Multiplies plain in the copy.
++    pub sites: u32,
++    /// Distinct operands tested at the entry.
++    pub operands: u32,
++}
++
++struct Facts<'a> {
++    effects: &'a [Effect],
++    /// Blocks every run of the program passes through.
++    always: &'a [bool],
++    home: &'a HashMap<u32, usize>,
++    /// Instructions no side effect of the program can run before: a load among them reads at the entry what it
++    /// reads where it is.
++    first: &'a HashSet<u32>,
++    /// Whether the program writes a buffer (a store or an atomic on one): if it does not, its buffer loads read the
++    /// same anywhere in it (it may write textures, which do not hold its constants).
++    writes_buffers: bool,
++}
++
++impl Module {
++    /// Whether `v` is the same for every thread of the dispatch or draw and may be computed again at the entry.
++    fn uniform_value(&self, v: V, facts: &Facts<'_>, memo: &mut HashMap<u32, bool>) -> bool {
++        let V::Inst(j) = v else {
++            return !matches!(v, V::Func(_));
++        };
++        if let Some(&u) = memo.get(&j) {
++            return u;
++        }
++        memo.insert(j, false);
++        let op = self.insts[j as usize].op.clone();
++        let u = match &op {
++            Op::Bin(_, a, b) | Op::Cmp(_, a, b) => {
++                self.uniform_value(*a, facts, memo) && self.uniform_value(*b, facts, memo)
++            }
++            Op::Cast(_, a) | Op::Extract(a, _) => self.uniform_value(*a, facts, memo),
++            Op::Phi(..) => self
++                .passed_through(j)
++                .is_some_and(|s| self.uniform_value(s, facts, memo)),
++            Op::Select(c, a, b) => {
++                self.uniform_value(*c, facts, memo)
++                    && self.uniform_value(*a, facts, memo)
++                    && self.uniform_value(*b, facts, memo)
++            }
++            Op::Call(f, args) if self.funcs[*f as usize].name.starts_with("dx.op.") => {
++                let always = facts.home.get(&j).is_some_and(|&b| facts.always[b]);
++                let kind = match args.first().and_then(|&a| self.int_k(a)).map(|x| x.1) {
++                    Some(c) if HANDLES.contains(&c) => true,
++                    Some(c) if CONSTANT_LOADS.contains(&c) => always,
++                    Some(c) if BUFFER_LOADS.contains(&c) => {
++                        (facts.first.contains(&j) || !facts.writes_buffers)
++                            && args.get(1).is_some_and(|&h| {
++                                self.read_only(h) && (always || self.raw_window(h))
++                            })
++                    }
++                    Some(TEXTURE_LOAD) => {
++                        facts.first.contains(&j)
++                            && always
++                            && args.get(1).is_some_and(|&h| self.read_only(h))
++                    }
++                    // The same for every thread of a group: the test is then the group's, and a group runs one copy.
++                    Some(GROUP_ID) => true,
++                    Some(_) => {
++                        facts.effects[*f as usize] == Effect::Pure
++                            && pure_math(&self.funcs[*f as usize].name)
++                    }
++                    None => false,
++                };
++                kind && args.iter().all(|&a| self.uniform_value(a, facts, memo))
++            }
++            _ => false,
++        };
++        memo.insert(j, u);
++        u
++    }
++
++    /// Diagnostics: the first operation on the way to `v` that keeps it from being uniform.
++    fn blocker(
++        &self,
++        v: V,
++        facts: &Facts<'_>,
++        memo: &mut HashMap<u32, bool>,
++        depth: u32,
++    ) -> String {
++        let V::Inst(j) = v else {
++            return "constant".into();
++        };
++        if self.uniform_value(v, facts, memo) {
++            return "uniform".into();
++        }
++        let op = self.insts[j as usize].op.clone();
++        let here = match &op {
++            Op::Call(f, args) => {
++                let code = args.first().and_then(|&a| self.int_k(a)).map(|x| x.1);
++                let always = facts.home.get(&j).is_some_and(|&b| facts.always[b]);
++                format!(
++                    "{}:{:?}{}",
++                    self.funcs[*f as usize].name,
++                    code,
++                    if always { "" } else { " (not always)" }
++                )
++            }
++            Op::Phi(inc) => format!("phi/{}", inc.len()),
++            Op::Bin(..) => "bin".into(),
++            Op::Cast(..) => "cast".into(),
++            Op::Cmp(..) => "cmp".into(),
++            Op::Select(..) => "select".into(),
++            Op::Extract(..) => "extract".into(),
++            Op::Load(..) => "load".into(),
++            _ => "other".into(),
++        };
++        if depth > 12 || matches!(op, Op::Phi(..)) {
++            return here;
++        }
++        let mut inner: Option<V> = None;
++        for_each_operand(&op, |x| {
++            if inner.is_none()
++                && matches!(x, V::Inst(_))
++                && !memo
++                    .get(&match x {
++                        V::Inst(k) => k,
++                        _ => 0,
++                    })
++                    .copied()
++                    .unwrap_or(false)
++            {
++                inner = Some(x);
++            }
++        });
++        match inner {
++            Some(x) => {
++                let deeper = self.blocker(x, facts, memo, depth + 1);
++                if deeper == "uniform" || deeper == "constant" {
++                    here
++                } else {
++                    deeper
++                }
++            }
++            None => here,
++        }
++    }
++
++    /// Whether the handle `h` names a resource the program cannot write: annotated without the UAV bit, or made
++    /// for a shader resource or constant buffer.
++    fn read_only(&self, h: V) -> bool {
++        let V::Inst(a) = h else { return false };
++        let Op::Call(f, args) = &self.insts[a as usize].op else {
++            return false;
++        };
++        let name = self.funcs[*f as usize].name.as_str();
++        let field = |c: V, k: usize| -> Option<i64> {
++            let V::Const(c) = c else { return None };
++            let Const::Aggregate(fields) = &self.consts[c as usize].1 else {
++                return None;
++            };
++            match &self.consts[*fields.get(k)? as usize].1 {
++                Const::Int(x) => Some(*x),
++                _ => None,
++            }
++        };
++        match name {
++            "dx.op.annotateHandle" => args
++                .get(2)
++                .and_then(|&p| field(p, 0))
++                .is_some_and(|kind| kind & UAV == 0),
++            // createHandle(class, range, index, non-uniform): class 0 SRV, 2 CBV.
++            "dx.op.createHandle" => args
++                .get(1)
++                .and_then(|&c| self.int_k(c))
++                .is_some_and(|(_, c)| c == 0 || c == 2),
++            // createHandleFromBinding({lower, upper, space, class}, index, non-uniform).
++            "dx.op.createHandleFromBinding" => args
++                .get(1)
++                .and_then(|&b| field(b, 3))
++                .is_some_and(|c| c == 0 || c == 2),
++            _ => false,
++        }
++    }
++
++    /// The one value a web of phis passes on (a register carried unchanged across joins and loops), undefined
++    /// inputs aside.
++    fn passed_through(&self, j: u32) -> Option<V> {
++        let mut seen: HashSet<u32> = HashSet::new();
++        let mut stack = vec![j];
++        let mut found: Option<V> = None;
++        while let Some(p) = stack.pop() {
++            if !seen.insert(p) {
++                continue;
++            }
++            let Op::Phi(incoming) = &self.insts[p as usize].op else {
++                return None;
++            };
++            for &(v, _) in incoming {
++                match v {
++                    V::Inst(k) if matches!(self.insts[k as usize].op, Op::Phi(..)) => stack.push(k),
++                    V::Const(c) if matches!(self.consts[c as usize].1, Const::Undef) => {}
++                    _ => match found {
++                        None => found = Some(v),
++                        Some(f) if f == v => {}
++                        Some(_) => return None,
++                    },
++                }
++            }
++        }
++        found
++    }
++
++    /// Whether the handle `h` is a view of the runtime's window of raw views (`or(umin(x, n - 1), n)` with `n` the
++    /// window's size): every slot of the window holds a view, so it may be read before the program would.
++    fn raw_window(&self, h: V) -> bool {
++        let n = u64::from(super::super::shader::raw_views());
++        if n == 0 {
++            return false;
++        }
++        let made = |v: V| -> Option<(u32, Vec<V>)> {
++            let V::Inst(a) = v else { return None };
++            let Op::Call(f, args) = &self.insts[a as usize].op else {
++                return None;
++            };
++            self.funcs[*f as usize].name.starts_with("dx.op.").then(|| {
++                (
++                    self.int_k(args[0]).map_or(0, |x| x.1 as u32),
++                    args[1..].to_vec(),
++                )
++            })
++        };
++        let Some((216, args)) = made(h) else {
++            return false;
++        };
++        let Some((218, args)) = made(args[0]) else {
++            return false;
++        };
++        let V::Inst(index) = args[0] else {
++            return false;
++        };
++        let Op::Bin(Bin::Or, low, high) = self.insts[index as usize].op else {
++            return false;
++        };
++        if self.int_k(high).map(|x| x.1) != Some(n) {
++            return false;
++        }
++        matches!(made(low), Some((40, umin)) if self.int_k(umin[1]).map(|x| x.1) == Some(n - 1))
++    }
++
++    /// A zero the host compiler cannot know: the ballot of the odd lanes ANDed with the even lanes' bits.
++    fn opaque_zero(&mut self, code: &mut Vec<u32>) -> V {
++        let (i32t, i1) = (self.int(32), self.int(1));
++        let four = self.named_struct("dx.types.fouri32", vec![i32t; 4]);
++        let lane_index = self.dx_function("dx.op.waveGetLaneIndex", Attr::ReadOnly, i32t, &[]);
++        let ballot = self.dx_function("dx.op.waveActiveBallot", Attr::NoUnwind, four, &[i1]);
++        let (lane_code, ballot_code, one, zero, even) = (
++            self.i32(111),
++            self.i32(116),
++            self.i32(1),
++            self.i32(0),
++            self.i32(0x5555_5555),
++        );
++        let lane = self.make(i32t, Op::Call(lane_index, vec![lane_code]));
++        let parity = self.make(i32t, Op::Bin(Bin::And, V::Inst(lane), one));
++        let odd = self.make(i1, Op::Cmp(pred::NE, V::Inst(parity), zero));
++        let mask = self.make(four, Op::Call(ballot, vec![ballot_code, V::Inst(odd)]));
++        let low = self.make(i32t, Op::Extract(V::Inst(mask), 0));
++        let int = self.make(i32t, Op::Bin(Bin::And, V::Inst(low), even));
++        code.extend([lane, parity, odd, mask, low, int]);
++        V::Inst(int)
++    }
++
++    /// `v` made again in `code`, from the entry; each load's address plus `z`, so the host compiler finds no load
++    /// of the program equal to it (it would keep the value from the entry to there: 577248728 45 VGPRs to 59).
++    fn hoisted(&mut self, v: V, z: V, memo: &mut HashMap<u32, V>, code: &mut Vec<u32>) -> V {
++        let V::Inst(j) = v else { return v };
++        if let Some(&h) = memo.get(&j) {
++            return h;
++        }
++        if matches!(self.insts[j as usize].op, Op::Phi(..))
++            && let Some(s) = self.passed_through(j)
++        {
++            let h = self.hoisted(s, z, memo, code);
++            memo.insert(j, h);
++            return h;
++        }
++        let inst = self.insts[j as usize].clone();
++        let mut operands: Vec<u32> = Vec::new();
++        for_each_operand(&inst.op, |x| {
++            if let V::Inst(k) = x {
++                operands.push(k);
++            }
++        });
++        let mut map: HashMap<u32, V> = HashMap::new();
++        for k in operands {
++            let h = self.hoisted(V::Inst(k), z, memo, code);
++            map.insert(k, h);
++        }
++        let mut op = inst.op;
++        super::opt::map_operands(&mut op, |x| match x {
++            V::Inst(k) => map.get(&k).copied().unwrap_or(x),
++            _ => x,
++        });
++        // The address operand of a load: rawBufferLoad, bufferLoad, cbufferLoad, cbufferLoadLegacy (index after the
++        // handle), textureLoad (the first coordinate, after the handle and the mip level).
++        let address = match &op {
++            Op::Call(f, args) if self.funcs[*f as usize].name.starts_with("dx.op.") => {
++                match args.first().and_then(|&a| self.int_k(a)).map(|x| x.1) {
++                    Some(139 | 68 | 58 | 59) => Some(2),
++                    Some(TEXTURE_LOAD) => Some(3),
++                    _ => None,
++                }
++            }
++            _ => None,
++        };
++        if let Some(k) = address
++            && let Op::Call(_, args) = &op
++            && let Some(&at) = args.get(k)
++            && !matches!(at, V::Const(c) if matches!(self.consts[c as usize].1, Const::Undef))
++        {
++            let i32t = self.int(32);
++            let moved = self.make(i32t, Op::Bin(Bin::Add, at, z));
++            code.push(moved);
++            if let Op::Call(_, args) = &mut op {
++                args[k] = V::Inst(moved);
++            }
++        }
++        let c = self.make(inst.ty, op);
++        if let Some(&t) = self.tags.get(&j) {
++            self.tags.insert(c, t);
++        }
++        code.push(c);
++        memo.insert(j, V::Inst(c));
++        V::Inst(c)
++    }
++
++    /// Copies the program behind a test of the uniform operands of its DX9 multiplies (see the module).
++    pub(crate) fn legacy_uniform(&mut self) -> Uniform {
++        let mut stats = Uniform::default();
++        if !self.tags.values().any(|t| *t == Tag::Legacy) {
++            return stats;
++        }
++        let reached = self.reached();
++        let effects = self.effects();
++        let n = self.blocks.len();
++        let blocks: Vec<usize> = (0..n).filter(|&b| reached[b]).collect();
++        // A barrier (a call that may not be duplicated) is: every thread of a group takes the same copy, as the test
++        // reads only values the same for the whole group.
++        let barriers = blocks.iter().any(|&b| {
++            self.blocks[b].body.iter().any(|&i| {
++                matches!(&self.insts[i as usize].op, Op::Call(f, _) if self.funcs[*f as usize].attr == Some(Attr::NoDuplicate))
++            })
++        });
++        let mut home: HashMap<u32, usize> = HashMap::new();
++        for &b in &blocks {
++            for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
++                home.insert(i, b);
++            }
++        }
++        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
++        for &b in &blocks {
++            for &s in successors(self.blocks[b].term).iter() {
++                preds[s].push(b);
++            }
++        }
++        let ipdom = self.post_dominators(&reached, &preds);
++        let mut always = vec![false; n];
++        let mut at = 0usize;
++        while at < n && !always[at] {
++            always[at] = true;
++            match ipdom[at] {
++                Some(next) if next < n => at = next,
++                _ => break,
++            }
++        }
++        // Forward: a block is entered clean when every way in leaves clean; it leaves clean without a side effect.
++        let mut clean_in = vec![true; n];
++        let mut clean_out = vec![true; n];
++        let mut changed = true;
++        while changed {
++            changed = false;
++            for &b in &blocks {
++                let enter = b == 0 || preds[b].iter().all(|&p| clean_out[p]);
++                let leave = enter
++                    && !self.blocks[b]
++                        .body
++                        .iter()
++                        .any(|&i| self.side_effect(&effects, i));
++                if enter != clean_in[b] || leave != clean_out[b] {
++                    clean_in[b] = enter;
++                    clean_out[b] = leave;
++                    changed = true;
++                }
++            }
++        }
++        let mut first: HashSet<u32> = HashSet::new();
++        for &b in blocks.iter().filter(|&&b| clean_in[b]) {
++            for &i in &self.blocks[b].body {
++                if self.side_effect(&effects, i) {
++                    break;
++                }
++                first.insert(i);
++            }
++        }
++        let writes_buffers = blocks.iter().any(|&b| {
++            self.blocks[b]
++                .body
++                .iter()
++                .any(|&i| match &self.insts[i as usize].op {
++                    Op::Call(f, args) if self.funcs[*f as usize].name.starts_with("dx.op.") => args
++                        .first()
++                        .and_then(|&a| self.int_k(a))
++                        .is_some_and(|(_, c)| BUFFER_WRITES.contains(&c)),
++                    _ => false,
++                })
++        });
++        let facts = Facts {
++            effects: &effects,
++            always: &always,
++            home: &home,
++            first: &first,
++            writes_buffers,
++        };
++
++        // The multiplies with a uniform operand, and those operands.
++        let mut tagged: Vec<u32> = self
++            .tags
++            .iter()
++            .filter(|(i, t)| **t == Tag::Legacy && home.contains_key(i))
++            .map(|(i, _)| *i)
++            .collect();
++        tagged.sort_unstable();
++        let mut memo: HashMap<u32, bool> = HashMap::new();
++        let mut plain: HashMap<u32, u32> = HashMap::new();
++        let mut constant: HashMap<u32, u32> = HashMap::new();
++        let mut operands: Vec<V> = Vec::new();
++        let mut seen: HashSet<V> = HashSet::new();
++        for i in tagged {
++            let Some(V::Inst(m)) = self.legacy_site(i) else {
++                continue;
++            };
++            let Op::Bin(Bin::Mul, a, b) = self.insts[m as usize].op else {
++                continue;
++            };
++            let mut chosen = None;
++            for s in [a, b] {
++                if let V::Const(c) = s {
++                    if let Const::Float(bits) = self.consts[c as usize].1
++                        && bits & 0x7fff_ffff != 0
++                        && bits & 0x7f80_0000 != 0x7f80_0000
++                        && bits & 0x7f80_0000 != 0
++                    {
++                        chosen = Some(None);
++                        break;
++                    }
++                } else if self.uniform_value(s, &facts, &mut memo) {
++                    chosen = Some(Some(s));
++                    break;
++                }
++            }
++            if chosen.is_none()
++                && cfg!(feature = "diagnostics")
++                && std::env::var_os("LEILA_LEGACY_UNIFORM_TRACE").is_some()
++            {
++                let why: Vec<String> = [a, b]
++                    .iter()
++                    .map(|&s| self.blocker(s, &facts, &mut memo, 0))
++                    .collect();
++                eprintln!("uniform blocker: {} | {}", why[0], why[1]);
++            }
++            match chosen {
++                None => {}
++                Some(None) => {
++                    constant.insert(i, m);
++                }
++                Some(Some(s)) => {
++                    plain.insert(i, m);
++                    if seen.insert(s) {
++                        operands.push(s);
++                    }
++                }
++            }
++        }
++        // By a finite constant that is not zero: plain in place.
++        if !constant.is_empty() {
++            let to = |v: V| match v {
++                V::Inst(k) => constant.get(&k).map_or(v, |&m| V::Inst(m)),
++                _ => v,
++            };
++            for &b in &blocks {
++                for i in self.blocks[b]
++                    .phis
++                    .clone()
++                    .into_iter()
++                    .chain(self.blocks[b].body.clone())
++                {
++                    super::opt::map_operands(&mut self.insts[i as usize].op, to);
++                }
++                if let Some(Term::CondBr(c, t, f)) = self.blocks[b].term {
++                    self.blocks[b].term = Some(Term::CondBr(to(c), t, f));
++                }
++            }
++            for i in constant.keys() {
++                self.tags.remove(i);
++            }
++            stats.sites += constant.len() as u32;
++            TOTALS[1].fetch_add(constant.len() as u64, Ordering::Relaxed);
++        }
++        if plain.len() < min_sites() {
++            TOTALS[3].fetch_add(1, Ordering::Relaxed);
++            return stats;
++        }
++
++        // The entry: the operands again, the test, the branch.
++        let i1 = self.int(1);
++        let mut code: Vec<u32> = Vec::new();
++        let guard = {
++            // Each operand's bits shifted left by one (the sign gone): a normal finite number that is not zero has
++            // an exponent field from 1 to 254, so `(bits << 1) - 2^24 < 0xfe000000` unsigned. Integer arithmetic on
++            // uniform values runs on the scalar unit. A denormal operand refuses, as it may be read as zero.
++            let i32t = self.int(32);
++            let (k1, low, span) = (self.i32(1), self.i32(0x0100_0000), self.i32(0xfe00_0000));
++            let mut hoist_memo: HashMap<u32, V> = HashMap::new();
++            let mut all: Option<V> = None;
++            let z = self.opaque_zero(&mut code);
++            for &s in &operands {
++                let h = self.hoisted(s, z, &mut hoist_memo, &mut code);
++                let bits = self.make(i32t, Op::Cast(super::Cast::Bitcast, h));
++                let shifted = self.make(i32t, Op::Bin(Bin::Shl, V::Inst(bits), k1));
++                let moved = self.make(i32t, Op::Bin(Bin::Sub, V::Inst(shifted), low));
++                let ok = self.make(i1, Op::Cmp(pred::IULT, V::Inst(moved), span));
++                code.extend([bits, shifted, moved, ok]);
++                all = Some(match all {
++                    None => V::Inst(ok),
++                    Some(x) => {
++                        let both = self.make(i1, Op::Bin(Bin::And, x, V::Inst(ok)));
++                        code.push(both);
++                        V::Inst(both)
++                    }
++                });
++            }
++            all.unwrap_or_else(|| self.bool(true))
++        };
++
++        // The program as it was moves out of block 0, which becomes the new entry.
++        let e0 = self.new_block();
++        self.blocks.swap(0, e0);
++        let list: Vec<usize> = blocks
++            .iter()
++            .map(|&b| if b == 0 { e0 } else { b })
++            .collect();
++        for &b in &list {
++            let phis = self.blocks[b].phis.clone();
++            for p in phis {
++                if let Op::Phi(incoming) = &mut self.insts[p as usize].op {
++                    for (_, from) in incoming.iter_mut() {
++                        if *from == 0 {
++                            *from = e0;
++                        }
++                    }
++                }
++            }
++        }
++
++        // The copy, with the chosen products plain.
++        let mut bmap: HashMap<usize, usize> = HashMap::new();
++        for &b in &list {
++            let nb = self.new_block();
++            bmap.insert(b, nb);
++        }
++        let mut vmap: HashMap<u32, u32> = HashMap::new();
++        for &b in &list {
++            for &i in self.blocks[b]
++                .phis
++                .clone()
++                .iter()
++                .chain(&self.blocks[b].body.clone())
++            {
++                let inst = self.insts[i as usize].clone();
++                let c = self.make(inst.ty, inst.op);
++                if let Some(&t) = self.tags.get(&i) {
++                    self.tags.insert(c, t);
++                }
++                vmap.insert(i, c);
++            }
++        }
++        let mut use_map = vmap.clone();
++        for (&i, &m) in &plain {
++            use_map.insert(i, vmap[&m]);
++        }
++        let map_v = |v: V| match v {
++            V::Inst(k) => use_map.get(&k).map_or(v, |&c| V::Inst(c)),
++            _ => v,
++        };
++        for &b in &list {
++            let nb = bmap[&b];
++            let phis: Vec<u32> = self.blocks[b].phis.iter().map(|i| vmap[i]).collect();
++            let body: Vec<u32> = self.blocks[b].body.iter().map(|i| vmap[i]).collect();
++            for &c in phis.iter().chain(&body) {
++                let mut op = self.insts[c as usize].op.clone();
++                if let Op::Phi(incoming) = &mut op {
++                    incoming.retain(|(_, from)| bmap.contains_key(from));
++                    for (v, from) in incoming.iter_mut() {
++                        *v = map_v(*v);
++                        *from = bmap[from];
++                    }
++                } else {
++                    super::opt::map_operands(&mut op, map_v);
++                }
++                self.insts[c as usize].op = op;
++            }
++            let term = match self.blocks[b].term {
++                Some(Term::Br(t)) => Some(Term::Br(bmap[&t])),
++                Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(map_v(c), bmap[&t], bmap[&f])),
++                other => other,
++            };
++            self.blocks[nb].phis = phis;
++            self.blocks[nb].body = body;
++            self.blocks[nb].term = term;
++        }
++        for i in plain.keys() {
++            self.tags.remove(&vmap[i]);
++        }
++        // Diagnostics (`LEILA_LEGACY_UNIFORM_PROBE`): 1 always the copy, 2 always the program as it was.
++        let guard = match probe() {
++            1 => self.bool(true),
++            2 => self.bool(false),
++            3 => {
++                // A test that reads none of the operands and that the host compiler cannot fold.
++                code.clear();
++                let i32t = self.int(32);
++                let four = self.named_struct("dx.types.fouri32", vec![i32t; 4]);
++                let lane_index =
++                    self.dx_function("dx.op.waveGetLaneIndex", Attr::ReadOnly, i32t, &[]);
++                let ballot =
++                    self.dx_function("dx.op.waveActiveBallot", Attr::NoUnwind, four, &[i1]);
++                let (lane_code, ballot_code, one, zero_i, even) = (
++                    self.i32(111),
++                    self.i32(116),
++                    self.i32(1),
++                    self.i32(0),
++                    self.i32(0x5555_5555),
++                );
++                let lane = self.make(i32t, Op::Call(lane_index, vec![lane_code]));
++                let parity = self.make(i32t, Op::Bin(Bin::And, V::Inst(lane), one));
++                let odd = self.make(i1, Op::Cmp(pred::NE, V::Inst(parity), zero_i));
++                let mask = self.make(four, Op::Call(ballot, vec![ballot_code, V::Inst(odd)]));
++                let low = self.make(i32t, Op::Extract(V::Inst(mask), 0));
++                let int = self.make(i32t, Op::Bin(Bin::And, V::Inst(low), even));
++                let is = self.make(i1, Op::Cmp(pred::EQ, V::Inst(int), zero_i));
++                code.extend([lane, parity, odd, mask, low, int, is]);
++                V::Inst(is)
++            }
++            _ => guard,
++        };
++        self.blocks[0].body = code;
++        self.blocks[0].term = Some(Term::CondBr(guard, bmap[&e0], e0));
++
++        stats.sites += plain.len() as u32;
++        stats.operands = operands.len() as u32;
++        TOTALS[0].fetch_add(1, Ordering::Relaxed);
++        if barriers {
++            TOTALS[4].fetch_add(1, Ordering::Relaxed);
++        }
++        TOTALS[1].fetch_add(u64::from(stats.sites), Ordering::Relaxed);
++        TOTALS[2].fetch_add(u64::from(stats.operands), Ordering::Relaxed);
++        stats
++    }
++}
+diff --git a/crates/leila-shader/src/emit/bitcode/legacy_wave.rs b/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+index c54b04d..b7ed741 100644
+--- a/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
++++ b/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+@@ -843,7 +843,9 @@ mod tests {
+         [acc, u, p]
+     }
+ 
+-    fn build_flow(bits: u32) -> HostShader {
++    /// `shaped`: as the compute shaders the whole-program form refuses: a store ahead of the multiplies and an early
++    /// return for every lane whose id ends in 7 (64 a group), so the speculated region lies between side effects.
++    fn build_flow(bits: u32, shaped: bool) -> HostShader {
+         let old = TEST_RDNA.replace(Some(bits));
+         let dxil = with_shader_opt(super::super::opt::DEFAULT, || {
+             let mut s = Shader::new(false);
+@@ -863,12 +865,28 @@ mod tests {
+             let one = s.m.f32(1.0f32.to_bits());
+             let twof = s.m.f32(2.0f32.to_bits());
+             let half = s.m.f32(0.5f32.to_bits());
+-            let p = site(&mut s, e, x, y);
+-            let q = s.m.bin(e, Bin::Add, p, one);
+-            let r = site(&mut s, e, q, x);
+-            let small = s.m.cmp(e, pred::OLT, r, twof);
++            let stride = s.m.i32(if shaped { 16 } else { 12 });
++            let out = s.m.bin(e, Bin::Mul, tid, stride);
++            let m0 = if shaped {
++                let (k7, k63, one_word) = (s.m.i32(7), s.m.i32(63), s.m.i8(1));
++                let word3 = s.m.bin(e, Bin::Add, out, k12);
++                let xb = s.m.cast(e, Cast::Bitcast, x, i32t);
++                s.op(e, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[dst, word3, undef, xb, undef, undef, undef, one_word, k4]);
++                let low = s.m.bin(e, Bin::And, tid, k63);
++                let leave = s.m.cmp(e, pred::EQ, low, k7);
++                let (early, main) = (s.m.new_block(), s.m.new_block());
++                s.m.terminate(e, Term::CondBr(leave, early, main));
++                s.m.terminate(early, Term::Ret);
++                main
++            } else {
++                e
++            };
++            let p = site(&mut s, m0, x, y);
++            let q = s.m.bin(m0, Bin::Add, p, one);
++            let r = site(&mut s, m0, q, x);
++            let small = s.m.cmp(m0, pred::OLT, r, twof);
+             let (a, b, h, last) = (s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block());
+-            s.m.terminate(e, Term::CondBr(small, a, b));
++            s.m.terminate(m0, Term::CondBr(small, a, b));
+             let a1 = site(&mut s, a, r, y);
+             let a2 = site(&mut s, a, a1, x);
+             s.m.terminate(a, Term::Br(h));
+@@ -886,7 +904,6 @@ mod tests {
+             s.m.set_phi(acc, vec![(a2, a), (b2, b), (acc2, h)]);
+             s.m.terminate(h, Term::CondBr(again, h, last));
+             let u = site(&mut s, last, acc2, q);
+-            let out = s.m.bin(last, Bin::Mul, tid, k12);
+             let words: Vec<V> = [acc2, u, p].iter().map(|&v| s.m.cast(last, Cast::Bitcast, v, i32t)).collect();
+             s.op(
+                 last,
+@@ -924,10 +941,10 @@ mod tests {
+     #[test]
+     fn speculated_multiplies_match_the_console_on_the_gpu() {
+         let before = super::totals();
+-        let fast = build(rdna::ALL);
++        let fast = build(rdna::ALL & !rdna::LEGACY_UNIFORM);
+         let after = super::totals();
+         assert!(after[2] > before[2], "no segment speculated: {before:?} -> {after:?}");
+-        let exact = build(rdna::ALL & !rdna::LEGACY_WAVE);
++        let exact = build(rdna::ALL & !rdna::LEGACY_WAVE & !rdna::LEGACY_UNIFORM);
+         if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
+             for s in [&fast, &exact] {
+                 let mut copy = s.dxil.clone();
+@@ -960,14 +977,143 @@ mod tests {
+         }
+     }
+ 
++    /// `[r, t, w]` of [`build_uniform`] for one lane: `s1`, `s2` the same for every lane.
++    fn reference_uniform(x: f32, y: f32, s1: f32, s2: f32) -> [f32; 3] {
++        let p = legacy(x, s1);
++        let q = legacy(y, s2) + p;
++        let r = legacy(q, s1);
++        let t = legacy(r + 1.0, s2);
++        let w = legacy(p, q);
++        [r, t, w]
++    }
++
++    /// Four DX9 multiplies by `s1` or `s2`, read from the end of the read-only buffer at a constant address, and one
++    /// of two per-lane values.
++    fn build_uniform(bits: u32) -> HostShader {
++        let old = TEST_RDNA.replace(Some(bits));
++        let dxil = with_shader_opt(super::super::opt::DEFAULT, || {
++            let mut s = Shader::new(false);
++            s.threads = Some([64, 1, 1]);
++            s.user_data = 4;
++            let (e, i32t) = (s.entry, s.t.i32);
++            let (k0, k1, k4, k8, k12) = (s.m.i32(0), s.m.i32(1), s.m.i32(4), s.m.i32(8), s.m.i32(12));
++            let tid = s.op(e, "threadId.i32", Attr::ReadNone, i32t, 93, &[k0]);
++            let src = s.heap_handle(e, k0, false, false, (11, 0));
++            let dst = s.heap_handle(e, k1, false, false, (11 | 0x1000, 0));
++            let at = s.m.bin(e, Bin::Mul, tid, k8);
++            let (undef, two, all3) = (s.m.undef(i32t), s.m.i8(3), s.m.i8(7));
++            let res = s.t.res_ret;
++            let pair = s.op(e, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[src, at, undef, two, k4]);
++            let x = s.m.extract(e, pair, 0);
++            let y = s.m.extract(e, pair, 1);
++            let end = s.m.i32((8 * LANES) as u32);
++            let consts = s.op(e, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[src, end, undef, two, k4]);
++            let s1 = s.m.extract(e, consts, 0);
++            let s2 = s.m.extract(e, consts, 1);
++            let one = s.m.f32(1.0f32.to_bits());
++            let p = site(&mut s, e, x, s1);
++            let a = site(&mut s, e, y, s2);
++            let q = s.m.bin(e, Bin::Add, a, p);
++            let r = site(&mut s, e, q, s1);
++            let r1 = s.m.bin(e, Bin::Add, r, one);
++            let tt = site(&mut s, e, r1, s2);
++            let w = site(&mut s, e, p, q);
++            let out = s.m.bin(e, Bin::Mul, tid, k12);
++            let words: Vec<V> = [r, tt, w].iter().map(|&v| s.m.cast(e, Cast::Bitcast, v, i32t)).collect();
++            s.op(
++                e,
++                "rawBufferStore.i32",
++                Attr::NoUnwind,
++                s.t.void,
++                140,
++                &[dst, out, undef, words[0], words[1], words[2], undef, all3, k4],
++            );
++            s.m.terminate(e, Term::Ret);
++            s.finish()
++        });
++        TEST_RDNA.set(old);
++        HostShader {
++            ray_queries: Default::default(),
++            stage: HwStage::Cs,
++            dxil,
++            user_data: (0..4)
++                .map(|d| crate::emit::UserData { index: d, slot: 0, root: RootType::Constants, dword: d })
++                .collect(),
++            samplers: Vec::new(),
++            static_samplers: Vec::new(),
++            root_cbvs: Vec::new(),
++            root_srvs: Vec::new(),
++            root_uavs: Vec::new(),
++            root_indexed_views: Vec::new(),
++        }
++    }
++
++    #[test]
++    fn uniform_operand_copies_match_the_console_on_the_gpu() {
++        let before = super::super::legacy_uniform::totals();
++        let fast = build_uniform(rdna::LEGACY | rdna::LEGACY_UNIFORM);
++        let after = super::super::legacy_uniform::totals();
++        assert!(after[0] > before[0], "no program copied: {before:?} -> {after:?}");
++        assert!(after[1] >= before[1] + 4, "fewer than the four multiplies made plain: {before:?} -> {after:?}");
++        assert!(after[2] == before[2] + 2, "not the two operands tested: {before:?} -> {after:?}");
++        let exact = build_uniform(rdna::LEGACY);
++        if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
++            for s in [&fast, &exact] {
++                let mut copy = s.dxil.clone();
++                v.validate(&mut copy).expect("dxil.dll validation");
++            }
++        }
++        let host = match Host::new(false) {
++            Ok(h) => h,
++            Err(e) => {
++                eprintln!("no SM 6.6 hardware device; skipped ({e})");
++                return;
++            }
++        };
++        let pairs = [
++            (2.5f32, -0.75f32),
++            (0.0, 1.5),
++            (-3.0, -0.0),
++            (f32::INFINITY, 2.0),
++            (1.0, f32::NEG_INFINITY),
++            (f32::NAN, 0.5),
++            (3e38, 3e38),
++        ];
++        for (s1, s2) in pairs {
++            let mut data = inputs();
++            data.extend([s1.to_bits(), s2.to_bits()]);
++            let run = |s: &HostShader| {
++                let (root, pso) = host.compute_pipeline(s).unwrap();
++                let views = [View::RawRange { data: &data, first: 0, count: data.len() as u32, uav: false }, View::RawUav(3 * LANES as u32)];
++                host.dispatch(&root, &pso, &Dispatch { roots: vec![(0, Root::Constants(vec![0; 4]))], views: &views, samplers: &[], groups: [(LANES / 64) as u32, 1, 1] })
++                    .unwrap()
++                    .remove(0)
++            };
++            let (got, got_exact) = (run(&fast), run(&exact));
++            for i in 0..LANES {
++                let (x, y) = (f32::from_bits(data[2 * i]), f32::from_bits(data[2 * i + 1]));
++                let want = reference_uniform(x, y, s1, s2).map(f32::to_bits);
++                for k in 0..3 {
++                    assert!(
++                        same(got[3 * i + k], want[k]),
++                        "s1 {s1} s2 {s2} lane {i} value {k}: x {x} y {y}: copied {:#010x} console {:#010x}",
++                        got[3 * i + k],
++                        want[k]
++                    );
++                    assert!(same(got_exact[3 * i + k], want[k]), "s1 {s1} s2 {s2} lane {i} value {k}: exact form {:#010x} console {:#010x}", got_exact[3 * i + k], want[k]);
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn whole_program_speculation_matches_the_console_on_the_gpu() {
+         let before = super::super::legacy_whole::totals();
+-        let fast = build_flow(rdna::LEGACY | rdna::LEGACY_WHOLE);
++        let fast = build_flow(rdna::LEGACY | rdna::LEGACY_WHOLE, false);
+         let after = super::super::legacy_whole::totals();
+         assert!(after[0] > before[0], "no program speculated: {before:?} -> {after:?}");
+-        assert!(after[1] >= before[1] + 8, "fewer than the eight multiplies made plain: {before:?} -> {after:?}");
+-        let exact = build_flow(rdna::LEGACY);
++        assert!(after[2] >= before[2] + 8, "fewer than the eight multiplies made plain: {before:?} -> {after:?}");
++        let exact = build_flow(rdna::LEGACY, false);
+         if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
+             for s in [&fast, &exact] {
+                 let mut copy = s.dxil.clone();
+@@ -999,4 +1145,45 @@ mod tests {
+             }
+         }
+     }
++
++    #[test]
++    fn region_speculation_between_side_effects_matches_the_console_on_the_gpu() {
++        let before = super::super::legacy_whole::totals();
++        let fast = build_flow(rdna::LEGACY | rdna::LEGACY_WHOLE, true);
++        let after = super::super::legacy_whole::totals();
++        assert!(after[1] > before[1], "no region speculated: {before:?} -> {after:?}");
++        assert!(after[2] >= before[2] + 8, "fewer than the eight multiplies made plain: {before:?} -> {after:?}");
++        let exact = build_flow(rdna::LEGACY, true);
++        if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
++            for s in [&fast, &exact] {
++                let mut copy = s.dxil.clone();
++                v.validate(&mut copy).expect("dxil.dll validation");
++            }
++        }
++        let host = match Host::new(false) {
++            Ok(h) => h,
++            Err(e) => {
++                eprintln!("no SM 6.6 hardware device; skipped ({e})");
++                return;
++            }
++        };
++        let data = inputs();
++        let run = |s: &HostShader| {
++            let (root, pso) = host.compute_pipeline(s).unwrap();
++            let views = [View::RawRange { data: &data, first: 0, count: data.len() as u32, uav: false }, View::RawUav(4 * LANES as u32)];
++            host.dispatch(&root, &pso, &Dispatch { roots: vec![(0, Root::Constants(vec![0; 4]))], views: &views, samplers: &[], groups: [(LANES / 64) as u32, 1, 1] })
++                .unwrap()
++                .remove(0)
++        };
++        let (got, got_exact) = (run(&fast), run(&exact));
++        for i in 0..LANES {
++            let (x, y) = (f32::from_bits(data[2 * i]), f32::from_bits(data[2 * i + 1]));
++            let flow = reference_flow(x, y).map(f32::to_bits);
++            let want = if i % 64 == 7 { [0, 0, 0, data[2 * i]] } else { [flow[0], flow[1], flow[2], data[2 * i]] };
++            for k in 0..4 {
++                assert!(same(got[4 * i + k], want[k]), "lane {i} word {k}: x {x} y {y}: speculated {:#010x} console {:#010x}", got[4 * i + k], want[k]);
++                assert!(same(got_exact[4 * i + k], want[k]), "lane {i} word {k}: exact form {:#010x} console {:#010x}", got_exact[4 * i + k], want[k]);
++            }
++        }
++    }
+ }
+diff --git a/crates/leila-shader/src/emit/bitcode/legacy_whole.rs b/crates/leila-shader/src/emit/bitcode/legacy_whole.rs
+index 1d34ec5..03f5d9a 100644
+--- a/crates/leila-shader/src/emit/bitcode/legacy_whole.rs
++++ b/crates/leila-shader/src/emit/bitcode/legacy_whole.rs
+@@ -1,69 +1,92 @@
+-//! Whole-program speculation of DX9 multiplies (`v_mul_legacy_f32`).
++//! Region speculation of DX9 multiplies (`v_mul_legacy_f32`).
+ //!
+ //! [`legacy_wave`](super::legacy_wave) speculates per segment and pays for it in registers: a recomputation inside
+-//! the program needs the segment's inputs kept until its branch. Here the program runs twice at most. A program
+-//! whose side effects (stores, atomics, writes, outputs) all sit in its one returning block, after everything else,
+-//! is cloned whole before anything changes: the clone is the exact program. The original becomes the fast program:
+-//! every tagged DX9 multiply ([`Tag::Legacy`]) is its plain product. Where the side effects begin,
++//! the program needs the segment's inputs kept until its branch. Here a whole region runs twice at most. A region
++//! is a stretch of the program with one way in and one way out and no side effect (store, atomic, write, output,
++//! barrier) inside: from a point of block `a` to a point of block `b`, `b` post-dominating `a`, every block between
++//! reached only from inside, and no path back into it but through `a`. The program whose side effects all sit in
++//! its last block is one region; a compute shader's span between its first loads and its stores is another. The
++//! region is cloned before anything changes: the clone is the exact region. The original becomes the fast region:
++//! every tagged DX9 multiply ([`Tag::Legacy`]) is its plain product. At the region's end
+ //! `waveAnyTrue(isnan(acc))` (widened over each quad first in a pixel shader with derivatives, so helper lanes
+-//! count) branches to the exact program; both arrive at one block that holds the side effects, whose operands come
+-//! from phis over the two programs.
++//! count) branches to the exact region; both arrive at one block that holds the rest of `b`, whose operands come
++//! from phis over the two.
+ //!
+ //! Exact: a plain product that is not NaN equals the DX9 multiply (up to the sign of a zero, which the RDNA lowering
+ //! already gives up), and arithmetic keeps a NaN operand NaN. So a product that differs from its DX9 value stays NaN
+ //! along its arithmetic uses and can only be lost, or decide anything, at another kind of use: a compare, a min or
+-//! max, a conversion, a sample, a cross-lane operation, a side effect. Each value that reaches such a use is tested
+-//! where it is made: `acc = mad(v, z, acc)`, `z` a uniform zero the host compiler cannot know. If no tested value of
+-//! any lane is NaN, every value the fast program uses equals its exact value, by induction over the execution;
+-//! otherwise the whole wave runs the exact program. Values the side effects read are taken from the exact program
+-//! when they could differ: everything a product, a phi, a load, a cross-lane or derivative operation or any call
+-//! that is not pure reaches. Any other value is the same computation on the same inputs in both, and the fast
+-//! program dominates the side effects, so it is read from there.
++//! max, a conversion, a sample, a cross-lane operation, a use after the region. Each value that reaches such a use
++//! is tested where it is made: `acc = mad(v, s, acc)`, `s` a uniform 2^-100 the host compiler cannot know. If no tested
++//! value of any lane is NaN, every value the fast region uses equals its exact value, by induction over the
++//! execution; otherwise the lanes at the region's end, the same lanes that entered it, run the exact region. Nothing
++//! was written in between, so running it again is running it once. Values used after the region are taken from the
++//! exact region when they could differ: everything a product, a phi, a load, a cross-lane or derivative operation or
++//! any call that is not pure reaches. Any other value is the same computation on the same inputs in both, and the
++//! fast region dominates the region's end, so it is read from there.
+ //!
+-//! The fast program keeps a product and about one instruction of test in four multiplies where the exact form
+-//! takes three or four. The exact program's per-lane inputs are ORed with `z`, so the host compiler finds none of
+-//! its computations equal to the fast program's and keeps no fast value for it: its registers are its own.
++//! The fast region keeps a product and about one instruction of test in four multiplies where the exact form
++//! takes three or four. The exact region's per-lane inputs are ORed with `z` (operations of constant operands, such
++//! as inputs and thread ids, are issued again first), so the host compiler finds none of its computations equal to
++//! the fast region's and keeps no fast value for it: its registers are its own, beyond the values from before the
++//! region that it reads.
+ //!
+ //! On with the RDNA float lowering: `LEILA_RDNA_FLOAT` bit 64 (`rdna::LEGACY_WHOLE`).
+ use std::collections::{HashMap, HashSet};
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ use super::opt::Effect;
+-use super::{Attr, Bin, Cast, Module, Op, Tag, Term, TypeDef, V, for_each_operand, pred, successors};
++use super::{
++    Attr, Bin, Cast, Module, Op, Tag, Term, TypeDef, V, for_each_operand, pred, successors,
++};
+ 
+-/// Programs with fewer DX9 multiplies are left alone: the test at the end and the doubled code cost more.
++/// Regions with fewer DX9 multiplies are left alone: the test at the end and the doubled code cost more.
+ fn min_sites() -> usize {
+     static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+-    *MIN.get_or_init(|| std::env::var("LEILA_LEGACY_WHOLE_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8))
++    *MIN.get_or_init(|| {
++        std::env::var("LEILA_LEGACY_WHOLE_MIN")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(8)
++    })
+ }
+ 
+ /// Diagnostics builds only, never the title's output: `LEILA_LEGACY_WHOLE_PROBE=1` writes plain products with no
+-/// test and no exact program, to measure what plain products alone cost the host compiler in registers.
++/// test and no exact region, `2` the tests and a discard (pixel shaders) or a return (others) where the exact region
++/// would run, to measure what each costs the host compiler; `3` everything but the exact region is never entered
++/// (wrong wherever a product is NaN), to measure in the game what running it costs; `4` as `2` with no test; `6`-`8` the exact region's inputs not ORed, partly, or replaced by uniform
++/// stand-ins; `9` tests as NaN compares ORed in a lane mask; `11` as `0` with no test.
+ fn probe() -> u32 {
+     if !cfg!(feature = "diagnostics") {
+         return 0;
+     }
+     static PROBE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+-    *PROBE.get_or_init(|| std::env::var("LEILA_LEGACY_WHOLE_PROBE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
++    *PROBE.get_or_init(|| {
++        std::env::var("LEILA_LEGACY_WHOLE_PROBE")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(0)
++    })
+ }
+ 
+ /// DXIL operations that return NaN for a NaN operand: FAbs, Exp, Log, Sqrt, Rsqrt, the four roundings, FMad, Dot2-4.
+ const KEEPS_NAN: [u64; 13] = [6, 21, 23, 24, 25, 26, 27, 28, 29, 46, 54, 55, 56];
+ 
++/// At most this many regions of one program.
++const MAX_REGIONS: usize = 8;
++
+ /// Why a program was left exact.
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+ pub(crate) enum Refused {
+     #[default]
+     No,
+     FewSites,
+-    Returns,
+-    SideEffects,
+     Joins,
+ }
+ 
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+ pub(crate) struct Whole {
+     pub sites: u32,
++    pub regions: u32,
+     pub covered: u32,
+     pub tests: u32,
+     pub joined: u32,
+@@ -72,15 +95,36 @@ pub(crate) struct Whole {
+ 
+ static TOTALS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+ 
+-/// Totals over every translation of the process: programs speculated, multiplies made plain, NaN tests, values
+-/// joined at the side effects; then programs refused for few multiplies, several returns, side effects ahead of the
+-/// last block, joins of other than numbers.
++/// Totals over every translation of the process: programs speculated, regions, multiplies made plain, NaN tests,
++/// values joined after the regions; programs with DX9 multiplies but no region of enough, regions refused for a
++/// join of other than a number.
+ pub fn totals() -> [u64; 8] {
+     std::array::from_fn(|i| TOTALS[i].load(Ordering::Relaxed))
+ }
+ 
++/// From a point of `a` (`ia`, after its phis) to a point of `b` (`ib`); `blocks` has `a` first and `b` last.
++#[derive(Debug, Clone)]
++struct Region {
++    a: usize,
++    ia: usize,
++    b: usize,
++    ib: usize,
++    blocks: Vec<usize>,
++    sites: usize,
++}
++
++/// The uniform zero: the ballot of the odd lanes ANDed with the even lanes' bits. Not a wave reduction
++/// (`waveActiveBit`): the host compiler gives those whole-wave registers of their own at the top of the file, which
++/// took 57724872 from 45 VGPRs to 98.
++struct Zero {
++    int: u32,
++    /// 2^-100 from the same zero: the scale of a test, so an infinity stays an infinity (only NaN is wrong).
++    tiny: u32,
++    code: Vec<u32>,
++}
++
+ impl Module {
+-    fn side_effect(&self, effects: &[super::opt::Effect], i: u32) -> bool {
++    pub(super) fn side_effect(&self, effects: &[Effect], i: u32) -> bool {
+         let inst = &self.insts[i as usize];
+         match &inst.op {
+             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) | Op::VolatileLoad(..) => true,
+@@ -93,93 +137,392 @@ impl Module {
+         }
+     }
+ 
+-    /// Speculates the whole program's tagged DX9 multiplies; `pixel`: a pixel shader (its helper lanes feed
+-    /// derivatives).
+-    pub(crate) fn legacy_whole(&mut self, pixel: bool) -> Whole {
+-        let mut stats = Whole::default();
+-        let reached = self.reached();
+-        let effects = self.effects();
++    /// Immediate post-dominators; index `blocks.len()` stands for the exit after every returning block.
++    pub(super) fn post_dominators(
++        &self,
++        reached: &[bool],
++        preds: &[Vec<usize>],
++    ) -> Vec<Option<usize>> {
+         let n = self.blocks.len();
+-        let blocks: Vec<usize> = (0..n).filter(|&b| reached[b]).collect();
+-        let has_legacy = self.tags.values().any(|t| *t == Tag::Legacy);
+-        let refuse = |mut stats: Whole, why: Refused| {
+-            stats.refused = why;
+-            if has_legacy {
+-                TOTALS[3 + why as usize].fetch_add(1, Ordering::Relaxed);
+-            }
+-            stats
++        let exit = n;
++        let forward = |b: usize| -> Vec<usize> {
++            match self.blocks[b].term {
++                Some(Term::Ret) => vec![exit],
++                t => successors(t).to_vec(),
++            }
+         };
+-
+-        // The one returning block, and no side effect elsewhere.
+-        let rets: Vec<usize> = blocks.iter().copied().filter(|&b| matches!(self.blocks[b].term, Some(Term::Ret))).collect();
+-        let [x] = rets[..] else { return refuse(stats, Refused::Returns) };
+-        for &b in &blocks {
+-            for &i in &self.blocks[b].body {
+-                if let Op::Call(f, _) = &self.insts[i as usize].op
+-                    && self.funcs[*f as usize].attr == Some(Attr::NoDuplicate)
+-                {
+-                    return refuse(stats, Refused::SideEffects);
++        let rets: Vec<usize> = (0..n)
++            .filter(|&b| reached[b] && matches!(self.blocks[b].term, Some(Term::Ret)))
++            .collect();
++        // Postorder of the reversed graph from the exit.
++        let mut number = vec![usize::MAX; n + 1];
++        let mut order = Vec::with_capacity(n + 1);
++        let mut seen = vec![false; n + 1];
++        let mut stack: Vec<(usize, usize)> = vec![(exit, 0)];
++        seen[exit] = true;
++        while let Some(top) = stack.last_mut() {
++            let (v, k) = *top;
++            top.1 += 1;
++            let next = if v == exit {
++                rets.get(k).copied()
++            } else {
++                preds[v].get(k).copied()
++            };
++            match next {
++                Some(p) if reached[p] && !seen[p] => {
++                    seen[p] = true;
++                    stack.push((p, 0));
+                 }
+-                if b != x && self.side_effect(&effects, i) {
+-                    return refuse(stats, Refused::SideEffects);
++                Some(_) => {}
++                None => {
++                    number[v] = order.len();
++                    order.push(v);
++                    stack.pop();
+                 }
+             }
+         }
+-        let x_body = self.blocks[x].body.clone();
+-        let split = x_body.iter().position(|&i| self.side_effect(&effects, i)).unwrap_or(x_body.len());
+-        let tail: Vec<u32> = x_body[split..].to_vec();
+-        let tail_set: HashSet<u32> = tail.iter().copied().collect();
+-
+-        // The multiplies ahead of the side effects.
+-        let mut placed: HashSet<u32> = HashSet::new();
+-        for &b in &blocks {
+-            let body = &self.blocks[b].body;
+-            let end = if b == x { split } else { body.len() };
+-            placed.extend(body[..end].iter().copied());
+-        }
+-        let mut tagged: Vec<u32> = self.tags.iter().filter(|(_, t)| **t == Tag::Legacy).map(|(i, _)| *i).collect();
+-        tagged.sort_unstable();
+-        let mut sites: HashMap<u32, V> = HashMap::new();
+-        for i in tagged {
+-            if placed.contains(&i)
+-                && let Some(m) = self.legacy_site(i)
+-            {
+-                sites.insert(i, m);
++        let mut idom: Vec<Option<usize>> = vec![None; n + 1];
++        idom[exit] = Some(exit);
++        let intersect = |idom: &[Option<usize>], mut x: usize, mut y: usize| {
++            while x != y {
++                while number[x] < number[y] {
++                    x = idom[x].unwrap();
++                }
++                while number[y] < number[x] {
++                    y = idom[y].unwrap();
++                }
++            }
++            x
++        };
++        let mut changed = true;
++        while changed {
++            changed = false;
++            for &v in order.iter().rev() {
++                if v == exit {
++                    continue;
++                }
++                let mut new: Option<usize> = None;
++                for s in forward(v) {
++                    if idom[s].is_some() {
++                        new = Some(new.map_or(s, |c| intersect(&idom, s, c)));
++                    }
++                }
++                if new.is_some() && idom[v] != new {
++                    idom[v] = new;
++                    changed = true;
++                }
+             }
+         }
+-        stats.sites = sites.len() as u32;
+-        if sites.len() < min_sites() {
+-            return refuse(stats, Refused::FewSites);
++        idom
++    }
++
++    /// The region with the most multiplies, outside `used` and not `rejected`.
++    fn find_region(
++        &self,
++        reached: &[bool],
++        effects: &[Effect],
++        sites: &HashMap<u32, V>,
++        used: &HashSet<usize>,
++        rejected: &HashSet<(usize, usize, usize, usize)>,
++    ) -> Option<Region> {
++        let n = self.blocks.len();
++        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
++        for b in (0..n).filter(|&b| reached[b]) {
++            for &s in successors(self.blocks[b].term).iter() {
++                preds[s].push(b);
++            }
+         }
+-        let fast = |v: V| match v {
+-            V::Inst(i) => sites.get(&i).copied().unwrap_or(v),
+-            _ => v,
++        let ipdom = self.post_dominators(reached, &preds);
++        let effects_at: Vec<Vec<usize>> = (0..n)
++            .map(|b| {
++                if !reached[b] {
++                    return Vec::new();
++                }
++                self.blocks[b]
++                    .body
++                    .iter()
++                    .enumerate()
++                    .filter(|(_, i)| self.side_effect(effects, **i))
++                    .map(|(k, _)| k)
++                    .collect()
++            })
++            .collect();
++        let counts: Vec<Vec<usize>> = (0..n)
++            .map(|b| {
++                let mut c = vec![0];
++                for i in &self.blocks[b].body {
++                    c.push(c.last().unwrap() + usize::from(sites.contains_key(i)));
++                }
++                c
++            })
++            .collect();
++        let between = |b: usize, lo: usize, hi: usize| counts[b][hi] - counts[b][lo];
++        let returns = |b: usize| matches!(self.blocks[b].term, Some(Term::Ret));
++        let mut best: Option<Region> = None;
++        let mut consider = |r: Region| {
++            if r.sites < min_sites() || rejected.contains(&(r.a, r.ia, r.b, r.ib)) {
++                return;
++            }
++            if best.as_ref().is_none_or(|x| {
++                r.sites > x.sites || r.sites == x.sites && r.blocks.len() < x.blocks.len()
++            }) {
++                best = Some(r);
++            }
+         };
+-        if probe() == 1 {
+-            for &b in &blocks {
+-                let ids: Vec<u32> = self.blocks[b].phis.iter().chain(&self.blocks[b].body).copied().collect();
+-                for i in ids {
+-                    super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++        for a in (0..n).filter(|&a| reached[a] && !used.contains(&a)) {
++            let len = self.blocks[a].body.len();
++            // Within the block, between its side effects.
++            let mut lo = 0;
++            for &s in effects_at[a].iter().chain(std::iter::once(&len)) {
++                if s > lo {
++                    consider(Region {
++                        a,
++                        ia: lo,
++                        b: a,
++                        ib: s,
++                        blocks: vec![a],
++                        sites: between(a, lo, s),
++                    });
++                }
++                lo = s + 1;
++            }
++            // To each block that post-dominates it, while nothing between writes.
++            if returns(a) {
++                continue;
++            }
++            let ia = effects_at[a].last().map_or(0, |&s| s + 1);
++            let mut inside: HashSet<usize> = HashSet::from([a]);
++            let mut order = vec![a];
++            let mut sites_inside = between(a, ia, len);
++            let mut queue: Vec<usize> = Vec::new();
++            let mut bad = false;
++            for &s in successors(self.blocks[a].term).iter() {
++                bad |= s == a;
++                queue.push(s);
++            }
++            let mut end = ipdom[a];
++            while let Some(b) = end.filter(|&b| b < n) {
++                let mut at_end = Vec::new();
++                while let Some(v) = queue.pop() {
++                    if v == b {
++                        at_end.push(v);
++                        continue;
++                    }
++                    if inside.contains(&v) {
++                        continue;
++                    }
++                    if used.contains(&v) || !effects_at[v].is_empty() || returns(v) {
++                        bad = true;
++                        break;
++                    }
++                    inside.insert(v);
++                    order.push(v);
++                    sites_inside += between(v, 0, self.blocks[v].body.len());
++                    for &s in successors(self.blocks[v].term).iter() {
++                        bad |= s == a;
++                        queue.push(s);
++                    }
++                }
++                if bad {
++                    break;
++                }
++                queue.extend(at_end);
++                let single_entry = order
++                    .iter()
++                    .skip(1)
++                    .chain(std::iter::once(&b))
++                    .all(|&v| preds[v].iter().all(|p| inside.contains(p)));
++                let ib = effects_at[b]
++                    .first()
++                    .copied()
++                    .unwrap_or(self.blocks[b].body.len());
++                if single_entry && !used.contains(&b) {
++                    let mut blocks = order.clone();
++                    blocks.push(b);
++                    consider(Region {
++                        a,
++                        ia,
++                        b,
++                        ib,
++                        blocks,
++                        sites: sites_inside + between(b, 0, ib),
++                    });
++                }
++                if used.contains(&b) || !effects_at[b].is_empty() || returns(b) {
++                    break;
+                 }
+-                if let Some(Term::CondBr(c, t, f)) = self.blocks[b].term {
+-                    self.blocks[b].term = Some(Term::CondBr(fast(c), t, f));
++                inside.insert(b);
++                order.push(b);
++                sites_inside += between(b, 0, self.blocks[b].body.len());
++                for &s in successors(self.blocks[b].term).iter() {
++                    bad |= s == a;
++                    queue.push(s);
+                 }
++                end = ipdom[b];
+             }
+-            stats.covered = sites.len() as u32;
++        }
++        best
++    }
++
++    /// Speculates the program's tagged DX9 multiplies, region by region; `pixel`: a pixel shader (its helper lanes
++    /// feed derivatives).
++    pub(crate) fn legacy_whole(&mut self, pixel: bool) -> Whole {
++        let mut stats = Whole::default();
++        if !self.tags.values().any(|t| *t == Tag::Legacy) {
+             return stats;
+         }
++        let mut zero: Option<Zero> = None;
++        let mut used: HashSet<usize> = HashSet::new();
++        let mut rejected: HashSet<(usize, usize, usize, usize)> = HashSet::new();
++        for _ in 0..MAX_REGIONS + 4 {
++            if stats.regions as usize >= MAX_REGIONS {
++                break;
++            }
++            let reached = self.reached();
++            let effects = self.effects();
++            let mut tagged: Vec<u32> = self
++                .tags
++                .iter()
++                .filter(|(_, t)| **t == Tag::Legacy)
++                .map(|(i, _)| *i)
++                .collect();
++            tagged.sort_unstable();
++            let sites: HashMap<u32, V> = tagged
++                .into_iter()
++                .filter_map(|i| self.legacy_site(i).map(|m| (i, m)))
++                .collect();
++            if stats.regions == 0 {
++                stats.sites = sites.len() as u32;
++            }
++            let Some(region) = self.find_region(&reached, &effects, &sites, &used, &rejected)
++            else {
++                break;
++            };
++            match self.speculate_region(
++                &region, pixel, &reached, &effects, &sites, &mut zero, &mut stats,
++            ) {
++                Ok(new) => used.extend(new),
++                Err(why) => {
++                    stats.refused = why;
++                    TOTALS[6].fetch_add(1, Ordering::Relaxed);
++                    rejected.insert((region.a, region.ia, region.b, region.ib));
++                }
++            }
++        }
++        if let Some(z) = zero {
++            self.blocks[0].body.splice(0..0, z.code);
++        }
++        if stats.regions == 0 {
++            if stats.refused == Refused::No {
++                stats.refused = Refused::FewSites;
++            }
++            TOTALS[5].fetch_add(1, Ordering::Relaxed);
++        } else {
++            stats.refused = Refused::No;
++            for (total, n) in
++                TOTALS
++                    .iter()
++                    .zip([1, stats.regions, stats.covered, stats.tests, stats.joined])
++            {
++                total.fetch_add(u64::from(n), Ordering::Relaxed);
++            }
++        }
++        stats
++    }
+ 
+-        // Values that may differ between the two programs: the closure, over operands, of the products, phis,
+-        // loads and every call that is not pure.
+-        let mut differs: HashSet<u32> = HashSet::new();
++    fn zero(&mut self, zero: &mut Option<Zero>) -> (u32, u32) {
++        if let Some(z) = zero {
++            return (z.int, z.tiny);
++        }
++        let (i32t, i1, float) = (self.int(32), self.int(1), self.float());
++        let four = self.named_struct("dx.types.fouri32", vec![i32t; 4]);
++        let lane_index = self.dx_function("dx.op.waveGetLaneIndex", Attr::ReadOnly, i32t, &[]);
++        let ballot = self.dx_function("dx.op.waveActiveBallot", Attr::NoUnwind, four, &[i1]);
++        let (lane_code, ballot_code, one, zero_i) =
++            (self.i32(111), self.i32(116), self.i32(1), self.i32(0));
++        let even_bits = self.i32(0x5555_5555);
++        let lane = self.make(i32t, Op::Call(lane_index, vec![lane_code]));
++        let parity = self.make(i32t, Op::Bin(Bin::And, V::Inst(lane), one));
++        let odd = self.make(i1, Op::Cmp(pred::NE, V::Inst(parity), zero_i));
++        let mask = self.make(four, Op::Call(ballot, vec![ballot_code, V::Inst(odd)]));
++        let low = self.make(i32t, Op::Extract(V::Inst(mask), 0));
++        let int = self.make(i32t, Op::Bin(Bin::And, V::Inst(low), even_bits));
++        let tiny_bits = self.i32(0x0D80_0000);
++        let bits = self.make(i32t, Op::Bin(Bin::Or, V::Inst(int), tiny_bits));
++        let tiny = self.make(float, Op::Cast(Cast::Bitcast, V::Inst(bits)));
++        *zero = Some(Zero {
++            int,
++            tiny,
++            code: vec![lane, parity, odd, mask, low, int, bits, tiny],
++        });
++        (int, tiny)
++    }
++
++    /// `v` ORed with the uniform zero `z`, for an i32 or a float: the instructions, the last the result.
++    fn perturbed(&mut self, v: V, ty: super::Ty, z: u32) -> Option<Vec<u32>> {
++        let (i32t, float) = (self.int(32), self.float());
++        if ty == i32t {
++            Some(vec![self.make(i32t, Op::Bin(Bin::Or, v, V::Inst(z)))])
++        } else if ty == float {
++            let a = self.make(i32t, Op::Cast(Cast::Bitcast, v));
++            let o = self.make(i32t, Op::Bin(Bin::Or, V::Inst(a), V::Inst(z)));
++            let f = self.make(float, Op::Cast(Cast::Bitcast, V::Inst(o)));
++            Some(vec![a, o, f])
++        } else {
++            None
++        }
++    }
++
++    /// Speculates one region; the blocks it made or changed, which no later region takes.
++    #[allow(clippy::too_many_arguments)]
++    fn speculate_region(
++        &mut self,
++        r: &Region,
++        pixel: bool,
++        reached: &[bool],
++        effects: &[Effect],
++        sites: &HashMap<u32, V>,
++        zero: &mut Option<Zero>,
++        stats: &mut Whole,
++    ) -> Result<Vec<usize>, Refused> {
++        let (a, b) = (r.a, r.b);
++        let in_region: HashSet<usize> = r.blocks.iter().copied().collect();
++        let range = |m: &Self, blk: usize| {
++            (
++                if blk == a { r.ia } else { 0 },
++                if blk == b {
++                    r.ib
++                } else {
++                    m.blocks[blk].body.len()
++                },
++            )
++        };
++        let with_phis = |blk: usize| blk != a;
+         let mut defined: Vec<u32> = Vec::new();
+-        for &b in &blocks {
+-            let blk = &self.blocks[b];
+-            let end = if b == x { split } else { blk.body.len() };
+-            defined.extend(blk.phis.iter().chain(&blk.body[..end]).copied());
++        for &blk in &r.blocks {
++            let (lo, hi) = range(self, blk);
++            if with_phis(blk) {
++                defined.extend(self.blocks[blk].phis.iter().copied());
++            }
++            defined.extend(self.blocks[blk].body[lo..hi].iter().copied());
+         }
++        let defined_set: HashSet<u32> = defined.iter().copied().collect();
++        let own: HashMap<u32, V> = sites
++            .iter()
++            .filter(|(i, _)| defined_set.contains(i))
++            .map(|(&i, &m)| (i, m))
++            .collect();
++        let fast = |v: V| match v {
++            V::Inst(i) => own.get(&i).copied().unwrap_or(v),
++            _ => v,
++        };
++        let inner_terms: Vec<usize> = r.blocks.iter().copied().filter(|&blk| blk != b).collect();
++
++        // Values that may differ between the two regions: the closure, over operands, of the products, phis,
++        // loads and every call that is not pure.
++        let mut differs: HashSet<u32> = HashSet::new();
+         for &i in &defined {
+-            let root = sites.contains_key(&i)
++            let root = own.contains_key(&i)
+                 || match &self.insts[i as usize].op {
+                     Op::Phi(..) | Op::Load(..) => true,
+                     Op::Call(f, _) => effects[*f as usize] != Effect::Pure,
+@@ -197,9 +540,7 @@ impl Module {
+                 }
+                 let mut d = false;
+                 for_each_operand(&self.insts[i as usize].op, |v| {
+-                    if let V::Inst(j) = v {
+-                        d |= differs.contains(&j);
+-                    }
++                    d |= matches!(v, V::Inst(j) if differs.contains(&j))
+                 });
+                 if d {
+                     differs.insert(i);
+@@ -210,179 +551,347 @@ impl Module {
+             }
+         }
+ 
+-        // What the side effects read from ahead of them, and which of those join.
+-        let defined_set: HashSet<u32> = defined.iter().copied().collect();
++        // What is read after the region, and which of those join; what the region reads from before it.
++        let outside: Vec<usize> = (0..self.blocks.len())
++            .filter(|&blk| reached[blk] && !in_region.contains(&blk))
++            .collect();
++        let tail: Vec<u32> = self.blocks[b].body[r.ib..].to_vec();
++        let mut after: Vec<u32> = tail.clone();
++        after.extend(self.blocks[a].phis.iter().copied());
++        for &blk in &outside {
++            after.extend(
++                self.blocks[blk]
++                    .phis
++                    .iter()
++                    .chain(&self.blocks[blk].body)
++                    .copied(),
++            );
++        }
+         let mut read: Vec<u32> = Vec::new();
+         let mut seen: HashSet<u32> = HashSet::new();
+-        for &i in &tail {
++        let mut note = |v: V, read: &mut Vec<u32>| {
++            if let V::Inst(j) = v
++                && defined_set.contains(&j)
++                && seen.insert(j)
++            {
++                read.push(j);
++            }
++        };
++        for &i in &after {
++            for_each_operand(&self.insts[i as usize].op, |v| note(v, &mut read));
++        }
++        for &blk in outside.iter().chain(std::iter::once(&b)) {
++            if let Some(Term::CondBr(c, ..)) = self.blocks[blk].term {
++                note(c, &mut read);
++            }
++        }
++        // Every value read after the region, wherever it was made.
++        let mut live_after: HashSet<u32> = HashSet::new();
++        for &i in &after {
+             for_each_operand(&self.insts[i as usize].op, |v| {
+-                if let V::Inst(j) = v
+-                    && defined_set.contains(&j)
+-                    && !tail_set.contains(&j)
+-                    && seen.insert(j)
+-                {
+-                    read.push(j);
++                if let V::Inst(j) = v {
++                    live_after.insert(j);
+                 }
+             });
+         }
+-        let joined_values: Vec<u32> = read.iter().copied().filter(|i| differs.contains(i)).collect();
++        for &blk in outside.iter().chain(std::iter::once(&b)) {
++            if let Some(Term::CondBr(V::Inst(c), ..)) = self.blocks[blk].term {
++                live_after.insert(c);
++            }
++        }
++        let copy = matches!(probe(), 0 | 3 | 6 | 7 | 8 | 9 | 11);
+         let numeric = |m: &Self, i: u32| {
+-            matches!(m.types[m.insts[i as usize].ty.0 as usize], TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double)
++            matches!(
++                m.types[m.insts[i as usize].ty.0 as usize],
++                TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double
++            )
++        };
++        if read
++            .iter()
++            .any(|&i| differs.contains(&i) && !numeric(self, i))
++        {
++            return Err(Refused::Joins);
++        }
++        let joined_values: Vec<u32> = read
++            .iter()
++            .copied()
++            .filter(|i| differs.contains(i))
++            .collect();
++        let mut live_in: Vec<u32> = Vec::new();
++        let mut seen_in: HashSet<u32> = HashSet::new();
++        let mut note_in = |v: V, live_in: &mut Vec<u32>| {
++            if let V::Inst(j) = v
++                && !defined_set.contains(&j)
++                && seen_in.insert(j)
++            {
++                live_in.push(j);
++            }
+         };
+-        if joined_values.iter().any(|&i| !numeric(self, i)) {
+-            return refuse(stats, Refused::Joins);
++        for &i in &defined {
++            for_each_operand(&self.insts[i as usize].op, |v| note_in(v, &mut live_in));
++        }
++        for &blk in &inner_terms {
++            if let Some(Term::CondBr(c, ..)) = self.blocks[blk].term {
++                note_in(c, &mut live_in);
++            }
+         }
+         let quads = pixel
+             && defined.iter().any(|&i| {
+-                let Op::Call(f, args) = &self.insts[i as usize].op else { return false };
++                let Op::Call(f, args) = &self.insts[i as usize].op else {
++                    return false;
++                };
+                 self.funcs[*f as usize].name.starts_with("dx.op.")
+                     && args
+                         .first()
+                         .and_then(|&a| self.int_k(a))
+                         .is_some_and(|(_, c)| super::legacy_wave::DERIVATIVES.contains(&c))
+             });
++        let constant_call = |m: &Self, i: u32| {
++            let Op::Call(f, args) = &m.insts[i as usize].op else {
++                return false;
++            };
++            m.funcs[*f as usize].name.starts_with("dx.op.")
++                && args.iter().all(|a| !matches!(a, V::Inst(_)))
++        };
+ 
+-        // The exact program: a clone of every reached block, the returning one up to the side effects.
++        if cfg!(feature = "diagnostics") && std::env::var_os("LEILA_LEGACY_WHOLE_TRACE").is_some() {
++            let read_after = &live_after;
++            let uniform = live_in.iter().filter(|&&j| constant_call(self, j)).count();
++            let extended: Vec<u32> = live_in
++                .iter()
++                .copied()
++                .filter(|j| !read_after.contains(j) && !constant_call(self, *j))
++                .collect();
++            let kinds: HashMap<String, usize> =
++                extended.iter().fold(HashMap::new(), |mut m, &j| {
++                    let k = match &self.insts[j as usize].op {
++                        Op::Call(f, args) => format!(
++                            "call {} {:?}",
++                            self.funcs[*f as usize].name,
++                            args.first().and_then(|&a| self.int_k(a)).map(|x| x.1)
++                        ),
++                        Op::Phi(..) => "phi".into(),
++                        Op::Bin(..) => "bin".into(),
++                        Op::Cast(..) => "cast".into(),
++                        Op::Extract(..) => "extract".into(),
++                        Op::Select(..) => "select".into(),
++                        Op::Cmp(..) => "cmp".into(),
++                        _ => "other".into(),
++                    };
++                    *m.entry(k).or_default() += 1;
++                    m
++                });
++            eprintln!(
++                "region a={a} b={b} blocks={} defined={} sites={} live_in={} uniform={uniform} extended={} {:?}",
++                r.blocks.len(),
++                defined.len(),
++                own.len(),
++                live_in.len(),
++                extended.len(),
++                kinds
++            );
++        }
++        let (z_int, z_tiny) = self.zero(zero);
++        let (float, i32t) = (self.float(), self.int(32));
++        let mut made: Vec<usize> = r.blocks.clone();
++
++        // The exact region: a clone of its blocks. Its per-lane inputs are ORed with the uniform zero, after the
++        // operations of constant operands among them are issued again, so the host compiler finds no computation
++        // of it equal to the fast region's.
+         let mut bmap: HashMap<usize, usize> = HashMap::new();
+-        let no_copy = probe() == 2;
+-        for &b in &blocks {
+-            bmap.insert(b, if no_copy { b } else { self.new_block() });
+-        }
+-        let out = self.new_block();
+-        let mut vmap: HashMap<u32, u32> = HashMap::new();
+-        for &i in defined.iter().filter(|_| !no_copy) {
+-            let inst = self.insts[i as usize].clone();
+-            let c = self.make(inst.ty, inst.op);
+-            vmap.insert(i, c);
+-        }
+-        // The host compiler would otherwise find the exact program's computations equal to the fast program's that
+-        // dominate them and keep those values for it, held through the whole fast program. The exact program's
+-        // per-lane inputs (operations of constant operands only: inputs, thread ids, coverage) are ORed with a
+-        // uniform zero the compiler cannot see through, so nothing in it is the fast program's computation.
+-        let i32t = self.int(32);
+-        let i8t = self.int(8);
+-        let lane_index = self.dx_function("dx.op.waveGetLaneIndex", Attr::ReadOnly, i32t, &[]);
+-        let bit = self.dx_function("dx.op.waveActiveBit.i32", Attr::NoUnwind, i32t, &[i32t, i8t]);
+-        let (lane_code, bit_code, and, one_i) = (self.i32(111), self.i32(120), self.i8(0), self.i32(1));
+-        let lane = self.make(i32t, Op::Call(lane_index, vec![lane_code]));
+-        let parity = self.make(i32t, Op::Bin(Bin::And, V::Inst(lane), one_i));
+-        let other = self.make(i32t, Op::Bin(Bin::Xor, V::Inst(parity), one_i));
+-        let all = self.make(i32t, Op::Call(bit, vec![bit_code, V::Inst(parity), and]));
+-        let none = self.make(i32t, Op::Call(bit, vec![bit_code, V::Inst(other), and]));
+-        let opaque = self.make(i32t, Op::Bin(Bin::And, V::Inst(all), V::Inst(none)));
+-        let float = self.float();
+-        let opaque_f = self.make(float, Op::Cast(Cast::Bitcast, V::Inst(opaque)));
+-        let zero_code = [lane, parity, other, all, none, opaque, opaque_f];
+-        let mut chains: HashMap<u32, Vec<u32>> = HashMap::new();
+-        let mut use_map = vmap.clone();
+-        for &i in defined.iter().filter(|_| !no_copy) {
+-            let inst = &self.insts[i as usize];
+-            let Op::Call(f, args) = &inst.op else { continue };
+-            let ty = inst.ty;
+-            if !self.funcs[*f as usize].name.starts_with("dx.op.") || args.iter().any(|a| matches!(a, V::Inst(_))) {
+-                continue;
++        let mut use_map: HashMap<u32, u32> = HashMap::new();
++        let out = if copy { self.new_block() } else { usize::MAX };
++        if copy {
++            for &blk in &r.blocks {
++                let nb = self.new_block();
++                bmap.insert(blk, nb);
++                made.push(nb);
+             }
+-            let c = V::Inst(vmap[&i]);
+-            let chain = if ty == i32t {
+-                vec![self.make(i32t, Op::Bin(Bin::Or, c, V::Inst(opaque)))]
+-            } else if ty == float {
+-                let a = self.make(i32t, Op::Cast(Cast::Bitcast, c));
+-                let o = self.make(i32t, Op::Bin(Bin::Or, V::Inst(a), V::Inst(opaque)));
+-                let f = self.make(ty, Op::Cast(Cast::Bitcast, V::Inst(o)));
+-                vec![a, o, f]
+-            } else {
+-                continue;
++            let mut vmap: HashMap<u32, u32> = HashMap::new();
++            for &i in &defined {
++                let inst = self.insts[i as usize].clone();
++                let c = self.make(inst.ty, inst.op);
++                vmap.insert(i, c);
++            }
++            use_map = vmap.clone();
++            let mut chains: HashMap<u32, Vec<u32>> = HashMap::new();
++            for &i in &defined {
++                if !constant_call(self, i) {
++                    continue;
++                }
++                let ty = self.insts[i as usize].ty;
++                if let Some(chain) = self.perturbed(V::Inst(vmap[&i]), ty, z_int) {
++                    use_map.insert(i, *chain.last().unwrap());
++                    chains.insert(vmap[&i], chain);
++                }
++            }
++            let mut entry_code: Vec<u32> = Vec::new();
++            for &j in &live_in {
++                let ty = self.insts[j as usize].ty;
++                if probe() == 6 || (probe() == 7 && live_after.contains(&j)) {
++                    continue;
++                }
++                if probe() == 8 && (ty == float || ty == i32t) {
++                    let stand_in = if ty == float {
++                        let c = self.make(float, Op::Cast(Cast::Bitcast, V::Inst(z_int)));
++                        entry_code.push(c);
++                        c
++                    } else {
++                        z_int
++                    };
++                    use_map.insert(j, stand_in);
++                    continue;
++                }
++                let pure = matches!(&self.insts[j as usize].op, Op::Call(f, _) if effects[*f as usize] == Effect::Pure);
++                let source = if pure && constant_call(self, j) && (ty == float || ty == i32t) {
++                    let op = self.insts[j as usize].op.clone();
++                    let c = self.make(ty, op);
++                    entry_code.push(c);
++                    c
++                } else {
++                    j
++                };
++                match self.perturbed(V::Inst(source), ty, z_int) {
++                    Some(chain) => {
++                        use_map.insert(j, *chain.last().unwrap());
++                        entry_code.extend(chain);
++                    }
++                    None if source != j => {
++                        use_map.insert(j, source);
++                    }
++                    None => {}
++                }
++            }
++            let map_v = |v: V, map: &HashMap<u32, u32>| match v {
++                V::Inst(j) => map.get(&j).map_or(v, |&c| V::Inst(c)),
++                _ => v,
+             };
+-            use_map.insert(i, *chain.last().unwrap());
+-            chains.insert(vmap[&i], chain);
+-        }
+-        let map_v = |v: V, vmap: &HashMap<u32, u32>| match v {
+-            V::Inst(j) => vmap.get(&j).map_or(v, |&c| V::Inst(c)),
+-            _ => v,
+-        };
+-        let vmap_clones = vmap;
+-        let vmap = use_map;
+-        for &i in defined.iter().filter(|_| !no_copy) {
+-            let c = vmap_clones[&i];
+-            let mut op = self.insts[c as usize].op.clone();
+-            if let Op::Phi(incoming) = &mut op {
+-                incoming.retain(|(_, from)| bmap.contains_key(from));
+-                for (v, from) in incoming.iter_mut() {
+-                    *v = map_v(*v, &vmap);
+-                    *from = bmap[from];
++            for &i in &defined {
++                let c = vmap[&i];
++                let mut op = self.insts[c as usize].op.clone();
++                if let Op::Phi(incoming) = &mut op {
++                    incoming.retain(|(_, from)| bmap.contains_key(from));
++                    for (v, from) in incoming.iter_mut() {
++                        *v = map_v(*v, &use_map);
++                        *from = bmap[from];
++                    }
++                } else {
++                    super::opt::map_operands(&mut op, |v| map_v(v, &use_map));
+                 }
+-            } else {
+-                super::opt::map_operands(&mut op, |v| map_v(v, &vmap));
+-            }
+-            self.insts[c as usize].op = op;
+-        }
+-        for &b in blocks.iter().filter(|_| !no_copy) {
+-            let nb = bmap[&b];
+-            let blk = &self.blocks[b];
+-            let end = if b == x { split } else { blk.body.len() };
+-            let phis: Vec<u32> = blk.phis.iter().map(|i| vmap_clones[i]).collect();
+-            let mut body: Vec<u32> = Vec::with_capacity(end + 4);
+-            for &i in &blk.phis {
+-                body.extend(chains.get(&vmap_clones[&i]).into_iter().flatten().copied());
+-            }
+-            for i in &blk.body[..end] {
+-                let c = vmap_clones[i];
+-                body.push(c);
+-                body.extend(chains.get(&c).into_iter().flatten().copied());
+-            }
+-            let term = if b == x {
+-                Some(Term::Br(out))
+-            } else {
+-                match blk.term {
+-                    Some(Term::Br(t)) => Some(Term::Br(bmap[&t])),
+-                    Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(map_v(c, &vmap), bmap[&t], bmap[&f])),
+-                    other => other,
++                self.insts[c as usize].op = op;
++            }
++            for &blk in &r.blocks {
++                let nb = bmap[&blk];
++                let (lo, hi) = range(self, blk);
++                let phis: Vec<u32> = if with_phis(blk) {
++                    self.blocks[blk].phis.iter().map(|i| vmap[i]).collect()
++                } else {
++                    Vec::new()
++                };
++                let mut body: Vec<u32> = if blk == a {
++                    std::mem::take(&mut entry_code)
++                } else {
++                    Vec::new()
++                };
++                for i in &self.blocks[blk].body[lo..hi] {
++                    let c = vmap[i];
++                    body.push(c);
++                    body.extend(chains.get(&c).into_iter().flatten().copied());
+                 }
++                let term = if blk == b {
++                    Some(Term::Br(out))
++                } else {
++                    match self.blocks[blk].term {
++                        Some(Term::Br(t)) => Some(Term::Br(bmap[&t])),
++                        Some(Term::CondBr(c, t, f)) => {
++                            Some(Term::CondBr(map_v(c, &use_map), bmap[&t], bmap[&f]))
++                        }
++                        other => other,
++                    }
++                };
++                self.blocks[nb].phis = phis;
++                self.blocks[nb].body = body;
++                self.blocks[nb].term = term;
++            }
++        }
++
++        // The fast region: products for the selects.
++        for &blk in &r.blocks {
++            let (lo, hi) = range(self, blk);
++            let mut ids: Vec<u32> = if with_phis(blk) {
++                self.blocks[blk].phis.clone()
++            } else {
++                Vec::new()
+             };
+-            self.blocks[nb].phis = phis;
+-            self.blocks[nb].body = body;
+-            self.blocks[nb].term = term;
++            ids.extend_from_slice(&self.blocks[blk].body[lo..hi]);
++            for i in ids {
++                super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++            }
++            if blk != b
++                && let Some(Term::CondBr(c, t, f)) = self.blocks[blk].term
++            {
++                self.blocks[blk].term = Some(Term::CondBr(fast(c), t, f));
++            }
++        }
++        for i in own.keys() {
++            self.tags.remove(i);
++        }
++        if probe() == 1 {
++            stats.regions += 1;
++            stats.covered += own.len() as u32;
++            return Ok(made);
+         }
+ 
+-        // The side effects, in their own block: values that may differ join, the rest are the fast program's.
++        // After the region: the rest of `b` in a block of its own, values that may differ joined there.
++        let out = if copy { out } else { self.new_block() };
++        let exact_end = bmap.get(&b).copied().unwrap_or(b);
+         let mut joined: HashMap<u32, V> = HashMap::new();
+         let mut out_phis = Vec::new();
+-        for &i in joined_values.iter().filter(|_| !no_copy) {
++        for &i in &joined_values {
+             let ty = self.insts[i as usize].ty;
+-            let p = self.make(ty, Op::Phi(vec![(fast(V::Inst(i)), x), (V::Inst(vmap[&i]), bmap[&x])]));
++            let mut incoming = vec![(fast(V::Inst(i)), b)];
++            if copy {
++                incoming.push((V::Inst(use_map[&i]), exact_end));
++            }
++            let p = self.make(ty, Op::Phi(incoming));
+             joined.insert(i, V::Inst(p));
+             out_phis.push(p);
+         }
+-        for &i in &tail {
+-            super::opt::map_operands(&mut self.insts[i as usize].op, |v| match v {
+-                V::Inst(j) => joined.get(&j).copied().unwrap_or_else(|| fast(v)),
+-                _ => v,
+-            });
++        let rejoin = |v: V| match v {
++            V::Inst(j) => joined.get(&j).copied().unwrap_or(v),
++            _ => v,
++        };
++        for &i in &after {
++            super::opt::map_operands(&mut self.insts[i as usize].op, rejoin);
+         }
+-        self.blocks[out].phis = out_phis;
+-        self.blocks[out].body = tail;
+-        self.blocks[out].term = Some(Term::Ret);
+-        stats.joined = joined_values.len() as u32;
+-
+-        // The fast program: products for the selects.
+-        for &b in &blocks {
+-            let blk = &self.blocks[b];
+-            let end = if b == x { split } else { blk.body.len() };
+-            let ids: Vec<u32> = blk.phis.iter().chain(&blk.body[..end]).copied().collect();
+-            for i in ids {
+-                super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++        for &blk in outside.iter().chain(std::iter::once(&a)) {
++            let phis = self.blocks[blk].phis.clone();
++            for p in phis {
++                if let Op::Phi(incoming) = &mut self.insts[p as usize].op {
++                    for (_, from) in incoming.iter_mut() {
++                        if *from == b {
++                            *from = out;
++                        }
++                    }
++                }
+             }
+-            if b != x
+-                && let Some(Term::CondBr(c, t, f)) = self.blocks[b].term
++            if blk != a
++                && let Some(Term::CondBr(c, t, f)) = self.blocks[blk].term
+             {
+-                self.blocks[b].term = Some(Term::CondBr(fast(c), t, f));
++                self.blocks[blk].term = Some(Term::CondBr(rejoin(c), t, f));
+             }
+         }
++        let out_term = match self.blocks[b].term {
++            Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(rejoin(c), t, f)),
++            other => other,
++        };
++        self.blocks[out].phis = out_phis.clone();
++        self.blocks[out].body = tail;
++        self.blocks[out].term = out_term;
++        stats.joined += joined_values.len() as u32;
+ 
+-        // Where a NaN product can stop being NaN. Arithmetic keeps a NaN operand NaN, so a product that differs
+-        // from its DX9 value stays visible along its arithmetic uses; it can only be lost, or decide anything, where
+-        // it reaches some other use: a compare, a min or max, a conversion, a sample, a cross-lane operation, a
+-        // side effect. Each value that reaches such a use is tested once, where it is made.
++        // Where a NaN product can stop being NaN: each value that reaches a use other than arithmetic, or a use
++        // after the region, is tested once, where it is made.
+         let propagates = |m: &Self, i: u32| {
+             let inst = &m.insts[i as usize];
+             inst.ty == float
+@@ -390,29 +899,27 @@ impl Module {
+                     Op::Bin(..) | Op::Select(..) | Op::Phi(..) => true,
+                     Op::Call(f, args) => {
+                         m.funcs[*f as usize].name.starts_with("dx.op.")
+-                            && args.first().and_then(|&a| m.int_k(a)).is_some_and(|(_, c)| KEEPS_NAN.contains(&c))
++                            && args
++                                .first()
++                                .and_then(|&a| m.int_k(a))
++                                .is_some_and(|(_, c)| KEEPS_NAN.contains(&c))
+                     }
+                     _ => false,
+                 }
+         };
+-        let mut live: HashSet<u32> = HashSet::new();
+-        let mut work: Vec<u32> = Vec::new();
+         let mut sink_uses: Vec<V> = Vec::new();
+-        for &i in &self.blocks[out].body {
+-            for_each_operand(&self.insts[i as usize].op, |v| sink_uses.push(v));
+-        }
+-        for &p in &self.blocks[out].phis {
++        for &p in &out_phis {
+             if let Op::Phi(inc) = &self.insts[p as usize].op {
+                 sink_uses.push(inc[0].0);
+             }
+         }
+-        for &b in &blocks {
+-            if b != x
+-                && let Some(Term::CondBr(c, ..)) = self.blocks[b].term
+-            {
++        for &blk in &inner_terms {
++            if let Some(Term::CondBr(c, ..)) = self.blocks[blk].term {
+                 sink_uses.push(c);
+             }
+         }
++        let mut live: HashSet<u32> = HashSet::new();
++        let mut work: Vec<u32> = Vec::new();
+         for &v in &sink_uses {
+             if let V::Inst(j) = v
+                 && defined_set.contains(&j)
+@@ -431,7 +938,10 @@ impl Module {
+                 }
+             });
+         }
+-        let mut tainted: HashSet<u32> = sites.values().filter_map(|v| if let V::Inst(m) = v { Some(*m) } else { None }).collect();
++        let mut tainted: HashSet<u32> = own
++            .values()
++            .filter_map(|v| if let V::Inst(m) = v { Some(*m) } else { None })
++            .collect();
+         loop {
+             let before = tainted.len();
+             for &i in &defined {
+@@ -439,7 +949,9 @@ impl Module {
+                     continue;
+                 }
+                 let mut t = false;
+-                for_each_operand(&self.insts[i as usize].op, |v| t |= matches!(v, V::Inst(j) if tainted.contains(&j)));
++                for_each_operand(&self.insts[i as usize].op, |v| {
++                    t |= matches!(v, V::Inst(j) if tainted.contains(&j))
++                });
+                 if t {
+                     tainted.insert(i);
+                 }
+@@ -449,7 +961,7 @@ impl Module {
+             }
+         }
+         let mut tested: HashSet<u32> = HashSet::new();
+-        let note = |v: V, tested: &mut HashSet<u32>| {
++        let note_test = |v: V, tested: &mut HashSet<u32>| {
+             if let V::Inst(j) = v
+                 && tainted.contains(&j)
+             {
+@@ -457,71 +969,199 @@ impl Module {
+             }
+         };
+         for &v in &sink_uses {
+-            note(v, &mut tested);
++            note_test(v, &mut tested);
+         }
+         for &i in &defined {
+             if live.contains(&i) && !propagates(self, i) {
+-                for_each_operand(&self.insts[i as usize].op, |v| note(v, &mut tested));
++                for_each_operand(&self.insts[i as usize].op, |v| note_test(v, &mut tested));
+             }
+         }
+ 
+-        // The tests: `acc = mad(v, z, acc)`, one instruction a value, NaN for good once `v` is NaN or infinite. `z`
+-        // is a zero the host compiler cannot know: it folds `mad(v, 0, acc)` to `acc` and `v - v` to 0 whatever
+-        // `v` is, and would cancel `t` against `-t` in a plain sum. The accumulator goes through the blocks in phis.
+-        let mad = self.dx_function("dx.op.tertiary.f32", Attr::ReadNone, float, &[float, float, float]);
++        // The tests: `acc = mad(v, s, acc)`, one instruction a value, NaN for good once `v` is NaN. `s` is 2^-100
++        // made from a zero the host compiler cannot know: it folds `mad(v, 0, acc)` to `acc` and `v - v` to 0
++        // whatever `v` is, and would cancel `t` against `-t` in a plain sum. A scale of 0 would also take each
++        // infinity for a NaN (inf * 0), and infinities are common where nothing differs (saturate(rcp(0))); scaled,
++        // an infinity stays one, and only infinities of both signs together read as NaN. The accumulator goes
++        // through the blocks in phis.
++        let mad = self.dx_function(
++            "dx.op.tertiary.f32",
++            Attr::ReadNone,
++            float,
++            &[float, float, float],
++        );
+         let mad_code = self.i32(46);
++        // Probe 9: each test a NaN compare ORed into a lane mask.
+         let i1 = self.int(1);
++        let masks = probe() == 9;
++        let acc_ty = if masks { i1 } else { float };
++        let no = self.bool(false);
+         let mut preds: HashMap<usize, Vec<usize>> = HashMap::new();
+-        for &b in &blocks {
+-            for &s in successors(self.blocks[b].term).iter() {
+-                preds.entry(s).or_default().push(b);
++        for &blk in &inner_terms {
++            for &s in successors(self.blocks[blk].term).iter() {
++                preds.entry(s).or_default().push(blk);
+             }
+         }
+-        let mut acc_in: HashMap<usize, V> = HashMap::new();
+-        let mut acc_phis: HashMap<usize, u32> = HashMap::new();
+-        for &b in &blocks {
+-            if b == 0 {
+-                acc_in.insert(b, V::Inst(opaque_f));
++        // A block of one way in takes its predecessor's accumulator, and a join whose ways in all bring the same
++        // value takes that: a phi only where values meet. A phi in a block that only jumps on keeps the join-edges
++        // pass from leaving that block out, and the AMD compiler then joins those edges behind per-lane flags
++        // (57724872: 44 VGPRs to 94).
++        let mut rpo: Vec<usize> = Vec::new();
++        let mut visited: HashSet<usize> = HashSet::from([a]);
++        let mut stack: Vec<(usize, usize)> = vec![(a, 0)];
++        while let Some(top) = stack.last_mut() {
++            let (v, k) = *top;
++            top.1 += 1;
++            let next = if v == b {
++                None
+             } else {
+-                let p = self.make(float, Op::Phi(Vec::new()));
+-                acc_phis.insert(b, p);
+-                acc_in.insert(b, V::Inst(p));
++                successors(self.blocks[v].term)
++                    .iter()
++                    .copied()
++                    .filter(|s| in_region.contains(s) && *s != a)
++                    .nth(k)
++            };
++            match next {
++                Some(s) => {
++                    if visited.insert(s) {
++                        stack.push((s, 0));
++                    }
++                }
++                None => {
++                    rpo.push(v);
++                    stack.pop();
++                }
+             }
+         }
++        rpo.reverse();
++        let mut acc_phis: Vec<(usize, u32)> = Vec::new();
+         let mut acc_out: HashMap<usize, V> = HashMap::new();
+-        for &b in &blocks {
+-            let body = std::mem::take(&mut self.blocks[b].body);
+-            let end = if b == x { split } else { body.len() };
+-            let mut new_body = Vec::with_capacity(end + 8);
+-            let mut acc = acc_in[&b];
+-            let phis = self.blocks[b].phis.clone();
+-            for &i in phis.iter().chain(&body[..end]) {
++        let mut made_tests: Vec<u32> = Vec::new();
++        for &blk in &rpo {
++            let ways = preds.get(&blk).cloned().unwrap_or_default();
++            let mut acc = if blk == a {
++                if masks { no } else { V::Inst(z_tiny) }
++            } else {
++                let known: Vec<V> = ways
++                    .iter()
++                    .filter_map(|q| acc_out.get(q).copied())
++                    .collect();
++                if !known.is_empty()
++                    && known.len() == ways.len()
++                    && known.iter().all(|&v| v == known[0])
++                {
++                    known[0]
++                } else {
++                    let p = self.make(acc_ty, Op::Phi(Vec::new()));
++                    acc_phis.push((blk, p));
++                    V::Inst(p)
++                }
++            };
++            let (lo, hi) = range(self, blk);
++            let body = std::mem::take(&mut self.blocks[blk].body);
++            let mut new_body = Vec::with_capacity(hi + 8);
++            new_body.extend_from_slice(&body[..lo]);
++            let phis = if with_phis(blk) {
++                self.blocks[blk].phis.clone()
++            } else {
++                Vec::new()
++            };
++            for &i in phis.iter().chain(&body[lo..hi]) {
+                 if !phis.contains(&i) {
+                     new_body.push(i);
+                 }
+-                if tested.contains(&i) {
+-                    let t = self.make(float, Op::Call(mad, vec![mad_code, V::Inst(i), V::Inst(opaque_f), acc]));
+-                    new_body.push(t);
+-                    acc = V::Inst(t);
++                if tested.contains(&i) && probe() != 4 && probe() != 11 {
++                    if masks {
++                        let n = self.make(i1, Op::Cmp(pred::UNO, V::Inst(i), V::Inst(i)));
++                        let t = self.make(i1, Op::Bin(Bin::Or, acc, V::Inst(n)));
++                        new_body.extend([n, t]);
++                        made_tests.push(t);
++                        acc = V::Inst(t);
++                    } else {
++                        let t = self.make(
++                            float,
++                            Op::Call(mad, vec![mad_code, V::Inst(i), V::Inst(z_tiny), acc]),
++                        );
++                        new_body.push(t);
++                        made_tests.push(t);
++                        acc = V::Inst(t);
++                    }
+                     stats.tests += 1;
+                 }
+             }
+-            self.blocks[b].body = new_body;
+-            acc_out.insert(b, acc);
++            self.blocks[blk].body = new_body;
++            acc_out.insert(blk, acc);
+         }
+-        for (&b, &p) in &acc_phis {
+-            let incoming: Vec<(V, usize)> = preds.get(&b).map_or_else(Vec::new, |ps| ps.iter().map(|&q| (acc_out[&q], q)).collect());
++        for &(blk, p) in &acc_phis {
++            let incoming: Vec<(V, usize)> = preds.get(&blk).map_or_else(Vec::new, |ps| {
++                ps.iter().map(|&q| (acc_out[&q], q)).collect()
++            });
+             self.insts[p as usize].op = Op::Phi(incoming);
+-            self.blocks[b].phis.push(p);
++        }
++        // A loop's phi that only meets itself and one value is that value.
++        let mut gone: HashMap<u32, V> = HashMap::new();
++        loop {
++            let mut changed = false;
++            for &(_, p) in &acc_phis {
++                if gone.contains_key(&p) {
++                    continue;
++                }
++                let Op::Phi(incoming) = &self.insts[p as usize].op else {
++                    continue;
++                };
++                let mut other: Option<V> = None;
++                let mut single = true;
++                for &(v, _) in incoming {
++                    if v == V::Inst(p) {
++                        continue;
++                    }
++                    match other {
++                        None => other = Some(v),
++                        Some(o) if o == v => {}
++                        Some(_) => single = false,
++                    }
++                }
++                if single && let Some(v) = other {
++                    gone.insert(p, v);
++                    changed = true;
++                }
++            }
++            if !changed {
++                break;
++            }
++            let resolve = |mut v: V| {
++                while let V::Inst(j) = v
++                    && let Some(&w) = gone.get(&j)
++                {
++                    v = w;
++                }
++                v
++            };
++            for &(_, p) in &acc_phis {
++                super::opt::map_operands(&mut self.insts[p as usize].op, resolve);
++            }
++            for &t in &made_tests {
++                super::opt::map_operands(&mut self.insts[t as usize].op, resolve);
++            }
++            for v in acc_out.values_mut() {
++                *v = resolve(*v);
++            }
++        }
++        for &(blk, p) in &acc_phis {
++            if !gone.contains_key(&p) {
++                self.blocks[blk].phis.push(p);
++            }
+         }
+ 
+-        // The test at the side effects.
++        // The test at the region's end.
+         let mut end = Vec::new();
+-        let nan = self.make(i1, Op::Cmp(pred::UNO, acc_out[&x], acc_out[&x]));
+-        end.push(nan);
+-        let mut flag = V::Inst(nan);
++        let mut flag = if masks {
++            acc_out[&b]
++        } else {
++            let nan = self.make(i1, Op::Cmp(pred::UNO, acc_out[&b], acc_out[&b]));
++            end.push(nan);
++            V::Inst(nan)
++        };
+         if quads {
+-            let i32t = self.int(32);
+             let i8t = self.int(8);
+             let quad = self.dx_function("dx.op.quadOp.i32", Attr::NoUnwind, i32t, &[i32t, i8t]);
+             let wide = self.make(i32t, Op::Cast(Cast::ZExt, flag));
+@@ -534,38 +1174,41 @@ impl Module {
+                 end.extend([read, o]);
+                 all = V::Inst(o);
+             }
+-            let zero = self.i32(0);
+-            let c = self.make(i1, Op::Cmp(pred::NE, all, zero));
++            let zero_i = self.i32(0);
++            let c = self.make(i1, Op::Cmp(pred::NE, all, zero_i));
+             end.push(c);
+             flag = V::Inst(c);
+         }
+         let any_true = self.dx_function("dx.op.waveAnyTrue", Attr::NoUnwind, i1, &[i1]);
+         let code = self.i32(113);
+-        let branch = self.make(i1, Op::Call(any_true, vec![code, flag]));
++        let mut branch = self.make(i1, Op::Call(any_true, vec![code, flag]));
+         end.push(branch);
+-        self.blocks[x].body.extend(end);
+-        if no_copy {
+-            for (total, n) in TOTALS.iter().zip([1, sites.len() as u32, stats.tests, stats.joined]) {
+-                total.fetch_add(u64::from(n), Ordering::Relaxed);
+-            }
+-            let void = self.void();
+-            let discard = self.dx_function("dx.op.discard", Attr::NoUnwind, void, &[i1]);
+-            let code = self.i32(82);
+-            let d = self.make(void, Op::Call(discard, vec![code, V::Inst(branch)]));
+-            self.blocks[out].body.insert(0, d);
+-            self.blocks[x].term = Some(Term::Br(out));
+-            self.blocks[0].body.splice(0..0, zero_code);
+-            stats.covered = sites.len() as u32;
+-            return stats;
++        if probe() == 3 {
++            let zero_i = self.i32(0);
++            let never = self.make(i1, Op::Cmp(pred::NE, V::Inst(z_int), zero_i));
++            let both = self.make(i1, Op::Bin(Bin::And, V::Inst(branch), V::Inst(never)));
++            end.extend([never, both]);
++            branch = both;
+         }
+-        self.blocks[x].term = Some(Term::CondBr(V::Inst(branch), bmap[&0], out));
+-
+-        self.blocks[0].body.splice(0..0, zero_code);
+-
+-        stats.covered = sites.len() as u32;
+-        for (total, n) in TOTALS.iter().zip([1, stats.covered, stats.tests, stats.joined]) {
+-            total.fetch_add(u64::from(n), Ordering::Relaxed);
++        self.blocks[b].body.extend(end);
++        if copy {
++            self.blocks[b].term = Some(Term::CondBr(V::Inst(branch), bmap[&a], out));
++        } else {
++            if pixel {
++                let void = self.void();
++                let discard = self.dx_function("dx.op.discard", Attr::NoUnwind, void, &[i1]);
++                let code = self.i32(82);
++                let d = self.make(void, Op::Call(discard, vec![code, V::Inst(branch)]));
++                self.blocks[out].body.insert(0, d);
++                self.blocks[b].term = Some(Term::Br(out));
++            } else {
++                let leave = self.new_block();
++                self.blocks[leave].term = Some(Term::Ret);
++                self.blocks[b].term = Some(Term::CondBr(V::Inst(branch), leave, out));
++            }
+         }
+-        stats
++        stats.regions += 1;
++        stats.covered += own.len() as u32;
++        Ok(made)
+     }
+ }
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index 6b71f90..0a21b4b 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -74,6 +74,10 @@ pub fn legacy_wave_totals() -> [u64; 5] {
+ pub fn legacy_whole_totals() -> [u64; 8] {
+     bitcode::legacy_whole::totals()
+ }
++/// Totals of [`bitcode::legacy_uniform`] over the process: see [`bitcode::legacy_uniform::totals`].
++pub fn legacy_uniform_totals() -> [u64; 5] {
++    bitcode::legacy_uniform::totals()
++}
+ pub use sampler::StaticSampler;
+ pub use lower::{host_settings, lds_clamped, lds_clamped_mesh, sampled_marks_on, set_host_max_wave, set_host_rdna, with_pixel_mask, with_program};
+ pub use rect::rect_list_gs;
+@@ -319,8 +323,12 @@ pub mod rdna {
+     /// sit in their returning block run plain products, and the wave runs an exact copy of the program only when a
+     /// product of one of its lanes was NaN. Opt-in (`LEILA_RDNA_FLOAT=79`) until measured in game.
+     pub const LEGACY_WHOLE: u32 = 64;
+-    pub const ALL: u32 = 127;
+-    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE & !UNIFORM_BRANCH & !LEGACY_WHOLE;
++    /// DX9 multiplies by operands uniform over the dispatch or draw ([`super::bitcode::legacy_uniform`]): one test of
++    /// those operands at the entry selects a copy of the program in which their products are plain. Opt-in
++    /// (`LEILA_RDNA_FLOAT=143`) until measured in game; it takes the place of [`LEGACY_WHOLE`] and [`LEGACY_WAVE`].
++    pub const LEGACY_UNIFORM: u32 = 128;
++    pub const ALL: u32 = 255;
++    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE & !UNIFORM_BRANCH & !LEGACY_WHOLE & !LEGACY_UNIFORM;
+ }
+ 
+ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index ec37d85..2358ca5 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -661,10 +661,14 @@ impl Shader {
+             self.m.optimise(passes);
+             let rdna = super::lower::host_rdna();
+             let legacy = rdna & super::rdna::LEGACY != 0 && passes & super::bitcode::opt::DEAD != 0;
+-            let whole = legacy && rdna & super::rdna::LEGACY_WHOLE != 0 && self.m.legacy_whole(self.pixel).covered > 0;
+-            let speculated = whole
+-                || legacy && rdna & super::rdna::LEGACY_WAVE != 0 && self.m.legacy_wave(self.pixel).segments > 0;
+-            if speculated {
++            let uniform = legacy && rdna & super::rdna::LEGACY_UNIFORM != 0 && self.m.legacy_uniform().sites > 0;
++            let whole = !uniform
++                && legacy
++                && rdna & super::rdna::LEGACY_WHOLE != 0
++                && self.m.legacy_whole(self.pixel).covered > 0;
++            let waves = whole
++                || !uniform && legacy && rdna & super::rdna::LEGACY_WAVE != 0 && self.m.legacy_wave(self.pixel).segments > 0;
++            if uniform || waves {
+                 self.m.optimise(super::bitcode::opt::DEAD);
+             }
+             let used = self.m.usage();
+@@ -682,7 +686,7 @@ impl Shader {
+                     self.flags &= !flag;
+                 }
+             }
+-            if speculated {
++            if waves || uniform && used.wave_ops {
+                 self.flags |= flags::WAVE_OPS;
+             }
+         }
+-- 
+2.49.0.windows.1
+

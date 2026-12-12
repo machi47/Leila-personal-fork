@@ -1,0 +1,862 @@
+From bf3fb18a67311b97016c79e7ef8c41c7980641f8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 13:12:42 -0700
+Subject: [PATCH 106/108] Shader translation: whole-program speculation of DX9
+ multiplies (LEILA_RDNA_FLOAT bit 64)
+
+A program whose side effects all sit in its one returning block is cloned whole; the original
+multiplies plainly. A NaN product stays NaN along arithmetic, so only values that reach another
+kind of use (compare, min/max, conversion, sample, cross-lane op, side effect) are tested, where
+they are made: acc = mad(v, z, acc) with z a uniform zero the host compiler cannot know (it folds
+mad(v, 0, acc) and v - v whatever v is). waveAnyTrue(isnan(acc)) at the side effects branches to
+the exact clone, whose per-lane inputs are ORed with z so the host compiler keeps no fast value
+for it.
+
+RGA, tiled-lighting pixel shader 1cd9bc63: exact 5095 VALU / 174 VGPR; fast path 4010 VALU,
+with the copy 186 VGPR. GPU test with a branch, a join and a loop over zeros, infinities and NaN.
+Opt-in (LEILA_RDNA_FLOAT=79); DEFAULT unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/examples/emit_one.rs      |   2 +
+ crates/leila-shader/src/emit/bitcode.rs       |   1 +
+ .../src/emit/bitcode/legacy_wave.rs           | 137 ++++-
+ .../src/emit/bitcode/legacy_whole.rs          | 571 ++++++++++++++++++
+ crates/leila-shader/src/emit/mod.rs           |  12 +-
+ crates/leila-shader/src/emit/shader.rs        |   8 +-
+ 6 files changed, 721 insertions(+), 10 deletions(-)
+ create mode 100644 crates/leila-shader/src/emit/bitcode/legacy_whole.rs
+
+diff --git a/crates/leila-shader/examples/emit_one.rs b/crates/leila-shader/examples/emit_one.rs
+index a103022..8a25bf9 100644
+--- a/crates/leila-shader/examples/emit_one.rs
++++ b/crates/leila-shader/examples/emit_one.rs
+@@ -41,4 +41,6 @@ fn main() {
+     eprintln!("{made} translated, {failed} failed");
+     let [sites, covered, segments, tests, saved] = emit::legacy_wave_totals();
+     eprintln!("legacy multiplies: {sites} sites, {covered} speculated in {segments} segments, {tests} NaN compares, {saved} instructions left out of fast paths");
++    let [programs, plain, tests, joined, few, returns, effects, joins] = emit::legacy_whole_totals();
++    eprintln!("whole programs: {programs} speculated, {plain} multiplies plain, {tests} NaN tests, {joined} values joined; refused: {few} few, {returns} returns, {effects} side effects, {joins} joins");
+ }
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 5bc4810..f0f7acd 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
+ 
+ pub mod census;
+ pub mod legacy_wave;
++pub mod legacy_whole;
+ pub mod opt;
+ #[cfg(test)]
+ mod native_half_tests;
+diff --git a/crates/leila-shader/src/emit/bitcode/legacy_wave.rs b/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+index caf1e11..c54b04d 100644
+--- a/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
++++ b/crates/leila-shader/src/emit/bitcode/legacy_wave.rs
+@@ -64,7 +64,7 @@ pub fn totals() -> [u64; 5] {
+ }
+ 
+ const PROPAGATING_UNARY: [u64; 16] = [6, 12, 13, 21, 22, 23, 24, 25, 26, 27, 28, 29, 83, 84, 85, 86];
+-const DERIVATIVES: [u64; 9] = [60, 61, 64, 81, 83, 84, 85, 86, 255];
++pub(super) const DERIVATIVES: [u64; 9] = [60, 61, 64, 81, 83, 84, 85, 86, 255];
+ 
+ struct Segment {
+     b: usize,
+@@ -93,7 +93,7 @@ impl Module {
+ 
+     /// The product of a lowered DX9 multiply `select(z, +0, a * b)` whose `z` is `a == 0`, `b == 0` or
+     /// `min(|a|, |b|) == 0`.
+-    fn legacy_site(&self, i: u32) -> Option<V> {
++    pub(super) fn legacy_site(&self, i: u32) -> Option<V> {
+         let Op::Select(z, zero, m) = self.insts[i as usize].op else { return None };
+         if !self.is_zero_const(zero) || !self.is_f32(m) {
+             return None;
+@@ -149,7 +149,7 @@ impl Module {
+         }
+     }
+ 
+-    fn dx_function(&mut self, name: &str, attr: Attr, ret: super::Ty, params: &[super::Ty]) -> u32 {
++    pub(super) fn dx_function(&mut self, name: &str, attr: Attr, ret: super::Ty, params: &[super::Ty]) -> u32 {
+         let i32t = self.int(32);
+         let mut all = vec![i32t];
+         all.extend_from_slice(params);
+@@ -159,7 +159,7 @@ impl Module {
+         f
+     }
+ 
+-    fn make(&mut self, ty: super::Ty, op: Op) -> u32 {
++    pub(super) fn make(&mut self, ty: super::Ty, op: Op) -> u32 {
+         self.insts.push(Inst { ty, op });
+         self.insts.len() as u32 - 1
+     }
+@@ -827,6 +827,95 @@ mod tests {
+         }
+     }
+ 
++    /// A program with a branch, a join and a loop around eight DX9 multiplies, for the whole-program speculation.
++    fn reference_flow(x: f32, y: f32) -> [f32; 3] {
++        let p = legacy(x, y);
++        let q = p + 1.0;
++        let r = legacy(q, x);
++        let j = if r < 2.0 { legacy(legacy(r, y), x) } else { legacy(y, q) * 0.5 };
++        let mut acc = j;
++        for _ in 0..2 {
++            let t1 = legacy(acc, y);
++            let t2 = legacy(x, t1);
++            acc = t1 + t2;
++        }
++        let u = legacy(acc, q);
++        [acc, u, p]
++    }
++
++    fn build_flow(bits: u32) -> HostShader {
++        let old = TEST_RDNA.replace(Some(bits));
++        let dxil = with_shader_opt(super::super::opt::DEFAULT, || {
++            let mut s = Shader::new(false);
++            s.threads = Some([64, 1, 1]);
++            s.user_data = 4;
++            let (e, i32t, f32t) = (s.entry, s.t.i32, s.t.f32);
++            let (k0, k1, k2, k4, k8, k12) = (s.m.i32(0), s.m.i32(1), s.m.i32(2), s.m.i32(4), s.m.i32(8), s.m.i32(12));
++            let tid = s.op(e, "threadId.i32", Attr::ReadNone, i32t, 93, &[k0]);
++            let src = s.heap_handle(e, k0, false, false, (11, 0));
++            let dst = s.heap_handle(e, k1, false, false, (11 | 0x1000, 0));
++            let at = s.m.bin(e, Bin::Mul, tid, k8);
++            let (undef, two, all3) = (s.m.undef(i32t), s.m.i8(3), s.m.i8(7));
++            let res = s.t.res_ret;
++            let pair = s.op(e, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[src, at, undef, two, k4]);
++            let x = s.m.extract(e, pair, 0);
++            let y = s.m.extract(e, pair, 1);
++            let one = s.m.f32(1.0f32.to_bits());
++            let twof = s.m.f32(2.0f32.to_bits());
++            let half = s.m.f32(0.5f32.to_bits());
++            let p = site(&mut s, e, x, y);
++            let q = s.m.bin(e, Bin::Add, p, one);
++            let r = site(&mut s, e, q, x);
++            let small = s.m.cmp(e, pred::OLT, r, twof);
++            let (a, b, h, last) = (s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block());
++            s.m.terminate(e, Term::CondBr(small, a, b));
++            let a1 = site(&mut s, a, r, y);
++            let a2 = site(&mut s, a, a1, x);
++            s.m.terminate(a, Term::Br(h));
++            let b1 = site(&mut s, b, y, q);
++            let b2 = s.m.bin(b, Bin::Mul, b1, half);
++            s.m.terminate(b, Term::Br(h));
++            let k = s.m.phi(h, i32t);
++            let acc = s.m.phi(h, f32t);
++            let t1 = site(&mut s, h, acc, y);
++            let t2 = site(&mut s, h, x, t1);
++            let acc2 = s.m.bin(h, Bin::Add, t1, t2);
++            let kn = s.m.bin(h, Bin::Add, k, k1);
++            let again = s.m.cmp(h, pred::SLT, kn, k2);
++            s.m.set_phi(k, vec![(k0, a), (k0, b), (kn, h)]);
++            s.m.set_phi(acc, vec![(a2, a), (b2, b), (acc2, h)]);
++            s.m.terminate(h, Term::CondBr(again, h, last));
++            let u = site(&mut s, last, acc2, q);
++            let out = s.m.bin(last, Bin::Mul, tid, k12);
++            let words: Vec<V> = [acc2, u, p].iter().map(|&v| s.m.cast(last, Cast::Bitcast, v, i32t)).collect();
++            s.op(
++                last,
++                "rawBufferStore.i32",
++                Attr::NoUnwind,
++                s.t.void,
++                140,
++                &[dst, out, undef, words[0], words[1], words[2], undef, all3, k4],
++            );
++            s.m.terminate(last, Term::Ret);
++            s.finish()
++        });
++        TEST_RDNA.set(old);
++        HostShader {
++            ray_queries: Default::default(),
++            stage: HwStage::Cs,
++            dxil,
++            user_data: (0..4)
++                .map(|d| crate::emit::UserData { index: d, slot: 0, root: RootType::Constants, dword: d })
++                .collect(),
++            samplers: Vec::new(),
++            static_samplers: Vec::new(),
++            root_cbvs: Vec::new(),
++            root_srvs: Vec::new(),
++            root_uavs: Vec::new(),
++            root_indexed_views: Vec::new(),
++        }
++    }
++
+     fn same(a: u32, b: u32) -> bool {
+         let (x, y) = (f32::from_bits(a), f32::from_bits(b));
+         a == b || x.is_nan() && y.is_nan() || x == 0.0 && y == 0.0
+@@ -870,4 +959,44 @@ mod tests {
+             }
+         }
+     }
++
++    #[test]
++    fn whole_program_speculation_matches_the_console_on_the_gpu() {
++        let before = super::super::legacy_whole::totals();
++        let fast = build_flow(rdna::LEGACY | rdna::LEGACY_WHOLE);
++        let after = super::super::legacy_whole::totals();
++        assert!(after[0] > before[0], "no program speculated: {before:?} -> {after:?}");
++        assert!(after[1] >= before[1] + 8, "fewer than the eight multiplies made plain: {before:?} -> {after:?}");
++        let exact = build_flow(rdna::LEGACY);
++        if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
++            for s in [&fast, &exact] {
++                let mut copy = s.dxil.clone();
++                v.validate(&mut copy).expect("dxil.dll validation");
++            }
++        }
++        let host = match Host::new(false) {
++            Ok(h) => h,
++            Err(e) => {
++                eprintln!("no SM 6.6 hardware device; skipped ({e})");
++                return;
++            }
++        };
++        let data = inputs();
++        let run = |s: &HostShader| {
++            let (root, pso) = host.compute_pipeline(s).unwrap();
++            let views = [View::RawRange { data: &data, first: 0, count: data.len() as u32, uav: false }, View::RawUav(3 * LANES as u32)];
++            host.dispatch(&root, &pso, &Dispatch { roots: vec![(0, Root::Constants(vec![0; 4]))], views: &views, samplers: &[], groups: [(LANES / 64) as u32, 1, 1] })
++                .unwrap()
++                .remove(0)
++        };
++        let (got, want_exact) = (run(&fast), run(&exact));
++        for i in 0..LANES {
++            let (x, y) = (f32::from_bits(data[2 * i]), f32::from_bits(data[2 * i + 1]));
++            let want = reference_flow(x, y).map(f32::to_bits);
++            for k in 0..3 {
++                assert!(same(got[3 * i + k], want[k]), "lane {i} value {k}: x {x} y {y}: speculated {:#010x} console {:#010x}", got[3 * i + k], want[k]);
++                assert!(same(want_exact[3 * i + k], want[k]), "lane {i} value {k}: exact form {:#010x} console {:#010x}", want_exact[3 * i + k], want[k]);
++            }
++        }
++    }
+ }
+diff --git a/crates/leila-shader/src/emit/bitcode/legacy_whole.rs b/crates/leila-shader/src/emit/bitcode/legacy_whole.rs
+new file mode 100644
+index 0000000..1d34ec5
+--- /dev/null
++++ b/crates/leila-shader/src/emit/bitcode/legacy_whole.rs
+@@ -0,0 +1,571 @@
++//! Whole-program speculation of DX9 multiplies (`v_mul_legacy_f32`).
++//!
++//! [`legacy_wave`](super::legacy_wave) speculates per segment and pays for it in registers: a recomputation inside
++//! the program needs the segment's inputs kept until its branch. Here the program runs twice at most. A program
++//! whose side effects (stores, atomics, writes, outputs) all sit in its one returning block, after everything else,
++//! is cloned whole before anything changes: the clone is the exact program. The original becomes the fast program:
++//! every tagged DX9 multiply ([`Tag::Legacy`]) is its plain product. Where the side effects begin,
++//! `waveAnyTrue(isnan(acc))` (widened over each quad first in a pixel shader with derivatives, so helper lanes
++//! count) branches to the exact program; both arrive at one block that holds the side effects, whose operands come
++//! from phis over the two programs.
++//!
++//! Exact: a plain product that is not NaN equals the DX9 multiply (up to the sign of a zero, which the RDNA lowering
++//! already gives up), and arithmetic keeps a NaN operand NaN. So a product that differs from its DX9 value stays NaN
++//! along its arithmetic uses and can only be lost, or decide anything, at another kind of use: a compare, a min or
++//! max, a conversion, a sample, a cross-lane operation, a side effect. Each value that reaches such a use is tested
++//! where it is made: `acc = mad(v, z, acc)`, `z` a uniform zero the host compiler cannot know. If no tested value of
++//! any lane is NaN, every value the fast program uses equals its exact value, by induction over the execution;
++//! otherwise the whole wave runs the exact program. Values the side effects read are taken from the exact program
++//! when they could differ: everything a product, a phi, a load, a cross-lane or derivative operation or any call
++//! that is not pure reaches. Any other value is the same computation on the same inputs in both, and the fast
++//! program dominates the side effects, so it is read from there.
++//!
++//! The fast program keeps a product and about one instruction of test in four multiplies where the exact form
++//! takes three or four. The exact program's per-lane inputs are ORed with `z`, so the host compiler finds none of
++//! its computations equal to the fast program's and keeps no fast value for it: its registers are its own.
++//!
++//! On with the RDNA float lowering: `LEILA_RDNA_FLOAT` bit 64 (`rdna::LEGACY_WHOLE`).
++use std::collections::{HashMap, HashSet};
++use std::sync::atomic::{AtomicU64, Ordering};
++
++use super::opt::Effect;
++use super::{Attr, Bin, Cast, Module, Op, Tag, Term, TypeDef, V, for_each_operand, pred, successors};
++
++/// Programs with fewer DX9 multiplies are left alone: the test at the end and the doubled code cost more.
++fn min_sites() -> usize {
++    static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *MIN.get_or_init(|| std::env::var("LEILA_LEGACY_WHOLE_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8))
++}
++
++/// Diagnostics builds only, never the title's output: `LEILA_LEGACY_WHOLE_PROBE=1` writes plain products with no
++/// test and no exact program, to measure what plain products alone cost the host compiler in registers.
++fn probe() -> u32 {
++    if !cfg!(feature = "diagnostics") {
++        return 0;
++    }
++    static PROBE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *PROBE.get_or_init(|| std::env::var("LEILA_LEGACY_WHOLE_PROBE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
++}
++
++/// DXIL operations that return NaN for a NaN operand: FAbs, Exp, Log, Sqrt, Rsqrt, the four roundings, FMad, Dot2-4.
++const KEEPS_NAN: [u64; 13] = [6, 21, 23, 24, 25, 26, 27, 28, 29, 46, 54, 55, 56];
++
++/// Why a program was left exact.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub(crate) enum Refused {
++    #[default]
++    No,
++    FewSites,
++    Returns,
++    SideEffects,
++    Joins,
++}
++
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub(crate) struct Whole {
++    pub sites: u32,
++    pub covered: u32,
++    pub tests: u32,
++    pub joined: u32,
++    pub refused: Refused,
++}
++
++static TOTALS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++
++/// Totals over every translation of the process: programs speculated, multiplies made plain, NaN tests, values
++/// joined at the side effects; then programs refused for few multiplies, several returns, side effects ahead of the
++/// last block, joins of other than numbers.
++pub fn totals() -> [u64; 8] {
++    std::array::from_fn(|i| TOTALS[i].load(Ordering::Relaxed))
++}
++
++impl Module {
++    fn side_effect(&self, effects: &[super::opt::Effect], i: u32) -> bool {
++        let inst = &self.insts[i as usize];
++        match &inst.op {
++            Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) | Op::VolatileLoad(..) => true,
++            Op::Call(f, _) => {
++                self.is_void(inst.ty)
++                    || effects[*f as usize] == Effect::Writes
++                    || self.funcs[*f as usize].attr == Some(Attr::NoDuplicate)
++            }
++            _ => false,
++        }
++    }
++
++    /// Speculates the whole program's tagged DX9 multiplies; `pixel`: a pixel shader (its helper lanes feed
++    /// derivatives).
++    pub(crate) fn legacy_whole(&mut self, pixel: bool) -> Whole {
++        let mut stats = Whole::default();
++        let reached = self.reached();
++        let effects = self.effects();
++        let n = self.blocks.len();
++        let blocks: Vec<usize> = (0..n).filter(|&b| reached[b]).collect();
++        let has_legacy = self.tags.values().any(|t| *t == Tag::Legacy);
++        let refuse = |mut stats: Whole, why: Refused| {
++            stats.refused = why;
++            if has_legacy {
++                TOTALS[3 + why as usize].fetch_add(1, Ordering::Relaxed);
++            }
++            stats
++        };
++
++        // The one returning block, and no side effect elsewhere.
++        let rets: Vec<usize> = blocks.iter().copied().filter(|&b| matches!(self.blocks[b].term, Some(Term::Ret))).collect();
++        let [x] = rets[..] else { return refuse(stats, Refused::Returns) };
++        for &b in &blocks {
++            for &i in &self.blocks[b].body {
++                if let Op::Call(f, _) = &self.insts[i as usize].op
++                    && self.funcs[*f as usize].attr == Some(Attr::NoDuplicate)
++                {
++                    return refuse(stats, Refused::SideEffects);
++                }
++                if b != x && self.side_effect(&effects, i) {
++                    return refuse(stats, Refused::SideEffects);
++                }
++            }
++        }
++        let x_body = self.blocks[x].body.clone();
++        let split = x_body.iter().position(|&i| self.side_effect(&effects, i)).unwrap_or(x_body.len());
++        let tail: Vec<u32> = x_body[split..].to_vec();
++        let tail_set: HashSet<u32> = tail.iter().copied().collect();
++
++        // The multiplies ahead of the side effects.
++        let mut placed: HashSet<u32> = HashSet::new();
++        for &b in &blocks {
++            let body = &self.blocks[b].body;
++            let end = if b == x { split } else { body.len() };
++            placed.extend(body[..end].iter().copied());
++        }
++        let mut tagged: Vec<u32> = self.tags.iter().filter(|(_, t)| **t == Tag::Legacy).map(|(i, _)| *i).collect();
++        tagged.sort_unstable();
++        let mut sites: HashMap<u32, V> = HashMap::new();
++        for i in tagged {
++            if placed.contains(&i)
++                && let Some(m) = self.legacy_site(i)
++            {
++                sites.insert(i, m);
++            }
++        }
++        stats.sites = sites.len() as u32;
++        if sites.len() < min_sites() {
++            return refuse(stats, Refused::FewSites);
++        }
++        let fast = |v: V| match v {
++            V::Inst(i) => sites.get(&i).copied().unwrap_or(v),
++            _ => v,
++        };
++        if probe() == 1 {
++            for &b in &blocks {
++                let ids: Vec<u32> = self.blocks[b].phis.iter().chain(&self.blocks[b].body).copied().collect();
++                for i in ids {
++                    super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++                }
++                if let Some(Term::CondBr(c, t, f)) = self.blocks[b].term {
++                    self.blocks[b].term = Some(Term::CondBr(fast(c), t, f));
++                }
++            }
++            stats.covered = sites.len() as u32;
++            return stats;
++        }
++
++        // Values that may differ between the two programs: the closure, over operands, of the products, phis,
++        // loads and every call that is not pure.
++        let mut differs: HashSet<u32> = HashSet::new();
++        let mut defined: Vec<u32> = Vec::new();
++        for &b in &blocks {
++            let blk = &self.blocks[b];
++            let end = if b == x { split } else { blk.body.len() };
++            defined.extend(blk.phis.iter().chain(&blk.body[..end]).copied());
++        }
++        for &i in &defined {
++            let root = sites.contains_key(&i)
++                || match &self.insts[i as usize].op {
++                    Op::Phi(..) | Op::Load(..) => true,
++                    Op::Call(f, _) => effects[*f as usize] != Effect::Pure,
++                    _ => false,
++                };
++            if root {
++                differs.insert(i);
++            }
++        }
++        loop {
++            let before = differs.len();
++            for &i in &defined {
++                if differs.contains(&i) {
++                    continue;
++                }
++                let mut d = false;
++                for_each_operand(&self.insts[i as usize].op, |v| {
++                    if let V::Inst(j) = v {
++                        d |= differs.contains(&j);
++                    }
++                });
++                if d {
++                    differs.insert(i);
++                }
++            }
++            if differs.len() == before {
++                break;
++            }
++        }
++
++        // What the side effects read from ahead of them, and which of those join.
++        let defined_set: HashSet<u32> = defined.iter().copied().collect();
++        let mut read: Vec<u32> = Vec::new();
++        let mut seen: HashSet<u32> = HashSet::new();
++        for &i in &tail {
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = v
++                    && defined_set.contains(&j)
++                    && !tail_set.contains(&j)
++                    && seen.insert(j)
++                {
++                    read.push(j);
++                }
++            });
++        }
++        let joined_values: Vec<u32> = read.iter().copied().filter(|i| differs.contains(i)).collect();
++        let numeric = |m: &Self, i: u32| {
++            matches!(m.types[m.insts[i as usize].ty.0 as usize], TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double)
++        };
++        if joined_values.iter().any(|&i| !numeric(self, i)) {
++            return refuse(stats, Refused::Joins);
++        }
++        let quads = pixel
++            && defined.iter().any(|&i| {
++                let Op::Call(f, args) = &self.insts[i as usize].op else { return false };
++                self.funcs[*f as usize].name.starts_with("dx.op.")
++                    && args
++                        .first()
++                        .and_then(|&a| self.int_k(a))
++                        .is_some_and(|(_, c)| super::legacy_wave::DERIVATIVES.contains(&c))
++            });
++
++        // The exact program: a clone of every reached block, the returning one up to the side effects.
++        let mut bmap: HashMap<usize, usize> = HashMap::new();
++        let no_copy = probe() == 2;
++        for &b in &blocks {
++            bmap.insert(b, if no_copy { b } else { self.new_block() });
++        }
++        let out = self.new_block();
++        let mut vmap: HashMap<u32, u32> = HashMap::new();
++        for &i in defined.iter().filter(|_| !no_copy) {
++            let inst = self.insts[i as usize].clone();
++            let c = self.make(inst.ty, inst.op);
++            vmap.insert(i, c);
++        }
++        // The host compiler would otherwise find the exact program's computations equal to the fast program's that
++        // dominate them and keep those values for it, held through the whole fast program. The exact program's
++        // per-lane inputs (operations of constant operands only: inputs, thread ids, coverage) are ORed with a
++        // uniform zero the compiler cannot see through, so nothing in it is the fast program's computation.
++        let i32t = self.int(32);
++        let i8t = self.int(8);
++        let lane_index = self.dx_function("dx.op.waveGetLaneIndex", Attr::ReadOnly, i32t, &[]);
++        let bit = self.dx_function("dx.op.waveActiveBit.i32", Attr::NoUnwind, i32t, &[i32t, i8t]);
++        let (lane_code, bit_code, and, one_i) = (self.i32(111), self.i32(120), self.i8(0), self.i32(1));
++        let lane = self.make(i32t, Op::Call(lane_index, vec![lane_code]));
++        let parity = self.make(i32t, Op::Bin(Bin::And, V::Inst(lane), one_i));
++        let other = self.make(i32t, Op::Bin(Bin::Xor, V::Inst(parity), one_i));
++        let all = self.make(i32t, Op::Call(bit, vec![bit_code, V::Inst(parity), and]));
++        let none = self.make(i32t, Op::Call(bit, vec![bit_code, V::Inst(other), and]));
++        let opaque = self.make(i32t, Op::Bin(Bin::And, V::Inst(all), V::Inst(none)));
++        let float = self.float();
++        let opaque_f = self.make(float, Op::Cast(Cast::Bitcast, V::Inst(opaque)));
++        let zero_code = [lane, parity, other, all, none, opaque, opaque_f];
++        let mut chains: HashMap<u32, Vec<u32>> = HashMap::new();
++        let mut use_map = vmap.clone();
++        for &i in defined.iter().filter(|_| !no_copy) {
++            let inst = &self.insts[i as usize];
++            let Op::Call(f, args) = &inst.op else { continue };
++            let ty = inst.ty;
++            if !self.funcs[*f as usize].name.starts_with("dx.op.") || args.iter().any(|a| matches!(a, V::Inst(_))) {
++                continue;
++            }
++            let c = V::Inst(vmap[&i]);
++            let chain = if ty == i32t {
++                vec![self.make(i32t, Op::Bin(Bin::Or, c, V::Inst(opaque)))]
++            } else if ty == float {
++                let a = self.make(i32t, Op::Cast(Cast::Bitcast, c));
++                let o = self.make(i32t, Op::Bin(Bin::Or, V::Inst(a), V::Inst(opaque)));
++                let f = self.make(ty, Op::Cast(Cast::Bitcast, V::Inst(o)));
++                vec![a, o, f]
++            } else {
++                continue;
++            };
++            use_map.insert(i, *chain.last().unwrap());
++            chains.insert(vmap[&i], chain);
++        }
++        let map_v = |v: V, vmap: &HashMap<u32, u32>| match v {
++            V::Inst(j) => vmap.get(&j).map_or(v, |&c| V::Inst(c)),
++            _ => v,
++        };
++        let vmap_clones = vmap;
++        let vmap = use_map;
++        for &i in defined.iter().filter(|_| !no_copy) {
++            let c = vmap_clones[&i];
++            let mut op = self.insts[c as usize].op.clone();
++            if let Op::Phi(incoming) = &mut op {
++                incoming.retain(|(_, from)| bmap.contains_key(from));
++                for (v, from) in incoming.iter_mut() {
++                    *v = map_v(*v, &vmap);
++                    *from = bmap[from];
++                }
++            } else {
++                super::opt::map_operands(&mut op, |v| map_v(v, &vmap));
++            }
++            self.insts[c as usize].op = op;
++        }
++        for &b in blocks.iter().filter(|_| !no_copy) {
++            let nb = bmap[&b];
++            let blk = &self.blocks[b];
++            let end = if b == x { split } else { blk.body.len() };
++            let phis: Vec<u32> = blk.phis.iter().map(|i| vmap_clones[i]).collect();
++            let mut body: Vec<u32> = Vec::with_capacity(end + 4);
++            for &i in &blk.phis {
++                body.extend(chains.get(&vmap_clones[&i]).into_iter().flatten().copied());
++            }
++            for i in &blk.body[..end] {
++                let c = vmap_clones[i];
++                body.push(c);
++                body.extend(chains.get(&c).into_iter().flatten().copied());
++            }
++            let term = if b == x {
++                Some(Term::Br(out))
++            } else {
++                match blk.term {
++                    Some(Term::Br(t)) => Some(Term::Br(bmap[&t])),
++                    Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(map_v(c, &vmap), bmap[&t], bmap[&f])),
++                    other => other,
++                }
++            };
++            self.blocks[nb].phis = phis;
++            self.blocks[nb].body = body;
++            self.blocks[nb].term = term;
++        }
++
++        // The side effects, in their own block: values that may differ join, the rest are the fast program's.
++        let mut joined: HashMap<u32, V> = HashMap::new();
++        let mut out_phis = Vec::new();
++        for &i in joined_values.iter().filter(|_| !no_copy) {
++            let ty = self.insts[i as usize].ty;
++            let p = self.make(ty, Op::Phi(vec![(fast(V::Inst(i)), x), (V::Inst(vmap[&i]), bmap[&x])]));
++            joined.insert(i, V::Inst(p));
++            out_phis.push(p);
++        }
++        for &i in &tail {
++            super::opt::map_operands(&mut self.insts[i as usize].op, |v| match v {
++                V::Inst(j) => joined.get(&j).copied().unwrap_or_else(|| fast(v)),
++                _ => v,
++            });
++        }
++        self.blocks[out].phis = out_phis;
++        self.blocks[out].body = tail;
++        self.blocks[out].term = Some(Term::Ret);
++        stats.joined = joined_values.len() as u32;
++
++        // The fast program: products for the selects.
++        for &b in &blocks {
++            let blk = &self.blocks[b];
++            let end = if b == x { split } else { blk.body.len() };
++            let ids: Vec<u32> = blk.phis.iter().chain(&blk.body[..end]).copied().collect();
++            for i in ids {
++                super::opt::map_operands(&mut self.insts[i as usize].op, fast);
++            }
++            if b != x
++                && let Some(Term::CondBr(c, t, f)) = self.blocks[b].term
++            {
++                self.blocks[b].term = Some(Term::CondBr(fast(c), t, f));
++            }
++        }
++
++        // Where a NaN product can stop being NaN. Arithmetic keeps a NaN operand NaN, so a product that differs
++        // from its DX9 value stays visible along its arithmetic uses; it can only be lost, or decide anything, where
++        // it reaches some other use: a compare, a min or max, a conversion, a sample, a cross-lane operation, a
++        // side effect. Each value that reaches such a use is tested once, where it is made.
++        let propagates = |m: &Self, i: u32| {
++            let inst = &m.insts[i as usize];
++            inst.ty == float
++                && match &inst.op {
++                    Op::Bin(..) | Op::Select(..) | Op::Phi(..) => true,
++                    Op::Call(f, args) => {
++                        m.funcs[*f as usize].name.starts_with("dx.op.")
++                            && args.first().and_then(|&a| m.int_k(a)).is_some_and(|(_, c)| KEEPS_NAN.contains(&c))
++                    }
++                    _ => false,
++                }
++        };
++        let mut live: HashSet<u32> = HashSet::new();
++        let mut work: Vec<u32> = Vec::new();
++        let mut sink_uses: Vec<V> = Vec::new();
++        for &i in &self.blocks[out].body {
++            for_each_operand(&self.insts[i as usize].op, |v| sink_uses.push(v));
++        }
++        for &p in &self.blocks[out].phis {
++            if let Op::Phi(inc) = &self.insts[p as usize].op {
++                sink_uses.push(inc[0].0);
++            }
++        }
++        for &b in &blocks {
++            if b != x
++                && let Some(Term::CondBr(c, ..)) = self.blocks[b].term
++            {
++                sink_uses.push(c);
++            }
++        }
++        for &v in &sink_uses {
++            if let V::Inst(j) = v
++                && defined_set.contains(&j)
++                && live.insert(j)
++            {
++                work.push(j);
++            }
++        }
++        while let Some(i) = work.pop() {
++            for_each_operand(&self.insts[i as usize].op, |v| {
++                if let V::Inst(j) = v
++                    && defined_set.contains(&j)
++                    && live.insert(j)
++                {
++                    work.push(j);
++                }
++            });
++        }
++        let mut tainted: HashSet<u32> = sites.values().filter_map(|v| if let V::Inst(m) = v { Some(*m) } else { None }).collect();
++        loop {
++            let before = tainted.len();
++            for &i in &defined {
++                if tainted.contains(&i) || !live.contains(&i) || !propagates(self, i) {
++                    continue;
++                }
++                let mut t = false;
++                for_each_operand(&self.insts[i as usize].op, |v| t |= matches!(v, V::Inst(j) if tainted.contains(&j)));
++                if t {
++                    tainted.insert(i);
++                }
++            }
++            if tainted.len() == before {
++                break;
++            }
++        }
++        let mut tested: HashSet<u32> = HashSet::new();
++        let note = |v: V, tested: &mut HashSet<u32>| {
++            if let V::Inst(j) = v
++                && tainted.contains(&j)
++            {
++                tested.insert(j);
++            }
++        };
++        for &v in &sink_uses {
++            note(v, &mut tested);
++        }
++        for &i in &defined {
++            if live.contains(&i) && !propagates(self, i) {
++                for_each_operand(&self.insts[i as usize].op, |v| note(v, &mut tested));
++            }
++        }
++
++        // The tests: `acc = mad(v, z, acc)`, one instruction a value, NaN for good once `v` is NaN or infinite. `z`
++        // is a zero the host compiler cannot know: it folds `mad(v, 0, acc)` to `acc` and `v - v` to 0 whatever
++        // `v` is, and would cancel `t` against `-t` in a plain sum. The accumulator goes through the blocks in phis.
++        let mad = self.dx_function("dx.op.tertiary.f32", Attr::ReadNone, float, &[float, float, float]);
++        let mad_code = self.i32(46);
++        let i1 = self.int(1);
++        let mut preds: HashMap<usize, Vec<usize>> = HashMap::new();
++        for &b in &blocks {
++            for &s in successors(self.blocks[b].term).iter() {
++                preds.entry(s).or_default().push(b);
++            }
++        }
++        let mut acc_in: HashMap<usize, V> = HashMap::new();
++        let mut acc_phis: HashMap<usize, u32> = HashMap::new();
++        for &b in &blocks {
++            if b == 0 {
++                acc_in.insert(b, V::Inst(opaque_f));
++            } else {
++                let p = self.make(float, Op::Phi(Vec::new()));
++                acc_phis.insert(b, p);
++                acc_in.insert(b, V::Inst(p));
++            }
++        }
++        let mut acc_out: HashMap<usize, V> = HashMap::new();
++        for &b in &blocks {
++            let body = std::mem::take(&mut self.blocks[b].body);
++            let end = if b == x { split } else { body.len() };
++            let mut new_body = Vec::with_capacity(end + 8);
++            let mut acc = acc_in[&b];
++            let phis = self.blocks[b].phis.clone();
++            for &i in phis.iter().chain(&body[..end]) {
++                if !phis.contains(&i) {
++                    new_body.push(i);
++                }
++                if tested.contains(&i) {
++                    let t = self.make(float, Op::Call(mad, vec![mad_code, V::Inst(i), V::Inst(opaque_f), acc]));
++                    new_body.push(t);
++                    acc = V::Inst(t);
++                    stats.tests += 1;
++                }
++            }
++            self.blocks[b].body = new_body;
++            acc_out.insert(b, acc);
++        }
++        for (&b, &p) in &acc_phis {
++            let incoming: Vec<(V, usize)> = preds.get(&b).map_or_else(Vec::new, |ps| ps.iter().map(|&q| (acc_out[&q], q)).collect());
++            self.insts[p as usize].op = Op::Phi(incoming);
++            self.blocks[b].phis.push(p);
++        }
++
++        // The test at the side effects.
++        let mut end = Vec::new();
++        let nan = self.make(i1, Op::Cmp(pred::UNO, acc_out[&x], acc_out[&x]));
++        end.push(nan);
++        let mut flag = V::Inst(nan);
++        if quads {
++            let i32t = self.int(32);
++            let i8t = self.int(8);
++            let quad = self.dx_function("dx.op.quadOp.i32", Attr::NoUnwind, i32t, &[i32t, i8t]);
++            let wide = self.make(i32t, Op::Cast(Cast::ZExt, flag));
++            end.push(wide);
++            let mut all = V::Inst(wide);
++            for k in 0..3u8 {
++                let (code, dir) = (self.i32(123), self.i8(k));
++                let read = self.make(i32t, Op::Call(quad, vec![code, V::Inst(wide), dir]));
++                let o = self.make(i32t, Op::Bin(Bin::Or, all, V::Inst(read)));
++                end.extend([read, o]);
++                all = V::Inst(o);
++            }
++            let zero = self.i32(0);
++            let c = self.make(i1, Op::Cmp(pred::NE, all, zero));
++            end.push(c);
++            flag = V::Inst(c);
++        }
++        let any_true = self.dx_function("dx.op.waveAnyTrue", Attr::NoUnwind, i1, &[i1]);
++        let code = self.i32(113);
++        let branch = self.make(i1, Op::Call(any_true, vec![code, flag]));
++        end.push(branch);
++        self.blocks[x].body.extend(end);
++        if no_copy {
++            for (total, n) in TOTALS.iter().zip([1, sites.len() as u32, stats.tests, stats.joined]) {
++                total.fetch_add(u64::from(n), Ordering::Relaxed);
++            }
++            let void = self.void();
++            let discard = self.dx_function("dx.op.discard", Attr::NoUnwind, void, &[i1]);
++            let code = self.i32(82);
++            let d = self.make(void, Op::Call(discard, vec![code, V::Inst(branch)]));
++            self.blocks[out].body.insert(0, d);
++            self.blocks[x].term = Some(Term::Br(out));
++            self.blocks[0].body.splice(0..0, zero_code);
++            stats.covered = sites.len() as u32;
++            return stats;
++        }
++        self.blocks[x].term = Some(Term::CondBr(V::Inst(branch), bmap[&0], out));
++
++        self.blocks[0].body.splice(0..0, zero_code);
++
++        stats.covered = sites.len() as u32;
++        for (total, n) in TOTALS.iter().zip([1, stats.covered, stats.tests, stats.joined]) {
++            total.fetch_add(u64::from(n), Ordering::Relaxed);
++        }
++        stats
++    }
++}
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index acdc4eb..6b71f90 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -70,6 +70,10 @@ pub use bitcode::census;
+ pub fn legacy_wave_totals() -> [u64; 5] {
+     bitcode::legacy_wave::totals()
+ }
++/// Totals of [`bitcode::legacy_whole`] over the process: see [`bitcode::legacy_whole::totals`].
++pub fn legacy_whole_totals() -> [u64; 8] {
++    bitcode::legacy_whole::totals()
++}
+ pub use sampler::StaticSampler;
+ pub use lower::{host_settings, lds_clamped, lds_clamped_mesh, sampled_marks_on, set_host_max_wave, set_host_rdna, with_pixel_mask, with_program};
+ pub use rect::rect_list_gs;
+@@ -311,8 +315,12 @@ pub mod rdna {
+     /// lane-masked state machine (ActivateRays 39f0e9ae, RGA: v_swap 4975 -> 1928, scratch ops 4635 -> 3603).
+     /// Opt-in (`LEILA_RDNA_FLOAT=47`) until measured in game.
+     pub const UNIFORM_BRANCH: u32 = 32;
+-    pub const ALL: u32 = 63;
+-    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE & !UNIFORM_BRANCH;
++    /// Whole-program speculated DX9 multiplies ([`super::bitcode::legacy_whole`]): programs whose side effects all
++    /// sit in their returning block run plain products, and the wave runs an exact copy of the program only when a
++    /// product of one of its lanes was NaN. Opt-in (`LEILA_RDNA_FLOAT=79`) until measured in game.
++    pub const LEGACY_WHOLE: u32 = 64;
++    pub const ALL: u32 = 127;
++    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE & !UNIFORM_BRANCH & !LEGACY_WHOLE;
+ }
+ 
+ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index a302757..ec37d85 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -660,10 +660,10 @@ impl Shader {
+         if passes != 0 {
+             self.m.optimise(passes);
+             let rdna = super::lower::host_rdna();
+-            let speculated = rdna & super::rdna::LEGACY != 0
+-                && rdna & super::rdna::LEGACY_WAVE != 0
+-                && passes & super::bitcode::opt::DEAD != 0
+-                && self.m.legacy_wave(self.pixel).segments > 0;
++            let legacy = rdna & super::rdna::LEGACY != 0 && passes & super::bitcode::opt::DEAD != 0;
++            let whole = legacy && rdna & super::rdna::LEGACY_WHOLE != 0 && self.m.legacy_whole(self.pixel).covered > 0;
++            let speculated = whole
++                || legacy && rdna & super::rdna::LEGACY_WAVE != 0 && self.m.legacy_wave(self.pixel).segments > 0;
+             if speculated {
+                 self.m.optimise(super::bitcode::opt::DEAD);
+             }
+-- 
+2.49.0.windows.1
+

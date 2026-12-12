@@ -1,0 +1,196 @@
+From 20e56608246b85b4e7a6d3586ef4ce34cf602bf1 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 11:31:10 -0700
+Subject: [PATCH 102/108] Shader translation: movrel windows only where each
+ lane has its own index; replay prefill in timing runs
+
+LEILA_MOVREL_WINDOW is now 0 (none), 1 (all) or 2 (default): only M0-relative
+moves inside a proven, folded waterfall (each lane moves at its own index) go
+through the private array. With one index for the wave the select chain's
+compares are scalar and each register costs one select; with a lane's own
+index every register costs a compare and a select a lane, which the array
+saves. All windows, corrected (c3a8aeb), cost 0.6 FPS in game (plan138).
+
+Replay: LEILA_REPLAY_PREFILL also applies to timing runs, so a shader that
+reads title memory the recorder left out (7b2c3c1d) is timed doing its work.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/play.rs           |  6 +++++
+ crates/leila-gpu/src/replay/play/diverge.rs   |  4 +--
+ crates/leila-shader/src/emit/lower.rs         | 13 ++++++++--
+ .../leila-shader/src/emit/permlane_tests.rs   |  7 +++---
+ crates/leila-shader/src/resource.rs           | 25 +++++++++++++------
+ 5 files changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index a008339..577def7 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -3331,6 +3331,12 @@ impl Player {
+ 
+     pub fn run(&mut self, o: &Options) -> Result<Report> {
+         let _awake = if o.awake { crate::host::awake::replay(&self.device) } else { None };
++        if let Some(word) = diverge::prefill_word() {
++            // Title memory the frame reads but never writes keeps the word through every loop (restore copies back
++            // only what the frame writes).
++            let (filled, bytes) = self.prefill_missing(word)?;
++            tracing::info!(word = format!("{word:#010x}"), filled, mb = bytes >> 20, "LEILA_REPLAY_PREFILL");
++        }
+         if let Some(passes) = self.counters.as_ref().map(|c| c.passes) {
+             let mut stamps = Vec::new();
+             let mut last = None;
+diff --git a/crates/leila-gpu/src/replay/play/diverge.rs b/crates/leila-gpu/src/replay/play/diverge.rs
+index 15e756e..0986a31 100644
+--- a/crates/leila-gpu/src/replay/play/diverge.rs
++++ b/crates/leila-gpu/src/replay/play/diverge.rs
+@@ -124,7 +124,7 @@ fn changed_pieces(before: &[Vec<u64>], after: &[Vec<u64>]) -> HashSet<(usize, us
+ pub(super) const MISSING_FILL: u8 = 0xA5;
+ 
+ /// `LEILA_REPLAY_PREFILL=<word>` (hex with 0x, or decimal): see [`Player::prefill_missing`].
+-fn prefill_word() -> Option<u32> {
++pub(super) fn prefill_word() -> Option<u32> {
+     let v = std::env::var("LEILA_REPLAY_PREFILL").ok()?;
+     let v = v.trim();
+     match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+@@ -474,7 +474,7 @@ impl Player {
+ 
+     /// Fills the CPU-visible buffers the capture lists as omitted with one 32-bit word (`LEILA_REPLAY_PREFILL`), so a
+     /// target that reads title memory the recorder left out (viewport bounds, counts) runs on both translations.
+-    fn prefill_missing(&mut self, word: u32) -> Result<(usize, u64)> {
++    pub(super) fn prefill_missing(&mut self, word: u32) -> Result<(usize, u64)> {
+         let omitted = self.omitted();
+         let (mut filled, mut bytes) = (0usize, 0u64);
+         for r in &self.frame.resources {
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index e6f1f9a..af187b6 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -378,6 +378,8 @@ struct Lower<'a> {
+     view_bounds: HashMap<V, (V, V)>,
+     /// Private arrays holding a window of VGPRs for M0-relative moves with a run-time index, by (first register, length).
+     movrel_windows: HashMap<(u16, u32), V>,
++    /// The site of the instruction being lowered by [`Self::valu_op`] (for decisions that depend on where it is).
++    valu_site: (usize, usize),
+     edges: HashMap<(usize, usize), usize>,
+     exported: Vec<bool>,
+     rpo: Vec<usize>,
+@@ -1396,6 +1398,7 @@ impl<'a> Lower<'a> {
+             view_slots: HashMap::new(),
+             view_bounds: HashMap::new(),
+             movrel_windows: HashMap::new(),
++            valu_site: (usize::MAX, usize::MAX),
+             edges: HashMap::new(),
+             exported: vec![false; p.blocks.len()],
+             rpo: vec![usize::MAX; p.blocks.len()],
+@@ -8255,6 +8258,7 @@ impl<'a> Lower<'a> {
+             };
+             self.src0 = Some(x);
+         }
++        self.valu_site = (b, i);
+         let r = self.valu_op(inst, guard);
+         self.src0 = None;
+         r
+@@ -8569,6 +8573,11 @@ impl<'a> Lower<'a> {
+                     return Err("an M0-relative move");
+                 };
+                 let indexed_src = name != "v_movreld_b32";
++                let windowed = match crate::resource::movrel_window() {
++                    0 => false,
++                    1 => true,
++                    _ => self.x.res.waterfall.movrels.contains(&self.valu_site),
++                };
+                 let window = |me: &Self, base: u16, write: bool| {
+                     (0..=(crate::ir::MAX_VGPRS - 1).saturating_sub(base))
+                         .take_while(|&k| {
+@@ -8579,7 +8588,7 @@ impl<'a> Lower<'a> {
+                 };
+                 let value = if indexed_src {
+                     let n = window(self, sreg, false);
+-                    if n >= MOVREL_WINDOW_MIN && crate::resource::movrel_window() {
++                    if n >= MOVREL_WINDOW_MIN && windowed {
+                         let slot = self.movrel_window(c, inst, sreg, n, m0)?;
+                         self.s.m.load(c, slot)
+                     } else {
+@@ -8602,7 +8611,7 @@ impl<'a> Lower<'a> {
+                     return int(self, value);
+                 }
+                 let n = window(self, dreg, true);
+-                if n >= MOVREL_WINDOW_MIN && crate::resource::movrel_window() {
++                if n >= MOVREL_WINDOW_MIN && windowed {
+                     // The window's registers go through a private array: stored, the one at M0 written, loaded back.
+                     // The driver keeps a small private array in registers, indexed by v_movrel in a loop over the
+                     // wave's distinct indices or folded away where unrolling makes the index known, instead of a
+diff --git a/crates/leila-shader/src/emit/permlane_tests.rs b/crates/leila-shader/src/emit/permlane_tests.rs
+index f642c6c..5a8a674 100644
+--- a/crates/leila-shader/src/emit/permlane_tests.rs
++++ b/crates/leila-shader/src/emit/permlane_tests.rs
+@@ -249,8 +249,9 @@ fn permlane_rows_and_inactive_sources() {
+     }
+ }
+ 
+-/// v_movreld/v_movrels with M0 from the root constants (a run-time index), over a window of 22 registers (v10..v31,
+-/// of them v10..v29 written first): the lowering goes through a private array. A write past the window changes no
++/// v_movreld/v_movrels with M0 from the root constants (a run-time index, one for the wave), over a window of 22
++/// registers (v10..v31, of them v10..v29 written first). By default this goes through compares and selects (one index
++/// for the wave); `LEILA_MOVREL_WINDOW=1` sends it through the private array. A write past the window changes no
+ /// register.
+ fn movrel_native() -> NativeProgram {
+     let mov_k = |dst: u32| 0x7E00_0200 | dst << 17 | 255;
+@@ -283,7 +284,7 @@ fn movrel_native() -> NativeProgram {
+ }
+ 
+ #[test]
+-fn relative_moves_with_a_run_time_index_go_through_the_window() {
++fn relative_moves_with_a_run_time_index_are_exact() {
+     let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+     let native = movrel_native();
+     let shader = lowered(&native, 32).expect("lower relative moves");
+diff --git a/crates/leila-shader/src/resource.rs b/crates/leila-shader/src/resource.rs
+index 4daf34d..d07362b 100644
+--- a/crates/leila-shader/src/resource.rs
++++ b/crates/leila-shader/src/resource.rs
+@@ -111,15 +111,25 @@ pub struct Waterfall {
+     pub compares: Vec<Site>,
+     pub reads: Vec<Value>,
+     pub loads: Vec<Site>,
++    /// M0-relative moves inside a proven waterfall: each lane moves at its own index (not one index for the wave).
++    pub movrels: Vec<Site>,
+ }
+ 
+-/// LEILA_MOVREL_WINDOW=1: M0-relative moves with a run-time index over 8 or more registers go through a private array
+-/// (r6m 9541d3b) instead of a compare and a select per register. Off by default: every native frame presented since it
+-/// shipped (n164, n171, n174) shows 16-pixel blocks of wrong shadowing, frames before it (n111, f111) do not, and the
+-/// shadow-mask pass fed by 7b2c3c1d (its largest user) fell from 1.7-2.0 ms to a flat 0.3 ms with it (plan127).
+-pub fn movrel_window() -> bool {
+-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    *ON.get_or_init(|| std::env::var("LEILA_MOVREL_WINDOW").is_ok_and(|v| v.trim() == "1"))
++/// Which M0-relative moves with a run-time index over 8 or more registers go through a private array (r6m 9541d3b)
++/// instead of a compare and a select per register. `LEILA_MOVREL_WINDOW`: 0 none, 1 all, 2 (default) only moves whose
++/// index is each lane's own (a folded waterfall, see [`Waterfall::movrels`]).
++///
++/// The window lost every write until r6m c3a8aeb (the optimiser took the private array for a constant table: the
++/// 16-pixel shadow blocks of n164-n176). Corrected, all windows cost 0.6 FPS in game (plan138, r6-m53: 22.01/22.06
++/// off, 21.48/21.44 on). With one index for the wave the chain's compares are scalar and each register costs one
++/// select; with a lane's own index (7b2c3c1d) every register costs a compare and a select a lane, which the array saves.
++pub fn movrel_window() -> u8 {
++    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("LEILA_MOVREL_WINDOW").as_deref().map(str::trim) {
++        Ok("0") => 0,
++        Ok("1") => 1,
++        _ => 2,
++    })
+ }
+ 
+ /// LEILA_MOVREL_LANES=0: M0-relative moves in a waterfall loop keep the loop (one first-lane index a pass).
+@@ -289,6 +299,7 @@ pub fn track(
+         if let Ok(proof) = t.waterfall(block, &accesses, &reads) {
+             out.waterfall.compares.extend(proof.compares);
+             out.waterfall.reads.extend(proof.reads);
++            out.waterfall.movrels.extend(accesses.iter().map(|&i| (block, i)));
+         }
+     }
+     for (block, (accesses, mut reads, loads)) in offset_at {
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,208 @@
+From 547f72fb07802dc69ef9e0b6302e1a896226b4f8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 19:42:16 -0700
+Subject: [PATCH 085/108] Shader translation: optional per-block heap handles
+ (LEILA_SHADER_OPT bit 512)
+
+Module::local_handles makes annotateHandle(createHandleFromHeap) again in
+front of the first use in every block that uses a handle made in another
+block, so a descriptor is loaded where it is needed instead of held in
+scalar registers across a long program (the console code reloads its
+descriptors). Handles reaching a phi or a select are left alone. Off by
+default (opt::DEFAULT excludes HANDLES) until measured.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/bitcode/opt.rs | 145 +++++++++++++++++++-
+ crates/leila-shader/src/emit/shader.rs      |   4 +
+ 2 files changed, 147 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/bitcode/opt.rs b/crates/leila-shader/src/emit/bitcode/opt.rs
+index 3ae890a..26d92e3 100644
+--- a/crates/leila-shader/src/emit/bitcode/opt.rs
++++ b/crates/leila-shader/src/emit/bitcode/opt.rs
+@@ -14,9 +14,11 @@ pub const FIRST: u32 = 32;
+ pub const WIDE: u32 = 64;
+ pub const LICM: u32 = 128;
+ pub const BARRIERS: u32 = 256;
++/// Heap handles made again in each block that uses them ([`Module::local_handles`]).
++pub const HANDLES: u32 = 512;
+ pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS;
+-pub const ALL: u32 = MODULE | FIRST | WIDE;
+-pub const DEFAULT: u32 = ALL & !WIDE;
++pub const ALL: u32 = MODULE | FIRST | WIDE | HANDLES;
++pub const DEFAULT: u32 = ALL & !WIDE & !HANDLES;
+ 
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+ pub(crate) struct Usage {
+@@ -358,6 +360,101 @@ impl Module {
+         }
+     }
+ 
++    /// Makes a heap handle again in every block that uses one made in another block: `annotateHandle` of
++    /// `createHandleFromHeap` is copied in front of the block's first use, with the same index. The reuse of one
++    /// handle across a long program keeps its descriptor in scalar registers from the first use to the last; the
++    /// console code loads a descriptor again where it is needed. Handles that reach a phi or a select are left alone.
++    /// Returns the number of handles made.
++    pub(crate) fn local_handles(&mut self) -> usize {
++        let reached = self.reached();
++        let mut home = vec![usize::MAX; self.insts.len()];
++        for (b, blk) in self.blocks.iter().enumerate() {
++            for &i in blk.phis.iter().chain(&blk.body) {
++                home[i as usize] = b;
++            }
++        }
++        let called = |m: &Module, v: V, name: &str| match v {
++            V::Inst(i) => match &m.insts[i as usize].op {
++                Op::Call(f, args) if m.funcs[*f as usize].name == name => Some(args.clone()),
++                _ => None,
++            },
++            _ => None,
++        };
++        let mut movable = vec![false; self.insts.len()];
++        for i in 0..self.insts.len() {
++            if home[i] == usize::MAX {
++                continue;
++            }
++            let Some(args) = called(self, V::Inst(i as u32), "dx.op.annotateHandle") else {
++                continue;
++            };
++            let Some(V::Inst(c)) = args.get(1).copied() else { continue };
++            if called(self, V::Inst(c), "dx.op.createHandleFromHeap").is_some() && home[c as usize] == home[i] {
++                movable[i] = true;
++            }
++        }
++        for blk in &self.blocks {
++            for &i in blk.phis.iter().chain(&blk.body) {
++                if matches!(self.insts[i as usize].op, Op::Phi(_) | Op::Select(..)) {
++                    for_each_operand(&self.insts[i as usize].op, |v| {
++                        if let V::Inst(j) = v {
++                            movable[j as usize] = false;
++                        }
++                    });
++                }
++            }
++        }
++        let mut made = 0;
++        for b in 0..self.blocks.len() {
++            if !reached[b] {
++                continue;
++            }
++            let body = std::mem::take(&mut self.blocks[b].body);
++            let mut out = Vec::with_capacity(body.len());
++            let mut local: HashMap<u32, V> = HashMap::new();
++            for i in body {
++                let mut wanted = Vec::new();
++                for_each_operand(&self.insts[i as usize].op, |v| {
++                    if let V::Inst(j) = v
++                        && movable[j as usize]
++                        && home[j as usize] != b
++                    {
++                        wanted.push(j);
++                    }
++                });
++                for j in wanted {
++                    if local.contains_key(&j) {
++                        continue;
++                    }
++                    let Op::Call(af, aargs) = self.insts[j as usize].op.clone() else { unreachable!() };
++                    let V::Inst(c) = aargs[1] else { unreachable!() };
++                    let Op::Call(cf, cargs) = self.insts[c as usize].op.clone() else { unreachable!() };
++                    let hty = self.insts[c as usize].ty;
++                    let aty = self.insts[j as usize].ty;
++                    let nc = self.insts.len() as u32;
++                    self.insts.push(super::Inst { ty: hty, op: Op::Call(cf, cargs) });
++                    let mut aargs = aargs;
++                    aargs[1] = V::Inst(nc);
++                    let na = self.insts.len() as u32;
++                    self.insts.push(super::Inst { ty: aty, op: Op::Call(af, aargs) });
++                    out.push(nc);
++                    out.push(na);
++                    local.insert(j, V::Inst(na));
++                    made += 1;
++                }
++                if !local.is_empty() {
++                    map_operands(&mut self.insts[i as usize].op, |v| match v {
++                        V::Inst(j) => local.get(&j).copied().unwrap_or(v),
++                        _ => v,
++                    });
++                }
++                out.push(i);
++            }
++            self.blocks[b].body = out;
++        }
++        made
++    }
++
+     pub(super) fn effects(&self) -> Vec<Effect> {
+         self.funcs.iter().map(effect).collect()
+     }
+@@ -5933,6 +6030,50 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn heap_handles_are_made_again_in_each_block_that_uses_them() {
++        let mut k = kit();
++        let (i32t, i1t) = (k.m.int(32), k.m.int(1));
++        let hty = k.m.func_ty(i32t, vec![i32t, i32t, i1t, i1t]);
++        let aty = k.m.func_ty(i32t, vec![i32t, i32t, i32t]);
++        let fty = k.m.func_ty(i32t, vec![i32t, i32t]);
++        let heap = k.m.function("dx.op.createHandleFromHeap", hty, Some(Attr::ReadNone), false);
++        let ann = k.m.function("dx.op.annotateHandle", aty, Some(Attr::ReadNone), false);
++        let load = k.m.function("dx.op.rawBufferLoad.i32", fty, Some(Attr::ReadOnly), false);
++        let (k0, k1, k216, k218) = (k.m.i32(0), k.m.i32(1), k.m.i32(216), k.m.i32(218));
++        let no = k.m.bool(false);
++        let slot = k.m.call(k.b, k.reads, vec![k0, k0]);
++        let h = k.m.call(k.b, heap, vec![k218, slot, no, no]);
++        let a = k.m.call(k.b, ann, vec![k216, h, k0]);
++        let first = k.m.call(k.b, load, vec![a, k0]);
++        let (left, right, join) = (k.m.new_block(), k.m.new_block(), k.m.new_block());
++        let c = k.m.cmp(k.b, pred::NE, first, k0);
++        k.m.terminate(k.b, Term::CondBr(c, left, right));
++        let l1 = k.m.call(left, load, vec![a, k1]);
++        let l2 = k.m.call(left, load, vec![a, k0]);
++        k.m.call(left, k.writes, vec![l1, l2]);
++        k.m.terminate(left, Term::Br(join));
++        let r1 = k.m.call(right, load, vec![a, k1]);
++        k.m.call(right, k.writes, vec![r1, k0]);
++        k.m.terminate(right, Term::Br(join));
++        k.m.terminate(join, Term::Ret);
++        assert_eq!(k.m.local_handles(), 2, "one handle for each other block that uses it");
++        k.m.optimise(DEAD);
++        let heaps_in = |m: &Module, b: usize| {
++            m.blocks[b].body.iter().filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, args) if m.funcs[*f as usize].name == "dx.op.createHandleFromHeap" && args[1] == slot)).count()
++        };
++        assert_eq!(heaps_in(&k.m, k.b), 1, "the entry keeps its own");
++        assert_eq!(heaps_in(&k.m, left), 1, "two uses in one block share one handle");
++        assert_eq!(heaps_in(&k.m, right), 1);
++        for (b, v) in [(left, l1), (left, l2), (right, r1)] {
++            let V::Inst(i) = v else { unreachable!() };
++            let Op::Call(_, args) = &k.m.insts[i as usize].op else { unreachable!() };
++            let V::Inst(h) = args[0] else { unreachable!() };
++            assert!(k.m.blocks[b].body.contains(&h), "the load uses its block's own handle");
++        }
++        k.m.write();
++    }
++
+     #[test]
+     fn licm_negative_controls_speculative_resources_uniformity_discard_and_signed_const_gep() {
+         let inst_id = |v: V| match v {
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index a302757..2f22b63 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -667,6 +667,10 @@ impl Shader {
+             if speculated {
+                 self.m.optimise(super::bitcode::opt::DEAD);
+             }
++            if super::shader_opt() & super::bitcode::opt::HANDLES != 0 {
++                self.m.local_handles();
++                self.m.optimise(super::bitcode::opt::DEAD);
++            }
+             let used = self.m.usage();
+             for (flag, used) in [
+                 (flags::ROVS, used.rovs),
+-- 
+2.49.0.windows.1
+

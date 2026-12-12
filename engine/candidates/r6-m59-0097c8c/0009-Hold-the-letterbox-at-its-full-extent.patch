@@ -1,0 +1,120 @@
+From 0924aca32f7edd59fc024c2652a363ff16adf0f7 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 17:28:56 -0700
+Subject: [PATCH 009/108] Hold the letterbox at its full extent
+
+r51 detected bar edges wandering between rows 82 and 104 and the band
+dropped 19 times: grain in the bars spreads wider than 4 levels, so the scan
+stopped short of the real edge and those rows were still interpolated. A
+bar row is now any row dark to 16/255. Bars that grow are taken at once;
+the band only shrinks or goes after 30 frames in a row without them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fg_rect.rs | 50 ++++++++++++++++------
+ 1 file changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fg_rect.rs b/crates/leila-gpu/src/streamline/fg_rect.rs
+index 140005e..d5bfa84 100644
+--- a/crates/leila-gpu/src/streamline/fg_rect.rs
++++ b/crates/leila-gpu/src/streamline/fg_rect.rs
+@@ -565,7 +565,8 @@ pub(crate) struct Letterbox {
+     slots: Vec<Option<(ID3D12Resource, u64, Option<ColorLayout>)>>,
+     kept: Vec<ID3D12Resource>,
+     frame: u64,
+-    hysteresis: Hysteresis,
++    held: Option<Band>,
++    short: u32,
+     logged: Option<Option<Band>>,
+ }
+ 
+@@ -616,24 +617,50 @@ fn texel_rgb(kind: ColorKind, px: &[u8]) -> [u16; 3] {
+     }
+ }
+ 
+-/// Letterbox rows are dark and flat; the title's film grain leaves a few levels of noise in them.
+-const BAR_DARKEST: u16 = 12;
+-const BAR_SPREAD: u16 = 4;
++/// Letterbox rows are dark; the title's film grain leaves several levels of noise in them.
++const BAR_DARKEST: u16 = 16;
++/// Frames without a bar before the band shrinks or goes: a letterbox holds for a whole shot.
++const BAR_HOLD: u32 = 30;
+ 
+ impl Letterbox {
+     pub(crate) fn new() -> Self {
+         let on = std::env::var("LEILA_FG_LETTERBOX").map_or(true, |v| v.trim() != "0");
+-        Letterbox { on, slots: Vec::new(), kept: Vec::new(), frame: 0, hysteresis: Hysteresis::default(), logged: None }
++        Letterbox { on, slots: Vec::new(), kept: Vec::new(), frame: 0, held: None, short: 0, logged: None }
+     }
+ 
+     pub(crate) fn invalidate(&mut self) {
+-        self.hysteresis.reset();
+         self.slots.iter_mut().flatten().for_each(|slot| slot.2 = None);
+     }
+ 
++    /// Bars that grow are taken at once; a band that would shrink or vanish must do so for
++    /// BAR_HOLD frames in a row, so grain or a bright frame edge never lets the bars through.
++    fn feed(&mut self, seen: Option<Band>) {
++        let wider = |a: Band, b: Band| (a.0.max(b.0), a.1.min(b.1));
++        match (self.held, seen) {
++            (None, Some(s)) => {
++                self.held = Some(s);
++                self.short = 0;
++            }
++            (Some(h), Some(s)) if s.0 >= h.0 && s.1 <= h.1 => {
++                self.held = Some(wider(h, s));
++                self.short = 0;
++            }
++            (Some(h), _) => {
++                self.short += 1;
++                if self.short >= BAR_HOLD {
++                    self.held = seen;
++                    self.short = 0;
++                } else if let Some(s) = seen {
++                    self.held = Some(wider(h, s));
++                }
++            }
++            (None, None) => {}
++        }
++    }
++
+     /// The letterbox-free rows in a display `display` rows tall.
+     pub(crate) fn band(&self, display: u32) -> Option<Band> {
+-        let (top, bottom) = self.hysteresis.active()?;
++        let (top, bottom) = self.held?;
+         Some((top.min(display), bottom.min(display)))
+     }
+ 
+@@ -651,8 +678,8 @@ impl Letterbox {
+         // The slot about to be reused was written LETTERBOX_SLOTS frames ago: read it first.
+         if let Some((buffer, size, Some(layout))) = &self.slots[index] {
+             if let Some(seen) = read_color(buffer, *size, layout, display) {
+-                self.hysteresis.feed(seen);
+-                let band = self.hysteresis.active();
++                self.feed(seen);
++                let band = self.held;
+                 if self.logged != Some(band) {
+                     self.logged = Some(band);
+                     let rows_shown = display;
+@@ -735,16 +762,15 @@ fn read_color(buffer: &ID3D12Resource, size: u64, l: &ColorLayout, display: u32)
+     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+     // Row `r` of part `p` (0 top, 1 bottom) is a bar when every sampled texel is the same dark colour.
+     let bar = |p: u32, r: u32| {
+-        let (mut lo, mut hi) = ([u16::MAX; 3], [0u16; 3]);
++        let mut hi = [0u16; 3];
+         for s in 0..l.strips {
+             let at = (l.part * u64::from(s * 2 + p)) as usize + (r * ROW_BYTES) as usize;
+             for x in 0..l.width {
+                 let o = at + (x * l.bpp) as usize;
+                 let rgb = texel_rgb(l.kind, &bytes[o..o + l.bpp as usize]);
+                 for c in 0..3 {
+-                    lo[c] = lo[c].min(rgb[c]);
+                     hi[c] = hi[c].max(rgb[c]);
+-                    if hi[c] > BAR_DARKEST || hi[c] - lo[c] > BAR_SPREAD {
++                    if hi[c] > BAR_DARKEST {
+                         return false;
+                     }
+                 }
+-- 
+2.49.0.windows.1
+

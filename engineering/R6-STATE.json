@@ -268,8 +268,8 @@
       "answered_by": "native_wall_20261209 + submit_thread_present_20261209 + Anti-Lag ABBA n088-n091: the card is the wall (busy ~39-40 ms of a ~45.5 ms frame); the title's time in Present and the submit thread's 'card copies' interval are waits (Anti-Lag sleep, driver back-pressure inside ExecuteCommandLists), not recoverable frame time. Do not add the submit thread's totals as savings."
     }
   ],
-  "current_milestone": "Issue #9 placement question settled (mode 4 <= ~0.9 ms card, FPS neutral). Choose the next card-time mechanism from: per-pass replacement/re-lowering of the hottest title programs (vodka's HLSL rewrites cover 34fb51b8, 940c2635, 2dc364df, f0c91b4d, 6697dff1 ~4 ms), and the Clancy native-4K reference (issue #10) for any runtime-level advantage on this machine.",
-  "next_action": "1) Issue #10: run Clancy 1.7.6 (verified SHA-256) on this PC, Series X, 3840x2160 internal FSR native, FG off, isolated data/cache dirs and copied save; record FPS, card time, RT state. 2) Locally adapt vodka's 34fb51b8 rewrite to our binding interface; replay --compare against our translation on n171; RGA; leave-in ABBA if the compare passes. Title-derived shader code stays local.",
+  "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
+  "next_action": "1) Commit state + export r6-clancy as patches into the fork (engineering/clancy-patches), post issue #10 checkpoint. 2) Performance at native: GPU 35.6 ms in programs is the bound (needs 16.7 ms for 60); top programs from c17 card-times; p95 102 ms spikes at scene changes. 3) Port candidates (minixs cold_skip/cullfirst, ReVIctory core_rt) after measuring where native time goes.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1259,5 +1259,57 @@
     "gpu_mechanism": "shaders/replace: 115 hand-optimized HLSL rewrites of title programs compiled by DXC instead of console-ISA translation, on a larp-style interface (ud b0, t252/t253 space1 tables, ResourceDescriptorHeap). Five are in our native hot list: 34fb51b8 (2.18 ms native), 940c2635 (0.64), 2dc364df (0.55), f0c91b4d (0.50), 6697dff1. The 34fb51b8 rewrite lists algorithmic changes (skips 5 history/AO gathers when disoccluded, branchless taps, reloads removed): not established as exact.",
     "evaluation_plan": "Local only (title-derived code stays off the fork): adapt one rewrite (34fb51b8) to our binding interface, compare against our translation with replay --compare on the n171 capture (pixel-exact or bounded difference), RGA gfx1100, then a leave-in ABBA. Port only rewrites that pass the compare.",
     "also_noted": "OceanDrive LDS barrier elision + wave/load opts were reverted in vodka (d29b40a8); its RT fixes are LarpCity ports (#2004 meshlet bounds, NaN/Inf BLAS sanitize)"
-  }
+  },
+  "clancy_reference_20261211": {
+    "source": "ka1qux/clancy-larp @2aa5066 (1.7.6, zip SHA-256 1d94a452...a6546), GPL-3.0-or-later; isolated data/cache dirs under D:/Dev/clancy-bench with a copied save; game files listed before/after every run: unchanged",
+    "matched_runs": {
+      "setting": "4K output, 2560x1440 internal (FSR quality / our default quality mode), FG off, warm caches, same save, same intro sequence, ExitAfterWorldS 170 for ours",
+      "ours_q209_r6-m59": "30.62 FPS over the gameplay window; card 26.46 ms a frame; RT left out (561 dispatches)",
+      "clancy_c03": "32.06 FPS over its window; programs 25.06 + between lists 1.94 ms a frame; RT ON (host ray queries)",
+      "aligned_by_seconds_after_world": "steady stretches 40-100 s: ours 37.7-39.4, clancy 39.5-41.0 (about 4% with RT on in clancy); scene-change stretch 110-130 s: ours 23.3 / 18.6, clancy 34.4 / 28.3"
+    },
+    "cause_of_the_gap": "our CPU texture pass at scene changes: tex_pass_ms 22.1 / 34.0 a title frame at 110-130 s (1.5 in steady stretches), tex_due 785 / 1567, oldest due 879 / 1220 frames, card idle 12.4 / 21.5 ms a frame. Pipeline creation is NOT a cause: 27 pipelines made in those 20 s took 0.7 ms in all (the AMD driver cache serves them), no pipeline waits, no dropped draws",
+    "clancy_mechanism": "event-driven title memory: texevents (uploads at the title texture events 0x230 view creation, placed-chunk release, pager unmap), pager (replaces the title stream pager with one write-watched arena), mips (streamed mip levels held on the card under handles), heapfeed (the graphics heap as one card buffer fed at the title-announced written ranges); about 12,900 lines",
+    "per_program": "compare_programs.py q210 vs c03: no joined program cheaper in ours; 34fb51b8 0.94 vs 0.21, 8bbcbda6 0.61 vs 0.07, 7b2c3c1d 0.42 vs 0.01 (graphics programs not comparable one to one: clancy times stretches)",
+    "native_4k_clancy_stock": "c02-warm DXGI_ERROR_DEVICE_HUNG at world load: clancy 1.7.6 has no render-target heap / scene pool enlargement",
+    "decision": "BASE CHANGE to clancy-larp; our heap_budget (native 4K render-target heap 8000 MB + scene pool 1600*16 units with array relocation) ported as apps/clancy/src/heap_budget.rs, local branch r6-clancy commit 6917eba in D:/Dev/clancy/src",
+    "rejected_this_segment": "per-pipeline cached-blob store copied from clancy pipeline/blobs.rs: written then removed unwired, pipeline creation measured at 0.7 ms per 27 pipelines",
+    "native_4k_on_clancy": {
+      "c04_heap_port (6917eba)": "native 3840x2160 no longer hangs (stock hung at world load); about 21 FPS (graphics queue 44-48 ms a frame in the intro); picture smeared/burned in (chin block streaks)",
+      "c05_temporal_scale_1 (6b56ce2)": "temporal scene scale 0x028f1e7e 2/3 -> 1 (clancy sets it only for ultrawide outputs): picture worse (stamped ghost copies on the police car)",
+      "c06_plus_leave_out_731a3917": "heat-haze pass left out as in our native runs: smears remain (sticker ghost copies, chin streak); FSR FG 2x ran (amd_fidelityfx_framegeneration_dx12.dll 3.1.6 copied from our engine folder, AMD signature valid)",
+      "c03_reference": "1440p internal (FSR quality) on stock clancy: clean in the same scenes",
+      "hypothesis_in_test": "clancy hooks frame_upscaler_fsr_render_size (+0x28EF680) and replaces only its width/height: the title upscaler object keeps FFX mode Quality (store at +0x28EF69A) and the 2/3 scale load (+0x28EF6A8/+0x28EF6B2); our runtime patched both for native (prepare_upscaler, DLAA). Ported as native_sizing in heap_budget.rs. c07 (1440p quality + heap patch forced + FG 2x) separates heap patch vs native sizing",
+      "ruled_out": [
+        "temporal scene scale 1 alone (c05): smears remain",
+        "heat-haze pass 731a3917 left out (c06): smears remain",
+        "FidelityFX mode native + scale literal 1 inside frame_upscaler_fsr_render_size (c08): smears remain",
+        "our heap patch as cause (c09 with clancy own wc heap 0xF0000000 + alias pool 0xFFFF pages): smears remain; but our heap patch DID make clancy hooks stand down (heap table row 0x61862B8 and alias page table LEAs 0x2473FA1..): it is now opt-in only",
+        "alias sharing: at native clancy gives every alias-pool member its own memory (5756 MB)",
+        "FSR version: our runtime ran the same FSR 4.1.2 at native",
+        "game FSR dispatch inputs (c13 native vs c14 1440p, diagnostics): both motion scale 1 1, jitter 0 0 on the first dispatch; clancy forwards them unchanged",
+        "per-list indirect budget (c16): at most 12.36% of 2^27 spent, 0 runs exhausted",
+        "ResolveToGBufferTiled > 65,535 alone (c12): split added, smears unchanged; our runtime runs up to 2^20 groups as made on AMD/NVIDIA with clean native pictures, so as-made over 65,535 works on this card"
+      ],
+      "cause_found": "clancy indirect.rs splits OVER programs in SPLIT=2 parts of 65,535; the clamp keeps only 65,535 when a record asks more than SPLIT*65,535. FinalGather (2dc364df/940c2635, 8 groups per 16x16 tile) asks 115,200 at 1440p but 259,200 at 2160p: three quarters of the indirect-light gather never ran at native, stale tiles = chin streak, ghosted head shadow on the boat panel. c16 diagnostics: clamp changed ~1 record count per frame at native. Shots read: smears are lighting/shadow, c07 1440p clean at the same cutscene moments (neck world+66 s, boat world+156 s). Fix (clancy r6-clancy): SPLIT=4 (262,140), plus 731a39171b568298 face relocation/heat haze (126,720 at 2160p, as made) into OVER. Verification run c17.",
+      "diag_method": "cargo build --profile diag -p clancy --features clancy-gpu/diagnostics,clancy-core/diagnostics; CLANCY_LOG=info,clancy_gpu::draw=debug,clancy_gpu::host=debug; draw report now names every as-made program past 65,535 (each named program is then no longer checked so the next shows)",
+      "result_c17": {
+        "build": "clancy r6-clancy (SPLIT=4, OVER += ResolveToGBufferTiled x8 + 731a39171b568298), release, CLANCY_FRAME_GENERATION=2x, native 3840x2160 FSR native, RT on (clancy default)",
+        "picture": "clean at the c12 smear moments (woman close-up neck, boat, office): no streaks, no ghosted shadows",
+        "fps_rendered": 20.94,
+        "frame_ms": {
+          "mean": 47.8,
+          "p50": 45.6,
+          "p95": 102.5,
+          "p99": 113.9
+        },
+        "window": "world+67..167 s (analyze window 92-192 s of run), cutscenes",
+        "fg_shown_per_s": "about 42 (32..50 per report)",
+        "gpu_programs_ms": 35.64,
+        "between_lists_ms": 2.5,
+        "vram_used_mb": 14106
+      }
+    }
+  },
+  "play_launchers": "D:/Dev/clancy/r6/play-native4k-fg.cmd and play-1440p-fg.cmd (data D:/Dev/clancy/play-data copied from bench save; cache shared with bench)"
 }

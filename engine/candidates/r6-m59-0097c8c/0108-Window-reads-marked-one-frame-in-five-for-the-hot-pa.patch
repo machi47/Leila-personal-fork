@@ -1,0 +1,159 @@
+From 0097c8cd3e7646da1b5bd38e06e2499616177047 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 17:50:57 -0700
+Subject: [PATCH 108/108] Window reads marked one frame in five for the
+ hot-page cache; the uniform copy only for compute and pixel programs
+
+Mode 4 (LEILA_PAGE_BUFFERS=4) on r6-m58, plan144 ABBA at native 4K (RT off,
+RDNA_FLOAT=15): card lists 39.02 / 39.17 ms in mode 3 against 38.11 / 38.37
+in mode 4 (396 MB of window tiles on the card, 6340 tiles), but card idle
+2.32 / 2.49 -> 3.39 / 3.40 ms outside our submit work and FPS 22.36 / 22.19
+-> 22.25 / 22.02. Marking every draw's views (about 14 GB of ranges a frame)
+and folding the marks at every frame end on the presenting thread delayed
+the title. Reads are now marked on one frame in LEILA_WINDOW_READS_EVERY
+(default 5); the report and the cache's look divide by the frames marked,
+counted where the marks are made.
+
+LEILA_RDNA_FLOAT bit 128 hung the card in a DispatchMesh on r6-m58: in a
+mesh program the copy calls SetMeshOutputCounts at two places, which dxv
+rejects ("cannot be called multiple times", "Non-Dominating"). Only compute
+and pixel programs are copied now.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/draw.rs           |  2 +-
+ crates/leila-gpu/src/hotpages.rs       |  4 ++-
+ crates/leila-gpu/src/winreads.rs       | 38 ++++++++++++++++++++++++--
+ crates/leila-shader/src/emit/shader.rs |  8 +++++-
+ 4 files changed, 47 insertions(+), 5 deletions(-)
+
+diff --git a/crates/leila-gpu/src/draw.rs b/crates/leila-gpu/src/draw.rs
+index 579d0d7..41425ae 100644
+--- a/crates/leila-gpu/src/draw.rs
++++ b/crates/leila-gpu/src/draw.rs
+@@ -1548,7 +1548,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
+     let mut spans: crate::host::ByCopy<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> =
+         std::collections::HashMap::with_capacity_and_hasher(*last_spans, Default::default());
+     let mut views = 0u32;
+-    let measured = crate::winreads::on();
++    let measured = crate::winreads::on() && crate::winreads::sampled(crate::frame::current());
+     for (shadow, from, to) in ranges.ranges() {
+         views += 1;
+         if measured {
+diff --git a/crates/leila-gpu/src/hotpages.rs b/crates/leila-gpu/src/hotpages.rs
+index 1756c59..6512b56 100644
+--- a/crates/leila-gpu/src/hotpages.rs
++++ b/crates/leila-gpu/src/hotpages.rs
+@@ -127,6 +127,8 @@ pub(crate) fn sweep(frame: u64) {
+         return;
+     }
+     let frames = every() as f64;
++    // Reads are marked on some frames only (winreads::sampled): a tile's reads a frame are over those frames.
++    let read_frames = crate::winreads::take_sampled_frames().max(1) as f64;
+     let memory = crate::host::host().and_then(|h| h.video_memory());
+     let wait = textures_wait(memory);
+     let hot_now = HOT[0].load(Ordering::Relaxed);
+@@ -144,7 +146,7 @@ pub(crate) fn sweep(frame: u64) {
+         let reads = shadow.window_reads_now();
+         for (tile, &(has, hot)) in view.iter().enumerate() {
+             let tile = tile as u32;
+-            let read = f64::from(reads.map_or(0, |r| r.take_since(tile))) / frames;
++            let read = f64::from(reads.map_or(0, |r| r.take_since(tile))) / read_frames;
+             let wrote = f64::from(paged.take_wrote(tile)) / frames;
+             let Some(heat) = paged.heat(tile) else {
+                 continue;
+diff --git a/crates/leila-gpu/src/winreads.rs b/crates/leila-gpu/src/winreads.rs
+index f3cad47..08cc2d8 100644
+--- a/crates/leila-gpu/src/winreads.rs
++++ b/crates/leila-gpu/src/winreads.rs
+@@ -15,6 +15,32 @@ pub(crate) fn on() -> bool {
+     *ON.get_or_init(|| crate::asked_for!("LEILA_WINDOW_READS") || crate::pagebuf::mode() == 4)
+ }
+ 
++/// Reads are marked on one frame in this many (`LEILA_WINDOW_READS_EVERY`, default 5). The hot-page cache plans
++/// every 30 frames from a running mean, and marking every draw's views on every frame (about 14 GB of ranges a frame
++/// at native 4K) cost the submitting thread about as much as the cache saved the card (n199 / n200).
++fn sample_every() -> u64 {
++    static N: OnceLock<u64> = OnceLock::new();
++    *N.get_or_init(|| {
++        std::env::var("LEILA_WINDOW_READS_EVERY").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5).max(1)
++    })
++}
++
++/// Whether reads made in `frame` are marked.
++pub(crate) fn sampled(frame: u64) -> bool {
++    frame.is_multiple_of(sample_every())
++}
++
++/// The last frame whose reads were marked, and how many such frames since the report and since the cache's look:
++/// the submitting thread marks a frame's reads after the presenting thread may have ended it, so frames are counted
++/// where they are marked.
++static SAMPLED_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
++static SAMPLED_FRAMES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
++
++/// Frames whose reads were marked since the cache's last look.
++pub(crate) fn take_sampled_frames() -> u64 {
++    SAMPLED_FRAMES[1].swap(0, Ordering::Relaxed)
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub(crate) enum Kind {
+     Exact = 0,
+@@ -124,9 +150,18 @@ static KNOWN: Mutex<Vec<Weak<Shadow>>> = Mutex::new(Vec::new());
+ static PERIOD: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+ 
+ pub(crate) fn read(shadow: &Arc<Shadow>, address: u64, len: u64, kind: Kind) {
++    let frame = crate::frame::current();
++    if !sampled(frame) {
++        return;
++    }
+     let Some(reads) = shadow.window_reads() else {
+         return;
+     };
++    if SAMPLED_LAST.load(Ordering::Relaxed) != frame && SAMPLED_LAST.swap(frame, Ordering::Relaxed) != frame {
++        for n in &SAMPLED_FRAMES {
++            n.fetch_add(1, Ordering::Relaxed);
++        }
++    }
+     let (start, size) = shadow.span_at(address);
+     let from = address.saturating_sub(start).min(size);
+     let to = address.saturating_add(len).saturating_sub(start).min(size);
+@@ -134,7 +169,6 @@ pub(crate) fn read(shadow: &Arc<Shadow>, address: u64, len: u64, kind: Kind) {
+         return;
+     }
+     reads.sums[if kind == Kind::Exact { 2 } else { 4 }].fetch_add(to - from, Ordering::Relaxed);
+-    let frame = crate::frame::current();
+     let key = from.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+         ^ to.wrapping_mul(0xc2b2_ae3d_27d4_eb4f).rotate_left(17)
+         ^ frame.wrapping_mul(0x1656_67b1_9e37_79f9).rotate_left(41)
+@@ -205,7 +239,7 @@ pub(crate) fn frame_end(frame: u64) {
+     if !known.is_empty() {
+         KNOWN.lock().unwrap_or_else(|e| e.into_inner()).extend(known);
+     }
+-    sums[7] = 1;
++    sums[7] = SAMPLED_FRAMES[0].swap(0, Ordering::Relaxed);
+     for (total, add) in PERIOD.iter().zip(sums) {
+         if add != 0 {
+             total.fetch_add(add, Ordering::Relaxed);
+diff --git a/crates/leila-shader/src/emit/shader.rs b/crates/leila-shader/src/emit/shader.rs
+index 2358ca5..cf120a1 100644
+--- a/crates/leila-shader/src/emit/shader.rs
++++ b/crates/leila-shader/src/emit/shader.rs
+@@ -661,7 +661,13 @@ impl Shader {
+             self.m.optimise(passes);
+             let rdna = super::lower::host_rdna();
+             let legacy = rdna & super::rdna::LEGACY != 0 && passes & super::bitcode::opt::DEAD != 0;
+-            let uniform = legacy && rdna & super::rdna::LEGACY_UNIFORM != 0 && self.m.legacy_uniform().sites > 0;
++            // Compute and pixel programs only: in a mesh program the copy calls SetMeshOutputCounts at two places,
++            // and the first run that copied them (r6-m58, LEILA_RDNA_FLOAT=143) hung the card in a DispatchMesh.
++            let copied_stage = self.pixel || self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none();
++            let uniform = legacy
++                && copied_stage
++                && rdna & super::rdna::LEGACY_UNIFORM != 0
++                && self.m.legacy_uniform().sites > 0;
+             let whole = !uniform
+                 && legacy
+                 && rdna & super::rdna::LEGACY_WHOLE != 0
+-- 
+2.49.0.windows.1
+

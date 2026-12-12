@@ -1,0 +1,103 @@
+From d1fcc95c463de021ffb5add4424a1c0219324836 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 08:10:28 -0700
+Subject: [PATCH 097/108] replay: bound the recorder's use of the PC's memory
+
+n172 (r6-m50-diag, title memory now captured) was stopped by the PC's
+low-memory guard while contents.bin grew past 10 GB: free memory fell from
+26 GB to 21 GB within ten seconds of the capture starting, and kept falling.
+
+Capture files are now flushed to the disk every 512 MB written, so contents
+written faster than the disk takes them no longer pile up as dirty cache.
+Readback mirrors of write-combined buffers are only made while the PC keeps
+LEILA_RECORD_FREE_FLOOR_MB available (8192 by default) beyond them; otherwise
+the snapshot is listed as omitted, with that reason.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/snap.rs | 36 ++++++++++++++++++++++++++---
+ 1 file changed, 33 insertions(+), 3 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/snap.rs b/crates/leila-gpu/src/replay/snap.rs
+index 192e53c..16702ff 100644
+--- a/crates/leila-gpu/src/replay/snap.rs
++++ b/crates/leila-gpu/src/replay/snap.rs
+@@ -399,12 +399,12 @@ impl Capture {
+             known: HashSet::new(),
+             viewed: HashSet::new(),
+             blocks: Vec::new(),
+-            deltas: File::create(r.folder.join("deltas.bin"))?,
++            deltas: capture_file(&r.folder.join("deltas.bin"))?,
+             delta_at: AtomicU64::new(0),
+             lists: Vec::new(),
+             submits: Vec::new(),
+             presents: Vec::new(),
+-            present_file: File::create(r.folder.join("present.bin"))?,
++            present_file: capture_file(&r.folder.join("present.bin"))?,
+             present_at: 0,
+             reserved_present,
+             calls: not_recorded_calls(),
+@@ -623,7 +623,7 @@ impl Capture {
+             )?);
+         }
+         self.retained_gpu.extend(stagings.iter().map(|s| s.0.clone()));
+-        let file = File::create(r.folder.join("contents.bin"))?;
++        let file = capture_file(&r.folder.join("contents.bin"))?;
+         let end = AtomicU64::new(0);
+         let contents: std::sync::Mutex<Vec<Content>> = std::sync::Mutex::default();
+         let failed: std::sync::Mutex<Option<std::io::Error>> = std::sync::Mutex::default();
+@@ -720,6 +720,10 @@ impl Capture {
+             let size = usize::try_from(res.desc.width)?;
+             let mirror = if res.seen == Seen::Combined { res.desc.width } else { 0 };
+             let required = (size.div_ceil(PAGE) as u64 * 8).checked_add(mirror).unwrap_or(u64::MAX);
++            if !leaves_free_ram(mirror) {
++                r.omit(res.id, required, "CPU snapshot omitted: the PC's available memory is under the recorder's floor");
++                continue;
++            }
+             if !r.cpu_capacity.reserve(required) {
+                 r.omit(res.id, required, "CPU snapshot omitted by recorder memory budget");
+                 continue;
+@@ -1334,7 +1338,29 @@ fn zero(bytes: &[u8]) -> bool {
+     a.iter().chain(c).all(|&x| x == 0) && b.iter().all(|&x| x == 0)
+ }
+ 
++/// A capture file. Its writes are flushed to the disk every [`FLUSH_EVERY`] bytes (see [`write_at`]): gigabytes of
++/// contents written faster than the disk takes them would otherwise wait in the PC's memory as dirty cache, which
++/// nothing else can use until written (n172 was stopped by the PC's low-memory guard while contents.bin grew past
++/// 10 GB).
++fn capture_file(path: &std::path::Path) -> std::io::Result<File> {
++    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)
++}
++
++const FLUSH_EVERY: u64 = 512 << 20;
++static UNFLUSHED: AtomicU64 = AtomicU64::new(0);
++
++/// Whether taking `bytes` more of the PC's memory still leaves the recorder's floor available
++/// (`LEILA_RECORD_FREE_FLOOR_MB`, 8192 by default): a capture omits what would not fit rather than press the PC.
++fn leaves_free_ram(bytes: u64) -> bool {
++    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    let floor = *FLOOR.get_or_init(|| {
++        super::budget::env_bytes("LEILA_RECORD_FREE_FLOOR_MB", 8192, 1024, 1 << 20) << 20
++    });
++    crate::host::available_physical_ram().is_none_or(|free| free >= floor.saturating_add(bytes))
++}
++
+ fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
++    let len = bytes.len() as u64;
+     while !bytes.is_empty() {
+         let n = file.seek_write(bytes, at)?;
+         if n == 0 {
+@@ -1343,6 +1369,10 @@ fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+         bytes = &bytes[n..];
+         at += n as u64;
+     }
++    let before = UNFLUSHED.fetch_add(len, Ordering::Relaxed);
++    if before / FLUSH_EVERY != (before + len) / FLUSH_EVERY {
++        file.sync_data()?;
++    }
+     Ok(())
+ }
+ 
+-- 
+2.49.0.windows.1
+

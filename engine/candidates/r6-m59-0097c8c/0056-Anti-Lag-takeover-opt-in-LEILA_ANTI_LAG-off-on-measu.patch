@@ -1,0 +1,80 @@
+From 0288b81af1660ca606bd0de800dea785cae9a761 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 19:10:03 -0700
+Subject: [PATCH 056/108] Anti-Lag takeover opt-in (LEILA_ANTI_LAG=off|on):
+ measured neutral at native (ABBA n088-n091)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/antilag.rs | 26 +++++++++++++++-----------
+ 1 file changed, 15 insertions(+), 11 deletions(-)
+
+diff --git a/crates/leila-gpu/src/antilag.rs b/crates/leila-gpu/src/antilag.rs
+index 979e291..d5be9b0 100644
+--- a/crates/leila-gpu/src/antilag.rs
++++ b/crates/leila-gpu/src/antilag.rs
+@@ -11,8 +11,13 @@
+ //! AMD's Anti-Lag 2 SDK (MIT, `ffx_antilag2_dx12.h`) lets an application take the setting for itself through the
+ //! driver's extension entry point: `AmdExtD3DCreateInterface(device, IID_IAmdExtAntiLagApi)`, then
+ //! `UpdateAntiLagState(APIData_v1 { eMode: 2 })` (2: off). That is the SDK's own initialisation; the user's global
+-//! setting is left as it is. `LEILA_ANTI_LAG=driver` leaves the driver's behaviour alone, `LEILA_ANTI_LAG=on` takes
+-//! it over and turns Anti-Lag 2 on instead.
++//! setting is left as it is. `LEILA_ANTI_LAG=off` takes it over and turns it off, `LEILA_ANTI_LAG=on` takes it over
++//! and turns Anti-Lag 2 on; unset, the driver keeps it.
++//!
++//! Measured neutral (native ABBA n088-n091, r6m 889507c, off against driver: 21.93/21.77 vs 21.85/21.89 FPS, card
++//! lists 39.9 ms in all four). The submitting thread's wait in `ExecuteCommandLists` moved between runs (card copies
++//! 11.0/5.9 vs 11.1/8.2 ms) with the title's time in Present moving the other way: back-pressure from a busy card,
++//! not a cause. Hence the driver keeps it by default.
+ 
+ use std::ffi::c_void;
+ use std::sync::OnceLock;
+@@ -58,9 +63,9 @@ enum Wanted {
+ 
+ fn wanted(value: Option<&str>) -> Wanted {
+     match value.map(str::trim) {
+-        Some("driver") => Wanted::Driver,
++        Some("off" | "0") => Wanted::Off,
+         Some("on" | "1") => Wanted::On,
+-        _ => Wanted::Off,
++        _ => Wanted::Driver,
+     }
+ }
+ 
+@@ -80,15 +85,14 @@ pub(crate) fn take_over(device: &ID3D12Device) {
+     HELD.get_or_init(|| {
+         let asked = wanted(std::env::var("LEILA_ANTI_LAG").ok().as_deref());
+         let Some(mode) = mode(asked) else {
+-            tracing::info!("Radeon Anti-Lag left to the driver's settings (LEILA_ANTI_LAG=driver)");
++            tracing::info!("Radeon Anti-Lag left to the driver's settings (LEILA_ANTI_LAG=off|on takes it over)");
+             return None;
+         };
+         match unsafe { take(device, mode) } {
+             Ok(held) => {
+                 tracing::info!(
+                     mode = if mode == MODE_OFF { "off" } else { "on" },
+-                    "Radeon Anti-Lag taken over for this process (Anti-Lag 2 SDK); the driver no longer delays our presents \
+-                     unless asked (LEILA_ANTI_LAG=driver leaves it to the driver)"
++                    "Radeon Anti-Lag taken over for this process (Anti-Lag 2 SDK, LEILA_ANTI_LAG)"
+                 );
+                 Some(held)
+             }
+@@ -137,11 +141,11 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn off_unless_left_to_the_driver_or_asked_on() {
+-        assert_eq!(mode(wanted(None)), Some(MODE_OFF));
++    fn the_driver_keeps_it_unless_asked() {
++        assert_eq!(mode(wanted(None)), None);
++        assert_eq!(mode(wanted(Some("driver"))), None);
+         assert_eq!(mode(wanted(Some("0"))), Some(MODE_OFF));
+-        assert_eq!(mode(wanted(Some("off"))), Some(MODE_OFF));
+-        assert_eq!(mode(wanted(Some(" driver "))), None);
++        assert_eq!(mode(wanted(Some(" off "))), Some(MODE_OFF));
+         assert_eq!(mode(wanted(Some("on"))), Some(MODE_ON));
+         assert_eq!(mode(wanted(Some("1"))), Some(MODE_ON));
+     }
+-- 
+2.49.0.windows.1
+

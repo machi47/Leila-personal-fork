@@ -1,0 +1,233 @@
+From 3762f7814d0b62db7c48e1b6f1c8867d8c9256b8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 22:07:25 -0700
+Subject: [PATCH 062/108] Translator: LEILA_I1_SELECT_LOGIC emits boolean
+ selects as lane-mask logic; per-program descriptor-use analysis (emit::uses)
+ and census example
+
+AMD's compiler promotes select i1 to 32 bits (0/-1 in VGPRs, v_cndmask, v_cmp_ne). RGA gfx1100 on five hot
+programs (bench translation env): 922e1d0e VALU 15050 -> 13826, 5cf00dc3 8807 -> 8232, 0a5ecfee 7300 -> 7272,
+8bbcbda6 3589 -> 3711, 940c2635 unchanged; SALU grows (922e1d0e 4929 -> 7982). Off by default; keyed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/shader_cache.rs        |   3 +-
+ crates/leila-shader/examples/uses_census.rs |  29 ++++++
+ crates/leila-shader/src/emit/bitcode.rs     |  19 ++++
+ crates/leila-shader/src/emit/mod.rs         |   1 +
+ crates/leila-shader/src/emit/uses.rs        | 106 ++++++++++++++++++++
+ 5 files changed, 157 insertions(+), 1 deletion(-)
+ create mode 100644 crates/leila-shader/examples/uses_census.rs
+ create mode 100644 crates/leila-shader/src/emit/uses.rs
+
+diff --git a/crates/leila-gpu/src/shader_cache.rs b/crates/leila-gpu/src/shader_cache.rs
+index 1495706..4a3021b 100644
+--- a/crates/leila-gpu/src/shader_cache.rs
++++ b/crates/leila-gpu/src/shader_cache.rs
+@@ -52,8 +52,9 @@ pub(crate) fn counts() -> (u64, u64) {
+     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
+ }
+ 
+-const KEYED: [&str; 67] = [
++const KEYED: [&str; 68] = [
+     "LEILA_CEILING",
++    "LEILA_I1_SELECT_LOGIC",
+     "LEILA_NATIVE_BITFIELD_EXTRACT",
+     "LEILA_PACKED_INTEGER_WRAP",
+     "LEILA_BVH_U32_ADDRESS",
+diff --git a/crates/leila-shader/examples/uses_census.rs b/crates/leila-shader/examples/uses_census.rs
+new file mode 100644
+index 0000000..c73aded
+--- /dev/null
++++ b/crates/leila-shader/examples/uses_census.rs
+@@ -0,0 +1,29 @@
++//! Per-shader descriptor-use census: which uses the runtime can name at record time.
++fn main() {
++    let mut totals = [0usize; 6];
++    for path in std::env::args().skip(1) {
++        let Ok(bytes) = std::fs::read(&path) else { continue };
++        let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
++        match leila_shader::emit::uses::uses(&bytes) {
++            Ok(u) => {
++                let w = u.uses.iter().filter(|x| x.write).count();
++                println!(
++                    "{name},{},{w},{},{},{},{}",
++                    u.uses.len(),
++                    u.unknown_reads as u8,
++                    u.unknown_writes as u8,
++                    u.memory_reads as u8,
++                    u.memory_writes as u8
++                );
++                totals[0] += 1;
++                totals[1] += usize::from(!u.unknown_writes && !u.memory_writes);
++                totals[2] += usize::from(!u.unknown_reads && !u.unknown_writes && !u.memory_reads && !u.memory_writes);
++            }
++            Err(e) => {
++                println!("{name},error,{e:?}");
++                totals[3] += 1;
++            }
++        }
++    }
++    println!("programs {} writes-known {} all-known {} errors {}", totals[0], totals[1], totals[2], totals[3]);
++}
+diff --git a/crates/leila-shader/src/emit/bitcode.rs b/crates/leila-shader/src/emit/bitcode.rs
+index 251daf9..5c31132 100644
+--- a/crates/leila-shader/src/emit/bitcode.rs
++++ b/crates/leila-shader/src/emit/bitcode.rs
+@@ -622,6 +622,20 @@ impl Module {
+     }
+     pub fn select(&mut self, block: usize, c: V, t: V, f: V) -> V {
+         let ty = self.type_of(t);
++        // AMD's compiler promotes a select of booleans to 32 bits: both arms are made 0/-1 in vector registers,
++        // selected, and compared again (four vector instructions). As lane-mask logic it stays in scalar registers.
++        if i1_select_logic()
++            && self.types[ty.0 as usize] == TypeDef::Int(1)
++            && !matches!(t, V::Const(_))
++            && !matches!(f, V::Const(_))
++            && !matches!(c, V::Const(_))
++        {
++            let yes = self.bool(true);
++            let not_c = self.push(block, ty, Op::Bin(Bin::Xor, c, yes));
++            let a = self.push(block, ty, Op::Bin(Bin::And, c, t));
++            let b = self.push(block, ty, Op::Bin(Bin::And, not_c, f));
++            return self.push(block, ty, Op::Bin(Bin::Or, a, b));
++        }
+         self.push(block, ty, Op::Select(c, t, f))
+     }
+     pub fn extract(&mut self, block: usize, agg: V, index: u32) -> V {
+@@ -1809,3 +1823,8 @@ mod tests {
+         }
+     }
+ }
++
++pub(crate) fn i1_select_logic() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_I1_SELECT_LOGIC").as_deref() == Ok("1"))
++}
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index a65182b..76271c0 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -27,6 +27,7 @@ mod lds;
+ #[cfg(test)]
+ mod lds_loop_tests;
+ mod lower;
++pub mod uses;
+ mod native_half;
+ mod own_bits;
+ pub use native_half::{NativeHalfConfig, NativeHalfDevice, NativeHalfGuest, NativeHalfQualification, NATIVE_HALF_CONTRACT, HALF_ADD, HALF_MUL, native_half_config, native_half_program_id, take_native_half_counts, with_native_half_config};
+diff --git a/crates/leila-shader/src/emit/uses.rs b/crates/leila-shader/src/emit/uses.rs
+new file mode 100644
+index 0000000..fe7ccae
+--- /dev/null
++++ b/crates/leila-shader/src/emit/uses.rs
+@@ -0,0 +1,106 @@
++//! What a translated program reads and writes, by descriptor (M13: per-dispatch read/write sets).
++//!
++//! Console programs load their resource descriptors with scalar loads from tables whose base comes from a root
++//! parameter (our root constants); the runtime lays the tables out so that a table byte address divided by 32 is a
++//! descriptor-heap index. A use whose descriptor is loaded from a constant offset of a root parameter is static: the
++//! runtime can read the descriptor at record time and name the memory or texture it reaches. Anything else (an
++//! index computed in the program, a descriptor built from registers, memory reached by pointer) is unknown and must
++//! be taken as touching everything of its kind.
++
++use crate::dxbc::{Container, FourCC};
++use crate::ShaderError;
++use crate::native::HwStage;
++use crate::resource::{Descriptor, Role, Source};
++
++/// How a program uses one descriptor.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
++pub struct Use {
++    /// Root parameter the descriptor table comes from.
++    pub param: usize,
++    /// Byte offset of the descriptor from the table base: `None` when computed in the program.
++    pub at: Option<u32>,
++    /// Written (stores and atomics) rather than only read.
++    pub write: bool,
++    /// An image (texture) rather than a buffer.
++    pub image: bool,
++}
++
++/// Everything a program reaches, as far as can be known without running it.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct Uses {
++    pub uses: Vec<Use>,
++    /// A resource descriptor whose table or offset is not a constant offset of a root parameter.
++    pub unknown_reads: bool,
++    pub unknown_writes: bool,
++    /// Memory reached by pointer (global/flat/scalar memory instructions not through a descriptor).
++    pub memory_reads: bool,
++    pub memory_writes: bool,
++}
++
++fn kind(name: &str) -> Option<(bool, bool)> {
++    let write = |n: &str| n.contains("store") || n.contains("atomic");
++    if name.starts_with("image_") {
++        Some((write(name), true))
++    } else if name.starts_with("buffer_") || name.starts_with("tbuffer_") || name.starts_with("s_buffer_") {
++        Some((write(name), false))
++    } else {
++        None
++    }
++}
++
++pub fn uses(container: &[u8]) -> Result<Uses, ShaderError> {
++    let c = Container::parse(container)?;
++    let dxil = c.part(FourCC::DXIL).or(c.part(FourCC::ACCC)).ok_or(ShaderError::Malformed("no DXIL part"))?;
++    let native = crate::native_programs(dxil.data)?
++        .into_iter()
++        .find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms))
++        .ok_or(ShaderError::Unsupported { offset: 0, what: "a container without a vertex, pixel, compute or mesh program" })?;
++    let p = crate::spill::build(&native)?;
++    let st = crate::structure::structure(&p);
++    let res = crate::resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
++    let mut out = Uses::default();
++    for b in &p.blocks {
++        for inst in &b.insts {
++            let n = inst.name();
++            if n.starts_with("global_") || n.starts_with("flat_") {
++                if n.contains("store") || n.contains("atomic") {
++                    out.memory_writes = true;
++                } else {
++                    out.memory_reads = true;
++                }
++            }
++        }
++    }
++    for Descriptor { site, role, source } in &res.descriptors {
++        if *role != Role::Resource {
++            continue;
++        }
++        let Some(inst) = p.blocks.get(site.0).and_then(|b| b.insts.get(site.1)) else { continue };
++        let Some((write, image)) = kind(inst.name()) else {
++            out.unknown_writes = true;
++            continue;
++        };
++        let at = match source {
++            Source::Loaded { load, first } => res
++                .scalar
++                .iter()
++                .find(|(s, _)| s == load)
++                .filter(|(_, a)| a.dynamic.is_none() && a.dynamic2.is_none() && a.param < crate::resource::MEMORY)
++                .map(|(_, a)| (a.param, a.offset + 4 * u32::from(*first))),
++            _ => None,
++        };
++        match at {
++            Some((param, at)) => out.uses.push(Use { param, at: Some(at), write, image }),
++            None => {
++                if write {
++                    out.unknown_writes = true;
++                } else {
++                    out.unknown_reads = true;
++                }
++            }
++        }
++    }
++    out.uses.sort_unstable();
++    out.uses.dedup();
++    Ok(out)
++}
+-- 
+2.49.0.windows.1
+

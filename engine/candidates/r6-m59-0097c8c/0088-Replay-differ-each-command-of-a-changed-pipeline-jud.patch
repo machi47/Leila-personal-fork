@@ -1,0 +1,334 @@
+From e0aa8d5f94a39bd243a7e40230acd8050b014688 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 21:34:51 -0700
+Subject: [PATCH 088/108] Replay --differ (each command of a changed pipeline
+ judged alone from kept inputs, A/B/A/A, written pieces counted); per-heap
+ descriptor diagnostics with device checks
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/leila/src/replay.rs                    |  10 +-
+ crates/leila-gpu/src/replay/play.rs         |  26 ++-
+ crates/leila-gpu/src/replay/play/diverge.rs | 175 ++++++++++++++++++++
+ 3 files changed, 205 insertions(+), 6 deletions(-)
+
+diff --git a/apps/leila/src/replay.rs b/apps/leila/src/replay.rs
+index 2b91495..075b360 100644
+--- a/apps/leila/src/replay.rs
++++ b/apps/leila/src/replay.rs
+@@ -83,6 +83,10 @@ pub(crate) struct Replay {
+     diverge_picture: Option<u32>,
+     #[arg(long)]
+     draws: Option<String>,
++    /// With --shaders-b: run each list that binds a pipeline the second folder changes with both shader sets from
++    /// the same start and report written bytes that differ.
++    #[arg(long)]
++    differ: bool,
+     #[arg(long)]
+     watch: Vec<String>,
+     #[arg(long)]
+@@ -334,7 +338,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
+     if let Some(runs) = r
+         .diverge
+         .or(r.diverge_picture)
+-        .or((!watched.is_empty()).then_some(2))
++        .or((!watched.is_empty() || r.differ).then_some(2))
+     {
+         let lists = match &r.lists {
+             Some(text) => Some(range(text).with_context(|| format!("--lists {text}"))?),
+@@ -348,6 +352,10 @@ pub(crate) fn run(r: Replay) -> Result<()> {
+             options: options.clone(),
+         };
+         let mut player = play::Player::load(&r.folder, &options)?;
++        if r.differ {
++            let b = options.shaders_b.clone().context("--differ needs --shaders-b")?;
++            return player.differ_shaders(&search, &b, &mut |line| println!("{line}"));
++        }
+         if !watched.is_empty() {
+             return player.watch(&search, &watched, &mut |line| println!("{line}"));
+         }
+diff --git a/crates/leila-gpu/src/replay/play.rs b/crates/leila-gpu/src/replay/play.rs
+index 18c1e52..9e6034b 100644
+--- a/crates/leila-gpu/src/replay/play.rs
++++ b/crates/leila-gpu/src/replay/play.rs
+@@ -455,7 +455,7 @@ pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>>
+         let _pipelines = match &options.shaders_b {
+             Some(folder) => {
+                 let kept = std::mem::take(&mut player.pipelines);
+-                player.make_pipelines(Some(folder))?;
++                let _ = player.make_pipelines(Some(folder))?;
+                 kept
+             }
+             None => HashMap::new(),
+@@ -961,7 +961,7 @@ impl Player {
+         Ok(())
+     }
+ 
+-    fn make_pipelines(&mut self, shaders: Option<&Path>) -> Result<()> {
++    fn make_pipelines(&mut self, shaders: Option<&Path>) -> Result<HashSet<u32>> {
+         for (id, blob) in &self.frame.roots {
+             if self.roots.contains_key(id) {
+                 continue;
+@@ -1022,6 +1022,7 @@ impl Player {
+         let (frame, roots) = (&self.frame, &self.roots);
+         let (swapped, kept) = (AtomicUsize::new(0), AtomicUsize::new(0));
+         let swap_error: std::sync::Mutex<Option<String>> = std::sync::Mutex::default();
++        let swapped_ids: std::sync::Mutex<HashSet<u32>> = std::sync::Mutex::default();
+         std::thread::scope(|scope| {
+             for _ in 0..threads {
+                 scope.spawn(|| {
+@@ -1054,6 +1055,7 @@ impl Player {
+                             m = super::pso::make(&device, &p.parts, root, recorded);
+                         } else if taken.get() {
+                             swapped.fetch_add(1, Ordering::Relaxed);
++                            swapped_ids.lock().unwrap_or_else(|e| e.into_inner()).insert(p.id);
+                         }
+                         made.lock()
+                             .unwrap_or_else(|e| e.into_inner())
+@@ -1089,7 +1091,7 @@ impl Player {
+             );
+             self.note(n);
+         }
+-        Ok(())
++        Ok(swapped_ids.into_inner().unwrap_or_else(|e| e.into_inner()))
+     }
+ 
+     fn pipeline_name(&self, id: u32) -> String {
+@@ -1254,9 +1256,12 @@ impl Player {
+         }
+         let mut made = HashMap::new();
+         let mut full = 0;
++        tracing::info!(heaps = self.frame.descriptor_heaps.len(), versions = versions.len(), "replay descriptor heaps");
+         for h in &self.frame.descriptor_heaps {
+             let sampler = h.kind == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER.0;
+             let kind = D3D12_DESCRIPTOR_HEAP_TYPE(h.kind);
++            let changed_here = versions.iter().filter(|v| v.iter().any(|c| c.0 == h.id)).count();
++            tracing::info!(id = h.id, count = h.count, kind = h.kind, runs = h.runs.len(), changed_here, "replay descriptor heap");
+             let make = |flags| -> windows::core::Result<ID3D12DescriptorHeap> {
+                 let d = D3D12_DESCRIPTOR_HEAP_DESC {
+                     Type: kind,
+@@ -1266,7 +1271,8 @@ impl Player {
+                 };
+                 unsafe { self.device.CreateDescriptorHeap(&d) }
+             };
+-            let cpu = make(D3D12_DESCRIPTOR_HEAP_FLAG_NONE)?;
++            let cpu = make(D3D12_DESCRIPTOR_HEAP_FLAG_NONE)
++                .with_context(|| format!("the CPU copy of heap {} ({} descriptors, kind {})", h.id, h.count, h.kind))?;
+             unsafe {
+                 let step = self.device.GetDescriptorHandleIncrementSize(kind) as usize;
+                 let start = cpu.GetCPUDescriptorHandleForHeapStart();
+@@ -1288,6 +1294,7 @@ impl Player {
+                             .CopyDescriptorsSimple(1, at(first + i), at(*first), kind);
+                     }
+                 }
++                self.still_there(&format!("views of heap {} ({} descriptors, kind {}, {} runs)", h.id, h.count, h.kind, h.runs.len()))?;
+                 let mut all = Vec::new();
+                 for changes in &versions {
+                     let mine: Vec<&(u32, u32, Slot)> =
+@@ -1327,7 +1334,16 @@ impl Player {
+                             all.push(same);
+                             continue;
+                         }
+-                        Err(e) => return Err(e.into()),
++                        Err(e) => {
++                            return Err(anyhow::Error::from(e).context(format!(
++                                "shader-visible heap {} version {} of {} ({} descriptors, kind {})",
++                                h.id,
++                                all.len(),
++                                versions.len(),
++                                h.count,
++                                h.kind
++                            )));
++                        }
+                     };
+                     self.device.CopyDescriptorsSimple(
+                         h.count,
+diff --git a/crates/leila-gpu/src/replay/play/diverge.rs b/crates/leila-gpu/src/replay/play/diverge.rs
+index 49563ac..ce55d04 100644
+--- a/crates/leila-gpu/src/replay/play/diverge.rs
++++ b/crates/leila-gpu/src/replay/play/diverge.rs
+@@ -132,6 +132,181 @@ impl Player {
+         Ok(())
+     }
+ 
++    /// Runs every list that binds a pipeline the folder `b` makes differently three times from the same start:
++    /// with the pipelines as made (A), with `b`'s for those pipelines (B), and with A again. Pieces that differ
++    /// between A and B but not between the two A runs are reported per list and resource. The frame goes on from
++    /// A's results, so each list is judged on equal inputs: a shader change that keeps every written byte of every
++    /// list exact reports nothing.
++    pub fn differ_shaders(&mut self, s: &Search, b: &Path, say: &mut dyn FnMut(String)) -> Result<()> {
++        let mut report = Report::default();
++        let submits = self.edited(&s.options, &mut report, &[]);
++        let made = std::mem::take(&mut self.pipelines);
++        let changed = self.make_pipelines(Some(b))?;
++        let theirs = std::mem::replace(&mut self.pipelines, made);
++        let a = self.pipelines.clone();
++        let mut mixed = a.clone();
++        for id in &changed {
++            if let Some(p) = theirs.get(id) {
++                mixed.insert(*id, p.clone());
++            }
++        }
++        let names: Vec<String> = changed.iter().map(|id| self.pipeline_name(*id)).collect();
++        say(format!("{} pipelines made with the shaders of {}: {}", changed.len(), b.display(), names.join("; ")));
++        self.restore(true)?;
++        self.fresh = false;
++        let ids: Vec<u32> = self.masters.iter().map(|m| m.0).collect();
++        let reader = self.reader(&ids)?;
++        let mb: u64 = reader.parts.iter().map(|p| p.len).sum::<u64>() >> 20;
++        say(format!("{} resources the frame writes ({mb} MB in {} parts) compared after each list that binds one", self.masters.len(), reader.parts.len()));
++        let mut states = self.start_states();
++        let (mut global, mut judged, mut exact) = (0u32, 0u32, 0u32);
++        // commands judged, of them writing nothing the frame keeps, different, varying between A runs
++        let mut tally = (0usize, 0usize, 0usize, 0usize);
++        let mut works_judged = 0usize;
++        for (i, lists) in submits.iter().enumerate() {
++            for (j, cmds) in lists.iter().enumerate() {
++                let here = global;
++                global += 1;
++                let unit = Unit { submit: i, cmds, from: 0, to: cmds.len(), delta: j == 0 };
++                let mut bound = NONE;
++                let mut uses = 0usize;
++                for c in cmds.iter() {
++                    match c {
++                        Cmd::Pipeline { pso } => bound = *pso,
++                        c if c.works() && changed.contains(&bound) => uses += 1,
++                        _ => {}
++                    }
++                }
++                let wanted = s.lists.is_none_or(|(x, y)| (x..=y).contains(&here));
++                if uses == 0 || !wanted {
++                    let _ = self.trials(&reader, &unit, &states, 1, s.wait_all)?;
++                    self.commit(&unit, &mut states)?;
++                    continue;
++                }
++                judged += 1;
++                works_judged += uses;
++                say(format!("list {here} (submission {i}, its list {j}): {uses} commands with a changed pipeline"));
++                // Everything before a changed command runs once and is kept; that command then runs A, B, A, A from
++                // the kept contents, so only its own nondeterminism can vary.
++                let mut bound = NONE;
++                let mut from = 0;
++                let mut list_exact = true;
++                for (at, c) in cmds.iter().enumerate() {
++                    if let Cmd::Pipeline { pso } = c {
++                        bound = *pso;
++                    }
++                    if !(c.works() && changed.contains(&bound)) {
++                        continue;
++                    }
++                    if at > from {
++                        let part = Unit { from, to: at, delta: unit.delta && from == 0, ..unit };
++                        self.go(&part, s.wait_all)?;
++                        self.at = self.after(&part, &states);
++                        self.commit(&part, &mut states)?;
++                    }
++                    let one = Unit { from: at, to: at + 1, delta: unit.delta && at == 0, ..unit };
++                    let (by, noise, written) = self.a_b_a(&reader, &one, &states, &a, &mixed, 3, s.wait_all)?;
++                    tally.0 += 1;
++                    if written == 0 {
++                        tally.1 += 1;
++                    }
++                    if !by.is_empty() {
++                        tally.2 += 1;
++                        list_exact = false;
++                    }
++                    if noise > 0 {
++                        tally.3 += 1;
++                    }
++                    let name = self.pipeline_name(bound);
++                    let name = name.split(" (DXIL").next().unwrap_or_default().to_owned();
++                    say(format!(
++                        "    command {at} {name}: changes {written} pieces; {} ({noise} pieces vary between A runs)",
++                        if by.is_empty() { "written bytes equal".to_owned() } else { format!("DIFFERENT: {}", self.pieces_named(&by)) }
++                    ));
++                    self.commit(&one, &mut states)?;
++                    from = at + 1;
++                }
++                if from < cmds.len() {
++                    let part = Unit { from, to: cmds.len(), delta: unit.delta && from == 0, ..unit };
++                    self.go(&part, s.wait_all)?;
++                    self.at = self.after(&part, &states);
++                    self.commit(&part, &mut states)?;
++                }
++                if list_exact {
++                    exact += 1;
++                }
++            }
++            states.decay();
++            if s.lists.is_some_and(|(_, y)| global > y) {
++                break;
++            }
++        }
++        self.restore_all()?;
++        say(format!(
++            "{judged} lists judged ({works_judged} commands with a changed pipeline): {exact} lists with every changed command exact; commands: {} judged, {} writing nothing compared, {} DIFFERENT, {} varying between A runs",
++            tally.0, tally.1, tally.2, tally.3
++        ));
++        Ok(())
++    }
++
++    /// From the resources at `states`, runs `unit` with pipelines `a`, then with `b`, then `a_runs - 1` more times
++    /// with `a`; returns the pieces where `b` differs from the first `a` run (by resource: count) and how many
++    /// pieces vary between `a` runs (those are not counted as differences). Leaves the resources after an `a` run.
++    #[allow(clippy::too_many_arguments)]
++    fn a_b_a(
++        &mut self,
++        reader: &Reader,
++        unit: &Unit,
++        states: &States,
++        a: &HashMap<u32, ID3D12PipelineState>,
++        b: &HashMap<u32, ID3D12PipelineState>,
++        a_runs: u32,
++        wait: bool,
++    ) -> Result<(BTreeMap<u32, usize>, usize, usize)> {
++        let after = self.after(unit, states);
++        let start = self.hashes_now(reader, states)?;
++        self.go(unit, wait)?;
++        let first = self.hashes_now(reader, &after)?;
++        let written: usize = start
++            .iter()
++            .zip(&first)
++            .map(|(x, y)| x.iter().zip(y).filter(|(x, y)| x != y).count())
++            .sum();
++        self.put_back_from(&after, states)?;
++        self.pipelines = b.clone();
++        let went = self.go(unit, wait);
++        self.pipelines = a.clone();
++        went?;
++        let other = self.hashes_now(reader, &after)?;
++        let mut varies: HashSet<(usize, usize)> = HashSet::new();
++        for _ in 1..a_runs.max(2) {
++            self.put_back_from(&after, states)?;
++            self.go(unit, wait)?;
++            let again = self.hashes_now(reader, &after)?;
++            for (p, (x, z)) in first.iter().zip(&again).enumerate() {
++                varies.extend(x.iter().zip(z).enumerate().filter(|(_, (x, z))| x != z).map(|(k, _)| (p, k)));
++            }
++        }
++        self.at = after;
++        let mut by_resource: BTreeMap<u32, usize> = BTreeMap::new();
++        for (p, (x, y)) in first.iter().zip(&other).enumerate() {
++            for (k, (x, y)) in x.iter().zip(y).enumerate() {
++                if x != y && !varies.contains(&(p, k)) {
++                    *by_resource.entry(reader.parts[p].id).or_default() += 1;
++                }
++            }
++        }
++        Ok((by_resource, varies.len(), written))
++    }
++
++    fn pieces_named(&self, by_resource: &BTreeMap<u32, usize>) -> String {
++        by_resource
++            .iter()
++            .map(|(id, n)| format!("{} {n} pieces of {} KB", self.called(*id), PIECE >> 10))
++            .collect::<Vec<_>>()
++            .join(", ")
++    }
++
+     pub fn diverge_picture(
+         &mut self,
+         s: &Search,
+-- 
+2.49.0.windows.1
+

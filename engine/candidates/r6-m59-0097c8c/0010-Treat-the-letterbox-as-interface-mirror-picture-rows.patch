@@ -1,0 +1,142 @@
+From bbf07072799de6c49c3f873fcc295f204a354b09 Mon Sep 17 00:00:00 2001
+From: Leila Candidate <leila@localhost>
+Date: Mon, 7 Dec 2026 17:37:08 -0700
+Subject: [PATCH 010/108] Treat the letterbox as interface: mirror picture rows
+ into the bars of our HUD-less snapshot
+
+The bars were black in both the HUD-less colour and the presented image, so
+FSR interpolated them as scene and, on vertical pans, motion at the picture
+edge pulled black from the bar rows into the picture (a flickering edge line).
+In Leila's own HUD-less snapshot (never the title's image) the bar rows now
+hold the picture rows mirrored across each edge. FSR takes the interface from
+where the HUD-less colour and the presented image differ, so the bars and
+anything drawn over them (mission titles) are kept as the title presented
+them, and edge motion samples picture content.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/streamline/fg_rect.rs | 74 +++++++++++++++++++++-
+ crates/leila-gpu/src/streamline/fsr.rs     |  8 ++-
+ 2 files changed, 80 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/streamline/fg_rect.rs b/crates/leila-gpu/src/streamline/fg_rect.rs
+index d5bfa84..c40be92 100644
+--- a/crates/leila-gpu/src/streamline/fg_rect.rs
++++ b/crates/leila-gpu/src/streamline/fg_rect.rs
+@@ -568,6 +568,7 @@ pub(crate) struct Letterbox {
+     held: Option<Band>,
+     short: u32,
+     logged: Option<Option<Band>>,
++    scratch: Option<(ID3D12Resource, DXGI_FORMAT, u32, u32)>,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -625,7 +626,7 @@ const BAR_HOLD: u32 = 30;
+ impl Letterbox {
+     pub(crate) fn new() -> Self {
+         let on = std::env::var("LEILA_FG_LETTERBOX").map_or(true, |v| v.trim() != "0");
+-        Letterbox { on, slots: Vec::new(), kept: Vec::new(), frame: 0, held: None, short: 0, logged: None }
++        Letterbox { on, slots: Vec::new(), kept: Vec::new(), frame: 0, held: None, short: 0, logged: None, scratch: None }
+     }
+ 
+     pub(crate) fn invalidate(&mut self) {
+@@ -664,6 +665,77 @@ impl Letterbox {
+         Some((top.min(display), bottom.min(display)))
+     }
+ 
++    /// Make the letterbox part of the interface in our HUD-less snapshot: its bar rows get the
++    /// picture rows mirrored across each edge. FSR takes the interface from where the HUD-less
++    /// colour and the presented image differ, so the bars (and anything the title draws over them)
++    /// are kept as presented, and motion at the picture's edge samples picture instead of black.
++    /// Only Leila's own snapshot is changed; ~200 one-row copies of a texture row a frame.
++    pub(crate) fn fill(&mut self, list: &ID3D12GraphicsCommandList, color: (&ID3D12Resource, u32), display: u32) {
++        let Some((top, bottom)) = self.held else { return };
++        let desc = unsafe { color.0.GetDesc() };
++        let (width, height) = (desc.Width as u32, desc.Height);
++        if desc.MipLevels != 1 || desc.DepthOrArraySize != 1 || display == 0 {
++            return;
++        }
++        let scale = |r: u32| (u64::from(r) * u64::from(height) / u64::from(display)) as u32;
++        let (t, b) = (scale(top), scale(bottom).min(height));
++        let below = height - b;
++        if b <= t || (t == 0 && below == 0) || t > b - t || below > b - t {
++            return;
++        }
++        let rows = (height * SCAN_PERCENT / 100) * 2;
++        if self.scratch.as_ref().is_none_or(|s| s.1 != desc.Format || s.2 != width || s.3 != rows) {
++            let Some(host) = crate::host::host() else { return };
++            let Ok(made) = super::texture(&host.device, [width, rows], desc.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST.0 as u32) else {
++                once!(warn, "FSR frame generation: the letterbox fill texture could not be made");
++                return;
++            };
++            if let Some((old, ..)) = self.scratch.replace((made, desc.Format, width, rows)) {
++                self.kept.push(old);
++            }
++        }
++        let Some((scratch, ..)) = &self.scratch else { return };
++        if t > rows / 2 || below > rows / 2 {
++            return;
++        }
++        let at = |texture: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
++            pResource: unsafe { std::mem::transmute_copy(texture) },
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        let (snap, temp) = (at(color.0), at(scratch));
++        let rows_box = |from: u32, n: u32| D3D12_BOX { left: 0, top: from, front: 0, right: width, bottom: from + n, back: 1 };
++        let state = D3D12_RESOURCE_STATES(color.1 as i32);
++        let to = |a, b| transition_sub(color.0, 0, a, b);
++        let temp_to = |a, b| transition_sub(scratch, 0, a, b);
++        unsafe {
++            if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
++                list.ResourceBarrier(&[to(state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++            }
++            // The picture rows next to each edge, into scratch: top band at row 0, bottom at rows/2.
++            if t > 0 {
++                list.CopyTextureRegion(&temp, 0, 0, 0, &snap, Some(&rows_box(t, t)));
++            }
++            if below > 0 {
++                list.CopyTextureRegion(&temp, 0, rows / 2, 0, &snap, Some(&rows_box(b - below, below)));
++            }
++            list.ResourceBarrier(&[
++                to(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
++                temp_to(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
++            ]);
++            // Mirrored: bar row t-1-k gets picture row t+k; bar row b+k gets picture row b-1-k.
++            for k in 0..t {
++                list.CopyTextureRegion(&snap, 0, t - 1 - k, 0, &temp, Some(&rows_box(k, 1)));
++            }
++            for k in 0..below {
++                list.CopyTextureRegion(&snap, 0, b + k, 0, &temp, Some(&rows_box(rows / 2 + below - 1 - k, 1)));
++            }
++            let back = if state == D3D12_RESOURCE_STATE_COPY_DEST { None } else { Some(to(D3D12_RESOURCE_STATE_COPY_DEST, state)) };
++            let barriers: Vec<_> = back.into_iter().chain([temp_to(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]).collect();
++            list.ResourceBarrier(&barriers);
++        }
++    }
++
+     /// Read the oldest copy, then record this frame's copy of `color` into `list`.
+     pub(crate) fn before_prepare(&mut self, list: &ID3D12GraphicsCommandList, color: (&ID3D12Resource, u32), display: u32) {
+         if !self.on {
+diff --git a/crates/leila-gpu/src/streamline/fsr.rs b/crates/leila-gpu/src/streamline/fsr.rs
+index a5737e5..4b9d1d9 100644
+--- a/crates/leila-gpu/src/streamline/fsr.rs
++++ b/crates/leila-gpu/src/streamline/fsr.rs
+@@ -909,7 +909,13 @@ pub(crate) fn before_present(
+     if let Some(frame) = current {
+         let inputs = &frame.owner.inputs;
+         live.bars.before_prepare(&host_list.list, &inputs.camera, size, (&inputs.depth.0, inputs.depth.1), (&inputs.motion.0, inputs.motion.1));
+-        if let Some((color, state)) = &frame.owner.color { live.letterbox.before_prepare(&host_list.list, (color, *state), size[1]); }
++        if let Some((color, state)) = &frame.owner.color {
++            live.letterbox.before_prepare(&host_list.list, (color, *state), size[1]);
++            // Only Leila's own snapshot of the HUD-less colour is ever filled, never the title's image.
++            if frame.owner._captured_color.as_ref().is_some_and(|snap| snap.texture.as_raw() == color.as_raw()) {
++                live.letterbox.fill(&host_list.list, (color, *state), size[1]);
++            }
++        }
+         let (depth_desc, motion_desc) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
+         live.bars.note(size, [depth_desc.Width as u32, depth_desc.Height], [motion_desc.Width as u32, motion_desc.Height]);
+     }
+-- 
+2.49.0.windows.1
+

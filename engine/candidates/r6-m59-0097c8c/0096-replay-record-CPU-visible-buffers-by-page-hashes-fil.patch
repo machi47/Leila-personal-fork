@@ -1,0 +1,336 @@
+From f41b826586f78f1489066a02b109d30de570113a Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 07:51:45 -0700
+Subject: [PATCH 096/108] replay: record CPU-visible buffers by page hashes;
+ fill omitted ones in acceptance
+
+The n171 capture omitted all 5226 buffers the CPU sees (15.5 GiB: the title's
+memory, its card-mapped memory, texture staging) because each held a full kept
+copy against a CPU budget clamped at 1 GiB. The movrel target reads its viewport
+bounds from title memory, so in replay it started from zeros and exited before
+writing anything ("wrote no compared piece").
+
+The recorder now keeps a 64-bit blake3 hash per 4 KiB page instead of a copy:
+a page whose hash changes is a delta, written from the same bytes that were
+hashed. Cached buffers cost 8 bytes per page; write-combined ones still need
+their readback mirror. The CPU budget's ceiling rises to 16 GiB and the payload
+ceiling to 48 GiB (both still opt-in through the same variables).
+
+--differ-target's second pass also fills buffers the CPU sees that the capture
+lists as omitted (coverage.json), by mapping them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/replay/play/diverge.rs |  73 ++++++++++--
+ crates/leila-gpu/src/replay/record.rs       |   4 +-
+ crates/leila-gpu/src/replay/snap.rs         | 117 +++++++++++++-------
+ 3 files changed, 144 insertions(+), 50 deletions(-)
+
+diff --git a/crates/leila-gpu/src/replay/play/diverge.rs b/crates/leila-gpu/src/replay/play/diverge.rs
+index b43cbb1..8d33af5 100644
+--- a/crates/leila-gpu/src/replay/play/diverge.rs
++++ b/crates/leila-gpu/src/replay/play/diverge.rs
+@@ -231,8 +231,9 @@ impl Player {
+     ///
+     /// With `target` (a shader hash), only the pipelines using it are judged and the result must be acceptance:
+     /// it fails unless they were made differently, ran, wrote compared pieces stably and equally, and A's output
+-    /// stays the same when every card resource the capture holds no contents for is filled with another pattern
+-    /// from the frame's start (a second pass): otherwise the result rests on inputs the capture does not have.
++    /// stays the same when every resource the capture holds no initial contents for (card resources without
++    /// contents, buffers the CPU sees whose snapshot it left out) is filled with another pattern from the frame's
++    /// start (a second pass): otherwise the result rests on inputs the capture does not have.
+     pub fn differ_shaders(
+         &mut self,
+         s: &Search,
+@@ -351,7 +352,7 @@ impl Player {
+         let (filled, bytes, unfilled) = self.fill_missing()?;
+         self.fresh = false;
+         say(format!(
+-            "missing inputs: {} card resources without captured contents filled with {MISSING_FILL:#04x} ({} MB); {} cannot be filled by copies (multisampled){}",
++            "missing inputs: {} resources without captured contents filled with {MISSING_FILL:#04x} ({} MB); {} cannot be filled (multisampled, or textures the CPU sees){}",
+             filled.len(),
+             bytes >> 20,
+             unfilled.len(),
+@@ -388,15 +389,73 @@ impl Player {
+             all.commands,
+             all.compared,
+             filled.len(),
+-            if unfilled.is_empty() { String::new() } else { format!("; {} multisampled ones not filled", unfilled.len()) }
++            if unfilled.is_empty() { String::new() } else { format!("; {} could not be filled (multisampled, or textures the CPU sees)", unfilled.len()) }
+         ));
+         Ok(())
+     }
+ 
+-    /// Fills every card resource the capture holds no initial contents for (made by calls the recorder does not
+-    /// see, or left out by its budgets) with [`MISSING_FILL`], the resources at their start states. Returns the ids
+-    /// filled, their bytes, and the multisampled ones, which copies cannot fill.
++    /// The resources the capture lists as left out (coverage.json): budgets, and calls the recorder does not see.
++    fn omitted(&self) -> HashSet<u32> {
++        let Ok(bytes) = std::fs::read(self.folder.join("coverage.json")) else {
++            return HashSet::new();
++        };
++        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
++            return HashSet::new();
++        };
++        v["omissions"]
++            .as_array()
++            .map(|all| all.iter().filter_map(|o| o["resource"].as_u64()).filter_map(|id| u32::try_from(id).ok()).collect())
++            .unwrap_or_default()
++    }
++
++    /// Fills every resource the capture holds no initial contents for with [`MISSING_FILL`], the resources at
++    /// their start states: card resources without contents (made by calls the recorder does not see, or left out
++    /// by its byte budget) by copies, and buffers the CPU sees whose snapshot the capture lists as left out by
++    /// mapping them. Returns the ids filled, their bytes, and those neither way can fill (multisampled textures,
++    /// textures in memory the CPU sees).
+     fn fill_missing(&mut self) -> Result<(Vec<u32>, u64, Vec<u32>)> {
++        let omitted = self.omitted();
++        let mut mapped: Vec<u32> = Vec::new();
++        let mut mapped_bytes = 0u64;
++        let mut unmappable: Vec<u32> = Vec::new();
++        for r in &self.frame.resources {
++            if r.idle || !omitted.contains(&r.id) {
++                continue;
++            }
++            let Some(o) = self.objects.get(&r.id) else {
++                continue;
++            };
++            let mut props = D3D12_HEAP_PROPERTIES::default();
++            if unsafe { o.res.GetHeapProperties(Some(&mut props), None) }.is_err() {
++                continue;
++            }
++            let cpu = props.Type == D3D12_HEAP_TYPE_UPLOAD
++                || (props.Type == D3D12_HEAP_TYPE_CUSTOM
++                    && props.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE);
++            if !cpu || props.Type == D3D12_HEAP_TYPE_READBACK {
++                continue;
++            }
++            if r.desc.dimension != D3D12_RESOURCE_DIMENSION_BUFFER.0 {
++                unmappable.push(r.id);
++                continue;
++            }
++            let mut data = std::ptr::null_mut();
++            unsafe {
++                o.res.Map(0, None, Some(&mut data)).context("mapping a buffer without captured contents")?;
++                std::ptr::write_bytes(data.cast::<u8>(), MISSING_FILL, usize::try_from(r.desc.width)?);
++                o.res.Unmap(0, None);
++            }
++            mapped.push(r.id);
++            mapped_bytes += r.desc.width;
++        }
++        let (mut filled, bytes, mut unfilled) = self.fill_missing_on_card()?;
++        filled.extend(mapped);
++        unfilled.extend(unmappable);
++        Ok((filled, bytes + mapped_bytes, unfilled))
++    }
++
++    /// [`Self::fill_missing`] for card resources: by copies, from the start states.
++    fn fill_missing_on_card(&mut self) -> Result<(Vec<u32>, u64, Vec<u32>)> {
+         let known: HashSet<u32> = self.frame.contents.iter().map(|c| c.res).collect();
+         let heaps: HashMap<u32, (i32, i32)> =
+             self.frame.heaps.iter().map(|h| (h.id, (h.props.kind, h.props.cpu))).collect();
+diff --git a/crates/leila-gpu/src/replay/record.rs b/crates/leila-gpu/src/replay/record.rs
+index 18101f8..e4acfd4 100644
+--- a/crates/leila-gpu/src/replay/record.rs
++++ b/crates/leila-gpu/src/replay/record.rs
+@@ -364,8 +364,8 @@ impl Recorder {
+             settings,
+             // Reserve 16 MiB separately for the binary frame description. Payload files
+             // have one shared budget; zero pages and failed writes keep conservative reservations.
+-            payload: Budget::new(env_bytes("LEILA_RECORD_MAX_BYTES", 224 << 20, 32 << 20, 8 << 30).saturating_sub(16 << 20)),
+-            cpu_capacity: Budget::new(env_bytes("LEILA_RECORD_CPU_BYTES", 128 << 20, 1 << 20, 1 << 30)),
++            payload: Budget::new(env_bytes("LEILA_RECORD_MAX_BYTES", 224 << 20, 32 << 20, 48 << 30).saturating_sub(16 << 20)),
++            cpu_capacity: Budget::new(env_bytes("LEILA_RECORD_CPU_BYTES", 128 << 20, 1 << 20, 16 << 30)),
+             staging_bytes: env_bytes("LEILA_RECORD_STAGING_BYTES", 64 << 20, 1 << 20, 256 << 20),
+             omitted: Mutex::default(),
+             folder,
+diff --git a/crates/leila-gpu/src/replay/snap.rs b/crates/leila-gpu/src/replay/snap.rs
+index ded64ea..192e53c 100644
+--- a/crates/leila-gpu/src/replay/snap.rs
++++ b/crates/leila-gpu/src/replay/snap.rs
+@@ -332,7 +332,9 @@ struct CpuBuffer {
+     live: *const u8,
+     through: Option<(usize, u64)>,
+     size: usize,
+-    kept: Vec<u8>,
++    /// A hash of each page as last recorded (at first: of zeros); a page whose hash changes is a delta. The pages
++    /// themselves are not kept: the frame's buffers the CPU sees (the title's memory, ~15 GB) did not fit a copy.
++    hashes: Vec<u64>,
+ }
+ 
+ unsafe impl Send for CpuBuffer {}
+@@ -717,7 +719,7 @@ impl Capture {
+             }
+             let size = usize::try_from(res.desc.width)?;
+             let mirror = if res.seen == Seen::Combined { res.desc.width } else { 0 };
+-            let required = res.desc.width.checked_add(mirror).unwrap_or(u64::MAX);
++            let required = (size.div_ceil(PAGE) as u64 * 8).checked_add(mirror).unwrap_or(u64::MAX);
+             if !r.cpu_capacity.reserve(required) {
+                 r.omit(res.id, required, "CPU snapshot omitted by recorder memory budget");
+                 continue;
+@@ -754,7 +756,7 @@ impl Capture {
+                 live,
+                 through,
+                 size,
+-                kept: vec![0; size],
++                hashes: zero_hashes(size),
+             });
+         }
+         Ok(())
+@@ -804,12 +806,12 @@ impl Capture {
+                     .map(move |at| (i, at, CHUNK.min(to - at)))
+             })
+             .collect();
+-        struct Kept(*mut u8);
+-        unsafe impl Sync for Kept {}
+-        let kept: Vec<Kept> = self
++        struct Hashes(*mut u64);
++        unsafe impl Sync for Hashes {}
++        let hashes: Vec<Hashes> = self
+             .buffers
+             .iter_mut()
+-            .map(|b| Kept(b.kept.as_mut_ptr()))
++            .map(|b| Hashes(b.hashes.as_mut_ptr()))
+             .collect();
+         let next = AtomicUsize::new(0);
+         let out: std::sync::Mutex<Vec<Delta>> = std::sync::Mutex::default();
+@@ -828,24 +830,20 @@ impl Capture {
+                         let Some(&(b, at, len)) = chunks.get(i) else {
+                             break;
+                         };
+-                        let runs = unsafe {
+-                            changed_runs(buffers[b].live.add(at), kept[b].0.add(at), len)
+-                        };
+-                        for (from, to) in runs {
+-                            let bytes = unsafe {
+-                                std::slice::from_raw_parts(kept[b].0.add(at + from), to - from)
+-                            };
++                        // Chunks start on pages and never share one, so each page's hash has one writer.
++                        let runs = unsafe { changed_pages(buffers[b].live, hashes[b].0, at, len) };
++                        for (from, bytes) in runs {
+                             if !r.payload.reserve(bytes.len() as u64) {
+                                 r.omit(buffers[b].id, bytes.len() as u64, "CPU delta omitted by recorder byte budget");
+                                 continue;
+                             }
+                             let file_at = end.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+-                            if let Err(e) = write_at(file, bytes, file_at) {
++                            if let Err(e) = write_at(file, &bytes, file_at) {
+                                 lock(&failed).get_or_insert(e);
+                             }
+                             mine.push(Delta {
+                                 res: buffers[b].id,
+-                                at: (at + from) as u64,
++                                at: from as u64,
+                                 len: bytes.len() as u64,
+                                 file: file_at,
+                             });
+@@ -1348,23 +1346,47 @@ fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+     Ok(())
+ }
+ 
+-unsafe fn changed_runs(live: *const u8, kept: *mut u8, len: usize) -> Vec<(usize, usize)> {
+-    let mut runs: Vec<(usize, usize)> = Vec::new();
+-    let mut at = 0;
+-    while at < len {
+-        let n = PAGE.min(len - at);
+-        unsafe {
+-            let same = std::slice::from_raw_parts(live.add(at), n)
+-                == std::slice::from_raw_parts(kept.add(at), n);
+-            if !same {
+-                std::ptr::copy_nonoverlapping(live.add(at), kept.add(at), n);
+-                match runs.last_mut() {
+-                    Some(last) if last.1 == at => last.1 = at + n,
+-                    _ => runs.push((at, at + n)),
+-                }
++fn page_hash(bytes: &[u8]) -> u64 {
++    let h = blake3::hash(bytes);
++    u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
++}
++
++/// The hashes of a buffer of `size` bytes of zeros, page by page (the last page may be short).
++fn zero_hashes(size: usize) -> Vec<u64> {
++    let full = page_hash(&[0; PAGE]);
++    let mut out = vec![full; size / PAGE];
++    if size % PAGE != 0 {
++        out.push(page_hash(&vec![0; size % PAGE]));
++    }
++    out
++}
++
++/// The pages of `live[at..at + len]` (`at` on a page; the last page may end short at the buffer's end) whose
++/// hash differs from `hashes` (one per page of the buffer): their hashes are updated, and each run of adjacent
++/// changed pages is returned with the bytes that were hashed, so a delta is always one consistent read of a page.
++///
++/// # Safety
++/// `live` must be readable and `hashes` writable for the pages of `at..at + len`, with no other writer of those
++/// hashes.
++unsafe fn changed_pages(live: *const u8, hashes: *mut u64, at: usize, len: usize) -> Vec<(usize, Vec<u8>)> {
++    debug_assert_eq!(at % PAGE, 0);
++    let mut runs: Vec<(usize, Vec<u8>)> = Vec::new();
++    let mut page = [0u8; PAGE];
++    let mut off = 0;
++    while off < len {
++        let n = PAGE.min(len - off);
++        let here = at + off;
++        unsafe { std::ptr::copy_nonoverlapping(live.add(here), page.as_mut_ptr(), n) };
++        let h = page_hash(&page[..n]);
++        let slot = unsafe { &mut *hashes.add(here / PAGE) };
++        if *slot != h {
++            *slot = h;
++            match runs.last_mut() {
++                Some((from, bytes)) if *from + bytes.len() == here => bytes.extend_from_slice(&page[..n]),
++                _ => runs.push((here, page[..n].to_vec())),
+             }
+         }
+-        at += n;
++        off += n;
+     }
+     runs
+ }
+@@ -1384,20 +1406,33 @@ mod tests {
+     #[test]
+     fn changes_are_found_by_page() {
+         let mut live = vec![0u8; 5 * PAGE + 100];
+-        let mut kept = live.clone();
+-        let find = |live: &[u8], kept: &mut [u8]| {
+-            unsafe { changed_runs(live.as_ptr(), kept.as_mut_ptr(), live.len()) }
++        let mut hashes = zero_hashes(live.len());
++        assert_eq!(hashes.len(), 6);
++        let find = |live: &[u8], hashes: &mut [u64], at: usize, len: usize| {
++            unsafe { changed_pages(live.as_ptr(), hashes.as_mut_ptr(), at, len) }
++                .into_iter()
++                .map(|(from, bytes)| (from, from + bytes.len(), bytes))
++                .collect::<Vec<_>>()
+         };
+-        assert!(find(&live, &mut kept).is_empty());
++        assert!(find(&live, &mut hashes, 0, live.len()).is_empty(), "zeros are what a replay starts from");
+         live[PAGE + 5] = 1;
+         live[2 * PAGE] = 2;
+         live[5 * PAGE + 99] = 3;
+-        assert_eq!(
+-            find(&live, &mut kept),
+-            [(PAGE, 3 * PAGE), (5 * PAGE, 5 * PAGE + 100)]
+-        );
+-        assert_eq!(live, kept);
+-        assert!(find(&live, &mut kept).is_empty());
++        let runs = find(&live, &mut hashes, 0, live.len());
++        let spans: Vec<(usize, usize)> = runs.iter().map(|r| (r.0, r.1)).collect();
++        assert_eq!(spans, [(PAGE, 3 * PAGE), (5 * PAGE, 5 * PAGE + 100)]);
++        for (from, to, bytes) in &runs {
++            assert_eq!(&live[*from..*to], &bytes[..], "a delta holds the bytes that were hashed");
++        }
++        assert!(find(&live, &mut hashes, 0, live.len()).is_empty());
++        // Chunks of a larger buffer are judged apart, each page by its own hash.
++        live[3 * PAGE + 7] = 4;
++        assert!(find(&live, &mut hashes, 0, 3 * PAGE).is_empty());
++        let later = find(&live, &mut hashes, 3 * PAGE, 2 * PAGE + 100);
++        assert_eq!(later.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3 * PAGE, 4 * PAGE)]);
++        // Back to zeros is a change too: the replay must write them.
++        live[3 * PAGE + 7] = 0;
++        assert_eq!(find(&live, &mut hashes, 0, live.len()).len(), 1);
+     }
+ 
+     #[test]
+-- 
+2.49.0.windows.1
+

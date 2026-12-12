@@ -1,0 +1,96 @@
+From 4375aa05433230e68698bd4df501dbbabf2ee6b8 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 22:55:21 -0700
+Subject: [PATCH 092/108] Opt-in uniform branch conditions (LEILA_RDNA_FLOAT
+ bit 32)
+
+Branch conditions built only from scalar-register values (the console's
+scalar branches) go through waveReadLaneFirst, so the driver's compiler
+treats them as uniform. Off by default until measured in game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/lower.rs | 39 +++++++++++++++++++++++++++
+ crates/leila-shader/src/emit/mod.rs   |  9 +++++--
+ 2 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 84e806e..c2f65f6 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -4009,6 +4009,37 @@ impl<'a> Lower<'a> {
+         }
+     }
+ 
++    /// Whether a lane formula is made only of scalar-register values (and constants): the same in every lane of
++    /// the host wave, as the console's scalar branch it comes from.
++    fn uniform_formula(&self, when: Bool) -> bool {
++        let mut seen = HashSet::new();
++        let mut todo = vec![when];
++        while let Some(b) = todo.pop() {
++            if !seen.insert(b) {
++                continue;
++            }
++            let Some((atom, hi, lo)) = self.x.st.bools.node(b) else {
++                continue;
++            };
++            if !matches!(atom, Atom::Uniform(_) | Atom::Constant(_)) || seen.len() > 4096 {
++                return false;
++            }
++            todo.extend([hi, lo]);
++        }
++        true
++    }
++
++    /// `x` (the same in every lane) through waveReadLaneFirst, so the driver's compiler knows it is uniform.
++    fn uniform_bit(&mut self, x: V) -> V {
++        let c = self.cur;
++        self.s.flags |= flags::WAVE_OPS;
++        let i32t = self.s.t.i32;
++        let (one, zero) = (self.s.m.i32(1), self.s.m.i32(0));
++        let bits = self.s.m.select(c, x, one, zero);
++        let first = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[bits]);
++        self.s.m.cmp(c, pred::NE, first, zero)
++    }
++
+     fn atom(&mut self, atom: Atom, at: usize) -> Result<V, Why> {
+         match atom {
+             Atom::Lane(v) => self.lane_bits.get(&v).copied().ok_or_else(|| {
+@@ -13068,6 +13099,14 @@ impl<'a> Lower<'a> {
+                         (c, taken, not_taken)
+                     }
+                 };
++                let cond = if host_rdna() & super::rdna::UNIFORM_BRANCH != 0
++                    && !self.x.st.wide.contains(&b)
++                    && self.uniform_formula(when)
++                {
++                    self.uniform_bit(cond)
++                } else {
++                    cond
++                };
+                 let back =
+                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
+                 let cond = if back(self, taken) {
+diff --git a/crates/leila-shader/src/emit/mod.rs b/crates/leila-shader/src/emit/mod.rs
+index f8bd678..acdc4eb 100644
+--- a/crates/leila-shader/src/emit/mod.rs
++++ b/crates/leila-shader/src/emit/mod.rs
+@@ -306,8 +306,13 @@ pub mod rdna {
+     /// native 4K (plan125/126) it costs card time. Compute pipelines that keep their occupancy gain, but those that
+     /// lose a wave per SIMD and the tiled-lighting pixel shaders lose more.
+     pub const LEGACY_WAVE: u32 = 16;
+-    pub const ALL: u32 = 31;
+-    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE;
++    /// Branch conditions made only of scalar-register values (the console's uniform branches) go through
++    /// waveReadLaneFirst, so the driver's compiler sees them uniform and need not turn unstructured joins into a
++    /// lane-masked state machine (ActivateRays 39f0e9ae, RGA: v_swap 4975 -> 1928, scratch ops 4635 -> 3603).
++    /// Opt-in (`LEILA_RDNA_FLOAT=47`) until measured in game.
++    pub const UNIFORM_BRANCH: u32 = 32;
++    pub const ALL: u32 = 63;
++    pub const DEFAULT: u32 = ALL & !LEGACY_WAVE & !UNIFORM_BRANCH;
+ }
+ 
+ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
+-- 
+2.49.0.windows.1
+

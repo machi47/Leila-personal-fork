@@ -1,0 +1,71 @@
+From 1c713e9b45bc5138829e886cf87e367b59f487ec Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Fri, 11 Dec 2026 09:04:18 -0700
+Subject: [PATCH 099/108] shader: movrel window lowering opt-in
+ (LEILA_MOVREL_WINDOW=1), off by default
+
+Every native frame presented since 9541d3b shipped shows 16-pixel blocks of
+wrong shadowing over characters, vehicles and foliage: the n164 and n171
+capture presents and the owner's screenshot of n174 (r6-m52-ub1). The frames
+recorded before it (n111 on 2026-12-09, f111 on 2026-12-08) do not. Its
+largest user is 7b2c3c1d (CS_ShadowTileBalanceRTCost, 16x16 tiles), and in
+plan127 (r6-m41-lw vs r6-m42-mv, which differ by this commit) the shadow-mask
+pass it feeds, 5cf00dc3, fell from a scene-dependent 1.7-2.0 ms to a flat
+0.3 ms: the reported +1.37 FPS is most likely skipped shadow work.
+
+At the IR level the window reads and writes the same values as the select
+chains it replaced, so the cause is not found yet. Until an in-game on/off
+comparison with pictures says otherwise, M0-relative moves go back to the
+select chains.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-shader/src/emit/lower.rs | 4 ++--
+ crates/leila-shader/src/resource.rs   | 9 +++++++++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-shader/src/emit/lower.rs b/crates/leila-shader/src/emit/lower.rs
+index 4ecacd0..e6f1f9a 100644
+--- a/crates/leila-shader/src/emit/lower.rs
++++ b/crates/leila-shader/src/emit/lower.rs
+@@ -8579,7 +8579,7 @@ impl<'a> Lower<'a> {
+                 };
+                 let value = if indexed_src {
+                     let n = window(self, sreg, false);
+-                    if n >= MOVREL_WINDOW_MIN {
++                    if n >= MOVREL_WINDOW_MIN && crate::resource::movrel_window() {
+                         let slot = self.movrel_window(c, inst, sreg, n, m0)?;
+                         self.s.m.load(c, slot)
+                     } else {
+@@ -8602,7 +8602,7 @@ impl<'a> Lower<'a> {
+                     return int(self, value);
+                 }
+                 let n = window(self, dreg, true);
+-                if n >= MOVREL_WINDOW_MIN {
++                if n >= MOVREL_WINDOW_MIN && crate::resource::movrel_window() {
+                     // The window's registers go through a private array: stored, the one at M0 written, loaded back.
+                     // The driver keeps a small private array in registers, indexed by v_movrel in a loop over the
+                     // wave's distinct indices or folded away where unrolling makes the index known, instead of a
+diff --git a/crates/leila-shader/src/resource.rs b/crates/leila-shader/src/resource.rs
+index 7834db0..4daf34d 100644
+--- a/crates/leila-shader/src/resource.rs
++++ b/crates/leila-shader/src/resource.rs
+@@ -113,6 +113,15 @@ pub struct Waterfall {
+     pub loads: Vec<Site>,
+ }
+ 
++/// LEILA_MOVREL_WINDOW=1: M0-relative moves with a run-time index over 8 or more registers go through a private array
++/// (r6m 9541d3b) instead of a compare and a select per register. Off by default: every native frame presented since it
++/// shipped (n164, n171, n174) shows 16-pixel blocks of wrong shadowing, frames before it (n111, f111) do not, and the
++/// shadow-mask pass fed by 7b2c3c1d (its largest user) fell from 1.7-2.0 ms to a flat 0.3 ms with it (plan127).
++pub fn movrel_window() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LEILA_MOVREL_WINDOW").is_ok_and(|v| v.trim() == "1"))
++}
++
+ /// LEILA_MOVREL_LANES=0: M0-relative moves in a waterfall loop keep the loop (one first-lane index a pass).
+ pub fn movrel_lanes() -> bool {
+     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,69 @@
+From 2f4ba26063376ca580f500a90bab0c2afeca3c63 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Thu, 10 Dec 2026 11:20:17 -0700
+Subject: [PATCH 072/108] Refuse LEILA_CARD_WINDOWS_MB=0 together with
+ LEILA_WINDOWS_BAR_MB=0 (#6)
+
+Both window budgets forced to zero leaves windows no card memory at all; n083 (r6-m21b)
+lost the device while loading in that configuration. It is an unsupported diagnostic,
+not a fallback: the zero card budget is now ignored with an error and the default used.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/shadow.rs | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/crates/leila-gpu/src/shadow.rs b/crates/leila-gpu/src/shadow.rs
+index 7070867..94d55f1 100644
+--- a/crates/leila-gpu/src/shadow.rs
++++ b/crates/leila-gpu/src/shadow.rs
+@@ -882,7 +882,15 @@ fn window_card_most() -> u64 {
+     }
+     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     *MOST.get_or_init(|| {
+-        let asked = std::env::var("LEILA_CARD_WINDOWS_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
++        let mut asked = std::env::var("LEILA_CARD_WINDOWS_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
++        let bar = std::env::var("LEILA_WINDOWS_BAR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
++        if !window_budgets_supported(asked, bar) {
++            tracing::error!(
++                "LEILA_CARD_WINDOWS_MB=0 with LEILA_WINDOWS_BAR_MB=0 leaves windows no card memory at all: unsupported (n083 lost \
++                 the device while loading); LEILA_CARD_WINDOWS_MB=0 is ignored and the default card room used"
++            );
++            asked = None;
++        }
+         let budget = || crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+         let mb = asked.unwrap_or_else(|| default_window_card_mb(budget()));
+         tracing::info!(window_card_mb = mb, asked = asked.is_some(), "card room for windows");
+@@ -890,6 +898,12 @@ fn window_card_most() -> u64 {
+     })
+ }
+ 
++/// Windows need card memory of one kind or the other: both budgets forced to zero is an unsupported diagnostic, not a
++/// fallback (n083, r6-m21b: device lost while loading).
++fn window_budgets_supported(card_mb: Option<u64>, bar_mb: Option<u64>) -> bool {
++    !(card_mb == Some(0) && bar_mb == Some(0))
++}
++
+ fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
+     match local_vram_budget.map(|b| b >> 20) {
+         Some(mb) if mb >= 20 * 1024 => 5120,
+@@ -1034,7 +1048,15 @@ fn window_mapped_default(shared_small: bool, small_ram: bool, big_card: bool) ->
+ 
+ #[cfg(test)]
+ mod window_mapped_default_tests {
+-    use super::window_mapped_default;
++    use super::{window_budgets_supported, window_mapped_default};
++
++    #[test]
++    fn no_card_room_for_windows_at_all_is_refused() {
++        assert!(!window_budgets_supported(Some(0), Some(0)));
++        assert!(window_budgets_supported(Some(0), None));
++        assert!(window_budgets_supported(None, Some(0)));
++        assert!(window_budgets_supported(Some(6656), Some(0)));
++    }
+ 
+     #[test]
+     fn big_cards_get_windows_in_card_memory_small_hosts_as_before() {
+-- 
+2.49.0.windows.1
+

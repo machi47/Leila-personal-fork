@@ -1,0 +1,40 @@
+From cce0ceb63375a2aaff606170195196b2503b9f7e Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Fri, 11 Dec 2026 21:41:21 -0700
+Subject: [PATCH 4/6] Native render: clancy's own write-combined heap and alias
+ pool, not our heap patch (it made clancy's hooks stand down)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/clancy/src/heap_budget.rs | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/apps/clancy/src/heap_budget.rs b/apps/clancy/src/heap_budget.rs
+index 48b9807..b2cd440 100644
+--- a/apps/clancy/src/heap_budget.rs
++++ b/apps/clancy/src/heap_budget.rs
+@@ -182,7 +182,11 @@ pub(crate) fn apply(image: &mut PreparedImage, series_x: bool, images: std::path
+     }
+     let native = native_4k();
+     let mut images = images;
+-    let heap = rt_heap_asked(&SERIES_X).or(native.then_some(8000u64 << 20));
++    // Only when asked: clancy's own hooks (`hooks` capacities: the write-combined heap, this table's row, at
++    // 0xF000_0000, and the alias pool at 0xFFFF pages with its page table moved where `clancy_hle` knows it) compare
++    // the stock bytes, so with these patches they stand down, and the alias pool's host layout (`poolheap`) then
++    // reads a page table the title no longer uses: render targets overlap (c04-c08, smeared native pictures).
++    let heap = rt_heap_asked(&SERIES_X);
+     if let Some(bytes) = heap {
+         match prepare_rt_heap(image, &SERIES_X, bytes) {
+             Ok(()) => {
+@@ -192,7 +196,7 @@ pub(crate) fn apply(image: &mut PreparedImage, series_x: bool, images: std::path
+             Err(e) => println!("memory         the render-target heap was not made bigger: {e:#}"),
+         }
+     }
+-    let pool = scene_pool_asked().or(native.then_some(1600 * 16));
++    let pool = scene_pool_asked();
+     if let Some(units) = pool {
+         match prepare_scene_pool(image, units) {
+             Ok(array) => {
+-- 
+2.49.0.windows.1
+

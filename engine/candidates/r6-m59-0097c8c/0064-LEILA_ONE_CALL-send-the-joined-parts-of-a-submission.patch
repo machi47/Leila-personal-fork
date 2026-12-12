@@ -1,0 +1,137 @@
+From e1c8cc8709c33940e116b825e0b26f2e96445057 Mon Sep 17 00:00:00 2001
+From: machi47 <machi47.eth@gmail.com>
+Date: Wed, 9 Dec 2026 23:34:47 -0700
+Subject: [PATCH 064/108] LEILA_ONE_CALL: send the joined parts of a submission
+ in one ExecuteCommandLists call, a full barrier list between parts
+
+n114 (native, card times): 42-44 call boundaries a frame cost 3.8-4.9 ms of card time (~90-110 us each) against
+0.73 ms for 86-88 boundaries inside calls. About 24 calls a frame come only from cutting a joined submission at its
+parts. Between parts stands a closed list with a global UAV barrier and a null aliasing barrier (drain, caches written
+back and invalidated). Off by default until measured.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/leila-gpu/src/cardmeter.rs |  8 ++++
+ crates/leila-gpu/src/host.rs      | 79 +++++++++++++++++++++++++++++--
+ 2 files changed, 83 insertions(+), 4 deletions(-)
+
+diff --git a/crates/leila-gpu/src/cardmeter.rs b/crates/leila-gpu/src/cardmeter.rs
+index f961f5b..1165062 100644
+--- a/crates/leila-gpu/src/cardmeter.rs
++++ b/crates/leila-gpu/src/cardmeter.rs
+@@ -757,6 +757,14 @@ fn report(t: &Times) {
+         ms(inside.0), inside.1 as f64 / frames, ms(between.0), between.1 as f64 / frames, ms(presented.0),
+         presented.1 as f64 / frames
+     );
++    if crate::host::one_call() {
++        let (sent, replaced) = crate::host::one_call_counts();
++        tracing::info!(
++            "  card times: LEILA_ONE_CALL: {:.1} joined submissions a frame sent in one call, {:.1} call boundaries a frame              replaced by a barrier list",
++            sent as f64 / frames,
++            replaced as f64 / frames
++        );
++    }
+     for (i, name) in PASS_NAMES.iter().enumerate() {
+         let (us, n) = t.pass[i];
+         tracing::info!("  card times: title's lists, {name}: {:6.2} ms a frame in {:6.1} lists", ms(us), n as f64 / frames);
+diff --git a/crates/leila-gpu/src/host.rs b/crates/leila-gpu/src/host.rs
+index a303550..ffccc05 100644
+--- a/crates/leila-gpu/src/host.rs
++++ b/crates/leila-gpu/src/host.rs
+@@ -629,6 +629,60 @@ fn wait_asked(asked: u64) {
+     }
+ }
+ 
++struct PartBarrier(#[allow(dead_code)] ID3D12CommandAllocator, ID3D12CommandList);
++// SAFETY: the list is recorded and closed once and then only executed, never reset or recorded again.
++unsafe impl Send for PartBarrier {}
++unsafe impl Sync for PartBarrier {}
++
++/// LEILA_ONE_CALL: the joined parts of a submission go to the card in one ExecuteCommandLists call; between parts stands
++/// a list of a global UAV barrier and a null aliasing barrier (work before drained, the card's caches written back and
++/// invalidated, as at the end of a call), without a call boundary's ~90 us on the card (n114: 42-44 call boundaries a
++/// frame, 3.8-4.9 ms; 86-88 boundaries inside calls, 0.73 ms).
++pub(crate) fn one_call() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| crate::switch::on("LEILA_ONE_CALL"))
++}
++
++fn part_barrier(device: &ID3D12Device) -> Option<ID3D12CommandList> {
++    static LIST: OnceLock<Option<PartBarrier>> = OnceLock::new();
++    LIST.get_or_init(|| unsafe {
++        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
++        let list: ID3D12GraphicsCommandList =
++            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
++        list.ResourceBarrier(&[
++            D3D12_RESOURCE_BARRIER {
++                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++                Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
++                },
++            },
++            D3D12_RESOURCE_BARRIER {
++                Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
++                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++                Anonymous: D3D12_RESOURCE_BARRIER_0 {
++                    Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
++                        pResourceBefore: std::mem::ManuallyDrop::new(None),
++                        pResourceAfter: std::mem::ManuallyDrop::new(None),
++                    }),
++                },
++            },
++        ]);
++        list.Close().ok()?;
++        tracing::info!("LEILA_ONE_CALL: joined parts of a submission go in one call, a barrier list between them");
++        Some(PartBarrier(allocator, list.cast().ok()?))
++    })
++    .as_ref()
++    .map(|p| p.1.clone())
++}
++
++static ONE_CALL_STATS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++
++/// Joined submissions sent in one call and the part boundaries a barrier list replaced, since the last call.
++pub(crate) fn one_call_counts() -> (u64, u64) {
++    (ONE_CALL_STATS[0].swap(0, Ordering::Relaxed), ONE_CALL_STATS[1].swap(0, Ordering::Relaxed))
++}
++
+ pub(crate) fn before_send(queue: &ID3D12CommandQueue) {
+     let _phase = crate::bench::phases::scope(crate::bench::phases::Phase::QueueResidency, crate::frame::current(), 0);
+     let asked = ASKED.load(Ordering::Acquire);
+@@ -9439,11 +9493,28 @@ impl Host {
+             }
+             let signalled = {
+                 let _gpu_owned = crate::gpu_owned::arm(&batch.gpu_owned, *submitted);
+-                let mut from = 0;
+-                for to in cuts.into_iter().chain([lists.len()]) {
++                let barrier = (one_call() && !cuts.is_empty()).then(|| part_barrier(&self.device)).flatten();
++                if let Some(barrier) = barrier {
++                    let mut joined = Vec::with_capacity(lists.len() + cuts.len());
++                    let mut from = 0;
++                    for (k, to) in cuts.iter().copied().chain([lists.len()]).enumerate() {
++                        if k > 0 {
++                            joined.push(Some(barrier.clone()));
++                        }
++                        joined.extend_from_slice(&lists[from..to]);
++                        from = to;
++                    }
++                    ONE_CALL_STATS[0].fetch_add(1, Ordering::Relaxed);
++                    ONE_CALL_STATS[1].fetch_add(cuts.len() as u64, Ordering::Relaxed);
+                     before_send(&self.queue);
+-                    crate::cardmeter::execute(&self.queue, &lists[from..to]);
+-                    from = to;
++                    crate::cardmeter::execute(&self.queue, &joined);
++                } else {
++                    let mut from = 0;
++                    for to in cuts.into_iter().chain([lists.len()]) {
++                        before_send(&self.queue);
++                        crate::cardmeter::execute(&self.queue, &lists[from..to]);
++                        from = to;
++                    }
+                 }
+                 crate::cardmeter::signal(&self.queue, &self.fence, *submitted)
+             };
+-- 
+2.49.0.windows.1
+
