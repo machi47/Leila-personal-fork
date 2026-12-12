@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "census of the 28 hottest compute programs of i2 (scratchpad bloat/in2, ms2.txt; console containers D:/Dev/leila-bench/rec/f111/containers) with SPLIT on/off: check 87df9971 and f22a76fc (slower in i2), then pick the next program by measured ms x host/console ratio. Uncommitted clancy: Module::own_place guard in divergence (loads from a thread's own global differ per lane; no output change expected, verify).",
+  "next_action": "1) Check Get-Process clancy, game_scarlett_master (the owner may be playing the frozen play build). 2) Copy D:/Dev/clancy/target/release/clancy.exe (clancy 4f8fd9d content, built as CLANCY_COMMIT=nearest; rebuild with CLANCY_COMMIT=4f8fd9d) to r6/bin (NOT play/bin); cold run -Capture (new shader keys), then timed run (659fe9ca pair, 71883e40 ms) and untimed run vs i3 29.01 FPS; push candidate clancy-r6-4f8fd9d and #10 comment. 3) Owner decision pending on deleting ~75 GB of old-runtime data (leila-bench rec/runs/caches, leila-out r6-m*-diag, leila-r6m, leila-target-r6m; keep leila-bench/rec/f111). 4) Next levers: d16 native sample (test host d16 rounding = RNE on the card first), scalar buffer load combining with a provable no-wrap bound, compute colour clears (32/frame with drains).",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
