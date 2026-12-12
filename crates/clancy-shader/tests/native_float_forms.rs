@@ -2,6 +2,7 @@
 //! translator's exact forms, on the GPU, over every input where there are 2^32 of them:
 //! - the conversion `fptrunc float to half` against `Lower::f16_bits` toward zero (the
 //!   console's `v_cvt_pkrtz_f16_f32`) and to nearest even (`v_cvt_f16_f32` by default);
+//! - `Lower::f16_nearest` (nearest even through an f32 sum) against the form on the bits;
 //! - half sums, differences and products against the f32 operation narrowed to nearest even
 //!   (what `valu16_op` and `packed16` emit, exact for these three);
 //! - half fused multiply-adds (FMad) on 2^32 drawn triples against the f32 FMad narrowed.
@@ -21,8 +22,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
-/// `Lower::f16_bits`, statement for statement, both roundings; `cbuffer` `base` is the first
-/// input of a dispatch; each thread takes 64 inputs from `first`.
+/// The form on the bits: `Lower::f16_bits` statement for statement, both roundings (to nearest
+/// even the reference for `Lower::f16_nearest`, which the translator emits); `cbuffer` `base` is
+/// the first input of a dispatch; each thread takes 64 inputs from `first`.
 const COMMON: &str = r#"
 #define RS "RootConstants(num32BitConstants=1, b0), UAV(u0)"
 cbuffer C : register(b0) { uint base; }
@@ -272,6 +274,39 @@ void each(uint x) {
 }
 "#);
     report("conversion against the nearest-even form", &w, ["is toward zero", "-", "other"]);
+}
+
+/// `Lower::f16_nearest`, statement for statement (the f32 sum `precise`, as the translator's
+/// `fadd` carries no fast-math flags), against the form on the bits (`narrow(x, false)`) for
+/// every f32: normal halves rebased and rounded on the bits, denormal halves as `|x| + 0.5`
+/// rounded by the host's f32 sum.
+#[test]
+#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
+fn nearest_even_through_an_f32_sum_is_the_form_on_the_bits() {
+    let w = run(r#"
+uint nearest(uint x) {
+    uint sign = (x >> 16) & 0x8000;
+    uint a = x & 0x7FFFFFFF;
+    uint kept = a >> 13;
+    uint normal = (a + 0xC8000FFF + (kept & 1)) >> 13;
+    precise float sum = asfloat(a) + 0.5f;
+    uint den = asuint(sum) - 0x3F000000;
+    uint r = a < 0x38800000 ? den : normal;
+    uint past = a > 0x7F800000 ? ((kept & 0x3FF) | 0x7E00) : 0x7C00;
+    r = a >= 0x47800000 ? past : r;
+    return r | sign;
+}
+void each(uint x) {
+    uint got = nearest(x);
+    uint want = narrow(x, false);
+    if (got != want) {
+        uint a = x & 0x7FFFFFFF;
+        miss(x, got, want, a < 0x38800000 ? 0 : (a < 0x47800000 ? 1 : 2));
+    }
+}
+"#);
+    report("nearest even through an f32 sum against the form on the bits", &w, ["denormal half", "normal half", "past 65536 or NaN"]);
+    assert_eq!(w[0], 0, "the short nearest-even form is not the form on the bits");
 }
 
 /// Every pair of halves: sum, difference and product, native against f32 narrowed. Exact for
