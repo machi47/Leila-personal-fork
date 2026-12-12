@@ -7153,7 +7153,10 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let checked = exempt.is_some() && {
                 let tag = p.stages.first().and_then(|s| u32::from_str_radix(s.shader.hash.get(..8)?, 16).ok());
-                crate::indirect::record_check(list, (&bounded, at), tag.unwrap_or(u32::MAX))
+                // A program already named is not checked again: the check keeps
+                // one tag a list (the largest), so the next one shows.
+                !tag.is_some_and(crate::indirect::exempt_named)
+                    && crate::indirect::record_check(list, (&bounded, at), tag.unwrap_or(u32::MAX))
             };
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
@@ -7299,7 +7302,7 @@ fn split_report(frames: f64) {
         "  indirect dispatches of programs that take their first group's number, per frame: {:.1} executed as the \
          title made them ({cpu:.1} bounded by the CPU's caps, {writer:.1} by their writer's groups, {screen:.1} by \
          the screen's tiles, {unread:.1} with no bound read and nothing read that passes the limit); {split:.1} \
-         executed in two parts through our clamp pass ({} programs), by program, most first: {}",
+         executed in parts through our clamp pass ({} programs), by program, most first: {}",
         cpu + writer + screen + unread,
         by.len(),
         most.join(", "),
@@ -7313,6 +7316,13 @@ fn split_report(frames: f64) {
         over as f64 / frames,
         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
     );
+    if over != 0 && tag != 0 {
+        crate::indirect::exempt_name(tag as u32, largest);
+    }
+    let named = crate::indirect::exempt_names();
+    if !named.is_empty() {
+        tracing::debug!("  indirect programs named past 65,535 groups since the start (tag: most groups in x of its window): {named}");
+    }
 }
 
 /// Where a compute pipeline's program takes the number of its first thread
