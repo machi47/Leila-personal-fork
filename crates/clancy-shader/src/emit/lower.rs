@@ -2466,6 +2466,8 @@ pub fn set_host_amd(on: bool) {
 thread_local! {
     /// For tests on this thread: [`host_is_amd`] as given, whatever [`set_host_amd`] said.
     pub(super) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// For tests on this thread: the first-lane reads [`Lower::first_lane`] made.
+    pub(super) static FIRST_LANE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether [`set_host_amd`] said the host GPU is AMD.
@@ -2533,6 +2535,32 @@ pub fn set_native_half(on: bool) {
 /// Whether [`set_native_half`] said the host's half operations are the console's.
 pub(super) fn native_half() -> bool {
     NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a pixel program's heap index read at a fixed place of a table
+/// ([`Lower::fixed_descriptor_address`]) skips [`heap_first_lane`]'s first-lane read
+/// (`CLANCY_FIXED_HEAP_INDICES=0`: read as every other index). Every lane, helper lanes too,
+/// reads the same index there; the read is a wave operation of ~8 instructions in a pixel
+/// program (the first lane that is not a helper), ~100 a full-screen lighting program.
+pub(super) fn fixed_heap_indices() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_FIXED_HEAP_INDICES").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+/// Whether a `v_readfirstlane_b32` of a value every lane holds alike ([`lane_uniform`]) gives
+/// the lane its own value in every program, not only in a console wave split into two host
+/// waves (`CLANCY_OWN_FIRST_READS=0`: the host's first-lane read as before). The console
+/// computes wave-uniform floats with vector instructions on scalars (it has no scalar float
+/// ALU) and moves them back with `v_readfirstlane_b32`; asked of the host wave, each such read
+/// is a wave operation, and with lanes outside EXEC a ballot and a lane search.
+pub(super) fn own_first_reads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_OWN_FIRST_READS").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+/// Whether `p` has a `v_readfirstlane_b32` ([`own_first_reads`] needs [`lane_uniform`] only then).
+fn has_first_reads(p: &Program) -> bool {
+    p.blocks.iter().any(|b| b.insts.iter().any(|i| i.name() == "v_readfirstlane_b32"))
 }
 
 /// Tells the translator whether the host GPU is AMD RDNA 2 under Windows: an RX 6000 card by its
@@ -3695,7 +3723,14 @@ impl<'a> Lower<'a> {
             local_any: LOCAL_ANY.get(),
             uniform: match &exchange {
                 Some((_, false, all)) if !LOCAL_WAVES.get() => lane_uniform(p, x.st, all),
-                _ => HashSet::new(),
+                Some(_) => HashSet::new(),
+                // (one host wave on its own: a first-lane read of a value every lane holds alike
+                // is the lane's own, `v_readfirstlane_b32`)
+                None if own_first_reads() && has_first_reads(p) => match fixed.whole_blocks(x.st) {
+                    Some(all) => lane_uniform(p, x.st, all),
+                    None => HashSet::new(),
+                },
+                None => HashSet::new(),
             },
             whole_blocks: &fixed.whole_blocks,
             joined_alike_memo: std::cell::RefCell::new(HashMap::new()),
@@ -7681,6 +7716,8 @@ impl<'a> Lower<'a> {
     /// lane: the console reads the first lane of EXEC, and a lane that got here with EXEC clear
     /// (a guard, not a branch) is not one. With none, `x` of the wave's first lane here.
     fn first_lane(&mut self, x: V, guard: Option<V>) -> (V, V) {
+        #[cfg(test)]
+        FIRST_LANE_READS.set(FIRST_LANE_READS.get() + 1);
         let c = self.cur;
         let i32t = self.s.t.i32;
         self.s.flags |= flags::WAVE_OPS;
@@ -10290,9 +10327,17 @@ impl<'a> Lower<'a> {
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 let per_lane = self.x.res.waterfall.loads.contains(load);
-                let h = self
-                    .s
-                    .heap_handle(self.cur, index, sampler, per_lane, props);
+                // At a fixed place of a table (no term but the table's address and constants):
+                // every lane reads the same index, helper lanes too, so no first-lane read.
+                let fixed = !per_lane && self.fixed_descriptor_address(*load);
+                let h = self.s.heap_handle_with_first_lane(
+                    self.cur,
+                    index,
+                    sampler,
+                    per_lane,
+                    props,
+                    heap_first_lane() && !(fixed && fixed_heap_indices()),
+                );
                 self.handles.insert(key, h);
                 Ok(h)
             }
@@ -11097,6 +11142,25 @@ impl<'a> Lower<'a> {
 
     /// The heap index of the descriptor at dword `first` of what the scalar
     /// load at `load` reads, computed in the current block.
+    /// Whether the descriptor load at `load` reads a fixed place of a table: a root parameter's
+    /// table plus constants ([`crate::resource::Address`] with no dynamic term, no register
+    /// offset), the same in every lane.
+    fn fixed_descriptor_address(&self, load: Site) -> bool {
+        let Some(a) = self.scalar.get(&load) else { return false };
+        if a.dynamic.is_some() || a.param == crate::resource::CODE {
+            return false;
+        }
+        if !matches!(self.x.native.layout.get(a.param).map(|p| p.root), Some(RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap)) {
+            return false;
+        }
+        let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
+        let Fields::Smem { base, soffset, .. } = &li.fields else { return false };
+        let Operand::Scalar { code, .. } = *base else { return false };
+        // the base is the table's address as the program received it
+        let input = li.read(Reg::S(code)).is_some_and(|v| self.x.p.inputs.iter().any(|&(_, w)| w == v));
+        input && matches!(soffset, Operand::Scalar { code: NULL, .. })
+    }
+
     fn heap_index(&mut self, load: Site, first: u8, sampler: bool) -> Result<V, Why> {
         let a = *self
             .scalar
@@ -12260,10 +12324,13 @@ impl<'a> Lower<'a> {
                     }),
                     _ => true,
                 };
-                if alike && self.alike.is_some() {
-                    // Every lane of the console wave holds the same there (`alike`), inside
-                    // EXEC or not: the first lane's value is this lane's own. No other lane
-                    // is asked, so it does not matter which lanes the host runs together.
+                if alike && (self.alike.is_some() || self.exchange.is_none()) {
+                    // Every lane of the console wave holds the same there (`alike`, or without
+                    // `exchange` [`lane_uniform`]: written lane by lane from scalars where every
+                    // arriving lane runs, no guard), inside EXEC or not: the first lane's value
+                    // is this lane's own. No other lane is asked, so it does not matter which
+                    // lanes the host runs together (two console waves in one host wave each
+                    // keep their own, as on the console).
                     return int(self, a);
                 }
                 let (mine, any) = self.first_lane(a, guard);

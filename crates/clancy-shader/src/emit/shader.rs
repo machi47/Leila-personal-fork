@@ -748,7 +748,7 @@ impl Shader {
         )
     }
 
-    fn heap_handle_with_first_lane(
+    pub(super) fn heap_handle_with_first_lane(
         &mut self,
         block: usize,
         index: V,

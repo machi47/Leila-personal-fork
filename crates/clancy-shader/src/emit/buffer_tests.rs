@@ -1631,6 +1631,22 @@ mod gpu {
         assert!(all_uniform(&handles), "{handles:?}");
     }
 
+    /// `v_readfirstlane_b32` of a VGPR every lane wrote from a scalar (`v_mov_b32 v1, s0`, as
+    /// the console moves uniform floats it computed with vector instructions back to scalars):
+    /// the lane's own value, no first-lane read of the host wave. Of the thread id (`v0`), a
+    /// first-lane read as before.
+    #[test]
+    fn a_first_lane_read_of_a_value_every_lane_holds_is_the_lanes_own() {
+        let reads = |src: u8| {
+            lower::FIRST_LANE_READS.set(0);
+            // v_readfirstlane_b32 s12, v{src}; v_mov_b32 v0, s12 (the value the program stores)
+            build_cs_with(&[vop1(0x002, 12, vgpr(src)), vop1(0x001, 0, sgpr(12))], false, [64, 1, 1], false, true);
+            lower::FIRST_LANE_READS.get()
+        };
+        assert_eq!(reads(1), 0);
+        assert_eq!(reads(0), 1);
+    }
+
     /// [`per_lane_skip`] with another scalar the region writes (`s12`) read past the join: with
     /// the skip the wave's, every lane holds the wave's `s12` as on the console; uniform.
     #[test]

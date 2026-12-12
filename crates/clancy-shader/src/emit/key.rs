@@ -84,6 +84,8 @@ pub fn host_settings() -> String {
     put("rdna2", &flag(lower::host_rdna2()));
     put("nvidia", &flag(lower::host_nvidia()));
     put("native_half", &flag(lower::native_half()));
+    put("own_first_reads", &flag(lower::own_first_reads()));
+    put("fixed_heap_indices", &flag(lower::fixed_heap_indices()));
     put("wine", &flag(super::on_wine()));
     put("float", &lower::host_float_bits());
     put("view_heap", &super::view_heap_limit());
