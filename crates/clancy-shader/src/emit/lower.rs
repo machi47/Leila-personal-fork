@@ -7138,6 +7138,22 @@ impl<'a> Lower<'a> {
             unreachable!()
         };
         let mut f = f;
+        // A pick of +0 and a value (a DX9 product's): the output modifiers on the value alone,
+        // as a multiply by 2, 4 or 0.5 and a clamp to [0, 1] leave +0 as it is; the host then
+        // puts them on the instruction that makes the value (a separate clamp otherwise).
+        let mut pick = None;
+        if (v.omod != 0 || v.clamp)
+            && let Some((cond, t, e)) = self.s.m.select_of(f)
+        {
+            let plus_zero = |x: V| self.s.m.float_k(x).is_some_and(|k| k.to_bits() == 0);
+            if plus_zero(t) {
+                pick = Some((cond, true, t));
+                f = e;
+            } else if plus_zero(e) {
+                pick = Some((cond, false, e));
+                f = t;
+            }
+        }
         match v.omod {
             0 => {}
             k => {
@@ -7148,6 +7164,13 @@ impl<'a> Lower<'a> {
         }
         if v.clamp {
             f = self.unary(7, f);
+        }
+        if let Some((cond, zero_first, zero)) = pick {
+            f = if zero_first {
+                self.s.m.select(self.cur, cond, zero, f)
+            } else {
+                self.s.m.select(self.cur, cond, f, zero)
+            };
         }
         let Some(Operand::Vector { reg, .. }) = v.dst else {
             return Err("a float result outside a VGPR");
@@ -10715,7 +10738,11 @@ impl<'a> Lower<'a> {
         let zero = self.s.m.i32(0);
         let (in_heap, slot, offset) = self.in_heap(entry);
         let at = self.s.m.select(c, in_heap, offset, zero);
-        let h = self.s.heap_handle(c, slot, false, per_lane, (11, 0));
+        // A table at a fixed place: its constant view's slot is the same in every lane, helper
+        // lanes too, so no first-lane read ([`fixed_heap_indices`]).
+        let fixed = !per_lane && matches!(src, Source::Loaded { load, .. } if self.fixed_descriptor_address(*load));
+        let first_lane = heap_first_lane() && !(fixed && fixed_heap_indices());
+        let h = self.s.heap_handle_with_first_lane(c, slot, false, per_lane, (11, 0), first_lane);
         if let Source::Loaded { load, first } = src {
             self.constants.insert((c, *load, *first), (h, at));
         }
@@ -11156,8 +11183,6 @@ impl<'a> Lower<'a> {
         Ok(self.heap_slot(root, at, sampler))
     }
 
-    /// The heap index of the descriptor at dword `first` of what the scalar
-    /// load at `load` reads, computed in the current block.
     /// Whether the descriptor load at `load` reads a fixed place of a table: a root parameter's
     /// table plus constants ([`crate::resource::Address`] with no dynamic term, no register
     /// offset), the same in every lane.
@@ -11169,14 +11194,14 @@ impl<'a> Lower<'a> {
         if !matches!(self.x.native.layout.get(a.param).map(|p| p.root), Some(RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap)) {
             return false;
         }
+        // (the address analysis traced the base to the parameter's user data, through copies)
         let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
-        let Fields::Smem { base, soffset, .. } = &li.fields else { return false };
-        let Operand::Scalar { code, .. } = *base else { return false };
-        // the base is the table's address as the program received it
-        let input = li.read(Reg::S(code)).is_some_and(|v| self.x.p.inputs.iter().any(|&(_, w)| w == v));
-        input && matches!(soffset, Operand::Scalar { code: NULL, .. })
+        let Fields::Smem { soffset, .. } = &li.fields else { return false };
+        matches!(soffset, Operand::Scalar { code: NULL, .. })
     }
 
+    /// The heap index of the descriptor at dword `first` of what the scalar
+    /// load at `load` reads, computed in the current block.
     fn heap_index(&mut self, load: Site, first: u8, sampler: bool) -> Result<V, Why> {
         let a = *self
             .scalar

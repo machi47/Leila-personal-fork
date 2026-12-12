@@ -435,6 +435,17 @@ impl Module {
         }
     }
 
+    /// The condition and the two values of `v` where it is a `select` made here.
+    pub fn select_of(&self, v: V) -> Option<(V, V, V)> {
+        match v {
+            V::Inst(i) => match self.insts[i as usize].op {
+                Op::Select(c, t, f) => Some((c, t, f)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The greatest value the 32-bit integer `v` can hold, read as unsigned, from how it is
     /// made (constants, shifts by constants, masks, `UMin`, sums that cannot wrap, selects);
     /// `None` where nothing smaller than 2^32 - 1 is known.
