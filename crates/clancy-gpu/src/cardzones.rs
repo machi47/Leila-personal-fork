@@ -131,13 +131,13 @@ pub(crate) fn times() -> bool {
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 pub fn on() -> bool {
-    clancy_tracy::ON || times()
+    clancy_tracy::ON || times() || crate::gpa::active()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times()
+    times() || crate::gpa::active()
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
@@ -219,6 +219,8 @@ pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
     marks: Mutex<Marks>,
+    /// Its GPA command list while frames are sampled (`crate::gpa`).
+    pub(crate) gpa: crate::gpa::OnList,
 }
 
 impl OnList {
@@ -310,6 +312,7 @@ fn marked(
     name: Cow<'static, str>,
 ) {
     zones.key.store(key, Ordering::Relaxed);
+    crate::gpa::mark(&zones.gpa, list, &name);
     let mut m = zones.marks();
     if m.marks.is_empty() {
         m.on = times() || clancy_tracy::connected();

@@ -3054,8 +3054,11 @@ fn the_card_line_names_the_card_its_driver_and_its_memory() {
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
+    // Hardware counters (CLANCY_GPA) prepare the driver before the device is made.
+    crate::gpa::start();
     // SAFETY: as select_host_adapter.
     let (device, desc) = unsafe { select_host_adapter() }?;
+    crate::gpa::open(&device);
     // SAFETY: live D3D12 device.
     crate::mfg::set_device_adapter(desc.map_or_else(|| unsafe { device.GetAdapterLuid() }, |d| d.AdapterLuid));
     Ok(device)
@@ -11057,6 +11060,7 @@ impl Host {
                 crate::allocators::skipped();
             } else if crate::perf_flags::opt_skip_untouched_lists()
                 && !crate::pix::capturing()
+                && !crate::gpa::active()
                 && !own
                 && list.is_title()
                 && !had_deferred
@@ -11904,6 +11908,7 @@ impl HostList {
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
+        crate::gpa::end_list(&self.zones.gpa);
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
@@ -14947,6 +14952,7 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
+        crate::gpa::frame();
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;

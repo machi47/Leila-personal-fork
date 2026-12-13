@@ -16,6 +16,7 @@
 //! `present` (swap chain).
 
 mod ab;
+mod gpa;
 mod metrics;
 mod submitzones;
 pub mod framewaits;
