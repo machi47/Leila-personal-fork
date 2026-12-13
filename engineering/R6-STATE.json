@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Report the per-pass limits and the 60 FPS estimate to the owner. Then, by size: (1) idle 3.7 ms + small passes 6.7 ms fixed (dependency-driven scheduling: latency-bound, low power, overlap pays even at the power ceiling); (2) VALU excess (energy -> clock): per-program translation forms of 39f0 (2.55x), TemporalResolve2 (3.30x), RadianceSpatialFilter (2.98x). Measure each by A/B native untimed.",
+  "next_action": "Measured: precise shader-read barriers +1.1 % (44bb152). Next, by size: (1) idle 3.7 ms + small passes 6.7 ms fixed: title 8 ExecuteCommandLists/frame vs host ~12.8 submissions (cuts at value waits/writes, list.rs cut/end_at_write) -> count host parts per title submission and merge parts whose wait is already satisfied at record time, and re-measure RGP barrier-cache counts after 44bb152 (remaining 792 K/L0/L1 inv, CB/DB flushes); (2) VALU excess (energy -> clock): per-program translation forms of 39f0 (2.55x), TemporalResolve2 (3.30x), RadianceSpatialFilter (2.98x). Measure each by A/B native untimed.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1588,5 +1588,23 @@
     }
   },
   "play_launchers": "D:/Dev/clancy/play/PLAY native 4K + RT + FG.cmd: frozen play build clancy 4009ed4 in play/bin, saves play/data (old runtime's saves kept in play/old-runtime-saves), shader cache shared with the bench (keep the 4009ed4-key entries). Old leila-play (2.2 GB) and r6 play-*.cmd removed 2026-12-12 at the owner's request. k1-fg-play (native 3840x2160, RT, FSR FG 2x via AMD's swap chain 3.1.7): 25.37 rendered FPS, p95 45.2 ms, ~51 shown/s, shots clean, no device errors.",
-  "current_candidate": "engine/candidates/clancy-r6-f3556d5 (base 2aa5066 + 19 patches; runtime = f3556d5)"
+  "current_candidate": "engine/candidates/clancy-r6-f3556d5 (base 2aa5066 + 19 patches; runtime = f3556d5)",
+  "shader_read_barriers_20261212": {
+    "change": "clancy 44bb152 (r6-clancy): crates/clancy-gpu/src/barriers.rs side() no longer widens the title's SHADER_RESOURCE barrier entries to GENERIC_READ + ACCESS_COPY_SOURCE + SYNC_COPY; reads pass with the title's layout/access/sync. The layer's in-list copies that relied on the widening bracket themselves from the texture's current layout (HostList::layout_now / layout_of_now + barriers::around): dlssfg.rs dispatched() FG depth/vector copies (all FG paths incl. FSR FG in the play package), texture.rs alias() cast-view copies; read_first diagnostic maps 0x40/0x80/0xC0 to SHADER_RESOURCE.",
+    "why": "RGP j1 (native, clancy 4009ed4) showed 260 L2 invalidations + 261 L2 flushes a frame, about one per render-target-to-read transition; GENERIC_READ including COPY_SOURCE makes the driver flush L2 for the copy engine view.",
+    "measured": {
+      "method": "clancy_ab.ps1 ABAB, native 3840x2160, CLANCY_CARD_TIMES=0, WorldS 170, clancy_analyze --world 66",
+      "variant_guard_build": "clancy-srvplain.exe (8089799-srvplain, side() arm only)",
+      "runs": {
+        "v0-srv": 29.61,
+        "v1-base(f3556d5)": 29.36,
+        "v2-srv": 29.72,
+        "v3-base(f3556d5)": 29.33
+      },
+      "production_build": "clancy-srvread.exe (8089799-srvread == 44bb152 tree): w1-srvread 29.69 vs w2-base-shots (f3556d5) 29.24",
+      "gain": "+1.1 % (about 0.4 ms/frame); consistent across 3 pairs"
+    },
+    "correctness": "clancy-gpu lib tests 632 pass (5 barrier tests incl. new shader_reads_pass_as_written). Dense 1 s shots d1-srv-dense vs d2-base-dense through the bench cutscene match shot for shot; the washed-out 'white flash' frame seen in w1 is the scene's own cut transition (present in the baseline at the same cut, d2 frame 16905/16933).",
+    "tooling": "clancy_bench.ps1 -ShotFrom N -ShotDenseUntil M -ShotEvery K (1 s shots until world+M)."
+  }
 }

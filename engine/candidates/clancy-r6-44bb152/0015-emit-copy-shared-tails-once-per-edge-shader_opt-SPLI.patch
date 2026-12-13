@@ -1,0 +1,693 @@
+From 4009ed4a40808ad80d84c5902c8d39c50453442a Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 09:34:46 -0700
+Subject: [PATCH 15/22] emit: copy shared tails once per edge (shader_opt
+ SPLIT)
+
+The console compiler merges the shared tails of its branches into one block
+that several ifs jump to. The CFG is uniform but unstructured, and the host's
+compiler makes it structured again with flow blocks and their copies.
+CS_ScreenProbes_ActivateRays (39f0e9ae) takes 256 VGPRs, 2.4 KB of scratch
+and 95,467 instructions on gfx1100, against 74,594 console instructions.
+
+Module::split_joins copies each small join (<= 40 instructions; copies grow
+the module by at most its size) once per entering edge when:
+- it is not the merge of the branch above it (it does not post-dominate its
+  immediate dominator: the host takes an if's own merge as it is; copying
+  chains of if-thens only grew f8425d3c and 03c01507);
+- it is not a loop header or latch;
+- it has no group barrier;
+- nothing outside it reads its values but its successors' joins.
+
+A block with a wave, quad or derivative operation is copied only where the
+lanes reaching it cannot have parted on the way (Module::divergence). Every
+path runs the instructions it ran before.
+
+RGA gfx1100 against 76dff52:
+- 39f0e9ae: 95 VGPRs, no scratch, 72,594 instructions.
+- 5cf00dc3: 192 -> 138 VGPRs.
+- 0a5ecfee: 192 -> 144 VGPRs.
+- lighting pixel programs 48e74d16 and a944b2f7: 184 -> 144 and 218 -> 191 VGPRs.
+- No program of the census grows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-shader/src/emit/bitcode/opt.rs | 606 ++++++++++++++++++-
+ 1 file changed, 604 insertions(+), 2 deletions(-)
+
+diff --git a/crates/clancy-shader/src/emit/bitcode/opt.rs b/crates/clancy-shader/src/emit/bitcode/opt.rs
+index 9ce84f4..27a0b65 100644
+--- a/crates/clancy-shader/src/emit/bitcode/opt.rs
++++ b/crates/clancy-shader/src/emit/bitcode/opt.rs
+@@ -37,6 +37,19 @@
+ //!   writable view of memory its read-only views lie in (one of the whole
+ //!   graphics heap, where its constants are).
+ //!
++//! - [`SPLIT`]: a small block that two or more edges enter, and that is not
++//!   the merge of the branch above it, is copied once per edge (tail
++//!   duplication), when nothing outside it reads its values but its
++//!   successors' joins ([`Module::split_joins`]). Every path runs the
++//!   instructions it ran before, so the module computes what it did; a block
++//!   with a wave, quad or derivative operation is copied only where the
++//!   lanes that reach it cannot have parted on the way ([`Module::divergence`]).
++//!   The console compiler merges the shared tails of its branches; the host's
++//!   compiler then makes the branches structured again with flow blocks and
++//!   their copies (CS_ScreenProbes_ActivateRays 39f0e9ae: 256 VGPRs, 2.4 KB of
++//!   scratch and 95,696 instructions on gfx1100; with the tails copied 99
++//!   VGPRs, no scratch, 68,694).
++//!
+ //! Which passes run is `emit::shader_opt()` (`CLANCY_SHADER_OPT`), part of
+ //! the translation and so of the shader cache's key.
+ 
+@@ -66,11 +79,18 @@ pub const FIXED: u32 = 64;
+ /// half has a lane where every lane is in EXEC (`lower.rs`,
+ /// `v_readfirstlane_b32`).
+ pub const FIRST: u32 = 32;
++/// Small joins copied once per edge into them ([`Module::split_joins`]).
++pub const SPLIT: u32 = 128;
+ /// The passes over the module.
+-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED;
++pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | SPLIT;
+ /// Every pass.
+ pub const ALL: u32 = MODULE | FIRST;
+ 
++/// [`SPLIT`]: the most instructions a copied block has, and how far the
++/// copies may grow the module (percent of its instructions).
++const SPLIT_BLOCK: usize = 40;
++const SPLIT_GROWTH: usize = 100;
++
+ /// [`Module::heap_index_kinds`]: the index of a heap handle that is not marked non-uniform.
+ const UNIFORM_INDEX: u8 = 1;
+ /// [`Module::heap_index_kinds`]: the index of a heap handle marked non-uniform.
+@@ -465,7 +485,10 @@ impl Module {
+         let effects = (passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DEAD) != 0)
+             .then(|| self.effects());
+         let mut dead_clean = false;
+-        if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
++        // The copies of joins ([`SPLIT`]) come after the other passes have
++        // made the blocks small, and are cleaned up as the rest is.
++        let mut split = passes & SPLIT != 0;
++        while passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
+             let effects = effects.as_deref().expect("effects computed");
+             // Values merged in one round can make two joins the same in
+             // the next (a loop's registers that only go round), and a
+@@ -498,6 +521,15 @@ impl Module {
+                     break;
+                 }
+             }
++            if !split || !self.split_joins(SPLIT_BLOCK, SPLIT_GROWTH) {
++                split = false;
++                break;
++            }
++            split = false;
++            dead_clean = false;
++        }
++        if split {
++            self.split_joins(SPLIT_BLOCK, SPLIT_GROWTH);
+         }
+         if passes & DEAD != 0 {
+             if !dead_clean {
+@@ -2832,6 +2864,126 @@ mod tests {
+         }
+     }
+ 
++    /// Two ifs on `cond` and on reads, each with a side of its own, whose other sides share one
++    /// tail `join` (not the merge of either: their own sides go past it to `end`). The join
++    /// reads a value from each way in, stores it, and (with `wave`) asks a wave operation:
++    /// (kit, the join, its join value).
++    fn shared_tail(cond_from_thread: bool, wave: bool) -> (Kit, usize, V) {
++        let mut k = kit();
++        let i32t = k.m.int(32);
++        let i1 = k.m.int(1);
++        let (k0, k1, k2) = (k.m.i32(0), k.m.i32(1), k.m.i32(2));
++        let src = if cond_from_thread {
++            let tty = k.m.func_ty(i32t, vec![i32t, i32t]);
++            let thread = k.m.function("dx.op.threadId.i32", tty, Some(Attr::ReadNone), false);
++            k.m.call(k.b, thread, vec![k0, k0])
++        } else {
++            k.m.call(k.b, k.reads, vec![k0, k0])
++        };
++        let cond = k.m.cmp(k.b, pred::IULT, src, k1);
++        let (a, b, x, y, join, end) =
++            (k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block());
++        k.m.terminate(k.b, Term::CondBr(cond, a, b));
++        let va = k.m.call(a, k.reads, vec![k1, k0]);
++        let ca = k.m.cmp(a, pred::IULT, va, k2);
++        k.m.terminate(a, Term::CondBr(ca, join, x));
++        let vb = k.m.call(b, k.reads, vec![k2, k0]);
++        let cb = k.m.cmp(b, pred::IULT, vb, k2);
++        k.m.terminate(b, Term::CondBr(cb, join, y));
++        k.m.call(x, k.writes, vec![va, k1]);
++        k.m.terminate(x, Term::Br(end));
++        k.m.call(y, k.writes, vec![vb, k2]);
++        k.m.terminate(y, Term::Br(end));
++        let p = k.m.phi(join, i32t);
++        k.m.set_phi(p, vec![(va, a), (vb, b)]);
++        let mut stored = p;
++        if wave {
++            let wty = k.m.func_ty(i1, vec![i32t, i1]);
++            k.m.ptr(wty);
++            let any = k.m.function("dx.op.waveAnyTrue.i1", wty, Some(Attr::ReadOnly), false);
++            let op = k.m.i32(113);
++            let w = k.m.call(join, any, vec![op, cond]);
++            stored = k.m.select(join, w, p, k0);
++        }
++        k.m.call(join, k.writes, vec![stored, k0]);
++        k.m.terminate(join, Term::Br(end));
++        k.m.terminate(end, Term::Ret);
++        (k, join, p)
++    }
++
++    fn entries(m: &Module, b: usize) -> usize {
++        let reached = m.reached();
++        (0..m.blocks.len()).filter(|&x| reached[x] && successors(m.blocks[x].term).contains(&b)).count()
++    }
++
++    #[test]
++    fn a_shared_tail_the_wave_reaches_one_way_is_copied_per_edge() {
++        let (mut k, join, _) = shared_tail(false, true);
++        let before = k.m.blocks.len();
++        assert!(k.m.split_joins(40, 100));
++        assert_eq!(entries(&k.m, join), 1, "the tail keeps one edge");
++        assert_eq!(k.m.blocks.len(), before + 1, "one copy for the other edge");
++        assert_eq!(entries(&k.m, before), 1);
++        // the tail and its copy each store once
++        assert_eq!(stores(&k.m, join).len(), 1);
++        assert_eq!(stores(&k.m, before).len(), 1);
++        k.m.write();
++    }
++
++    #[test]
++    fn a_shared_tail_after_a_lane_branch_keeps_its_wave_operation_in_one_place() {
++        let (mut k, join, _) = shared_tail(true, true);
++        let (values, parted) = k.m.divergence();
++        assert!(parted[join], "lanes may come both ways");
++        assert!(values.iter().any(|&d| d));
++        assert!(!k.m.split_joins(40, 100), "a wave operation where lanes meet stays there");
++        assert_eq!(entries(&k.m, join), 2);
++    }
++
++    #[test]
++    fn a_shared_tail_after_a_lane_branch_without_lane_reads_is_copied() {
++        let (mut k, join, _) = shared_tail(true, false);
++        assert!(k.m.split_joins(40, 100));
++        assert_eq!(entries(&k.m, join), 1);
++        k.m.write();
++    }
++
++    #[test]
++    fn an_ifs_own_merge_stays() {
++        // a diamond: its join post-dominates the branch
++        let mut k = kit();
++        let i32t = k.m.int(32);
++        let (k0, k1, k2) = (k.m.i32(0), k.m.i32(1), k.m.i32(2));
++        let src = k.m.call(k.b, k.reads, vec![k0, k0]);
++        let cond = k.m.cmp(k.b, pred::IULT, src, k1);
++        let (bt, bf, join) = (k.m.new_block(), k.m.new_block(), k.m.new_block());
++        k.m.terminate(k.b, Term::CondBr(cond, bt, bf));
++        let vt = k.m.call(bt, k.reads, vec![k1, k0]);
++        k.m.terminate(bt, Term::Br(join));
++        let vf = k.m.call(bf, k.reads, vec![k2, k0]);
++        k.m.terminate(bf, Term::Br(join));
++        let p = k.m.phi(join, i32t);
++        k.m.set_phi(p, vec![(vt, bt), (vf, bf)]);
++        k.m.call(join, k.writes, vec![p, k0]);
++        k.m.terminate(join, Term::Ret);
++        assert!(!k.m.split_joins(40, 100));
++        assert_eq!(entries(&k.m, join), 2);
++    }
++
++    #[test]
++    fn a_shared_tail_whose_value_is_read_further_on_stays() {
++        let (mut k, join, p) = shared_tail(false, false);
++        // the tail's value read after it, not by a join there
++        let Some(Term::Br(end)) = k.m.blocks[join].term else { panic!("the tail goes to the end") };
++        let k3 = k.m.i32(3);
++        let after = k.m.new_block();
++        k.m.terminate(join, Term::Br(after));
++        k.m.call(after, k.writes, vec![p, k3]);
++        k.m.terminate(after, Term::Br(end));
++        assert!(!k.m.split_joins(40, 100));
++        assert_eq!(entries(&k.m, join), 2);
++    }
++
+     fn stores(m: &Module, b: usize) -> Vec<Vec<V>> {
+         m.blocks[b]
+             .body
+@@ -4020,3 +4172,453 @@ mod tests {
+         );
+     }
+ }
++
++/// Whether a call of `name` reads other lanes than its own: a wave or quad
++/// operation, or one that takes derivatives (implicit-gradient sampling,
++/// `ddx`/`ddy`, the level of detail). Copied into blocks that different lanes
++/// reach, it would see other lanes.
++fn reads_lanes(name: &str) -> bool {
++    let name = name.strip_prefix("dx.op.").unwrap_or(name);
++    name.starts_with("wave")
++        || name.starts_with("quad")
++        || name.starts_with("deriv")
++        || name.starts_with("calculateLOD")
++        || (name.starts_with("sample")
++            && !name.starts_with("sampleLevel")
++            && !name.starts_with("sampleGrad")
++            && !name.starts_with("sampleCmpLevel"))
++}
++
++/// What a call's result is across the lanes that run it together.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Lanes {
++    /// The same in every lane whatever the operands (a wave operation's answer for the wave).
++    Uniform,
++    /// The same in every lane when the operands are (arithmetic, reads of one place, handles).
++    Operands,
++    /// Each lane's own (the thread's index, an input, an atomic's old value, anything unknown).
++    Own,
++}
++
++fn call_lanes(name: &str) -> Lanes {
++    let name = name.strip_prefix("dx.op.").unwrap_or(name);
++    const UNIFORM: [&str; 6] = [
++        "waveReadLaneFirst",
++        "waveActive",
++        "waveAnyTrue",
++        "waveAllTrue",
++        "waveGetLaneCount",
++        "waveAllEqual",
++    ];
++    const OPERANDS: [&str; 27] = [
++        "unary", "binary", "tertiary", "quaternary", "dot2", "dot3", "dot4", "isSpecialFloat",
++        "legacyF", "bitcast", "makeDouble", "splitDouble", "cbufferLoad", "bufferLoad",
++        "rawBufferLoad", "textureLoad", "sampleLevel", "sampleGrad", "sampleCmpLevel",
++        "textureGather", "createHandle", "annotateHandle", "getDimensions", "groupId",
++        "waveReadLaneAt", "countBits", "firstbit",
++    ];
++    if UNIFORM.iter().any(|p| name.starts_with(p)) {
++        Lanes::Uniform
++    } else if OPERANDS.iter().any(|p| name.starts_with(p)) {
++        Lanes::Operands
++    } else {
++        Lanes::Own
++    }
++}
++
++impl Module {
++    /// Immediate post-dominators, with one exit (index `blocks.len()`) after every return; a
++    /// block that reaches no return has none (`usize::MAX`).
++    fn post_dominators(&self, tree: &Tree) -> Vec<usize> {
++        let n = self.blocks.len();
++        let succs = |b: usize| successors(self.blocks[b].term);
++        let exit = n;
++        let mut rpreds = vec![Vec::new(); n + 1];
++        for &b in &tree.order {
++            let ss = succs(b);
++            if ss.is_empty() {
++                rpreds[exit].push(b);
++            }
++            for &s in ss.iter() {
++                rpreds[s].push(b);
++            }
++        }
++        let mut seen = vec![false; n + 1];
++        let mut post = Vec::new();
++        let mut stack = vec![(exit, 0usize)];
++        seen[exit] = true;
++        while let Some(top) = stack.last_mut() {
++            let (b, k) = *top;
++            top.1 += 1;
++            match rpreds[b].get(k) {
++                Some(&p) if !seen[p] => {
++                    seen[p] = true;
++                    stack.push((p, 0));
++                }
++                Some(_) => {}
++                None => {
++                    post.push(b);
++                    stack.pop();
++                }
++            }
++        }
++        post.reverse();
++        let mut number = vec![usize::MAX; n + 1];
++        for (k, &b) in post.iter().enumerate() {
++            number[b] = k;
++        }
++        let mut ipdom = vec![usize::MAX; n + 1];
++        ipdom[exit] = exit;
++        let mut changed = true;
++        while changed {
++            changed = false;
++            for &b in &post[1..] {
++                let mut new = usize::MAX;
++                let ss = succs(b);
++                let ss: Vec<usize> = if ss.is_empty() { vec![exit] } else { ss.to_vec() };
++                for s in ss {
++                    if ipdom[s] == usize::MAX {
++                        continue;
++                    }
++                    if new == usize::MAX {
++                        new = s;
++                        continue;
++                    }
++                    let (mut x, mut y) = (s, new);
++                    while x != y {
++                        while number[x] > number[y] {
++                            x = ipdom[x];
++                        }
++                        while number[y] > number[x] {
++                            y = ipdom[y];
++                        }
++                    }
++                    new = x;
++                }
++                if ipdom[b] != new {
++                    ipdom[b] = new;
++                    changed = true;
++                }
++            }
++        }
++        ipdom
++    }
++
++    /// The natural loops: per header, the blocks of the loops its back edges close.
++    fn natural_loops(&self, tree: &Tree) -> Vec<(usize, Vec<bool>)> {
++        let n = self.blocks.len();
++        let succs = |b: usize| successors(self.blocks[b].term);
++        let mut idom = vec![usize::MAX; n];
++        for (p, cs) in tree.children.iter().enumerate() {
++            for &c in cs {
++                idom[c] = p;
++            }
++        }
++        let dominates = |a: usize, mut b: usize| loop {
++            if a == b {
++                return true;
++            }
++            if b == 0 || idom[b] == usize::MAX {
++                return false;
++            }
++            b = idom[b];
++        };
++        let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
++        for &b in &tree.order {
++            for &h in succs(b).iter() {
++                if dominates(h, b) {
++                    let at = loops.iter().position(|l| l.0 == h).unwrap_or_else(|| {
++                        loops.push((h, vec![false; n]));
++                        loops.len() - 1
++                    });
++                    let body = &mut loops[at].1;
++                    body[h] = true;
++                    body[b] = true;
++                    let mut work = vec![b];
++                    while let Some(x) = work.pop() {
++                        if x == h {
++                            continue;
++                        }
++                        for &p in &tree.preds[x] {
++                            if !body[p] {
++                                body[p] = true;
++                                work.push(p);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        loops
++    }
++
++    /// Which instruction results may differ between lanes that run them together, and which
++    /// blocks lanes may reach on different paths: those after a branch on such a value, up to
++    /// and with the block where its paths meet, and every block of a loop such a branch leaves
++    /// (lanes leave it at different iterations; its values too then differ). Conservative:
++    /// what is not known to be the same in every lane is taken to differ.
++    pub(super) fn divergence(&self) -> (Vec<bool>, Vec<bool>) {
++        let n = self.blocks.len();
++        let tree = self.dominator_tree();
++        let succs = |b: usize| successors(self.blocks[b].term);
++        let ipdom = self.post_dominators(&tree);
++        // Natural loops, for lanes that leave one at different iterations.
++        let loops: Vec<Vec<bool>> = self.natural_loops(&tree).into_iter().map(|l| l.1).collect();
++        let mut value = vec![false; self.insts.len()];
++        let mut block = vec![false; n];
++        let mut branched = vec![false; n];
++        let is = |value: &[bool], v: V| matches!(v, V::Inst(i) if value[i as usize]);
++        loop {
++            let mut changed = false;
++            for &b in &tree.order {
++                for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
++                    if value[i as usize] {
++                        continue;
++                    }
++                    let differs = match &self.insts[i as usize].op {
++                        Op::Phi(inc) => block[b] || inc.iter().any(|x| is(&value, x.0)),
++                        Op::AtomicRmw(..) | Op::CmpXchg(..) => true,
++                        Op::Call(f, args) => match call_lanes(&self.funcs[*f as usize].name) {
++                            Lanes::Uniform => false,
++                            Lanes::Operands => args.iter().any(|&a| is(&value, a)),
++                            Lanes::Own => true,
++                        },
++                        op => {
++                            let mut any = false;
++                            for_each_operand(op, |v| any |= is(&value, v));
++                            any
++                        }
++                    };
++                    if differs {
++                        value[i as usize] = true;
++                        changed = true;
++                    }
++                }
++            }
++            for &b in &tree.order {
++                let Some(Term::CondBr(c, ..)) = self.blocks[b].term else { continue };
++                if branched[b] || !is(&value, c) {
++                    continue;
++                }
++                branched[b] = true;
++                changed = true;
++                // the blocks between the branch and where its paths meet, that one included
++                // (all it reaches, where its paths never meet)
++                let stop = ipdom[b];
++                let mut region = vec![false; n];
++                let mut work: Vec<usize> = succs(b).to_vec();
++                while let Some(x) = work.pop() {
++                    if x >= n || region[x] {
++                        continue;
++                    }
++                    region[x] = true;
++                    if x != stop {
++                        work.extend(succs(x).iter().copied());
++                    }
++                }
++                for x in 0..n {
++                    block[x] |= region[x];
++                }
++                for body in &loops {
++                    if body[b] && (0..n).any(|x| region[x] && !body[x]) {
++                        for x in (0..n).filter(|&x| body[x]) {
++                            block[x] = true;
++                            for &i in self.blocks[x].phis.iter().chain(&self.blocks[x].body) {
++                                value[i as usize] = true;
++                            }
++                        }
++                    }
++                }
++            }
++            if !changed {
++                break;
++            }
++        }
++        (value, block)
++    }
++
++    /// [`SPLIT`]: copies each block of at most `most` instructions that two or more edges enter,
++    /// and that is not the merge of the branch above it, once per edge into it, until no such
++    /// block is left or the copies have grown the module by `growth` percent of its
++    /// instructions. Not a loop's header or latch, not a block with a group barrier, not one
++    /// whose values something outside it reads but its successors' joins (each copy's values
++    /// go to them along its own edge); a block with a call that reads other lanes only where
++    /// lanes cannot have parted on the way to it ([`Self::divergence`]).
++    pub(crate) fn split_joins(&mut self, most: usize, growth: usize) -> bool {
++        let reached = self.reached();
++        let live: usize = (0..self.blocks.len())
++            .filter(|&b| reached[b])
++            .map(|b| self.blocks[b].phis.len() + self.blocks[b].body.len())
++            .sum();
++        let budget = live * growth / 100;
++        let barrier: Vec<bool> = self.funcs.iter().map(|f| f.attr == Some(Attr::NoDuplicate)).collect();
++        let lanes: Vec<bool> = self.funcs.iter().map(|f| reads_lanes(&f.name)).collect();
++        let (_, parted) = self.divergence();
++        // Post-dominators once: a copy has its original's successors, so a path through
++        // copies is a path of the module as it was, and what post-dominates a block (through
++        // its original) is what did, for every block not yet copied.
++        let ipdom = self.post_dominators(&self.dominator_tree());
++        let original = self.blocks.len();
++        let mut origin: Vec<usize> = (0..original).collect();
++        let mut added = 0usize;
++        loop {
++            let tree = self.dominator_tree();
++            let n = self.blocks.len();
++            let mut idom = vec![usize::MAX; n];
++            for (p, cs) in tree.children.iter().enumerate() {
++                for &c in cs {
++                    idom[c] = p;
++                }
++            }
++            let dominates = |a: usize, mut b: usize| loop {
++                if a == b {
++                    return true;
++                }
++                if b == 0 || idom[b] == usize::MAX {
++                    return false;
++                }
++                b = idom[b];
++            };
++            let mut def_block = vec![usize::MAX; self.insts.len()];
++            for &b in &tree.order {
++                for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
++                    def_block[i as usize] = b;
++                }
++            }
++            // blocks whose values something outside them reads, other than a successor's join
++            let mut escapes = vec![false; n];
++            let mark = |v: V, at: usize, escapes: &mut Vec<bool>| {
++                if let V::Inst(j) = v {
++                    let d = def_block[j as usize];
++                    if d != usize::MAX && d != at {
++                        escapes[d] = true;
++                    }
++                }
++            };
++            for &b in &tree.order {
++                for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
++                    match &self.insts[i as usize].op {
++                        // a join reads its value at the end of the edge's block
++                        Op::Phi(inc) => inc.iter().for_each(|x| mark(x.0, x.1, &mut escapes)),
++                        op => for_each_operand(op, |v| mark(v, b, &mut escapes)),
++                    }
++                }
++                if let Some(Term::CondBr(c, ..)) = self.blocks[b].term {
++                    mark(c, b, &mut escapes);
++                }
++            }
++            // Where every path from `b`'s immediate dominator meets `b`: an if's own merge,
++            // which the host's compiler takes as it is (copied, a chain of if-thens only grows:
++            // f8425d3c +18% instructions, 03c01507 60 -> 138 VGPRs). The joins to copy are the
++            // others: tails that branches of different ifs share.
++            let merge = |b: usize| {
++                let d = idom[b];
++                if d == usize::MAX {
++                    return false;
++                }
++                let mut x = ipdom[origin[d]];
++                while x != usize::MAX && x < original {
++                    if x == b {
++                        return true;
++                    }
++                    x = ipdom[x];
++                }
++                false
++            };
++            let entries = |b: usize| {
++                let mut from: Vec<usize> = tree.preds[b].clone();
++                from.sort_unstable();
++                from.dedup();
++                from
++            };
++            // The first join to copy, top down; each copy changes which blocks the next ones
++            // enter and whose values leave them, so the view is taken again after it.
++            let candidate = tree.order.iter().copied().find(|&b| {
++                if b == 0 || b >= original || escapes[b] || self.blocks[b].body.len() > most {
++                    return false;
++                }
++                let from = entries(b);
++                if from.len() < 2 || from.iter().any(|&p| dominates(b, p)) {
++                    return false;
++                }
++                if successors(self.blocks[b].term).contains(&b) {
++                    return false;
++                }
++                if from.iter().any(|&p| matches!(self.blocks[p].term, Some(Term::CondBr(_, t, f)) if t == b && f == b)) {
++                    return false;
++                }
++                // an if's own merge; a loop's latch (a copy would be one more back edge)
++                if merge(b) || successors(self.blocks[b].term).iter().any(|&s| dominates(s, b)) {
++                    return false;
++                }
++                let size = self.blocks[b].phis.len() + self.blocks[b].body.len();
++                if added + size * (from.len() - 1) > budget {
++                    return false;
++                }
++                !self.blocks[b].body.iter().any(|&i| match &self.insts[i as usize].op {
++                    Op::Call(f, _) => barrier[*f as usize] || (lanes[*f as usize] && parted[b]),
++                    _ => false,
++                })
++            });
++            let Some(b) = candidate else { break };
++            for &p in &entries(b)[1..] {
++                self.copy_for_edge(b, p);
++                origin.push(b);
++                added += self.blocks[b].phis.len() + self.blocks[b].body.len();
++            }
++        }
++        added != 0
++    }
++
++    /// A copy of block `b` that the edge from `p` goes to instead: its joins give the values
++    /// that come along that edge, and `b`'s successors' joins take the copy's values from it.
++    fn copy_for_edge(&mut self, b: usize, p: usize) -> usize {
++        let mut map: FxHashMap<V, V> = FxHashMap::default();
++        let nb = self.new_block();
++        for k in 0..self.blocks[b].phis.len() {
++            let i = self.blocks[b].phis[k];
++            let Op::Phi(inc) = &self.insts[i as usize].op else { unreachable!("a join") };
++            let v = inc.iter().find(|x| x.1 == p).map(|x| x.0).expect("a value along the edge");
++            map.insert(V::Inst(i), v);
++        }
++        for k in 0..self.blocks[b].body.len() {
++            let i = self.blocks[b].body[k];
++            let mut inst = self.insts[i as usize].clone();
++            map_operands(&mut inst.op, |v| map.get(&v).copied().unwrap_or(v));
++            let r = self.push(nb, inst.ty, inst.op);
++            map.insert(V::Inst(i), r);
++        }
++        let term = match self.blocks[b].term {
++            Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(map.get(&c).copied().unwrap_or(c), t, f)),
++            t => t,
++        };
++        self.blocks[nb].term = term;
++        self.blocks[p].term = match self.blocks[p].term {
++            Some(Term::Br(t)) if t == b => Some(Term::Br(nb)),
++            Some(Term::CondBr(c, t, f)) => {
++                Some(Term::CondBr(c, if t == b { nb } else { t }, if f == b { nb } else { f }))
++            }
++            t => t,
++        };
++        for k in 0..self.blocks[b].phis.len() {
++            let i = self.blocks[b].phis[k];
++            if let Op::Phi(inc) = &mut self.insts[i as usize].op {
++                inc.retain(|x| x.1 != p);
++            }
++        }
++        for &s in successors(term).iter() {
++            for k in 0..self.blocks[s].phis.len() {
++                let i = self.blocks[s].phis[k];
++                if let Op::Phi(inc) = &mut self.insts[i as usize].op {
++                    let add: Vec<(V, usize)> = inc
++                        .iter()
++                        .filter(|x| x.1 == b)
++                        .map(|x| (map.get(&x.0).copied().unwrap_or(x.0), nb))
++                        .collect();
++                    inc.extend(add);
++                }
++            }
++        }
++        nb
++    }
++}
+-- 
+2.49.0.windows.1
+

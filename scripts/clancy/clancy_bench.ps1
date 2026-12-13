@@ -7,6 +7,9 @@ param(
     [int]$GpaEvery = 20,
     [int]$GpaCount = 4,
     [switch]$Capture,
+    [int]$ShotFrom = 5,
+    [int]$ShotEvery = 30,
+    [int]$ShotDenseUntil = 0,
     [string]$Script = 'D:\Dev\leila-out\clancy_input.txt',
     [string]$SetList = '',
     [string]$Exe = 'D:\Dev\clancy\1.7.6\bin\clancy.exe'
@@ -51,7 +54,7 @@ $p = Start-Process -FilePath $exe -ArgumentList @('run', "`"$game\game_scarlett_
 $p.Id | Set-Content "$run\pid.txt"
 $world = $null
 $worldMs = $null
-$nextShot = 5
+$nextShot = $ShotFrom
 $cardStamp = $null
 $cardCsv = $env:CLANCY_CARD_TIMES_CSV
 $tick = 0
@@ -101,7 +104,7 @@ while (-not $p.HasExited) {
     }
     if ($Capture -and $world) {
         $at = [int]((Get-Date) - $world).TotalSeconds
-        if ($at -ge $nextShot) { New-Item -ItemType File -Force "$run\shots\now" | Out-Null; "shot asked at world+$at s" | Add-Content "$run\bench.log"; $nextShot += 30 }
+        if ($at -ge $nextShot) { New-Item -ItemType File -Force "$run\shots\now" | Out-Null; "shot asked at world+$at s" | Add-Content "$run\bench.log"; $nextShot += $(if ($nextShot -lt $ShotDenseUntil) { 1 } else { $ShotEvery }) }
         elseif (Test-Path "$run\shots\now") { Remove-Item -Force "$run\shots\now" }
     }
     if ($worldMs -and $nowMs -and ($nowMs - $worldMs) -ge 1000 * $WorldS) { 'stopping after world time (metrics clock)' | Add-Content "$run\bench.log"; Stop-Process -Id $p.Id -Force; break }
