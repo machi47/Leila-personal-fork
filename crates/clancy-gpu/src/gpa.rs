@@ -423,3 +423,57 @@ fn write(api: &Api, session: Handle, names: &[(u32, String)]) {
     let written = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(out.as_bytes()));
     tracing::info!(path, samples = names.len(), missing, ok = written.is_ok(), "GPA: a session's counters written");
 }
+
+#[cfg(test)]
+mod tests {
+    /// The counters GPA offers on this card with its hardware counters shown (`CLANCY_GPA_DLL`; names matching
+    /// `CLANCY_GPA_LIST`, a regex-free substring list split by `,`; all when unset).
+    #[test]
+    #[ignore = "lists the hardware D3D12 adapter's GPA counters"]
+    fn list_hardware_counters() {
+        use std::ffi::{CStr, c_char, c_void};
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::core::{HSTRING, Interface, PCSTR};
+        let path = std::env::var("CLANCY_GPA_DLL").expect("CLANCY_GPA_DLL");
+        let filter: Vec<String> =
+            std::env::var("CLANCY_GPA_LIST").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        // SAFETY: GPA's documented calls in order on a fresh device; names are GPA's own static text.
+        unsafe {
+            let lib = LoadLibraryW(&HSTRING::from(path)).unwrap();
+            let init: unsafe extern "C" fn(u32) -> i32 = std::mem::transmute(GetProcAddress(lib, PCSTR(c"GpaInitialize".as_ptr().cast())).unwrap());
+            let open: unsafe extern "C" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(GetProcAddress(lib, PCSTR(c"GpaOpenContext".as_ptr().cast())).unwrap());
+            let count: unsafe extern "C" fn(*mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(GetProcAddress(lib, PCSTR(c"GpaGetNumCounters".as_ptr().cast())).unwrap());
+            let name: unsafe extern "C" fn(*mut c_void, u32, *mut *const c_char) -> i32 =
+                std::mem::transmute(GetProcAddress(lib, PCSTR(c"GpaGetCounterName".as_ptr().cast())).unwrap());
+            assert_eq!(init(0), 0);
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let mut ctx = std::ptr::null_mut();
+            let flags = std::env::var("CLANCY_GPA_CLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0x88u32);
+            let opened = open(device.as_raw(), flags, &mut ctx);
+            eprintln!("open flags {flags:#x}: status {opened}");
+            let create: unsafe extern "C" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(GetProcAddress(lib, PCSTR(c"GpaCreateSession".as_ptr().cast())).unwrap());
+            let mut session = std::ptr::null_mut();
+            assert_eq!(create(ctx, 0, &mut session), 0);
+            let ctx = session;
+            let mut n = 0;
+            assert_eq!(count(ctx, &mut n), 0);
+            eprintln!("{n} counters");
+            for i in 0..n {
+                let mut p = std::ptr::null();
+                if name(ctx, i, &mut p) == 0 {
+                    let s = CStr::from_ptr(p).to_string_lossy();
+                    if filter.is_empty() || filter.iter().any(|f| s.contains(f.as_str())) {
+                        eprintln!("{i} {s}");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -155,6 +155,8 @@ mod writers;
 mod list_boundary_bench;
 #[cfg(test)]
 mod clear_rate_bench;
+#[cfg(test)]
+mod texel_path_bench;
 
 pub use host::{dred_after_crash, 
     WindowMessageHandler, alt_enter, ask_borderless, borderless_status, dispatch_presenter_message, erase_background, host_adapter, is_title_window,
