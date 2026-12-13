@@ -2797,7 +2797,7 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
-        return bits & 0b11111;
+        return bits & 0b111111;
     }
     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let bits = *ASKED.get_or_init(|| {
@@ -2834,11 +2834,13 @@ fn amd_float_bits() -> u32 {
     })
 }
 
-/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: all three, each exact on an RX 7900 XT
-/// (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the hardware with
-/// two variables, a constant zero and a clamp to constant bounds). Offline (RGA gfx1100, the 18
-/// heaviest native compute programs): 3.1 % fewer instructions weighted by their card time.
-const AMD_FLOAT_DEFAULT: u32 = 0b1101;
+/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: bits 0, 2, 3 and 4, each exact on an
+/// RX 7900 XT (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the
+/// hardware with two variables, a constant zero and a clamp to constant bounds; bit 4:
+/// `shared_dx9_product_factors_match_baseline`). Offline (RGA gfx1100, the 18 heaviest native
+/// compute programs): 3.1 % fewer instructions weighted by their card time for bits 0-3; bit 4 a
+/// further 3.5 % fewer VALU instructions over 29 compute programs, 1.7 % over 11 pixel programs.
+const AMD_FLOAT_DEFAULT: u32 = 0b1_1101;
 
 /// The console instructions [`Lower::legacy_mul`] lowers: DX9 products and the multiply-adds
 /// made of one.
@@ -6320,6 +6322,15 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
+        }
+        // The host compiler's own DX9 product (bit 5, tests only): LLVM's AMDGPU intrinsic, which
+        // DXIL does not define; AMD's DXIL compiler refuses it (`amd_refuses_amdgcn_fmul_legacy`).
+        if host_float_bits() & 32 != 0 {
+            let f32 = self.s.t.f32;
+            let fty = self.s.m.func_ty(f32, vec![f32, f32]);
+            self.s.m.ptr(fty);
+            let f = self.s.m.function("llvm.amdgcn.fmul.legacy", fty, Some(Attr::ReadNone), false);
+            return self.s.m.call(c, f, vec![a, b]);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);

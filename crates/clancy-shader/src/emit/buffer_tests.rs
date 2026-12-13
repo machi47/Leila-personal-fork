@@ -323,7 +323,10 @@ mod gpu {
             constant_reads: l.constant_reads,
             slot_views: l.slot_views,
         };
-        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        // CLANCY_TEST_NO_VALIDATE: forms outside DXIL, for the host's compiler alone to judge.
+        if std::env::var_os("CLANCY_TEST_NO_VALIDATE").is_none()
+            && let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref())
+        {
             let mut copy = shader.dxil.clone();
             v.validate(&mut copy).expect("DXIL validation failed");
         }
@@ -1253,6 +1256,39 @@ mod gpu {
                             );
                         }
                     }
+                }
+            }
+        }
+
+        /// AMD's DXIL compiler refuses LLVM's `llvm.amdgcn.fmul.legacy` (bit 5), which DXIL does
+        /// not define ("Unsupported LLVM builtin", RGA; driver 32.0.32029.2010: the device is
+        /// removed at the pipeline's creation): the host's one-instruction DX9 product
+        /// (`v_mul_dx9_zero_f32`) is out of reach through DXIL. Run with CLANCY_TEST_NO_VALIDATE=1
+        /// (the validator refuses it first). A driver that takes it fails this test, and then the
+        /// products it gives are compared with the baseline's over every pair of edge values.
+        #[test]
+        #[ignore]
+        fn amd_refuses_amdgcn_fmul_legacy() {
+            let body = [vop2(0x07, 0, 2, vgpr(1))]; // v0 = legacy(v1, v2)
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    cases.push([a, b, 0, 0]);
+                }
+            }
+            let base = with_float_bits(0, || build_valu_cs(&body));
+            let native = with_float_bits(32, || build_valu_cs(&body));
+            if let Ok(dir) = std::env::var("CLANCY_TEST_DUMP") {
+                std::fs::write(format!("{dir}/fmul_legacy_base.dxil"), &base.dxil).expect("dump");
+                std::fs::write(format!("{dir}/fmul_legacy_native.dxil"), &native.dxil).expect("dump");
+            }
+            let _one = super::super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let want = run(&device(false).expect("a hardware SM 6.6 device"), &base, &cases, None).expect("baseline");
+            match run(&device(false).expect("a hardware SM 6.6 device"), &native, &cases, None) {
+                Err(e) => eprintln!("refused, as recorded: {e}"),
+                Ok(got) => {
+                    let wrong = cases.iter().zip(want.iter().zip(&got)).filter(|(_, (w, g))| !bits_match_nan_aware(**g, **w)).count();
+                    panic!("the host took llvm.amdgcn.fmul.legacy: {wrong} of {} pairs differ from the baseline", cases.len());
                 }
             }
         }
