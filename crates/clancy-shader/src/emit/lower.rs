@@ -2816,8 +2816,9 @@ pub fn host_float_bits() -> u32 {
 }
 
 /// The float forms taken on an AMD host (`CLANCY_AMD_FLOAT`, a bitmask as `CLANCY_HOST_FLOAT`'s,
-/// bit 3: one zero test for both factors of a DX9 product, and bit 4: one zero test a block
-/// for a factor shared by DX9 products, [`Lower::legacy_mul`]); 0 on
+/// bit 3: one zero test for both factors of a DX9 product, bit 4: one zero test a block
+/// for a factor shared by DX9 products, and bit 6: every DX9 product as a plain multiply, not
+/// exact, [`Lower::legacy_mul`]); 0 on
 /// other hosts. Each is the console's result on the card: bit 3 for any host (the minimum
 /// skips a NaN, so NaN * 0 still gives 0); bits 0 and 2 where the host's FMax/FMin order -0
 /// below +0 as the hardware does (`tests/native_float_forms.rs`).
@@ -2830,7 +2831,7 @@ fn amd_float_bits() -> u32 {
         std::env::var("CLANCY_AMD_FLOAT")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b11101)
+            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1011101)
     })
 }
 
@@ -6334,6 +6335,13 @@ impl<'a> Lower<'a> {
             return self.s.m.call(c, f, vec![a, b]);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
+        // Every DX9 product as the plain one (bit 6, AMD, opt-in): one multiply where the exact
+        // forms below take three or four. Not the console's result where a factor is a zero and
+        // the other an infinity or a NaN (NaN for 0) or a negative non-zero (-0 for +0); the
+        // hand-written replacements (`shaders/replace`) multiply plainly too.
+        if host_float_bits() & 64 != 0 {
+            return m;
+        }
         let zero = self.s.m.f32(0);
         // A factor shared with another DX9 product (bit 4, AMD) takes one zero test a block, and
         // the product the union of its factors' tests: AMD's compiler keeps such a test once

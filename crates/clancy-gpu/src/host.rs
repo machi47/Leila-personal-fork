@@ -2915,7 +2915,7 @@ fn create() -> windows::core::Result<Host> {
         if is_amd {
             tracing::info!(
                 bits = clancy_shader::emit::host_float_bits(),
-                "host device: AMD float forms (CLANCY_AMD_FLOAT: 1 FMax/FMin, 4 med3 clamp, 8 one zero test of a DX9 product)"
+                "host device: AMD float forms (CLANCY_AMD_FLOAT: 1 FMax/FMin, 4 med3 clamp, 8 one zero test of a DX9 product, 64 every DX9 product plain)"
             );
         }
         if is_amd {
