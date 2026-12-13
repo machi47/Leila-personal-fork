@@ -1,0 +1,212 @@
+From 4f8fd9d7aa903e58deef736e5e7a332edc425ccb Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 10:29:27 -0700
+Subject: [PATCH 17/25] emit: nearest-even f16 narrowing through an f32 sum (19
+ operations, was 45)
+
+Lower::f16_nearest: a normal half rebased and rounded on the bits, a denormal
+half as |f| + 0.5 rounded by the host's f32 sum (steps of 2^-24 from 0.5 on),
+infinity from 65536, NaN quieted with its payload's top. Checked on the card
+against the form on the bits for every f32 (0 of 2^32 differ,
+tests/native_float_forms.rs). RGA gfx1100: pixel 659fe9ca 4016 -> 2463
+instructions, VGPRs 92 -> 64; compute 71883e40 5858 -> 4963, VGPRs 69 -> 58;
+lighting pixel programs -0.7%.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-shader/src/emit/lower.rs        | 91 ++++++++++++-------
+ .../clancy-shader/tests/native_float_forms.rs | 39 +++++++-
+ 2 files changed, 96 insertions(+), 34 deletions(-)
+
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index e5c1af2..d4c2f1b 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -6024,7 +6024,10 @@ impl<'a> Lower<'a> {
+     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
+     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+         let c = self.cur;
+-        if rtz && native_half() {
++        if !rtz {
++            return self.f16_nearest(f);
++        }
++        if native_half() {
+             // The host's conversion rounds toward zero, NaNs and denormals as here
+             // ([`native_half`]).
+             self.s.flags |= flags::NATIVE_16;
+@@ -6040,21 +6043,11 @@ impl<'a> Lower<'a> {
+         let sign = self.s.m.bin(c, Bin::And, t, m);
+         let m = k(self, 0x7FFF_FFFF);
+         let a = self.s.m.bin(c, Bin::And, x, m);
+-        // Normal halves: the exponent rebased, the mantissa rounded.
++        // Normal halves: the exponent rebased, the mantissa cut.
+         let bias = k(self, 0x3800_0000);
+         let rebased = self.s.m.bin(c, Bin::Sub, a, bias);
+-        let normal = if rtz {
+-            self.s.m.bin(c, Bin::LShr, rebased, k13)
+-        } else {
+-            let one = k(self, 1);
+-            let lsb = self.s.m.bin(c, Bin::LShr, rebased, k13);
+-            let lsb = self.s.m.bin(c, Bin::And, lsb, one);
+-            let half = k(self, 0xFFF);
+-            let up = self.s.m.bin(c, Bin::Add, rebased, half);
+-            let up = self.s.m.bin(c, Bin::Add, up, lsb);
+-            self.s.m.bin(c, Bin::LShr, up, k13)
+-        };
+-        let (inf, big) = (k(self, 0x7C00), k(self, if rtz { 0x7BFF } else { 0x7C00 }));
++        let normal = self.s.m.bin(c, Bin::LShr, rebased, k13);
++        let (inf, big) = (k(self, 0x7C00), k(self, 0x7BFF));
+         let over = self.s.m.cmp(c, pred::IUGE, normal, inf);
+         let normal = self.s.m.select(c, over, big, normal);
+         let infinity = k(self, 0x7F80_0000);
+@@ -6072,24 +6065,7 @@ impl<'a> Lower<'a> {
+         let mant = self.s.m.bin(c, Bin::Or, mant, hidden);
+         let f32_denormal = self.s.m.cmp(c, pred::EQ, e, zero);
+         let mant = self.s.m.select(c, f32_denormal, zero, mant);
+-        let q = self.s.m.bin(c, Bin::LShr, mant, s);
+-        let den = if rtz {
+-            q
+-        } else {
+-            let one = k(self, 1);
+-            let s1 = self.s.m.bin(c, Bin::Sub, s, one);
+-            let half = self.s.m.bin(c, Bin::LShr, mant, s1);
+-            let half = self.s.m.bin(c, Bin::And, half, one);
+-            let below = self.s.m.bin(c, Bin::Shl, one, s1);
+-            let below = self.s.m.bin(c, Bin::Sub, below, one);
+-            let rest = self.s.m.bin(c, Bin::And, mant, below);
+-            let rest = self.s.m.cmp(c, pred::NE, rest, zero);
+-            let rest = self.s.m.cast(c, Cast::ZExt, rest, self.s.t.i32);
+-            let lsb = self.s.m.bin(c, Bin::And, q, one);
+-            let tie = self.s.m.bin(c, Bin::Or, rest, lsb);
+-            let up = self.s.m.bin(c, Bin::And, half, tie);
+-            self.s.m.bin(c, Bin::Add, q, up)
+-        };
++        let den = self.s.m.bin(c, Bin::LShr, mant, s);
+         let min_normal = k(self, 0x3880_0000);
+         let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
+         let r = self.s.m.select(c, small, den, normal);
+@@ -6102,6 +6078,57 @@ impl<'a> Lower<'a> {
+         self.s.m.bin(c, Bin::Or, r, sign)
+     }
+ 
++    /// `f` as an f16 in the low bits rounded to nearest even, as [`Self::f16_bits`] says, in
++    /// 19 operations (45 on the bits alone). A normal half is `|f|` with its
++    /// exponent rebased and 13 bits rounded off on the bits: `|f| - 2^28*7 + 0xFFF` plus the
++    /// lowest kept bit, shifted (a carry out of the mantissa is the next exponent, from 65520
++    /// on the infinity). A denormal half (`|f|` below 2^-14) is `|f| + 0.5` in the host's f32
++    /// sum, rounded to nearest even there: from 0.5 on, f32 steps are 2^-24, the half
++    /// denormal's unit, so the sum's bits less 0.5's are the half's (0x400, the least normal,
++    /// where it rounds up to 2^-14); an f32 denormal leaves 0.5, a zero (flushed or not).
++    /// From 65536 on an infinity; a NaN quieted, the top of its payload kept.
++    /// `tests/native_float_forms.rs` checks it on the card against the form on the bits for
++    /// every f32.
++    fn f16_nearest(&mut self, f: V) -> V {
++        let c = self.cur;
++        let x = self.as_int(f);
++        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
++        let (k13, k16) = (k(self, 13), k(self, 16));
++        let t = self.s.m.bin(c, Bin::LShr, x, k16);
++        let m = k(self, 0x8000);
++        let sign = self.s.m.bin(c, Bin::And, t, m);
++        let m = k(self, 0x7FFF_FFFF);
++        let a = self.s.m.bin(c, Bin::And, x, m);
++        let kept = self.s.m.bin(c, Bin::LShr, a, k13);
++        let one = k(self, 1);
++        let odd = self.s.m.bin(c, Bin::And, kept, one);
++        let rebias = k(self, 0xC800_0FFF);
++        let up = self.s.m.bin(c, Bin::Add, a, rebias);
++        let up = self.s.m.bin(c, Bin::Add, up, odd);
++        let normal = self.s.m.bin(c, Bin::LShr, up, k13);
++        let magnitude = self.as_float(a);
++        let half = self.s.m.f32(0x3F00_0000);
++        let sum = self.s.m.bin(c, Bin::Add, magnitude, half);
++        let sum = self.as_int(sum);
++        let half_bits = k(self, 0x3F00_0000);
++        let den = self.s.m.bin(c, Bin::Sub, sum, half_bits);
++        let min_normal = k(self, 0x3880_0000);
++        let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
++        let r = self.s.m.select(c, small, den, normal);
++        let low10 = k(self, 0x3FF);
++        let payload = self.s.m.bin(c, Bin::And, kept, low10);
++        let quiet = k(self, 0x7E00);
++        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
++        let infinity = k(self, 0x7F80_0000);
++        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
++        let inf = k(self, 0x7C00);
++        let past = self.s.m.select(c, is_nan, nan, inf);
++        let beyond = k(self, 0x4780_0000);
++        let over = self.s.m.cmp(c, pred::IUGE, a, beyond);
++        let r = self.s.m.select(c, over, past, r);
++        self.s.m.bin(c, Bin::Or, r, sign)
++    }
++
+     /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
+     /// top bit when `signed`; widths from 32 on take every bit. A signed
+     /// field that runs past bit 31 extends from bit 31, as the hardware
+diff --git a/crates/clancy-shader/tests/native_float_forms.rs b/crates/clancy-shader/tests/native_float_forms.rs
+index c4012ad..40e8840 100644
+--- a/crates/clancy-shader/tests/native_float_forms.rs
++++ b/crates/clancy-shader/tests/native_float_forms.rs
+@@ -2,6 +2,7 @@
+ //! translator's exact forms, on the GPU, over every input where there are 2^32 of them:
+ //! - the conversion `fptrunc float to half` against `Lower::f16_bits` toward zero (the
+ //!   console's `v_cvt_pkrtz_f16_f32`) and to nearest even (`v_cvt_f16_f32` by default);
++//! - `Lower::f16_nearest` (nearest even through an f32 sum) against the form on the bits;
+ //! - half sums, differences and products against the f32 operation narrowed to nearest even
+ //!   (what `valu16_op` and `packed16` emit, exact for these three);
+ //! - half fused multiply-adds (FMad) on 2^32 drawn triples against the f32 FMad narrowed.
+@@ -21,8 +22,9 @@ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::Win32::Graphics::Dxgi::Common::*;
+ use windows::core::Interface;
+ 
+-/// `Lower::f16_bits`, statement for statement, both roundings; `cbuffer` `base` is the first
+-/// input of a dispatch; each thread takes 64 inputs from `first`.
++/// The form on the bits: `Lower::f16_bits` statement for statement, both roundings (to nearest
++/// even the reference for `Lower::f16_nearest`, which the translator emits); `cbuffer` `base` is
++/// the first input of a dispatch; each thread takes 64 inputs from `first`.
+ const COMMON: &str = r#"
+ #define RS "RootConstants(num32BitConstants=1, b0), UAV(u0)"
+ cbuffer C : register(b0) { uint base; }
+@@ -274,6 +276,39 @@ void each(uint x) {
+     report("conversion against the nearest-even form", &w, ["is toward zero", "-", "other"]);
+ }
+ 
++/// `Lower::f16_nearest`, statement for statement (the f32 sum `precise`, as the translator's
++/// `fadd` carries no fast-math flags), against the form on the bits (`narrow(x, false)`) for
++/// every f32: normal halves rebased and rounded on the bits, denormal halves as `|x| + 0.5`
++/// rounded by the host's f32 sum.
++#[test]
++#[ignore = "needs a D3D12 card with native 16-bit operations and DXC"]
++fn nearest_even_through_an_f32_sum_is_the_form_on_the_bits() {
++    let w = run(r#"
++uint nearest(uint x) {
++    uint sign = (x >> 16) & 0x8000;
++    uint a = x & 0x7FFFFFFF;
++    uint kept = a >> 13;
++    uint normal = (a + 0xC8000FFF + (kept & 1)) >> 13;
++    precise float sum = asfloat(a) + 0.5f;
++    uint den = asuint(sum) - 0x3F000000;
++    uint r = a < 0x38800000 ? den : normal;
++    uint past = a > 0x7F800000 ? ((kept & 0x3FF) | 0x7E00) : 0x7C00;
++    r = a >= 0x47800000 ? past : r;
++    return r | sign;
++}
++void each(uint x) {
++    uint got = nearest(x);
++    uint want = narrow(x, false);
++    if (got != want) {
++        uint a = x & 0x7FFFFFFF;
++        miss(x, got, want, a < 0x38800000 ? 0 : (a < 0x47800000 ? 1 : 2));
++    }
++}
++"#);
++    report("nearest even through an f32 sum against the form on the bits", &w, ["denormal half", "normal half", "past 65536 or NaN"]);
++    assert_eq!(w[0], 0, "the short nearest-even form is not the form on the bits");
++}
++
+ /// Every pair of halves: sum, difference and product, native against f32 narrowed. Exact for
+ /// every result of two non-NaN halves; with a NaN in, the native operation keeps a signalling
+ /// NaN as it is where the f32 form quiets it (counted apart, not asserted).
+-- 
+2.49.0.windows.1
+

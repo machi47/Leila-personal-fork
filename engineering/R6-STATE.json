@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Remaining measured levers are each <= ~0.2 ms (RT index-decode reuse for updates ~0.1 ms; gathering layer sends into one ExecuteCommandLists before the sends' signal; 128-bit target narrowing, unproven). 60 FPS native 4K is not reachable by runtime work on the RX 7900 XT (power-bound, ~42 FPS theoretical ceiling); the user-side lever is the card's power limit. Continue with RT decode reuse: keep each structure's decoded 16-bit index buffer from its build for its updates (same topology by D3D12 rule), skip re-decoding.",
+  "next_action": "Remaining measured levers are each <= ~0.1-0.2 ms: mip uploads from card memory (move mips.rs readbacks first); RT index-decode reuse for updates; remaining extra submissions (bottom-of-pipe 'ends' splits ~2 a frame, only needed when another queue waits). 60 FPS native 4K is not reachable by runtime work on the RX 7900 XT (power-bound, ~42 FPS theoretical ceiling); the user-side lever is the card's power limit.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1630,17 +1630,31 @@
     "list_boundaries": "Not reopened: rgp_clancy_20261212 shows ~2% queue idle in steady state; the between-lists rows are a breakdown, not idle (frame_structure_20261212).",
     "open_questions": [
       "4K R32G32B32A32_UINT UAV texture (128.1 MiB, title alias pool at 0x1a99130000, flags RT|UAV): a narrower host format would cut its bytes and make its clear a metadata clear, but needs proof of the channels every writer/reader uses and of every texture aliased on its bytes; likely all four channels used. Not started."
-    ]
+    ],
+    "held_sends": "clancy 7b6a327: the layer's sends ahead of a graphics submission (texture objects' uploads, alias pool inits, mip handles' copies, texture drain) are held and go first in the submission's first ExecuteCommandLists call (other graphics-queue work in between flushes them first; the sends' fence for compute = first group's mark). Card times ha1-ha4: idle after the uploads 0.29/0.26 -> 0.01/0.00 ms a frame, after mip copies 0.25/0.21 -> 0.04/0.05; between lists 2.47/2.29 -> 1.86/2.11; FPS 29.51/29.20 vs 29.01/29.09. Untimed hu1-hu4 vs 44bb152: FPS 29.87/29.28 vs 29.46/29.41 (+0.5 %, noise), p50 32.9/33.1 vs 33.3/33.6 ms, p99 53.7/53.5 vs 59.0/56.2. Dense shots d4 match d1. Kept.",
+    "mips_card_memory": "Candidate, not started: the mip handles' uploads (0.10 ms a frame, PC upload memory) could use card memory the CPU maps as 056a5ad does, but mips.rs reads its upload memory back (piece_hash when hashes are on; tight() for a level image asked before it is sent): those reads must move to the tiled source or stay in PC memory first. <= ~0.08 ms."
   },
   "benchmarks_latest": {
-    "build": "clancy 056a5ad",
-    "runs": "tc1-tc4 (CLANCY_CARD_TIMES=1)",
-    "fps": [
-      29.39,
-      28.87,
-      29.12,
-      29.23
-    ],
-    "untimed_reference": "44bb152 ABAB 29.61/29.72"
+    "build": "clancy 7b6a327",
+    "untimed": {
+      "runs": "hu1-hu4",
+      "fps": [
+        29.87,
+        29.46,
+        29.28,
+        29.41
+      ],
+      "order": "7b6a327, 44bb152, 7b6a327, 44bb152"
+    },
+    "timed": {
+      "runs": "ha1-ha4",
+      "fps": [
+        29.51,
+        29.01,
+        29.2,
+        29.09
+      ],
+      "order": "7b6a327, 056a5ad, 7b6a327, 056a5ad"
+    }
   }
 }

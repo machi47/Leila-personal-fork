@@ -1,0 +1,265 @@
+From 056a5ad96da7f750a3db38ac7b0ea09c212b4011 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 20:05:28 -0700
+Subject: [PATCH 24/25] texture objects' uploads from card memory the CPU maps
+ (GPU upload heaps)
+
+The uploads into title texture objects' host copies (14 lock-written
+textures a frame in the world, 0.77 MB) were detiled into PC upload
+memory and copied on the graphics queue across the bus. Their upload
+memory is now an arena placed in a heap of card memory the CPU maps
+(heaps::Kind::CardMapped, D3D12_HEAP_TYPE_GPU_UPLOAD), written
+write-combined and never read; the copies read the card's memory.
+Falls back to PC upload memory where the device has no such heaps.
+Card times (native 4K, tc1-tc4): the layer 0.094/0.116 -> 0.021/0.030
+ms a frame; dense shots match the 44bb152 tree.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/heaps.rs     | 64 ++++++++++++++++++++++++------
+ crates/clancy-gpu/src/host.rs      | 31 +++++++++++++++
+ crates/clancy-gpu/src/texevents.rs | 47 +++++++++++++++++++++-
+ 3 files changed, 128 insertions(+), 14 deletions(-)
+
+diff --git a/crates/clancy-gpu/src/heaps.rs b/crates/clancy-gpu/src/heaps.rs
+index d9c45b3..f5955e5 100644
+--- a/crates/clancy-gpu/src/heaps.rs
++++ b/crates/clancy-gpu/src/heaps.rs
+@@ -99,6 +99,31 @@ pub(crate) enum Kind {
+     /// The card's memory, for the tiles of reserved buffers alone
+     /// ([`tiles_kind`]).
+     CardTiles = 4,
++    /// The card's memory the CPU maps (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a large
++    /// BAR), write-combined: upload memory the CPU fills and never reads, so
++    /// that the copies out of it read the card's memory, not the PC's over
++    /// the bus ([`card_mapped_supported`]).
++    CardMapped = 5,
++}
++
++/// Whether the device has heaps of [`Kind::CardMapped`]
++/// (`GPUUploadHeapSupported`), asked once.
++pub(crate) fn card_mapped_supported(device: &ID3D12Device) -> bool {
++    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *SUPPORTED.get_or_init(|| {
++        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
++        // SAFETY: a plain query into a struct of its size.
++        let asked = unsafe {
++            device.CheckFeatureSupport(
++                D3D12_FEATURE_D3D12_OPTIONS16,
++                (&raw mut options).cast(),
++                size_of_val(&options) as u32,
++            )
++        };
++        let on = asked.is_ok() && options.GPUUploadHeapSupported.as_bool();
++        tracing::info!(on, "placed buffers: upload memory in the card's memory the CPU maps (GPU upload heaps)");
++        on
++    })
+ }
+ 
+ /// The kind reserved buffers' tiles are taken from (`crate::sparse`): heaps
+@@ -122,10 +147,20 @@ pub(crate) fn tiles_kind() -> Kind {
+ impl Kind {
+     /// Where its heaps lie, for `crate::hostmem`.
+     fn place(self) -> crate::hostmem::Place {
+-        if matches!(self, Kind::Card | Kind::CardTiles) { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
++        place_of(self as usize)
+     }
+ }
+ 
++/// Where the heaps of kind number `kind` lie, for `crate::hostmem`.
++fn place_of(kind: usize) -> crate::hostmem::Place {
++    if on_card(kind) { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
++}
++
++/// Whether kind number `kind`'s heaps are in the card's memory.
++fn on_card(kind: usize) -> bool {
++    kind == Kind::Card as usize || kind == Kind::CardTiles as usize || kind == Kind::CardMapped as usize
++}
++
+ struct Heap {
+     heap: ID3D12Heap,
+     /// Free pieces: offset to length, none touching another.
+@@ -213,14 +248,17 @@ struct Pool {
+ // SAFETY: D3D12 heaps are free-threaded.
+ unsafe impl Send for Pool {}
+ 
+-static POOLS: Mutex<[Pool; 5]> =
+-    Mutex::new([const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; 5]);
++static POOLS: Mutex<[Pool; KINDS]> =
++    Mutex::new([const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; KINDS]);
++
++/// The kinds of heap ([`Kind`]).
++const KINDS: usize = 6;
+ 
+ /// Buffers placed, buffers given back, pieces lost (a buffer that took no
+ /// private data), heaps released.
+ static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+ 
+-fn pools() -> std::sync::MutexGuard<'static, [Pool; 5]> {
++fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
+     POOLS.lock().unwrap_or_else(|e| e.into_inner())
+ }
+ 
+@@ -272,6 +310,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
+         Properties: match kind {
+             Kind::Card | Kind::CardTiles => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
++            Kind::CardMapped => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
+             Kind::ReadBack => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+             Kind::Shared => D3D12_HEAP_PROPERTIES {
+                 Type: D3D12_HEAP_TYPE_CUSTOM,
+@@ -309,7 +348,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
+     crate::residency::set_heap(
+         device,
+         &heap,
+-        if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
++        match kind {
++            Kind::Card => crate::residency::Priority::Critical,
++            Kind::CardMapped => crate::residency::Priority::Elevated,
++            _ => crate::residency::Priority::Low,
++        },
+     );
+     crate::host::name(&heap, || "a heap of placed buffers".into());
+     let mut free = BTreeMap::new();
+@@ -364,7 +407,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
+             len += n;
+         }
+         h.free.insert(at, len);
+-        if h.empty() && (kind == Kind::Card as usize || kind == Kind::CardTiles as usize) {
++        if h.empty() && on_card(kind) {
+             h.empty_since = Some(crate::host::now_ms());
+         }
+         let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
+@@ -381,12 +424,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
+ /// and its memory the host's again.
+ fn release(kind: usize, released: Option<Heap>) {
+     if let Some(h) = released {
+-        let place = if kind == Kind::Card as usize || kind == Kind::CardTiles as usize {
+-            crate::hostmem::Place::Card
+-        } else {
+-            crate::hostmem::Place::Pc
+-        };
+-        crate::hostmem::heap_of_pieces_gone(place, heap_size());
++        crate::hostmem::heap_of_pieces_gone(place_of(kind), heap_size());
+         COUNT[3].fetch_add(1, Ordering::Relaxed);
+         drop(h);
+     }
+@@ -418,7 +456,7 @@ pub(crate) fn trim_idle_card_spare() {
+         return;
+     }
+     let now = crate::host::now_ms();
+-    for kind in [Kind::Card as usize, Kind::CardTiles as usize] {
++    for kind in [Kind::Card as usize, Kind::CardTiles as usize, Kind::CardMapped as usize] {
+         let released = {
+             let mut pools = pools();
+             pools[kind]
+diff --git a/crates/clancy-gpu/src/host.rs b/crates/clancy-gpu/src/host.rs
+index 4fe8200..60be76d 100644
+--- a/crates/clancy-gpu/src/host.rs
++++ b/crates/clancy-gpu/src/host.rs
+@@ -14552,6 +14552,37 @@ impl Host {
+         }
+     }
+ 
++    /// Upload memory in the card's memory the CPU maps
++    /// (`crate::heaps::Kind::CardMapped`, a large BAR): a placed buffer in
++    /// the copy-source state, mapped write-combined for writing alone (no
++    /// byte of it is read by the CPU). A copy out of it reads the card's
++    /// memory rather than the PC's across the bus. `None` where the device
++    /// has no such heaps or none could be made: the caller takes
++    /// [`Host::upload_buffer`].
++    pub(crate) fn card_upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
++        if !crate::heaps::card_mapped_supported(&self.device) {
++            return None;
++        }
++        let buffer = crate::heaps::buffer(
++            &self.device,
++            crate::heaps::Kind::CardMapped,
++            pool,
++            size,
++            D3D12_RESOURCE_STATE_GENERIC_READ,
++            D3D12_RESOURCE_FLAG_NONE,
++        )?;
++        let mut data = std::ptr::null_mut();
++        // SAFETY: a live buffer of a heap the CPU maps, mapped whole; the
++        // empty range read says the CPU reads none of it.
++        if unsafe { buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut data)) }.is_err() || data.is_null() {
++            return None;
++        }
++        MADE[0].fetch_add(1, Ordering::Relaxed);
++        MADE[1].fetch_add(size, Ordering::Relaxed);
++        note_buffer("upload, in the card's memory the CPU maps", &buffer, size);
++        Some((buffer, data.cast()))
++    }
++
+     /// A buffer in the upload heap, mapped for writing, counted in `pool`
+     /// (`crate::hostmem`).
+     #[track_caller]
+diff --git a/crates/clancy-gpu/src/texevents.rs b/crates/clancy-gpu/src/texevents.rs
+index 26fc92f..3821fee 100644
+--- a/crates/clancy-gpu/src/texevents.rs
++++ b/crates/clancy-gpu/src/texevents.rs
+@@ -1021,6 +1021,51 @@ enum Made {
+ /// writes the bytes.
+ type Cut = (ID3D12Resource, u64, *mut u8);
+ 
++/// The arena of upload memory in the card's memory the CPU maps
++/// ([`card_upload`]).
++const CARD_ARENA: u64 = 8 << 20;
++
++/// The arena [`card_upload`] cuts from. A replaced arena's buffer lives on
++/// in the cuts taken from it (each holds a reference, let go once the
++/// submission that copies out of it has finished).
++struct CardArena(Option<Arena>);
++// SAFETY: D3D12 objects are free-threaded; a cut's bytes are written only
++// by the thread that cut it.
++unsafe impl Send for CardArena {}
++static CARD: Mutex<CardArena> = Mutex::new(CardArena(None));
++
++/// `len` bytes of upload memory in the card's memory the CPU maps
++/// (`Host::card_upload_buffer`), for bytes the CPU writes once and never
++/// reads back: the uploads into texture objects' host copies ([`feed`]),
++/// whose copies on the graphics queue then read the card's memory, not the
++/// PC's across the bus (14 textures a frame in the world, x3-diag-texev).
++/// `None` (the caller cuts PC upload memory, [`upload_then`]) above
++/// [`CARD_ARENA`] or where the device has no such memory.
++fn card_upload(len: u64) -> Option<Cut> {
++    let len = len.max(1).next_multiple_of(PLACEMENT);
++    if len > CARD_ARENA {
++        return None;
++    }
++    {
++        let mut g = CARD.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(a) = g.0.as_mut()
++            && a.used + len <= CARD_ARENA
++        {
++            let at = a.used;
++            a.used += len;
++            // SAFETY: inside the arena's mapping (`CARD_ARENA` bytes).
++            return Some((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }));
++        }
++    }
++    // Made with no lock held (a driver call).
++    let (buffer, data) = crate::host::host()?.card_upload_buffer(crate::hostmem::Pool::Upload, CARD_ARENA)?;
++    crate::host::name(&buffer, || "texture objects' upload memory on the card".into());
++    let cut = (buffer.clone(), 0, data);
++    let old = CARD.lock().unwrap_or_else(|e| e.into_inner()).0.replace(Arena { buffer, data, used: len });
++    drop(old);
++    Some(cut)
++}
++
+ /// The upload memory `want` asks for. Called with no lock held: a creation
+ /// is a driver call.
+ fn make_upload(want: Want) -> Option<Made> {
+@@ -3307,7 +3352,7 @@ fn feed_made(
+         for (resource, kind, host, layout, f, _) in jobs {
+             // A host copy fed already that misses an event keeps the last
+             // one's contents: counted apart.
+-            let Some((buffer, offset, data)) = upload_then(f.total, |_| true, |_, cut| cut) else {
++            let Some((buffer, offset, data)) = card_upload(f.total).or_else(|| upload_then(f.total, |_| true, |_, cut| cut)) else {
+                 add(if host.fed() { EVENT_LOST } else { counts.left + kind }, 1);
+                 continue;
+             };
+-- 
+2.49.0.windows.1
+
