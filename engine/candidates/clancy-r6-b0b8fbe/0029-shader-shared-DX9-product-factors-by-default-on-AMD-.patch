@@ -1,0 +1,132 @@
+From acb66ec25249f72d43cd895a5ffc9b53fa8427ee Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sun, 13 Dec 2026 09:56:05 -0700
+Subject: [PATCH 29/30] shader: shared DX9 product factors by default on AMD;
+ AMD refuses llvm.amdgcn.fmul.legacy
+
+AMD_FLOAT_DEFAULT gains bit 4 (one zero test a block for a factor DX9 products
+share, e265a17). Exact (shared_dx9_product_factors_match_baseline on hardware and
+WARP); RGA gfx1100: -3.5 % VALU over 29 hot compute programs, -1.7 % over 11 hot
+pixel programs, time-weighted.
+
+The one-instruction form is out of reach through DXIL: AMD's DXIL compiler
+(amdxc64, driver 32.0.32029.2010) refuses llvm.amdgcn.fmul.legacy ("Unsupported
+LLVM builtin"; the device is removed at pipeline creation). Its forceDX9Mul flag
+belongs to its IL (the D3D9 path), and none of its 1277 AVPattern rewrites forms
+a DX9 product from compares and selects. Test amd_refuses_amdgcn_fmul_legacy
+(ignored, CLANCY_TEST_NO_VALIDATE=1) records it and fails if a driver accepts it.
+Tests may skip the validator with CLANCY_TEST_NO_VALIDATE for such probes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-shader/src/emit/buffer_tests.rs | 38 ++++++++++++++++++-
+ crates/clancy-shader/src/emit/lower.rs        | 23 ++++++++---
+ 2 files changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/crates/clancy-shader/src/emit/buffer_tests.rs b/crates/clancy-shader/src/emit/buffer_tests.rs
+index cd0a5b4..2bfd27a 100644
+--- a/crates/clancy-shader/src/emit/buffer_tests.rs
++++ b/crates/clancy-shader/src/emit/buffer_tests.rs
+@@ -323,7 +323,10 @@ mod gpu {
+             constant_reads: l.constant_reads,
+             slot_views: l.slot_views,
+         };
+-        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
++        // CLANCY_TEST_NO_VALIDATE: forms outside DXIL, for the host's compiler alone to judge.
++        if std::env::var_os("CLANCY_TEST_NO_VALIDATE").is_none()
++            && let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref())
++        {
+             let mut copy = shader.dxil.clone();
+             v.validate(&mut copy).expect("DXIL validation failed");
+         }
+@@ -1257,6 +1260,39 @@ mod gpu {
+             }
+         }
+ 
++        /// AMD's DXIL compiler refuses LLVM's `llvm.amdgcn.fmul.legacy` (bit 5), which DXIL does
++        /// not define ("Unsupported LLVM builtin", RGA; driver 32.0.32029.2010: the device is
++        /// removed at the pipeline's creation): the host's one-instruction DX9 product
++        /// (`v_mul_dx9_zero_f32`) is out of reach through DXIL. Run with CLANCY_TEST_NO_VALIDATE=1
++        /// (the validator refuses it first). A driver that takes it fails this test, and then the
++        /// products it gives are compared with the baseline's over every pair of edge values.
++        #[test]
++        #[ignore]
++        fn amd_refuses_amdgcn_fmul_legacy() {
++            let body = [vop2(0x07, 0, 2, vgpr(1))]; // v0 = legacy(v1, v2)
++            let mut cases = Vec::new();
++            for &a in &EDGE_F32 {
++                for &b in &EDGE_F32 {
++                    cases.push([a, b, 0, 0]);
++                }
++            }
++            let base = with_float_bits(0, || build_valu_cs(&body));
++            let native = with_float_bits(32, || build_valu_cs(&body));
++            if let Ok(dir) = std::env::var("CLANCY_TEST_DUMP") {
++                std::fs::write(format!("{dir}/fmul_legacy_base.dxil"), &base.dxil).expect("dump");
++                std::fs::write(format!("{dir}/fmul_legacy_native.dxil"), &native.dxil).expect("dump");
++            }
++            let _one = super::super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++            let want = run(&device(false).expect("a hardware SM 6.6 device"), &base, &cases, None).expect("baseline");
++            match run(&device(false).expect("a hardware SM 6.6 device"), &native, &cases, None) {
++                Err(e) => eprintln!("refused, as recorded: {e}"),
++                Ok(got) => {
++                    let wrong = cases.iter().zip(want.iter().zip(&got)).filter(|(_, (w, g))| !bits_match_nan_aware(**g, **w)).count();
++                    panic!("the host took llvm.amdgcn.fmul.legacy: {wrong} of {} pairs differ from the baseline", cases.len());
++                }
++            }
++        }
++
+         /// DX9 products whose factors other products share (bit 4: one zero test a block for a
+         /// shared factor) give the bits of the two-compare baseline: every product, a constant
+         /// factor beside a shared one, and a multiply-accumulate made of one product.
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index 0cdebc3..4eaed9e 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -2797,7 +2797,7 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
+ pub fn host_float_bits() -> u32 {
+     #[cfg(test)]
+     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
+-        return bits & 0b11111;
++        return bits & 0b111111;
+     }
+     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+     let bits = *ASKED.get_or_init(|| {
+@@ -2834,11 +2834,13 @@ fn amd_float_bits() -> u32 {
+     })
+ }
+ 
+-/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: all three, each exact on an RX 7900 XT
+-/// (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the hardware with
+-/// two variables, a constant zero and a clamp to constant bounds). Offline (RGA gfx1100, the 18
+-/// heaviest native compute programs): 3.1 % fewer instructions weighted by their card time.
+-const AMD_FLOAT_DEFAULT: u32 = 0b1101;
++/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: bits 0, 2, 3 and 4, each exact on an
++/// RX 7900 XT (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the
++/// hardware with two variables, a constant zero and a clamp to constant bounds; bit 4:
++/// `shared_dx9_product_factors_match_baseline`). Offline (RGA gfx1100, the 18 heaviest native
++/// compute programs): 3.1 % fewer instructions weighted by their card time for bits 0-3; bit 4 a
++/// further 3.5 % fewer VALU instructions over 29 compute programs, 1.7 % over 11 pixel programs.
++const AMD_FLOAT_DEFAULT: u32 = 0b1_1101;
+ 
+ /// The console instructions [`Lower::legacy_mul`] lowers: DX9 products and the multiply-adds
+ /// made of one.
+@@ -6321,6 +6323,15 @@ impl<'a> Lower<'a> {
+         if self.same_fsrc(inst, 0, 1) {
+             return self.s.m.bin(c, Bin::Mul, a, a);
+         }
++        // The host compiler's own DX9 product (bit 5, tests only): LLVM's AMDGPU intrinsic, which
++        // DXIL does not define; AMD's DXIL compiler refuses it (`amd_refuses_amdgcn_fmul_legacy`).
++        if host_float_bits() & 32 != 0 {
++            let f32 = self.s.t.f32;
++            let fty = self.s.m.func_ty(f32, vec![f32, f32]);
++            self.s.m.ptr(fty);
++            let f = self.s.m.function("llvm.amdgcn.fmul.legacy", fty, Some(Attr::ReadNone), false);
++            return self.s.m.call(c, f, vec![a, b]);
++        }
+         let m = self.s.m.bin(c, Bin::Mul, a, b);
+         let zero = self.s.m.f32(0);
+         // A factor shared with another DX9 product (bit 4, AMD) takes one zero test a block, and
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,312 @@
+From 7b6a3273f48aa540a1c86a297bf029511502819c Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 20:28:15 -0700
+Subject: [PATCH 25/25] submit: the layer's sends ahead of a graphics
+ submission go in its first ExecuteCommandLists call
+
+The texture objects' uploads, the alias pool's initialisations, the mip
+handles' copies and the texture events' drain each made an
+ExecuteCommandLists call (and a card-clock signal) of their own ahead of
+the title's lists; each such call cost the graphics queue a submission's
+start (card times: ~0.25 ms a frame idle after the uploads, ~0.2 ms after
+the mip handles' copies). While a graphics submission is prepared their
+closed lists are now held (Host::hold_sends/send_ahead) and go first in
+the submission's first call. Any other graphics-queue work in between
+(another send's list, tile mappings and their fence, frame generation's
+list, the compare list first) sends the held lists ahead of itself, so the
+queue runs everything in the order it was made. The sends' signal that
+compute submissions wait for becomes the first group's mark (both under
+the submission lock).
+Card times (native 4K, ha1-ha4): the gaps after the uploads 0.29/0.26 ->
+0.01/0.00 ms a frame, after the mip copies 0.25/0.21 -> 0.04/0.05; FPS
+29.51/29.20 vs 29.01/29.09; p99 51-53 vs 58 ms. Dense shots match.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/host.rs | 122 +++++++++++++++++++++++++++++++---
+ 1 file changed, 113 insertions(+), 9 deletions(-)
+
+diff --git a/crates/clancy-gpu/src/host.rs b/crates/clancy-gpu/src/host.rs
+index 60be76d..013b3f0 100644
+--- a/crates/clancy-gpu/src/host.rs
++++ b/crates/clancy-gpu/src/host.rs
+@@ -90,6 +90,13 @@ pub(crate) struct Host {
+     /// The graphics queue's fence value signalled behind the layer's last
+     /// sends ([`Host::sends_signal`]).
+     sends_at: std::sync::atomic::AtomicU64,
++    /// While a graphics submission is prepared: the closed lists of the
++    /// layer's sends ahead of its lists, held to go in the first
++    /// `ExecuteCommandLists` call of those lists ([`Host::send_ahead`]).
++    ahead: Mutex<Option<Vec<ID3D12CommandList>>>,
++    /// The sends' signal was left to the submission's first group
++    /// ([`Host::sends_signal`]): `sends_at` is set from its mark.
++    sends_in_lists: std::sync::atomic::AtomicBool,
+     /// The copy queue: copies from upload memory into buffers in the
+     /// card's memory, run beside the host queues ([`Host::copy_send`]); its
+     /// fence, signalled behind each send.
+@@ -2963,6 +2970,8 @@ fn create() -> windows::core::Result<Host> {
+             ordered: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
+             sends_made: std::sync::atomic::AtomicBool::new(false),
+             sends_at: std::sync::atomic::AtomicU64::new(0),
++            ahead: Mutex::new(None),
++            sends_in_lists: std::sync::atomic::AtomicBool::new(false),
+             copy_queue,
+             copy_fence,
+             copy_sent: std::sync::atomic::AtomicU64::new(0),
+@@ -8080,6 +8089,7 @@ impl Host {
+                 crate::cardzones::layer_close(&list);
+                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                     list.Close()?;
++                    self.flush_ahead();
+                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                     Ok(())
+                 })?;
+@@ -8158,6 +8168,7 @@ impl Host {
+                 crate::cardzones::layer_close(&list);
+                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                     list.Close()?;
++                    self.flush_ahead();
+                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                     Ok(())
+                 })?;
+@@ -8542,7 +8553,7 @@ impl Host {
+                     crate::cardzones::layer_close(&list);
+                     crate::submitzones::host(|| -> windows::core::Result<()> {
+                         list.Close()?;
+-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
++                        self.send_ahead(list.cast()?);
+                         Ok(())
+                     })?;
+                     Ok(())
+@@ -8555,7 +8566,7 @@ impl Host {
+                 h.set_sent(number);
+             }
+             keep_small(number, (lease, list), Vec::new());
+-            self.card_sent(crate::queues::GRAPHICS);
++            self.sent_ahead();
+         }
+         // Until this submission has finished (it is counted started).
+         for upload in drained.uploads {
+@@ -8689,7 +8700,7 @@ impl Host {
+                 crate::cardzones::layer_close(&list);
+                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                     list.Close()?;
+-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
++                    self.send_ahead(list.cast()?);
+                     Ok(())
+                 })?;
+                 Ok(())
+@@ -8712,7 +8723,7 @@ impl Host {
+             crate::mips::sent(*handle);
+         }
+         keep_small(number, (lease, list), Vec::new());
+-        self.card_sent(crate::queues::GRAPHICS);
++        self.sent_ahead();
+         // Until this submission has finished (it is counted started).
+         for buffer in buffers {
+             retire(buffer);
+@@ -8782,7 +8793,7 @@ impl Host {
+                 crate::cardzones::layer_close(&list);
+                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                     list.Close()?;
+-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
++                    self.send_ahead(list.cast()?);
+                     Ok(())
+                 })?;
+                 Ok(())
+@@ -8792,7 +8803,7 @@ impl Host {
+             fail(format_args!("the texture events' uploads into texture objects could not be sent ({e})"));
+         }
+         keep_small(number, (lease, list), Vec::new());
+-        self.card_sent(crate::queues::GRAPHICS);
++        self.sent_ahead();
+         // Until this submission has finished (it is counted started).
+         for u in uploads {
+             retire(u.buffer);
+@@ -8828,7 +8839,7 @@ impl Host {
+                 crate::cardzones::layer_close(&list);
+                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                     list.Close()?;
+-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
++                    self.send_ahead(list.cast()?);
+                     Ok(())
+                 })?;
+                 Ok(())
+@@ -8838,7 +8849,7 @@ impl Host {
+             fail(format_args!("the alias pool's initialisations could not be sent ({e})"));
+         }
+         keep_small(number, (lease, list), Vec::new());
+-        self.card_sent(crate::queues::GRAPHICS);
++        self.sent_ahead();
+         {
+             static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+             let total = TOTAL.fetch_add(textures.len() as u64, Ordering::Relaxed) + textures.len() as u64;
+@@ -9202,6 +9213,7 @@ impl Host {
+                     crate::cardzones::layer_close(list);
+                     crate::submitzones::host(|| -> windows::core::Result<()> {
+                         list.Close()?;
++                        self.flush_ahead();
+                         self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                         Ok(())
+                     })?;
+@@ -9240,6 +9252,7 @@ impl Host {
+                     crate::cardzones::layer_close(list);
+                     crate::submitzones::host(|| -> windows::core::Result<()> {
+                         list.Close()?;
++                        self.flush_ahead();
+                         self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                         Ok(())
+                     })?;
+@@ -10078,6 +10091,7 @@ impl Host {
+                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
+                     }
+                     list.Close()?;
++                    self.flush_ahead();
+                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                     self.card_sent(crate::queues::GRAPHICS);
+                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
+@@ -10390,6 +10404,61 @@ impl Host {
+         }
+     }
+ 
++    /// From here until [`Host::take_ahead`], the lists of the layer's sends
++    /// ahead of a graphics submission's lists (the texture objects' uploads,
++    /// the alias pool's initialisations, the mip handles' copies, the texture
++    /// events' drain) are held ([`Host::send_ahead`]) and go in the first
++    /// `ExecuteCommandLists` call of the submission's lists. Each such call
++    /// on its own cost the queue a submission's start: ~0.25 ms a frame idle
++    /// after the texture objects' uploads, ~0.2 ms after the mip handles'
++    /// copies (card times, tc1-tc4). Under the submission lock.
++    fn hold_sends(&self) {
++        *self.ahead.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
++    }
++
++    /// The held lists, holding no more.
++    fn take_ahead(&self) -> Vec<ID3D12CommandList> {
++        self.ahead.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
++    }
++
++    /// A send's closed list for the graphics queue: held ([`Host::hold_sends`])
++    /// or sent now.
++    fn send_ahead(&self, list: ID3D12CommandList) {
++        let mut g = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(held) = g.as_mut() {
++            held.push(list);
++            return;
++        }
++        drop(g);
++        // SAFETY: a closed list of ours and our queue.
++        unsafe { self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list)]) };
++    }
++
++    /// After [`Host::send_ahead`]: the card clock's count of a send, unless
++    /// the list is held (the submission that sends it counts it).
++    fn sent_ahead(&self) {
++        if self.ahead.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
++            self.card_sent(crate::queues::GRAPHICS);
++        }
++    }
++
++    /// Before any other work for the graphics queue while sends are held
++    /// (another send's list, tile mappings, a signal, frame generation's
++    /// list): the held lists go first, in one call, so that the queue runs
++    /// everything in the order it was made. They stay held from here on.
++    fn flush_ahead(&self) {
++        let held: Vec<Option<ID3D12CommandList>> = {
++            let mut g = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
++            match g.as_mut() {
++                Some(held) if !held.is_empty() => std::mem::take(held).into_iter().map(Some).collect(),
++                _ => return,
++            }
++        };
++        // SAFETY: closed lists of ours and our queue.
++        unsafe { self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&held) };
++        self.card_sent(crate::queues::GRAPHICS);
++    }
++
+     /// After a submission's sends to the graphics queue (if it made any):
+     /// the graphics queue's fence is signalled behind them, and the value is
+     /// what every compute queue submission from here on goes behind
+@@ -10399,6 +10468,13 @@ impl Host {
+         if !self.sends_made.swap(false, Ordering::Relaxed) || !late {
+             return;
+         }
++        // Held sends go in the submission's first call: its group's mark is
++        // the sends' (set where the groups are sent). Behind everything the
++        // queue had before them too, as this signal would be.
++        if self.ahead.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|h| !h.is_empty()) {
++            self.sends_in_lists.store(true, Ordering::Relaxed);
++            return;
++        }
+         match self.signal(submitted, crate::queues::GRAPHICS) {
+             Ok(value) => self.sends_at.store(value, Ordering::Release),
+             Err(e) => fail(format_args!("the sends to the graphics queue could not be followed by a signal ({e})")),
+@@ -10415,6 +10491,7 @@ impl Host {
+     /// tiles. Either way the send is marked, so that every compute submission
+     /// from here on goes behind it ([`Host::sends_signal`]).
+     pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
++        self.flush_ahead();
+         Self::send_tile_mappings(
+             unmaps,
+             || self.behind_copies(crate::queues::GRAPHICS),
+@@ -10453,6 +10530,7 @@ impl Host {
+     /// ([`Host::copies_behind_tiles`]). The queues' own fences are left to
+     /// the submissions.
+     pub(crate) fn geometry_tiles_sent(&self) {
++        self.flush_ahead();
+         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
+         // SAFETY: our queue and a fence of ours.
+         if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
+@@ -10705,6 +10783,7 @@ impl Host {
+     /// own, and writes those and the swap chain's buffer: nothing a flight
+     /// lands, so it is no flight and nothing settles for it.
+     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
++        self.flush_ahead();
+         // SAFETY: a closed list, our queue and the caller's fence.
+         unsafe {
+             self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+@@ -10899,6 +10978,12 @@ impl Host {
+         if setup && queue == crate::queues::GRAPHICS {
+             self.order(crate::queues::GRAPHICS, submitted[crate::queues::COMPUTE], crate::queues::WHY_SETUP);
+         }
++        // The sends' lists from here go in this submission's first call
++        // ([`Host::hold_sends`]) where its lists go to the graphics queue now.
++        let holding = late && queue == crate::queues::GRAPHICS;
++        if holding {
++            self.hold_sends();
++        }
+         // Uploads into title texture objects at the title's events
+         // (`crate::texevents`, the video planes): on the queue ahead of
+         // every list of this submission.
+@@ -11271,8 +11356,27 @@ impl Host {
+                 // thread queued it: the lists may read what any of them
+                 // copies.
+                 self.behind_copies(queue);
+-                self.send_groups(&mut submitted, queue, &lists, &ends)
++                // The held sends' lists ahead of the first group's (the compare
++                // list first keeps its call of its own: they go alone then).
++                if check_at == Some(0) {
++                    self.flush_ahead();
++                }
++                let held = self.take_ahead();
++                if held.is_empty() {
++                    self.send_groups(&mut submitted, queue, &lists, &ends)
++                } else {
++                    let n = held.len();
++                    let all: Vec<Option<ID3D12CommandList>> = held.into_iter().map(Some).chain(lists.iter().cloned()).collect();
++                    let shifted: Vec<usize> = ends.iter().map(|e| e + n).collect();
++                    self.send_groups(&mut submitted, queue, &all, &shifted)
++                }
+             });
++            // The held sends ran in the first group: its mark is the sends'.
++            if self.sends_in_lists.swap(false, Ordering::Relaxed)
++                && let Ok((marks, fence)) = &signalled
++            {
++                self.sends_at.store(marks.first().copied().unwrap_or(*fence), Ordering::Release);
++            }
+             self.card_sent(queue);
+             crate::submitzones::to(crate::submitzones::Place::After);
+             let (marks, fence) = match signalled {
+-- 
+2.49.0.windows.1
+

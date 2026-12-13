@@ -1,0 +1,293 @@
+From 75961df8346c7bbe2284e12619d4bec160374833 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sun, 13 Dec 2026 09:14:35 -0700
+Subject: [PATCH 27/30] gpa: a layer list's GPA list ends at its close;
+ sampling test around kernels of known work
+
+With card times on, a layer list marked in a sampled frame became a GPA command list
+that never ended (layer_close skipped gpa::end_list): the session stayed open and every
+later trigger was refused (run g4-sq timed: 7 lists left open). Fixed.
+
+gpa::tests::sample_known_kernels samples CLANCY_GPA_TRY counters around two kernels of
+known work (16 texture loads a thread; 128 FMAs a thread). On the RX 7900 XT with
+GPA 4.4.1.3 only GPUTime reads there; SQWGP<n>_SQ_PERF_SEL_* read 0 in game too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/cardzones.rs          |   2 +
+ crates/clancy-gpu/src/gpa.rs                | 134 ++++++++++++++++++++
+ crates/clancy-gpu/src/texel_path_bench.hlsl |   7 +-
+ crates/clancy-gpu/src/texel_path_bench.rs   |  22 ++--
+ 4 files changed, 153 insertions(+), 12 deletions(-)
+
+diff --git a/crates/clancy-gpu/src/cardzones.rs b/crates/clancy-gpu/src/cardzones.rs
+index db0ec6f..5bdfc73 100644
+--- a/crates/clancy-gpu/src/cardzones.rs
++++ b/crates/clancy-gpu/src/cardzones.rs
+@@ -452,6 +452,8 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
+     let at = list.as_raw() as usize;
+     LAYERS.with(|layers| {
+         if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && x.zones.marks().closed == 0) {
++            // A sampled frame made the list a GPA command list at its mark: it ends before the close.
++            crate::gpa::end_list(&layer.zones.gpa);
+             close_on(list, &layer.zones);
+             // (A send ahead goes to its queue right after its close.)
+             if layer.ahead
+diff --git a/crates/clancy-gpu/src/gpa.rs b/crates/clancy-gpu/src/gpa.rs
+index ed1678b..142bd60 100644
+--- a/crates/clancy-gpu/src/gpa.rs
++++ b/crates/clancy-gpu/src/gpa.rs
+@@ -476,4 +476,138 @@ mod tests {
+             }
+         }
+     }
++
++    /// `CLANCY_GPA_TRY` (counter names, `,`-separated; `{a-b}` expands to a..=b) sampled around two kernels of
++    /// known work at 3840x2160: 16 texture loads a thread, and 128 multiply-adds a thread with no memory work.
++    /// Prints each counter that GPA took, per kernel: which hardware counters read live values, in what units.
++    #[test]
++    #[ignore = "samples GPA counters on the hardware D3D12 adapter"]
++    fn sample_known_kernels() {
++        use crate::texel_path_bench::{Rig, buffer_desc, committed, kernel, raw_uav, uav_barrier};
++        use std::ffi::{CStr, CString};
++        use windows::core::Interface;
++        use windows::Win32::Graphics::Direct3D12::*;
++        use windows::Win32::Graphics::Dxgi::Common::*;
++        let path = std::env::var("CLANCY_GPA_DLL").expect("CLANCY_GPA_DLL");
++        let api = super::Api::load(&path).expect("GPA loads");
++        let mut names = Vec::new();
++        for n in std::env::var("CLANCY_GPA_TRY").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
++            if let (Some(a), Some(b)) = (n.find('{'), n.find('}')) {
++                let (lo, hi) = n[a + 1..b].split_once('-').unwrap();
++                for i in lo.parse::<u32>().unwrap()..=hi.parse::<u32>().unwrap() {
++                    names.push(format!("{}{i}{}", &n[..a], &n[b + 1..]));
++                }
++            } else {
++                names.push(n.to_owned());
++            }
++        }
++        // SAFETY: GPA's documented calls in order (initialize before the device); live device, lists and resources.
++        unsafe {
++            assert_eq!((api.initialize)(0), 0);
++            let mut rig = Rig::new();
++            let mut ctx = std::ptr::null_mut();
++            assert!(api.check("GpaOpenContext", (api.open_context)(rig.device.as_raw(), std::env::var("CLANCY_GPA_CLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0x88), &mut ctx)));
++            // GPA's driver extension takes queues made after its context.
++            rig.queue = rig
++                .device
++                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
++                .unwrap();
++            let mut session = std::ptr::null_mut();
++            assert!(api.check("GpaCreateSession", (api.create_session)(ctx, 0, &mut session)));
++            for n in &names {
++                let c = CString::new(n.as_str()).unwrap();
++                if (api.enable_by_name)(session, c.as_ptr()) != 0 {
++                    eprintln!("not taken: {n}");
++                }
++            }
++            assert!(api.check("GpaBeginSession", (api.begin_session)(session)));
++            let mut passes = 0;
++            (api.pass_count)(session, &mut passes);
++            eprintln!("{} counters asked, {passes} passes", names.len());
++            let heap: ID3D12DescriptorHeap = rig
++                .device
++                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++                    NumDescriptors: 5,
++                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                    ..Default::default()
++                })
++                .unwrap();
++            let step = rig.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
++            let start = heap.GetCPUDescriptorHandleForHeapStart();
++            let slot = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start.ptr + i * step };
++            let out = committed(&rig.device, &buffer_desc(256));
++            rig.device.CreateUnorderedAccessView(&out, None, Some(&raw_uav(256)), slot(2));
++            let mut td = buffer_desc(0);
++            td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++            (td.Width, td.Height, td.Format, td.Layout) = (3840, 2160, DXGI_FORMAT_R32_UINT, D3D12_TEXTURE_LAYOUT_UNKNOWN);
++            let tex = committed(&rig.device, &td);
++            rig.device.CreateUnorderedAccessView(&tex, None, None, slot(3));
++            rig.device.CreateShaderResourceView(&tex, None, slot(0));
++            let kinds = [(1u32, "16 texture loads a thread (UAV)"), (5, "128 FMAs a thread")];
++            let pipes: Vec<_> = kinds
++                .iter()
++                .map(|&(k, _)| {
++                    let code = kernel(0, k);
++                    let rs: ID3D12RootSignature = rig.device.CreateRootSignature(0, &code).unwrap();
++                    let pso: ID3D12PipelineState = rig
++                        .device
++                        .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
++                            pRootSignature: std::mem::ManuallyDrop::new(Some(rs.clone())),
++                            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
++                            ..Default::default()
++                        })
++                        .unwrap();
++                    (rs, pso)
++                })
++                .collect();
++            for pass in 0..passes {
++                let (_a, l) = rig.list();
++                let mut h = std::ptr::null_mut();
++                assert!(api.check("GpaBeginCommandList", (api.begin_list)(session, pass, l.as_raw(), 1, &mut h)));
++                for (i, (rs, pso)) in pipes.iter().enumerate() {
++                    assert!(api.check("GpaBeginSample", (api.begin_sample)(i as u32, h)));
++                    l.SetDescriptorHeaps(&[Some(heap.clone())]);
++                    l.SetComputeRootSignature(rs);
++                    l.SetComputeRoot32BitConstants(0, 4, [3840u32, 2160, 0x1234_5679, 0].as_ptr().cast(), 0);
++                    l.SetPipelineState(pso);
++                    l.Dispatch(480, 270, 1);
++                    l.ResourceBarrier(&[uav_barrier()]);
++                    api.check("GpaEndSample", (api.end_sample)(h));
++                }
++                api.check("GpaEndCommandList", (api.end_list)(h));
++                l.Close().unwrap();
++                rig.run(&l);
++            }
++            api.check("GpaEndSession", (api.end_session)(session));
++            let began = std::time::Instant::now();
++            while (api.session_complete)(session) != 0 {
++                assert!(began.elapsed().as_secs() < 20, "GPA session completes");
++                std::thread::sleep(std::time::Duration::from_millis(10));
++            }
++            let mut n = 0;
++            (api.enabled_count)(session, &mut n);
++            let mut cols = Vec::new();
++            for i in 0..n {
++                let (mut idx, mut kind, mut p) = (0, 0, std::ptr::null());
++                (api.enabled_index)(session, i, &mut idx);
++                (api.counter_type)(session, idx, &mut kind);
++                (api.counter_name)(session, idx, &mut p);
++                cols.push((CStr::from_ptr(p).to_string_lossy().into_owned(), kind));
++            }
++            for (i, &(_, what)) in kinds.iter().enumerate() {
++                let mut size = 0usize;
++                (api.result_size)(session, i as u32, &mut size);
++                let mut values = vec![0u64; size / 8];
++                api.check("GpaGetSampleResult", (api.result)(session, i as u32, size, values.as_mut_ptr().cast()));
++                eprintln!("{what}:");
++                for ((name, k), raw) in cols.iter().zip(&values) {
++                    let v = if *k == 0 { f64::from_bits(*raw) } else { *raw as f64 };
++                    if v != 0.0 || std::env::var_os("CLANCY_GPA_ZEROS").is_some() {
++                        eprintln!("  {name} {v}");
++                    }
++                }
++            }
++        }
++    }
+ }
+diff --git a/crates/clancy-gpu/src/texel_path_bench.hlsl b/crates/clancy-gpu/src/texel_path_bench.hlsl
+index 04d3bf1..1d9a14c 100644
+--- a/crates/clancy-gpu/src/texel_path_bench.hlsl
++++ b/crates/clancy-gpu/src/texel_path_bench.hlsl
+@@ -7,6 +7,7 @@
+ //   2 four gathers of the red channel (image_gather4), FMT 0 only
+ //   3 buffer load, rows in order
+ //   4 buffer load, 8x8 blocks of texels in order, blocks row by row
++//   5 no memory: 64 rounds of two dependent multiply-adds a thread (128 VALU FMAs), for counter calibration
+ // KIND, writes (one texel a thread):
+ //   10 texture store, 11 buffer store rows in order, 12 buffer store 8x8 blocks
+ // Descriptor heap: 0 texture SRV, 2 a small raw output buffer UAV, 3 texture UAV, 4 raw buffer UAV.
+@@ -61,7 +62,11 @@ uint blk(uint x, uint y) { return (((y >> 3) * (W >> 3) + (x >> 3)) * 64 + ((y &
+ void main(uint3 id : SV_DispatchThreadID) {
+ #if KIND < 10
+     uint acc = 0;
+-#if KIND == 2
++#if KIND == 5
++    float a = float(id.x), b = float(id.y);
++    [loop] for (uint i = 0; i < 64; ++i) { a = mad(a, 1.0001, b); b = mad(b, 0.9999, a); }
++    acc = asuint(a + b);
++#elif KIND == 2
+     Texture2D<uint> g = ResourceDescriptorHeap[0];
+     float2 inv = float2(1.0 / W, 1.0 / H);
+     [unroll] for (int gy = 0; gy < 2; ++gy)
+diff --git a/crates/clancy-gpu/src/texel_path_bench.rs b/crates/clancy-gpu/src/texel_path_bench.rs
+index 49b1e29..1f2f8fd 100644
+--- a/crates/clancy-gpu/src/texel_path_bench.rs
++++ b/crates/clancy-gpu/src/texel_path_bench.rs
+@@ -28,15 +28,15 @@ use windows::Win32::Graphics::Dxgi::Common::*;
+ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+ use windows::core::Interface;
+ 
+-struct Rig {
+-    device: ID3D12Device,
+-    queue: ID3D12CommandQueue,
++pub(crate) struct Rig {
++    pub(crate) device: ID3D12Device,
++    pub(crate) queue: ID3D12CommandQueue,
+     fence: ID3D12Fence,
+     value: u64,
+ }
+ 
+ impl Rig {
+-    fn new() -> Self {
++    pub(crate) fn new() -> Self {
+         // SAFETY: the default adapter; a direct queue and a fence.
+         unsafe {
+             let mut device: Option<ID3D12Device> = None;
+@@ -50,7 +50,7 @@ impl Rig {
+         }
+     }
+ 
+-    fn run(&mut self, list: &ID3D12GraphicsCommandList) -> Duration {
++    pub(crate) fn run(&mut self, list: &ID3D12GraphicsCommandList) -> Duration {
+         let raw = [Some(list.cast::<ID3D12CommandList>().unwrap())];
+         self.value += 1;
+         // SAFETY: a closed list of this device; the event waits for the fence.
+@@ -67,7 +67,7 @@ impl Rig {
+         }
+     }
+ 
+-    fn list(&self) -> (ID3D12CommandAllocator, ID3D12GraphicsCommandList) {
++    pub(crate) fn list(&self) -> (ID3D12CommandAllocator, ID3D12GraphicsCommandList) {
+         // SAFETY: an allocator and a list of this device.
+         unsafe {
+             let alloc: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+@@ -87,7 +87,7 @@ const W: u32 = 3840;
+ const H: u32 = 2160;
+ 
+ /// The kernel of `fmt` and `kind`, compiled by DXC.
+-fn kernel(fmt: u32, kind: u32) -> Vec<u8> {
++pub(crate) fn kernel(fmt: u32, kind: u32) -> Vec<u8> {
+     let dxc = std::env::var_os("DXC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dxc.exe"));
+     let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src/texel_path_bench.hlsl");
+     let out = std::env::temp_dir().join(format!("clancy-texel-path-{fmt}-{kind}.cso"));
+@@ -124,7 +124,7 @@ fn transition(t: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURC
+     }
+ }
+ 
+-fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
++pub(crate) fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
+     D3D12_RESOURCE_BARRIER {
+         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+@@ -134,7 +134,7 @@ fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
+     }
+ }
+ 
+-fn committed(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resource {
++pub(crate) fn committed(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resource {
+     let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+     let mut out: Option<ID3D12Resource> = None;
+     // SAFETY: a plain creation on this device.
+@@ -146,7 +146,7 @@ fn committed(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resourc
+     out.unwrap()
+ }
+ 
+-fn buffer_desc(bytes: u64) -> D3D12_RESOURCE_DESC {
++pub(crate) fn buffer_desc(bytes: u64) -> D3D12_RESOURCE_DESC {
+     D3D12_RESOURCE_DESC {
+         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+         Width: bytes,
+@@ -161,7 +161,7 @@ fn buffer_desc(bytes: u64) -> D3D12_RESOURCE_DESC {
+     }
+ }
+ 
+-fn raw_uav(bytes: u64) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
++pub(crate) fn raw_uav(bytes: u64) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+     D3D12_UNORDERED_ACCESS_VIEW_DESC {
+         Format: DXGI_FORMAT_R32_TYPELESS,
+         ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+-- 
+2.49.0.windows.1
+

@@ -1,0 +1,233 @@
+From e265a17a6356e143e52eff860b2dae489c02e802 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sun, 13 Dec 2026 09:45:18 -0700
+Subject: [PATCH 28/30] shader: one zero test a block for a factor DX9 products
+ share (AMD float bit 4)
+
+A v_mul_legacy_f32 factor that another DX9 product of the program also takes
+(the same SSA value, whole register) gets its `x == 0` test once per DXIL block;
+each product selects on the union of its factors' tests. Unshared products keep
+the minimum form (bit 3). Bit-identical to the two-compare baseline.
+
+RGA gfx1100 against bit 3 alone, time-weighted: 29 hot compute programs -3.5 %
+VALU (+21 % SALU), 11 hot pixel programs -1.7 % VALU. Opt-in for now
+(CLANCY_AMD_FLOAT=29); the default changes after the in-game A/B.
+
+GPU test shared_dx9_product_factors_match_baseline: every product, a constant
+factor beside a shared one and a multiply-accumulate, against the baseline on
+hardware and WARP over 13^3 edge-value triples.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-shader/src/emit/buffer_tests.rs | 44 +++++++++
+ crates/clancy-shader/src/emit/lower.rs        | 90 ++++++++++++++++++-
+ 2 files changed, 131 insertions(+), 3 deletions(-)
+
+diff --git a/crates/clancy-shader/src/emit/buffer_tests.rs b/crates/clancy-shader/src/emit/buffer_tests.rs
+index d16d48e..cd0a5b4 100644
+--- a/crates/clancy-shader/src/emit/buffer_tests.rs
++++ b/crates/clancy-shader/src/emit/buffer_tests.rs
+@@ -1257,6 +1257,50 @@ mod gpu {
+             }
+         }
+ 
++        /// DX9 products whose factors other products share (bit 4: one zero test a block for a
++        /// shared factor) give the bits of the two-compare baseline: every product, a constant
++        /// factor beside a shared one, and a multiply-accumulate made of one product.
++        #[test]
++        fn shared_dx9_product_factors_match_baseline() {
++            let mut body = Vec::new();
++            body.extend_from_slice(&v_mov_lit(8, 0x8000_0000)); // v8 = -0, the accumulator
++            body.push(vop2(0x07, 5, 2, vgpr(1))); // v5 = legacy(v1, v2)
++            body.push(vop2(0x07, 6, 3, vgpr(1))); // v6 = legacy(v1, v3): v1 shared
++            body.push(vop2(0x07, 7, 2, 244)); // v7 = legacy(2.0, v2): v2 shared, constant
++            body.push(vop2(0x06, 8, 3, vgpr(2))); // v8 += legacy(v2, v3): both shared
++            let mut cases = Vec::new();
++            for &a in &EDGE_F32 {
++                for &b in &EDGE_F32 {
++                    for &c in &EDGE_F32 {
++                        cases.push([a, b, c, 0]);
++                    }
++                }
++            }
++            for out in [5u8, 6, 7, 8] {
++                let mut shader = body.clone();
++                shader.push(vop1(0x01, 0, vgpr(out))); // v0 = the product
++                let base = eval_shader(0, &shader, &cases);
++                for mask in [16u32, 0b1_1101, 0b1_0101] {
++                    let fast = eval_shader(mask, &shader, &cases);
++                    assert_eq!(base.len(), fast.len());
++                    for ((backend, b_res), (_, f_res)) in base.iter().zip(fast.iter()) {
++                        for (case, (&g0, &g1)) in cases.iter().zip(b_res.iter().zip(f_res.iter())) {
++                            assert!(
++                                bits_match_nan_aware(g1, g0),
++                                "{backend} v{out} mask={mask:#b} {case:08x?}: fast={g1:#010x}, base={g0:#010x}"
++                            );
++                        }
++                    }
++                }
++            }
++            // bit 4 takes shared factors from the one-test minimum form (bit 3)
++            let mut probe = body.clone();
++            probe.push(vop1(0x01, 0, vgpr(6)));
++            let least = with_float_bits(8, || build_valu_cs(&probe).dxil);
++            let shared = with_float_bits(24, || build_valu_cs(&probe).dxil);
++            assert_ne!(least, shared, "bit 4 must change the lowering of shared DX9 product factors");
++        }
++
+         #[test]
+         fn all_bitmask_combinations_match_baseline_on_combined_shader() {
+             // Exercises v_max_f32, v_min_f32, v_mul_legacy_f32, and med3(x, -1.0, 1.0) together.
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index ee059f3..0cdebc3 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -587,6 +587,12 @@ struct Lower<'a> {
+     lane_fail: HashMap<Value, Why>,
+     vals: HashMap<Value, Val>,
+     floats: HashMap<Value, V>,
++    /// How many DX9 products (`v_mul_legacy_f32` and the multiply-adds made of one) take each
++    /// value as a factor, over the program ([`Self::legacy_factor`]).
++    legacy_factors: HashMap<Value, u32>,
++    /// The zero test of a factor shared by DX9 products, by DXIL block and value
++    /// ([`Self::legacy_mul`]).
++    legacy_zero: HashMap<(usize, Value), V>,
+     /// DXIL block per IR block (unreachable: none).
+     block: Vec<Option<usize>>,
+     cur: usize,
+@@ -2791,7 +2797,7 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
+ pub fn host_float_bits() -> u32 {
+     #[cfg(test)]
+     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
+-        return bits & 0b111;
++        return bits & 0b11111;
+     }
+     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+     let bits = *ASKED.get_or_init(|| {
+@@ -2810,7 +2816,8 @@ pub fn host_float_bits() -> u32 {
+ }
+ 
+ /// The float forms taken on an AMD host (`CLANCY_AMD_FLOAT`, a bitmask as `CLANCY_HOST_FLOAT`'s,
+-/// and bit 3: one zero test for both factors of a DX9 product, [`Lower::legacy_mul`]); 0 on
++/// bit 3: one zero test for both factors of a DX9 product, and bit 4: one zero test a block
++/// for a factor shared by DX9 products, [`Lower::legacy_mul`]); 0 on
+ /// other hosts. Each is the console's result on the card: bit 3 for any host (the minimum
+ /// skips a NaN, so NaN * 0 still gives 0); bits 0 and 2 where the host's FMax/FMin order -0
+ /// below +0 as the hardware does (`tests/native_float_forms.rs`).
+@@ -2823,7 +2830,7 @@ fn amd_float_bits() -> u32 {
+         std::env::var("CLANCY_AMD_FLOAT")
+             .ok()
+             .and_then(|v| v.trim().parse::<u32>().ok())
+-            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1101)
++            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b11101)
+     })
+ }
+ 
+@@ -2833,6 +2840,10 @@ fn amd_float_bits() -> u32 {
+ /// heaviest native compute programs): 3.1 % fewer instructions weighted by their card time.
+ const AMD_FLOAT_DEFAULT: u32 = 0b1101;
+ 
++/// The console instructions [`Lower::legacy_mul`] lowers: DX9 products and the multiply-adds
++/// made of one.
++const LEGACY_PRODUCTS: [&str; 3] = ["v_mul_legacy_f32", "v_mac_legacy_f32", "v_mad_legacy_f32"];
++
+ #[cfg(test)]
+ thread_local! {
+     /// For tests on this thread: [`host_uses_wave32`] as if the host's widest wave were 32
+@@ -3687,6 +3698,20 @@ impl<'a> Lower<'a> {
+             lane_fail: HashMap::new(),
+             vals: HashMap::new(),
+             floats: HashMap::new(),
++            legacy_factors: {
++                let mut n = HashMap::new();
++                for inst in p.blocks.iter().flat_map(|b| &b.insts) {
++                    if LEGACY_PRODUCTS.contains(&inst.name()) {
++                        for k in 0..2 {
++                            if let Some(v) = Lower::legacy_factor(inst, k) {
++                                *n.entry(v).or_insert(0u32) += 1;
++                            }
++                        }
++                    }
++                }
++                n
++            },
++            legacy_zero: HashMap::new(),
+             block: vec![None; p.blocks.len()],
+             cur: 0,
+             bools: HashMap::new(),
+@@ -6266,6 +6291,23 @@ impl<'a> Lower<'a> {
+         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
+     }
+ 
++    /// The value factor `k` of DX9 product `inst` reads, when it is a whole register as read
++    /// (no sub-dword selection, no lane shuffle): products with the same one can share its zero
++    /// test ([`Self::legacy_mul`]).
++    fn legacy_factor(inst: &Inst, k: usize) -> Option<Value> {
++        let Fields::Valu(v) = &inst.fields else {
++            return None;
++        };
++        if Self::sdwa_src(inst, k).is_some() || (k == 0 && v.dpp.is_some()) {
++            return None;
++        }
++        match *v.src.get(k)? {
++            Operand::Vector { reg, .. } => inst.read(Reg::V(reg)),
++            Operand::Scalar { code, .. } if code != NULL => inst.read(Reg::S(code)),
++            _ => None,
++        }
++    }
++
+     /// `0 × anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
+     /// and `b` as [`Self::fsrc`] reads them.
+     ///
+@@ -6281,6 +6323,48 @@ impl<'a> Lower<'a> {
+         }
+         let m = self.s.m.bin(c, Bin::Mul, a, b);
+         let zero = self.s.m.f32(0);
++        // A factor shared with another DX9 product (bit 4, AMD) takes one zero test a block, and
++        // the product the union of its factors' tests: AMD's compiler keeps such a test once
++        // for all its products, where `min(|a|, |b|) == 0` is made again for every pair. RGA
++        // gfx1100 against the minimum form (bit 3) alone, time-weighted: 29 hot compute programs
++        // -3.5 % VALU instructions (+21 % SALU, the unions), 11 hot pixel programs -1.7 % VALU.
++        // The same result bits: `x == 0` for each factor is the two-compare baseline below. A
++        // normal non-zero constant factor needs no test.
++        if host_float_bits() & 16 != 0 {
++            let shared = |this: &Self, k: usize| {
++                (k != 0 || this.src0.is_none())
++                    .then(|| Self::legacy_factor(inst, k))
++                    .flatten()
++                    .filter(|v| this.legacy_factors.get(v).is_some_and(|&n| n > 1))
++            };
++            let keys = [shared(self, 0), shared(self, 1)];
++            if keys.iter().any(Option::is_some) {
++                let mut tests = Vec::with_capacity(2);
++                for (x, key) in [(a, keys[0]), (b, keys[1])] {
++                    if self.s.m.float_k(x).is_some_and(|k| k.is_normal()) {
++                        continue;
++                    }
++                    let test = match key.and_then(|v| self.legacy_zero.get(&(c, v)).copied()) {
++                        Some(t) => t,
++                        None => {
++                            let t = self.s.m.cmp(c, pred::OEQ, x, zero);
++                            if let Some(v) = key {
++                                self.legacy_zero.insert((c, v), t);
++                            }
++                            t
++                        }
++                    };
++                    tests.push(test);
++                }
++                let z = match tests[..] {
++                    [] => return m,
++                    [t] => t,
++                    [t, u] => self.s.m.bin(c, Bin::Or, t, u),
++                    _ => unreachable!(),
++                };
++                return self.s.m.select(c, z, zero, m);
++            }
++        }
+         // NVIDIA host float fast-path (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4):
+         // check only the non-constant factor when one factor is a finite non-zero constant;
+         // for two dynamic operands fall through to the 2-compare baseline instead of emitting
+-- 
+2.49.0.windows.1
+
