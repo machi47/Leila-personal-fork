@@ -1,0 +1,221 @@
+From 44bb1525e400891bff8b18adcf0ba8ca79c85bf3 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 19:02:18 -0700
+Subject: [PATCH 22/24] barriers: the title's shader-read entries pass as
+ written (no GENERIC_READ + COPY widening)
+
+A title barrier into SHADER_RESOURCE became GENERIC_READ with COPY_SOURCE
+access and COPY sync added, so the layer's in-list copies of title textures
+could read them with no barrier of their own. On the RX 7900 XT (RGP j1,
+native) the frame took 260 L2 flush+invalidations, about one per
+target-to-read transition. Reads now pass with the title's layout, access
+and sync; the copies that relied on the widening bracket themselves from the
+layout their texture has where they stand (HostList::layout_now /
+layout_of_now): frame generation's copies of the upscaler's depth and motion
+vectors (every FG path), the alias copies of cast views, and the
+diagnostics read_first bracket for shader-view layouts.
+
+Measured (native 3840x2160, untimed, bench scene, world+66 window), against
+f3556d5: v0/v2 29.61/29.72 vs v1/v3 29.36/29.33 FPS (ABAB), shot runs
+w1 29.69 vs w2 29.24: +1.1 %. Dense shots through the scene's white-flash
+cut match the baseline. clancy-gpu lib tests 632 pass.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/barriers.rs | 49 +++++++++++++++++++------------
+ crates/clancy-gpu/src/dlssfg.rs   | 29 +++++++++++++++---
+ crates/clancy-gpu/src/texture.rs  | 21 +++++++++++--
+ 3 files changed, 73 insertions(+), 26 deletions(-)
+
+diff --git a/crates/clancy-gpu/src/barriers.rs b/crates/clancy-gpu/src/barriers.rs
+index 3c5350e..c7a0e0b 100644
+--- a/crates/clancy-gpu/src/barriers.rs
++++ b/crates/clancy-gpu/src/barriers.rs
+@@ -41,12 +41,16 @@
+ //! An entry is translated by itself, so the layout before one entry is the
+ //! layout after the entry before it without the layer keeping any
+ //! ([`side`]):
+-//! - SHADER_RESOURCE becomes GENERIC_READ, and an access SHADER_RESOURCE
+-//!   in a read layout also has COPY_SOURCE, its sync COPY: a texture the
+-//!   title's shaders read is one the layer's copies read too (frame
+-//!   generation's copies of the upscaler's inputs, a cast view's copy),
+-//!   with no barrier of the layer's. A list cannot bracket such a read: it
+-//!   does not know the layout a texture has at its start.
++//! - A read layout and its access and sync pass as the title wrote them.
++//!   (They were widened to GENERIC_READ with COPY_SOURCE access and COPY
++//!   sync, so that the layer's copies could read any texture the title's
++//!   shaders read with no barrier of their own; on the RX 7900 XT that cost
++//!   an L2 flush and invalidation at about every target-to-read
++//!   transition, some 260 a native frame.) A copy of the layer's of a
++//!   title texture inside a list brackets itself from the layout the
++//!   texture has where it stands (`crate::host::HostList::layout_of_now`):
++//!   frame generation's copies of the upscaler's inputs, a cast view's
++//!   copy, the read-back items' copies.
+ //! - Layout 31, the back buffer handed to the display (state 22), becomes
+ //!   the common layout with any access: the layer reads the frame from it
+ //!   there (`crate::host` `present`).
+@@ -234,14 +238,6 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
+                 (LAYOUT_COMMON, ACCESS_COMMON, with_copy(sync))
+             }
+         }
+-        LAYOUT_SHADER_RESOURCE | LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ => {
+-            let layout = if layout == LAYOUT_SHADER_RESOURCE { LAYOUT_GENERIC_READ } else { layout };
+-            if access != ACCESS_NO_ACCESS && access & ACCESS_SHADER_RESOURCE != 0 {
+-                (layout, access | ACCESS_COPY_SOURCE, with_copy(sync))
+-            } else {
+-                (layout, access, sync)
+-            }
+-        }
+         _ => (layout, access, sync),
+     };
+     // The enhanced-barrier spec requires NONE to pair with NO_ACCESS and
+@@ -414,10 +410,10 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
+ /// subresource of title texture `texture` where a command of the title's
+ /// in the list just used it with legacy state `last`
+ /// (`crate::host::HostList::last_use`), by the layout that use needs: a
+-/// target's, an unordered access view's, a written depth plane's. None
+-/// where the layout holds the copy's read: any use that reads the texture
+-/// through a shader's view ([`side`]), and unordered access to a depth
+-/// texture, which is its twin's. (Not told apart: a depth view that
++/// target's, an unordered access view's, a written depth plane's, a
++/// shader view's (SHADER_RESOURCE, as the title's read barriers pass,
++/// [`side`]). None for unordered access to a depth texture, which is its
++/// twin's. (Not told apart: a depth view that
+ /// writes the stencil plane alone, which has the depth plane in a read
+ /// layout; a depth view that writes no plane and is not sampled, whose
+ /// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
+@@ -427,6 +423,7 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
+         0x4 => LAYOUT_RENDER_TARGET,
+         0x8 if !depth => LAYOUT_UNORDERED_ACCESS,
+         0x10 => LAYOUT_DEPTH_STENCIL_WRITE,
++        0x40 | 0x80 | 0xC0 => LAYOUT_SHADER_RESOURCE,
+         _ => return None,
+     };
+     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
+@@ -1718,7 +1715,7 @@ mod tests {
+ 
+         assert_eq!(
+             side(LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE, false),
+-            (LAYOUT_GENERIC_READ, ACCESS_NO_ACCESS, SYNC_NONE),
++            (LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE),
+         );
+         assert_eq!(
+             side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
+@@ -1726,6 +1723,20 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn shader_reads_pass_as_written() {
++        // No copy access or sync is added to a read: a copy of the layer's
++        // brackets itself.
++        assert_eq!(
++            side(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING, false),
++            (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING),
++        );
++        assert_eq!(
++            side(LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false),
++            (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
++        );
++    }
++
+     #[test]
+     fn sync_all_is_never_combined_with_other_scopes() {
+         let (_, _, sync) = side(
+diff --git a/crates/clancy-gpu/src/dlssfg.rs b/crates/clancy-gpu/src/dlssfg.rs
+index 9b0a32d..1a7cc5a 100644
+--- a/crates/clancy-gpu/src/dlssfg.rs
++++ b/crates/clancy-gpu/src/dlssfg.rs
+@@ -947,11 +947,31 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+     const COPY_SOURCE: u32 = 0x800;
+     crate::list::uses(list, d.depth, COPY_SOURCE);
+     crate::list::uses(list, d.vectors, COPY_SOURCE);
++    // The title's two textures are in the layouts it hands them to its
++    // upscaler in, which its shaders read: a read layout that need not hold
++    // a copy's read (`crate::barriers`), so each copy is bracketed from the
++    // layout its texture has here to the copy source layout and back.
++    let mut around = Vec::new();
++    for (title, host) in [(d.depth, &depth), (d.vectors, &vectors)] {
++        let layout = crate::resource::host_copy(title).and_then(|c| list.layout_now(&c).or_else(|| list.layout_of_now(&c, 0)));
++        match layout {
++            Some(l) if crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE) => {}
++            Some(l) => around.push(crate::barriers::around(host, crate::barriers::WHOLE, l, crate::barriers::ACCESS_COPY_SOURCE)),
++            None => {
++                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++                if !SAID.swap(true, Relaxed) {
++                    tracing::warn!("frame generation: an upscaler input's layout is not known here; its copy is left out (said once)");
++                }
++                return;
++            }
++        }
++    }
+     crate::cardzones::own(list, CARD_INPUTS);
+-    // SAFETY: an open host list; the title's two textures in the layouts
+-    // it hands them to its upscaler in, which shaders read and so a copy
+-    // may (`crate::barriers`); our two, which every list leaves in their
+-    // state of rest.
++    let (to, back): (Vec<_>, Vec<_>) = around.into_iter().map(|[t, b]| (t, b)).unzip();
++    crate::barriers::record_textures(&list.list, &to);
++    // SAFETY: an open host list; the title's two textures in a layout that
++    // holds a copy's read (bracketed above where theirs did not); our two,
++    // which every list leaves in their state of rest.
+     unsafe {
+         list.list.ResourceBarrier(&[
+             transition(&copies.depth, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
+@@ -964,6 +984,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+             transition(&copies.vectors, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
+         ]);
+     }
++    crate::barriers::record_textures(&list.list, &back);
+     list.hold(Box::new(copies.clone()));
+     COPIED.fetch_add(1, Relaxed);
+     let inputs = Inputs {
+diff --git a/crates/clancy-gpu/src/texture.rs b/crates/clancy-gpu/src/texture.rs
+index 3e3eeae..e6c478b 100644
+--- a/crates/clancy-gpu/src/texture.rs
++++ b/crates/clancy-gpu/src/texture.rs
+@@ -207,9 +207,11 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
+     // Copied at the list's first use of the view and again after a write
+     // of the source in the list (its last use is then another than this
+     // read). The copy stands where the title reads the view: the source in
+-    // a layout shaders read it in, which holds a copy's read
+-    // (`crate::barriers`); the view's own texture is one the title does
+-    // not track, in the common layout, which holds the copy's write.
++    // a layout shaders read it in, which need not hold a copy's read
++    // (`crate::barriers`): each part is bracketed from the layout it has
++    // here to the copy source layout and back where it does not. The
++    // view's own texture is one the title does not track, in the common
++    // layout, which holds the copy's write.
+     let written = crate::resource::host_side(source).is_some_and(|(copy, _)| list.uses(source, &copy, COPY_SOURCE));
+     if !first && !written {
+         return true;
+@@ -275,13 +277,26 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
+     }
+     // SAFETY: an open list and live resources; the buffer is as big as
+     // the footprints and rests in the common state between copies.
++    let mut around = Vec::new();
++    if let Some((copy, _)) = crate::resource::host_side(source) {
++        for index in 0..through.parts.len() as u32 {
++            if let Some(l) = list.layout_of_now(&copy, index)
++                && !crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE)
++            {
++                around.push(crate::barriers::around(from, [index, 0, 0, 0, 0, 0], l, crate::barriers::ACCESS_COPY_SOURCE));
++            }
++        }
++    }
++    let (to_copy, back): (Vec<_>, Vec<_>) = around.into_iter().map(|[t, b]| (t, b)).unzip();
+     unsafe {
+         list.list
+             .ResourceBarrier(&[crate::host::transition(buffer, common, written)]);
++        crate::barriers::record_textures(&list.list, &to_copy);
+         for (index, (of_written, _)) in through.parts.iter().enumerate() {
+             list.list
+                 .CopyTextureRegion(&rows(of_written), 0, 0, 0, &part(from, index), None);
+         }
++        crate::barriers::record_textures(&list.list, &back);
+         list.list
+             .ResourceBarrier(&[crate::host::transition(buffer, written, read)]);
+         for (index, (_, of_read)) in through.parts.iter().enumerate() {
+-- 
+2.49.0.windows.1
+

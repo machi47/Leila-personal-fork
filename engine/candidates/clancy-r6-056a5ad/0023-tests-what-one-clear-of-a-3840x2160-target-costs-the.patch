@@ -1,0 +1,304 @@
+From afba94562a840ee9b7ad4b1882408a29cb9cc525 Mon Sep 17 00:00:00 2001
+From: r6 <r6@local>
+Date: Sat, 12 Dec 2026 19:21:16 -0700
+Subject: [PATCH 23/24] tests: what one clear of a 3840x2160 target costs the
+ card, by format and creation
+
+On an RX 7900 XT a 128-bit format (R32G32B32A32 UINT or FLOAT) clears at 0.325 ms
+whatever its creation (render target alone or with unordered access, a matching
+optimized clear value or none, committed or placed) and call (ClearRenderTargetView,
+ClearUnorderedAccessViewUint): every texel written, 132.7 MB at ~408 GB/s. 64-bit and
+32-bit formats clear in 0.009-0.017 ms (metadata). The title's per-frame clear of its
+3840x2160 R32G32B32A32_UINT target to zero (~0.5 ms in GPA-serialized card zones,
+run o1-opprobe) is the hardware's: no creation of ours makes it cheaper.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/clancy-gpu/src/clear_rate_bench.rs | 261 ++++++++++++++++++++++
+ crates/clancy-gpu/src/lib.rs              |   2 +
+ 2 files changed, 263 insertions(+)
+ create mode 100644 crates/clancy-gpu/src/clear_rate_bench.rs
+
+diff --git a/crates/clancy-gpu/src/clear_rate_bench.rs b/crates/clancy-gpu/src/clear_rate_bench.rs
+new file mode 100644
+index 0000000..65b2757
+--- /dev/null
++++ b/crates/clancy-gpu/src/clear_rate_bench.rs
+@@ -0,0 +1,261 @@
++//! A measurement, not a test of behaviour: what one clear of a 3840x2160
++//! texture costs the card, by format, the texture's creation (render target
++//! alone or with unordered access, an optimized clear value or none,
++//! committed or placed in a heap as the alias pool places them) and the call
++//! (`ClearRenderTargetView`, `ClearUnorderedAccessViewUint`). The title clears
++//! a 3840x2160 R32G32B32A32_UINT target to zero once a frame, and per-call
++//! card zones put it at ~0.5 ms where 8-bit RGBA clears to zero take ~0.02 ms
++//! (`scripts/clancy/patches/op-zones-probe.patch`, run o1-opprobe): the
++//! driver writes every texel there instead of clearing its metadata.
++//!
++//! Each case records 16 clears into one list (a UAV barrier between unordered
++//! access clears) and is timed by its fence against an empty list, the median
++//! of several rounds.
++//!
++//! `cargo test -p clancy-gpu --release clear_rate -- --ignored --nocapture`
++
++use std::time::{Duration, Instant};
++
++use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
++use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::*;
++use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
++use windows::core::Interface;
++
++struct Rig {
++    device: ID3D12Device,
++    queue: ID3D12CommandQueue,
++    fence: ID3D12Fence,
++    value: u64,
++}
++
++impl Rig {
++    fn new() -> Self {
++        // SAFETY: the default adapter; a direct queue and a fence.
++        unsafe {
++            let mut device: Option<ID3D12Device> = None;
++            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
++            let device = device.unwrap();
++            let queue: ID3D12CommandQueue = device
++                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
++                .unwrap();
++            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
++            Self { device, queue, fence, value: 0 }
++        }
++    }
++
++    fn run(&mut self, list: &ID3D12GraphicsCommandList) -> Duration {
++        let raw = [Some(list.cast::<ID3D12CommandList>().unwrap())];
++        self.value += 1;
++        // SAFETY: a closed list of this device; the event waits for the fence.
++        unsafe {
++            let event = CreateEventW(None, false, false, None).unwrap();
++            let began = Instant::now();
++            self.queue.ExecuteCommandLists(&raw);
++            self.queue.Signal(&self.fence, self.value).unwrap();
++            self.fence.SetEventOnCompletion(self.value, event).unwrap();
++            assert_eq!(WaitForSingleObject(event, 10_000), WAIT_OBJECT_0);
++            let took = began.elapsed();
++            let _ = CloseHandle(event);
++            took
++        }
++    }
++
++    fn list(&self) -> (ID3D12CommandAllocator, ID3D12GraphicsCommandList) {
++        // SAFETY: an allocator and a list of this device.
++        unsafe {
++            let alloc: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
++            let list: ID3D12GraphicsCommandList =
++                self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
++            (alloc, list)
++        }
++    }
++}
++
++fn median(mut v: Vec<Duration>) -> Duration {
++    v.sort();
++    v[v.len() / 2]
++}
++
++const W: u64 = 3840;
++const H: u32 = 2160;
++
++fn desc(format: DXGI_FORMAT, uav: bool) -> D3D12_RESOURCE_DESC {
++    D3D12_RESOURCE_DESC {
++        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++        Width: W,
++        Height: H,
++        DepthOrArraySize: 1,
++        MipLevels: 1,
++        Format: format,
++        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
++        Flags: if uav {
++            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
++        } else {
++            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
++        },
++        ..Default::default()
++    }
++}
++
++/// A texture of `format`, in the render target state; placed at the start of
++/// a heap of its own size when `placed`.
++fn texture(device: &ID3D12Device, format: DXGI_FORMAT, uav: bool, clear: bool, placed: bool) -> (ID3D12Resource, Option<ID3D12Heap>) {
++    let d = desc(format, uav);
++    let value = D3D12_CLEAR_VALUE { Format: format, Anonymous: D3D12_CLEAR_VALUE_0 { Color: [0.0; 4] } };
++    let value = clear.then_some(&raw const value);
++    let mut out: Option<ID3D12Resource> = None;
++    // SAFETY: plain creations on this device; the clear value lives through the call.
++    unsafe {
++        if placed {
++            let info = device.GetResourceAllocationInfo(0, &[d]);
++            let heap_desc = D3D12_HEAP_DESC {
++                SizeInBytes: info.SizeInBytes,
++                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
++                Alignment: info.Alignment,
++                Flags: D3D12_HEAP_FLAG_NONE,
++            };
++            let mut heap: Option<ID3D12Heap> = None;
++            device.CreateHeap(&heap_desc, &mut heap).unwrap();
++            let heap = heap.unwrap();
++            device
++                .CreatePlacedResource(&heap, 0, &d, D3D12_RESOURCE_STATE_RENDER_TARGET, value, &mut out)
++                .unwrap();
++            (out.unwrap(), Some(heap))
++        } else {
++            let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++            device
++                .CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET, value, &mut out)
++                .unwrap();
++            (out.unwrap(), None)
++        }
++    }
++}
++
++fn transition(t: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
++    D3D12_RESOURCE_BARRIER {
++        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
++        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++        Anonymous: D3D12_RESOURCE_BARRIER_0 {
++            Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
++                // SAFETY: a borrowed pointer the barrier never releases.
++                pResource: unsafe { std::mem::transmute_copy(t) },
++                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
++                StateBefore: from,
++                StateAfter: to,
++            }),
++        },
++    }
++}
++
++fn uav_barrier(t: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
++    D3D12_RESOURCE_BARRIER {
++        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++        Anonymous: D3D12_RESOURCE_BARRIER_0 {
++            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
++                // SAFETY: as above.
++                pResource: unsafe { std::mem::transmute_copy(t) },
++            }),
++        },
++    }
++}
++
++#[test]
++#[ignore = "a measurement on the hardware D3D12 adapter"]
++fn clear_rate_of_a_full_screen_target() {
++    let mut rig = Rig::new();
++    const N: usize = 16;
++    const ROUNDS: usize = 9;
++    // SAFETY: descriptor heaps of this device.
++    let (rtvs, cpu_uavs, gpu_uavs) = unsafe {
++        let rtvs: ID3D12DescriptorHeap = rig
++            .device
++            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() })
++            .unwrap();
++        let cpu: ID3D12DescriptorHeap = rig
++            .device
++            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: 1, ..Default::default() })
++            .unwrap();
++        let gpu: ID3D12DescriptorHeap = rig
++            .device
++            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++                NumDescriptors: 1,
++                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                ..Default::default()
++            })
++            .unwrap();
++        (rtvs, cpu, gpu)
++    };
++    let empty = {
++        let (_a, l) = rig.list();
++        // SAFETY: an open list.
++        unsafe { l.Close().unwrap() };
++        (_a, l)
++    };
++    rig.run(&empty.1);
++    let base = median((0..ROUNDS).map(|_| rig.run(&empty.1)).collect());
++    let formats = [
++        (DXGI_FORMAT_R32G32B32A32_UINT, "R32G32B32A32_UINT"),
++        (DXGI_FORMAT_R32G32B32A32_FLOAT, "R32G32B32A32_FLOAT"),
++        (DXGI_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT"),
++        (DXGI_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM"),
++    ];
++    eprintln!("an empty list: {:.3} ms; per clear, 16 a list:", base.as_secs_f64() * 1e3);
++    for (format, name) in formats {
++        for uav in [false, true] {
++            for clear in [false, true] {
++                for placed in [false, true] {
++                    let (t, _heap) = texture(&rig.device, format, uav, clear, placed);
++                    // SAFETY: views of a live texture into our heaps.
++                    unsafe {
++                        rig.device.CreateRenderTargetView(&t, None, rtvs.GetCPUDescriptorHandleForHeapStart());
++                        if uav {
++                            rig.device.CreateUnorderedAccessView(&t, None, None, cpu_uavs.GetCPUDescriptorHandleForHeapStart());
++                            rig.device.CreateUnorderedAccessView(&t, None, None, gpu_uavs.GetCPUDescriptorHandleForHeapStart());
++                        }
++                    }
++                    let methods: &[&str] = if uav { &["rtv", "uav"] } else { &["rtv"] };
++                    for &method in methods {
++                        let (_a, l) = rig.list();
++                        // SAFETY: an open list, live texture and views.
++                        unsafe {
++                            if method == "rtv" {
++                                for _ in 0..N {
++                                    l.ClearRenderTargetView(rtvs.GetCPUDescriptorHandleForHeapStart(), &[0.0; 4], None);
++                                }
++                            } else {
++                                l.SetDescriptorHeaps(&[Some(gpu_uavs.clone())]);
++                                l.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
++                                for _ in 0..N {
++                                    l.ClearUnorderedAccessViewUint(
++                                        gpu_uavs.GetGPUDescriptorHandleForHeapStart(),
++                                        cpu_uavs.GetCPUDescriptorHandleForHeapStart(),
++                                        &t,
++                                        &[0; 4],
++                                        &[],
++                                    );
++                                    l.ResourceBarrier(&[uav_barrier(&t)]);
++                                }
++                                l.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
++                            }
++                            l.Close().unwrap();
++                        }
++                        rig.run(&l);
++                        let took = median((0..ROUNDS).map(|_| rig.run(&l)).collect());
++                        let per = (took.as_secs_f64() - base.as_secs_f64()) / N as f64 * 1e3;
++                        eprintln!(
++                            "  {name:20} {:14} clear value {:4} {:9} {method}: {per:.4} ms",
++                            if uav { "target+uav" } else { "target" },
++                            if clear { "0" } else { "none" },
++                            if placed { "placed" } else { "committed" },
++                        );
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/clancy-gpu/src/lib.rs b/crates/clancy-gpu/src/lib.rs
+index fe20b97..c312cd8 100644
+--- a/crates/clancy-gpu/src/lib.rs
++++ b/crates/clancy-gpu/src/lib.rs
+@@ -153,6 +153,8 @@ pub mod wcdemand;
+ mod writers;
+ #[cfg(test)]
+ mod list_boundary_bench;
++#[cfg(test)]
++mod clear_rate_bench;
+ 
+ pub use host::{dred_after_crash, 
+     WindowMessageHandler, alt_enter, ask_borderless, borderless_status, dispatch_presenter_message, erase_background, host_adapter, is_title_window,
+-- 
+2.49.0.windows.1
+

@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Fresh translation census (scratchpad c44: 30 hottest compute + 16 draw pairs by n4 card times, clancy 44bb152 translator, CLANCY_DXIL dxc_2026_11_26 dxil.dll): find non-DX9 excess forms (lane transfers, compare/select, bit moves) worth a translator change; implement, RGA-verify, A/B native untimed.",
+  "next_action": "Remaining measured levers are each <= ~0.2 ms (RT index-decode reuse for updates ~0.1 ms; gathering layer sends into one ExecuteCommandLists before the sends' signal; 128-bit target narrowing, unproven). 60 FPS native 4K is not reachable by runtime work on the RX 7900 XT (power-bound, ~42 FPS theoretical ceiling); the user-side lever is the card's power limit. Continue with RT decode reuse: keep each structure's decoded 16-bit index buffer from its build for its updates (same topology by D3D12 rule), skip re-decoding.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1622,6 +1622,25 @@
     ],
     "twins": "x2-diag-twins (diag afba945 + scripts/clancy/patches/twin-breakdown-diag.patch): the 4K depth-stencil twin (3840x2160 f44, stencil) 1 in + 2 out a frame, every one after a write (needed); 512x512x3 f53 slices ~10 out + small ins; ins with no write since the last twin copy 0.24/frame of 512x512 slices only. Lazy twin copies: closed (nothing to skip).",
     "rt": "x2-diag-twins: per frame 14 bottom-level builds, 12.75 updates, 5 top-level builds, 11 rehydrates (full builds of ~1200 triangles each, 13k leaves/frame), 141 packed-index decodes, 49 quantised decodes; positions pool read by 6 replacement shaders (needed). Structure memory tile churn is bursty (0-3 maps/frame in the bench window, 49/37 at cuts), not a per-submission cost; the 66 us at each submission start is not paging.",
-    "dx9_scalar_form": "34fb console ISA: 214 legacy products: 119 vv, 43 literal (already 3-op form), 40 scalar (SGPR) operand, 12 other. A SALU exponent test for the scalar factor would save 1 VALU on ~19% of products (<2% of the program): not pursued."
+    "dx9_scalar_form": "34fb console ISA: 214 legacy products: 119 vv, 43 literal (already 3-op form), 40 scalar (SGPR) operand, 12 other. A SALU exponent test for the scalar factor would save 1 VALU on ~19% of products (<2% of the program): not pursued.",
+    "census_c44": "Fresh census on clancy 44bb152 (scratchpad c44; 30 hottest compute + 16 draw pairs by n4-ab-f35 card times; CLANCY_HOST_AMD=1 CLANCY_NATIVE_HALF=1, CLANCY_DXIL=dxc_2026_11_26 dxil.dll; 50/54 validate, 4 PS/VS/MS signature-part mismatches in the validator only). 27 compute programs (8.33 ms, unrolled outliers fd465200/03c01507 excluded): translated/console 2.31 time-weighted. Class deltas per console instruction: filler +0.40 (s_delay_alu 0.35, s_code_end), v_cmp_select +0.32, v_math +0.30, salu +0.25, scalar_load +0.06, wait +0.05, v_bits_move +0.03, lane_xfer +0.02, dx9_mul -0.12 (console v_mul_legacy 0.118 -> host v_mul + v_min_e64(|a|,|b|) + v_cmp_neq + v_cndmask: the v_cmp/v_cndmask/v_min/v_mul excess is mostly the DX9 product's exact 4-VALU form). Non-DX9 VALU excess forms: no single large one.",
+    "lighting_ps_occupancy": "Tiled-lighting PS family (48e74d16 01999631 1cd9bc63 a9a0b814 e3bcc531 a944b2f7 78a7a69c eb85ee57): console 96-144 VGPRs wave32, host 144-192 VGPRs as wave64 (UC_VERSION_W64_BIT, saveexec_b64); RDNA3 holds 1536 wave32-VGPRs a SIMD lane (768 wave64): lanes in flight on the host equal or above the console's (e.g. 192 -> 256 lanes vs console 128 -> 256). Register pressure is not a lever; instruction ratio ~2.0.",
+    "rt_decodes": "141 packed-index + 49 quantised decodes a frame are ~10-group dispatches with no barrier between them, recorded before the RT zone mark (their time lands in the preceding title zone); estimated 0.1-0.2 ms a frame; caching decoded indices across frames would need proof the source is unchanged. Not pursued yet.",
+    "texture_object_uploads": "x3-diag-texev (diag build, clancy_gpu::texevents=debug): video planes 0 a frame in this scene; 'uploads into texture objects' are 14 lock-written textures a frame (placed-view host copies), 0.77 MB a frame. clancy 056a5ad: their upload memory placed in card memory the CPU maps (heaps::Kind::CardMapped, GPU_UPLOAD heap). Card times tc1-tc4 (native 4K, timed): layer 0.021/0.030 vs base 0.094/0.116 ms a frame (-0.08 ms); FPS 29.39/29.12 vs 28.87/29.23 (noise); the ~0.25 ms gap after the layer is the submission's front-end time and stays (the layer's ExecuteCommandLists precedes the sends' fence signal compute submissions wait for). Dense shots d3 match d1. Kept.",
+    "list_boundaries": "Not reopened: rgp_clancy_20261212 shows ~2% queue idle in steady state; the between-lists rows are a breakdown, not idle (frame_structure_20261212).",
+    "open_questions": [
+      "4K R32G32B32A32_UINT UAV texture (128.1 MiB, title alias pool at 0x1a99130000, flags RT|UAV): a narrower host format would cut its bytes and make its clear a metadata clear, but needs proof of the channels every writer/reader uses and of every texture aliased on its bytes; likely all four channels used. Not started."
+    ]
+  },
+  "benchmarks_latest": {
+    "build": "clancy 056a5ad",
+    "runs": "tc1-tc4 (CLANCY_CARD_TIMES=1)",
+    "fps": [
+      29.39,
+      28.87,
+      29.12,
+      29.23
+    ],
+    "untimed_reference": "44bb152 ABAB 29.61/29.72"
   }
 }
