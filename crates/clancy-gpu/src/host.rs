@@ -14552,6 +14552,37 @@ impl Host {
         }
     }
 
+    /// Upload memory in the card's memory the CPU maps
+    /// (`crate::heaps::Kind::CardMapped`, a large BAR): a placed buffer in
+    /// the copy-source state, mapped write-combined for writing alone (no
+    /// byte of it is read by the CPU). A copy out of it reads the card's
+    /// memory rather than the PC's across the bus. `None` where the device
+    /// has no such heaps or none could be made: the caller takes
+    /// [`Host::upload_buffer`].
+    pub(crate) fn card_upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if !crate::heaps::card_mapped_supported(&self.device) {
+            return None;
+        }
+        let buffer = crate::heaps::buffer(
+            &self.device,
+            crate::heaps::Kind::CardMapped,
+            pool,
+            size,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            D3D12_RESOURCE_FLAG_NONE,
+        )?;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: a live buffer of a heap the CPU maps, mapped whole; the
+        // empty range read says the CPU reads none of it.
+        if unsafe { buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut data)) }.is_err() || data.is_null() {
+            return None;
+        }
+        MADE[0].fetch_add(1, Ordering::Relaxed);
+        MADE[1].fetch_add(size, Ordering::Relaxed);
+        note_buffer("upload, in the card's memory the CPU maps", &buffer, size);
+        Some((buffer, data.cast()))
+    }
+
     /// A buffer in the upload heap, mapped for writing, counted in `pool`
     /// (`crate::hostmem`).
     #[track_caller]

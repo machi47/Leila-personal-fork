@@ -99,6 +99,31 @@ pub(crate) enum Kind {
     /// The card's memory, for the tiles of reserved buffers alone
     /// ([`tiles_kind`]).
     CardTiles = 4,
+    /// The card's memory the CPU maps (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a large
+    /// BAR), write-combined: upload memory the CPU fills and never reads, so
+    /// that the copies out of it read the card's memory, not the PC's over
+    /// the bus ([`card_mapped_supported`]).
+    CardMapped = 5,
+}
+
+/// Whether the device has heaps of [`Kind::CardMapped`]
+/// (`GPUUploadHeapSupported`), asked once.
+pub(crate) fn card_mapped_supported(device: &ID3D12Device) -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+        // SAFETY: a plain query into a struct of its size.
+        let asked = unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+        };
+        let on = asked.is_ok() && options.GPUUploadHeapSupported.as_bool();
+        tracing::info!(on, "placed buffers: upload memory in the card's memory the CPU maps (GPU upload heaps)");
+        on
+    })
 }
 
 /// The kind reserved buffers' tiles are taken from (`crate::sparse`): heaps
@@ -122,8 +147,18 @@ pub(crate) fn tiles_kind() -> Kind {
 impl Kind {
     /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
-        if matches!(self, Kind::Card | Kind::CardTiles) { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+        place_of(self as usize)
     }
+}
+
+/// Where the heaps of kind number `kind` lie, for `crate::hostmem`.
+fn place_of(kind: usize) -> crate::hostmem::Place {
+    if on_card(kind) { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+}
+
+/// Whether kind number `kind`'s heaps are in the card's memory.
+fn on_card(kind: usize) -> bool {
+    kind == Kind::Card as usize || kind == Kind::CardTiles as usize || kind == Kind::CardMapped as usize
 }
 
 struct Heap {
@@ -213,14 +248,17 @@ struct Pool {
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 5]> =
-    Mutex::new([const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; 5]);
+static POOLS: Mutex<[Pool; KINDS]> =
+    Mutex::new([const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; KINDS]);
+
+/// The kinds of heap ([`Kind`]).
+const KINDS: usize = 6;
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; 5]> {
+fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -272,6 +310,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         Properties: match kind {
             Kind::Card | Kind::CardTiles => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+            Kind::CardMapped => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
             Kind::ReadBack => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
             Kind::Shared => D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_CUSTOM,
@@ -309,7 +348,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     crate::residency::set_heap(
         device,
         &heap,
-        if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
+        match kind {
+            Kind::Card => crate::residency::Priority::Critical,
+            Kind::CardMapped => crate::residency::Priority::Elevated,
+            _ => crate::residency::Priority::Low,
+        },
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
@@ -364,7 +407,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
-        if h.empty() && (kind == Kind::Card as usize || kind == Kind::CardTiles as usize) {
+        if h.empty() && on_card(kind) {
             h.empty_since = Some(crate::host::now_ms());
         }
         let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
@@ -381,12 +424,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
 /// and its memory the host's again.
 fn release(kind: usize, released: Option<Heap>) {
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize || kind == Kind::CardTiles as usize {
-            crate::hostmem::Place::Card
-        } else {
-            crate::hostmem::Place::Pc
-        };
-        crate::hostmem::heap_of_pieces_gone(place, heap_size());
+        crate::hostmem::heap_of_pieces_gone(place_of(kind), heap_size());
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
@@ -418,7 +456,7 @@ pub(crate) fn trim_idle_card_spare() {
         return;
     }
     let now = crate::host::now_ms();
-    for kind in [Kind::Card as usize, Kind::CardTiles as usize] {
+    for kind in [Kind::Card as usize, Kind::CardTiles as usize, Kind::CardMapped as usize] {
         let released = {
             let mut pools = pools();
             pools[kind]

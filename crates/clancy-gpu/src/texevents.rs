@@ -1021,6 +1021,51 @@ enum Made {
 /// writes the bytes.
 type Cut = (ID3D12Resource, u64, *mut u8);
 
+/// The arena of upload memory in the card's memory the CPU maps
+/// ([`card_upload`]).
+const CARD_ARENA: u64 = 8 << 20;
+
+/// The arena [`card_upload`] cuts from. A replaced arena's buffer lives on
+/// in the cuts taken from it (each holds a reference, let go once the
+/// submission that copies out of it has finished).
+struct CardArena(Option<Arena>);
+// SAFETY: D3D12 objects are free-threaded; a cut's bytes are written only
+// by the thread that cut it.
+unsafe impl Send for CardArena {}
+static CARD: Mutex<CardArena> = Mutex::new(CardArena(None));
+
+/// `len` bytes of upload memory in the card's memory the CPU maps
+/// (`Host::card_upload_buffer`), for bytes the CPU writes once and never
+/// reads back: the uploads into texture objects' host copies ([`feed`]),
+/// whose copies on the graphics queue then read the card's memory, not the
+/// PC's across the bus (14 textures a frame in the world, x3-diag-texev).
+/// `None` (the caller cuts PC upload memory, [`upload_then`]) above
+/// [`CARD_ARENA`] or where the device has no such memory.
+fn card_upload(len: u64) -> Option<Cut> {
+    let len = len.max(1).next_multiple_of(PLACEMENT);
+    if len > CARD_ARENA {
+        return None;
+    }
+    {
+        let mut g = CARD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(a) = g.0.as_mut()
+            && a.used + len <= CARD_ARENA
+        {
+            let at = a.used;
+            a.used += len;
+            // SAFETY: inside the arena's mapping (`CARD_ARENA` bytes).
+            return Some((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }));
+        }
+    }
+    // Made with no lock held (a driver call).
+    let (buffer, data) = crate::host::host()?.card_upload_buffer(crate::hostmem::Pool::Upload, CARD_ARENA)?;
+    crate::host::name(&buffer, || "texture objects' upload memory on the card".into());
+    let cut = (buffer.clone(), 0, data);
+    let old = CARD.lock().unwrap_or_else(|e| e.into_inner()).0.replace(Arena { buffer, data, used: len });
+    drop(old);
+    Some(cut)
+}
+
 /// The upload memory `want` asks for. Called with no lock held: a creation
 /// is a driver call.
 fn make_upload(want: Want) -> Option<Made> {
@@ -3307,7 +3352,7 @@ fn feed_made(
         for (resource, kind, host, layout, f, _) in jobs {
             // A host copy fed already that misses an event keeps the last
             // one's contents: counted apart.
-            let Some((buffer, offset, data)) = upload_then(f.total, |_| true, |_, cut| cut) else {
+            let Some((buffer, offset, data)) = card_upload(f.total).or_else(|| upload_then(f.total, |_| true, |_, cut| cut)) else {
                 add(if host.fed() { EVENT_LOST } else { counts.left + kind }, 1);
                 continue;
             };
