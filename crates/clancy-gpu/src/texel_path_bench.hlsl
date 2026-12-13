@@ -7,6 +7,7 @@
 //   2 four gathers of the red channel (image_gather4), FMT 0 only
 //   3 buffer load, rows in order
 //   4 buffer load, 8x8 blocks of texels in order, blocks row by row
+//   5 no memory: 64 rounds of two dependent multiply-adds a thread (128 VALU FMAs), for counter calibration
 // KIND, writes (one texel a thread):
 //   10 texture store, 11 buffer store rows in order, 12 buffer store 8x8 blocks
 // Descriptor heap: 0 texture SRV, 2 a small raw output buffer UAV, 3 texture UAV, 4 raw buffer UAV.
@@ -61,7 +62,11 @@ uint blk(uint x, uint y) { return (((y >> 3) * (W >> 3) + (x >> 3)) * 64 + ((y &
 void main(uint3 id : SV_DispatchThreadID) {
 #if KIND < 10
     uint acc = 0;
-#if KIND == 2
+#if KIND == 5
+    float a = float(id.x), b = float(id.y);
+    [loop] for (uint i = 0; i < 64; ++i) { a = mad(a, 1.0001, b); b = mad(b, 0.9999, a); }
+    acc = asuint(a + b);
+#elif KIND == 2
     Texture2D<uint> g = ResourceDescriptorHeap[0];
     float2 inv = float2(1.0 / W, 1.0 / H);
     [unroll] for (int gy = 0; gy < 2; ++gy)

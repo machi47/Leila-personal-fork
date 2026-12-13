@@ -452,6 +452,8 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
     let at = list.as_raw() as usize;
     LAYERS.with(|layers| {
         if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && x.zones.marks().closed == 0) {
+            // A sampled frame made the list a GPA command list at its mark: it ends before the close.
+            crate::gpa::end_list(&layer.zones.gpa);
             close_on(list, &layer.zones);
             // (A send ahead goes to its queue right after its close.)
             if layer.ahead

@@ -476,4 +476,138 @@ mod tests {
             }
         }
     }
+
+    /// `CLANCY_GPA_TRY` (counter names, `,`-separated; `{a-b}` expands to a..=b) sampled around two kernels of
+    /// known work at 3840x2160: 16 texture loads a thread, and 128 multiply-adds a thread with no memory work.
+    /// Prints each counter that GPA took, per kernel: which hardware counters read live values, in what units.
+    #[test]
+    #[ignore = "samples GPA counters on the hardware D3D12 adapter"]
+    fn sample_known_kernels() {
+        use crate::texel_path_bench::{Rig, buffer_desc, committed, kernel, raw_uav, uav_barrier};
+        use std::ffi::{CStr, CString};
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let path = std::env::var("CLANCY_GPA_DLL").expect("CLANCY_GPA_DLL");
+        let api = super::Api::load(&path).expect("GPA loads");
+        let mut names = Vec::new();
+        for n in std::env::var("CLANCY_GPA_TRY").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
+            if let (Some(a), Some(b)) = (n.find('{'), n.find('}')) {
+                let (lo, hi) = n[a + 1..b].split_once('-').unwrap();
+                for i in lo.parse::<u32>().unwrap()..=hi.parse::<u32>().unwrap() {
+                    names.push(format!("{}{i}{}", &n[..a], &n[b + 1..]));
+                }
+            } else {
+                names.push(n.to_owned());
+            }
+        }
+        // SAFETY: GPA's documented calls in order (initialize before the device); live device, lists and resources.
+        unsafe {
+            assert_eq!((api.initialize)(0), 0);
+            let mut rig = Rig::new();
+            let mut ctx = std::ptr::null_mut();
+            assert!(api.check("GpaOpenContext", (api.open_context)(rig.device.as_raw(), std::env::var("CLANCY_GPA_CLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0x88), &mut ctx)));
+            // GPA's driver extension takes queues made after its context.
+            rig.queue = rig
+                .device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .unwrap();
+            let mut session = std::ptr::null_mut();
+            assert!(api.check("GpaCreateSession", (api.create_session)(ctx, 0, &mut session)));
+            for n in &names {
+                let c = CString::new(n.as_str()).unwrap();
+                if (api.enable_by_name)(session, c.as_ptr()) != 0 {
+                    eprintln!("not taken: {n}");
+                }
+            }
+            assert!(api.check("GpaBeginSession", (api.begin_session)(session)));
+            let mut passes = 0;
+            (api.pass_count)(session, &mut passes);
+            eprintln!("{} counters asked, {passes} passes", names.len());
+            let heap: ID3D12DescriptorHeap = rig
+                .device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: 5,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    ..Default::default()
+                })
+                .unwrap();
+            let step = rig.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
+            let start = heap.GetCPUDescriptorHandleForHeapStart();
+            let slot = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start.ptr + i * step };
+            let out = committed(&rig.device, &buffer_desc(256));
+            rig.device.CreateUnorderedAccessView(&out, None, Some(&raw_uav(256)), slot(2));
+            let mut td = buffer_desc(0);
+            td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            (td.Width, td.Height, td.Format, td.Layout) = (3840, 2160, DXGI_FORMAT_R32_UINT, D3D12_TEXTURE_LAYOUT_UNKNOWN);
+            let tex = committed(&rig.device, &td);
+            rig.device.CreateUnorderedAccessView(&tex, None, None, slot(3));
+            rig.device.CreateShaderResourceView(&tex, None, slot(0));
+            let kinds = [(1u32, "16 texture loads a thread (UAV)"), (5, "128 FMAs a thread")];
+            let pipes: Vec<_> = kinds
+                .iter()
+                .map(|&(k, _)| {
+                    let code = kernel(0, k);
+                    let rs: ID3D12RootSignature = rig.device.CreateRootSignature(0, &code).unwrap();
+                    let pso: ID3D12PipelineState = rig
+                        .device
+                        .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                            pRootSignature: std::mem::ManuallyDrop::new(Some(rs.clone())),
+                            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    (rs, pso)
+                })
+                .collect();
+            for pass in 0..passes {
+                let (_a, l) = rig.list();
+                let mut h = std::ptr::null_mut();
+                assert!(api.check("GpaBeginCommandList", (api.begin_list)(session, pass, l.as_raw(), 1, &mut h)));
+                for (i, (rs, pso)) in pipes.iter().enumerate() {
+                    assert!(api.check("GpaBeginSample", (api.begin_sample)(i as u32, h)));
+                    l.SetDescriptorHeaps(&[Some(heap.clone())]);
+                    l.SetComputeRootSignature(rs);
+                    l.SetComputeRoot32BitConstants(0, 4, [3840u32, 2160, 0x1234_5679, 0].as_ptr().cast(), 0);
+                    l.SetPipelineState(pso);
+                    l.Dispatch(480, 270, 1);
+                    l.ResourceBarrier(&[uav_barrier()]);
+                    api.check("GpaEndSample", (api.end_sample)(h));
+                }
+                api.check("GpaEndCommandList", (api.end_list)(h));
+                l.Close().unwrap();
+                rig.run(&l);
+            }
+            api.check("GpaEndSession", (api.end_session)(session));
+            let began = std::time::Instant::now();
+            while (api.session_complete)(session) != 0 {
+                assert!(began.elapsed().as_secs() < 20, "GPA session completes");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let mut n = 0;
+            (api.enabled_count)(session, &mut n);
+            let mut cols = Vec::new();
+            for i in 0..n {
+                let (mut idx, mut kind, mut p) = (0, 0, std::ptr::null());
+                (api.enabled_index)(session, i, &mut idx);
+                (api.counter_type)(session, idx, &mut kind);
+                (api.counter_name)(session, idx, &mut p);
+                cols.push((CStr::from_ptr(p).to_string_lossy().into_owned(), kind));
+            }
+            for (i, &(_, what)) in kinds.iter().enumerate() {
+                let mut size = 0usize;
+                (api.result_size)(session, i as u32, &mut size);
+                let mut values = vec![0u64; size / 8];
+                api.check("GpaGetSampleResult", (api.result)(session, i as u32, size, values.as_mut_ptr().cast()));
+                eprintln!("{what}:");
+                for ((name, k), raw) in cols.iter().zip(&values) {
+                    let v = if *k == 0 { f64::from_bits(*raw) } else { *raw as f64 };
+                    if v != 0.0 || std::env::var_os("CLANCY_GPA_ZEROS").is_some() {
+                        eprintln!("  {name} {v}");
+                    }
+                }
+            }
+        }
+    }
 }

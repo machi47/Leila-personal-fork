@@ -28,15 +28,15 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::Interface;
 
-struct Rig {
-    device: ID3D12Device,
-    queue: ID3D12CommandQueue,
+pub(crate) struct Rig {
+    pub(crate) device: ID3D12Device,
+    pub(crate) queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     value: u64,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: the default adapter; a direct queue and a fence.
         unsafe {
             let mut device: Option<ID3D12Device> = None;
@@ -50,7 +50,7 @@ impl Rig {
         }
     }
 
-    fn run(&mut self, list: &ID3D12GraphicsCommandList) -> Duration {
+    pub(crate) fn run(&mut self, list: &ID3D12GraphicsCommandList) -> Duration {
         let raw = [Some(list.cast::<ID3D12CommandList>().unwrap())];
         self.value += 1;
         // SAFETY: a closed list of this device; the event waits for the fence.
@@ -67,7 +67,7 @@ impl Rig {
         }
     }
 
-    fn list(&self) -> (ID3D12CommandAllocator, ID3D12GraphicsCommandList) {
+    pub(crate) fn list(&self) -> (ID3D12CommandAllocator, ID3D12GraphicsCommandList) {
         // SAFETY: an allocator and a list of this device.
         unsafe {
             let alloc: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
@@ -87,7 +87,7 @@ const W: u32 = 3840;
 const H: u32 = 2160;
 
 /// The kernel of `fmt` and `kind`, compiled by DXC.
-fn kernel(fmt: u32, kind: u32) -> Vec<u8> {
+pub(crate) fn kernel(fmt: u32, kind: u32) -> Vec<u8> {
     let dxc = std::env::var_os("DXC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dxc.exe"));
     let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src/texel_path_bench.hlsl");
     let out = std::env::temp_dir().join(format!("clancy-texel-path-{fmt}-{kind}.cso"));
@@ -124,7 +124,7 @@ fn transition(t: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURC
     }
 }
 
-fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
+pub(crate) fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
     D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -134,7 +134,7 @@ fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
     }
 }
 
-fn committed(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resource {
+pub(crate) fn committed(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resource {
     let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut out: Option<ID3D12Resource> = None;
     // SAFETY: a plain creation on this device.
@@ -146,7 +146,7 @@ fn committed(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resourc
     out.unwrap()
 }
 
-fn buffer_desc(bytes: u64) -> D3D12_RESOURCE_DESC {
+pub(crate) fn buffer_desc(bytes: u64) -> D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: bytes,
@@ -161,7 +161,7 @@ fn buffer_desc(bytes: u64) -> D3D12_RESOURCE_DESC {
     }
 }
 
-fn raw_uav(bytes: u64) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+pub(crate) fn raw_uav(bytes: u64) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: DXGI_FORMAT_R32_TYPELESS,
         ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
