@@ -2834,13 +2834,14 @@ fn amd_float_bits() -> u32 {
     })
 }
 
-/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: bits 0, 2, 3 and 4, each exact on an
+/// [`amd_float_bits`] when `CLANCY_AMD_FLOAT` is not set: bits 0, 2 and 3, each exact on an
 /// RX 7900 XT (`tests/native_float_forms.rs`: the host's FMax/FMin order signed zeros as the
-/// hardware with two variables, a constant zero and a clamp to constant bounds; bit 4:
-/// `shared_dx9_product_factors_match_baseline`). Offline (RGA gfx1100, the 18 heaviest native
-/// compute programs): 3.1 % fewer instructions weighted by their card time for bits 0-3; bit 4 a
-/// further 3.5 % fewer VALU instructions over 29 compute programs, 1.7 % over 11 pixel programs.
-const AMD_FLOAT_DEFAULT: u32 = 0b1_1101;
+/// hardware with two variables, a constant zero and a clamp to constant bounds). Offline (RGA
+/// gfx1100, the 18 heaviest native compute programs): 3.1 % fewer instructions weighted by their
+/// card time. Bit 4 stays opt-in: exact (`shared_dx9_product_factors_match_baseline`) and 3.5 %
+/// fewer VALU instructions over 29 compute programs, but 21 % more SALU, and in gameplay at native
+/// 2160p (WorldS 170, alternating) 28.83 and 29.03 FPS against 29.55 and 29.11 without it.
+const AMD_FLOAT_DEFAULT: u32 = 0b1101;
 
 /// The console instructions [`Lower::legacy_mul`] lowers: DX9 products and the multiply-adds
 /// made of one.
