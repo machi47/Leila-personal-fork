@@ -41,12 +41,16 @@
 //! An entry is translated by itself, so the layout before one entry is the
 //! layout after the entry before it without the layer keeping any
 //! ([`side`]):
-//! - SHADER_RESOURCE becomes GENERIC_READ, and an access SHADER_RESOURCE
-//!   in a read layout also has COPY_SOURCE, its sync COPY: a texture the
-//!   title's shaders read is one the layer's copies read too (frame
-//!   generation's copies of the upscaler's inputs, a cast view's copy),
-//!   with no barrier of the layer's. A list cannot bracket such a read: it
-//!   does not know the layout a texture has at its start.
+//! - A read layout and its access and sync pass as the title wrote them.
+//!   (They were widened to GENERIC_READ with COPY_SOURCE access and COPY
+//!   sync, so that the layer's copies could read any texture the title's
+//!   shaders read with no barrier of their own; on the RX 7900 XT that cost
+//!   an L2 flush and invalidation at about every target-to-read
+//!   transition, some 260 a native frame.) A copy of the layer's of a
+//!   title texture inside a list brackets itself from the layout the
+//!   texture has where it stands (`crate::host::HostList::layout_of_now`):
+//!   frame generation's copies of the upscaler's inputs, a cast view's
+//!   copy, the read-back items' copies.
 //! - Layout 31, the back buffer handed to the display (state 22), becomes
 //!   the common layout with any access: the layer reads the frame from it
 //!   there (`crate::host` `present`).
@@ -234,14 +238,6 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
                 (LAYOUT_COMMON, ACCESS_COMMON, with_copy(sync))
             }
         }
-        LAYOUT_SHADER_RESOURCE | LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ => {
-            let layout = if layout == LAYOUT_SHADER_RESOURCE { LAYOUT_GENERIC_READ } else { layout };
-            if access != ACCESS_NO_ACCESS && access & ACCESS_SHADER_RESOURCE != 0 {
-                (layout, access | ACCESS_COPY_SOURCE, with_copy(sync))
-            } else {
-                (layout, access, sync)
-            }
-        }
         _ => (layout, access, sync),
     };
     // The enhanced-barrier spec requires NONE to pair with NO_ACCESS and
@@ -414,10 +410,10 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
 /// subresource of title texture `texture` where a command of the title's
 /// in the list just used it with legacy state `last`
 /// (`crate::host::HostList::last_use`), by the layout that use needs: a
-/// target's, an unordered access view's, a written depth plane's. None
-/// where the layout holds the copy's read: any use that reads the texture
-/// through a shader's view ([`side`]), and unordered access to a depth
-/// texture, which is its twin's. (Not told apart: a depth view that
+/// target's, an unordered access view's, a written depth plane's, a
+/// shader view's (SHADER_RESOURCE, as the title's read barriers pass,
+/// [`side`]). None for unordered access to a depth texture, which is its
+/// twin's. (Not told apart: a depth view that
 /// writes the stencil plane alone, which has the depth plane in a read
 /// layout; a depth view that writes no plane and is not sampled, whose
 /// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
@@ -427,6 +423,7 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
         0x4 => LAYOUT_RENDER_TARGET,
         0x8 if !depth => LAYOUT_UNORDERED_ACCESS,
         0x10 => LAYOUT_DEPTH_STENCIL_WRITE,
+        0x40 | 0x80 | 0xC0 => LAYOUT_SHADER_RESOURCE,
         _ => return None,
     };
     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
@@ -1718,11 +1715,25 @@ mod tests {
 
         assert_eq!(
             side(LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE, false),
-            (LAYOUT_GENERIC_READ, ACCESS_NO_ACCESS, SYNC_NONE),
+            (LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE),
         );
         assert_eq!(
             side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
             (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE),
+        );
+    }
+
+    #[test]
+    fn shader_reads_pass_as_written() {
+        // No copy access or sync is added to a read: a copy of the layer's
+        // brackets itself.
+        assert_eq!(
+            side(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING, false),
+            (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING),
+        );
+        assert_eq!(
+            side(LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false),
+            (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
         );
     }
 

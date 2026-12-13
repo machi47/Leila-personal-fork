@@ -207,9 +207,11 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     // Copied at the list's first use of the view and again after a write
     // of the source in the list (its last use is then another than this
     // read). The copy stands where the title reads the view: the source in
-    // a layout shaders read it in, which holds a copy's read
-    // (`crate::barriers`); the view's own texture is one the title does
-    // not track, in the common layout, which holds the copy's write.
+    // a layout shaders read it in, which need not hold a copy's read
+    // (`crate::barriers`): each part is bracketed from the layout it has
+    // here to the copy source layout and back where it does not. The
+    // view's own texture is one the title does not track, in the common
+    // layout, which holds the copy's write.
     let written = crate::resource::host_side(source).is_some_and(|(copy, _)| list.uses(source, &copy, COPY_SOURCE));
     if !first && !written {
         return true;
@@ -275,13 +277,26 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     }
     // SAFETY: an open list and live resources; the buffer is as big as
     // the footprints and rests in the common state between copies.
+    let mut around = Vec::new();
+    if let Some((copy, _)) = crate::resource::host_side(source) {
+        for index in 0..through.parts.len() as u32 {
+            if let Some(l) = list.layout_of_now(&copy, index)
+                && !crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE)
+            {
+                around.push(crate::barriers::around(from, [index, 0, 0, 0, 0, 0], l, crate::barriers::ACCESS_COPY_SOURCE));
+            }
+        }
+    }
+    let (to_copy, back): (Vec<_>, Vec<_>) = around.into_iter().map(|[t, b]| (t, b)).unzip();
     unsafe {
         list.list
             .ResourceBarrier(&[crate::host::transition(buffer, common, written)]);
+        crate::barriers::record_textures(&list.list, &to_copy);
         for (index, (of_written, _)) in through.parts.iter().enumerate() {
             list.list
                 .CopyTextureRegion(&rows(of_written), 0, 0, 0, &part(from, index), None);
         }
+        crate::barriers::record_textures(&list.list, &back);
         list.list
             .ResourceBarrier(&[crate::host::transition(buffer, written, read)]);
         for (index, (_, of_read)) in through.parts.iter().enumerate() {

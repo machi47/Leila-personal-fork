@@ -947,11 +947,31 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     const COPY_SOURCE: u32 = 0x800;
     crate::list::uses(list, d.depth, COPY_SOURCE);
     crate::list::uses(list, d.vectors, COPY_SOURCE);
+    // The title's two textures are in the layouts it hands them to its
+    // upscaler in, which its shaders read: a read layout that need not hold
+    // a copy's read (`crate::barriers`), so each copy is bracketed from the
+    // layout its texture has here to the copy source layout and back.
+    let mut around = Vec::new();
+    for (title, host) in [(d.depth, &depth), (d.vectors, &vectors)] {
+        let layout = crate::resource::host_copy(title).and_then(|c| list.layout_now(&c).or_else(|| list.layout_of_now(&c, 0)));
+        match layout {
+            Some(l) if crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE) => {}
+            Some(l) => around.push(crate::barriers::around(host, crate::barriers::WHOLE, l, crate::barriers::ACCESS_COPY_SOURCE)),
+            None => {
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, Relaxed) {
+                    tracing::warn!("frame generation: an upscaler input's layout is not known here; its copy is left out (said once)");
+                }
+                return;
+            }
+        }
+    }
     crate::cardzones::own(list, CARD_INPUTS);
-    // SAFETY: an open host list; the title's two textures in the layouts
-    // it hands them to its upscaler in, which shaders read and so a copy
-    // may (`crate::barriers`); our two, which every list leaves in their
-    // state of rest.
+    let (to, back): (Vec<_>, Vec<_>) = around.into_iter().map(|[t, b]| (t, b)).unzip();
+    crate::barriers::record_textures(&list.list, &to);
+    // SAFETY: an open host list; the title's two textures in a layout that
+    // holds a copy's read (bracketed above where theirs did not); our two,
+    // which every list leaves in their state of rest.
     unsafe {
         list.list.ResourceBarrier(&[
             transition(&copies.depth, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -964,6 +984,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
             transition(&copies.vectors, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
         ]);
     }
+    crate::barriers::record_textures(&list.list, &back);
     list.hold(Box::new(copies.clone()));
     COPIED.fetch_add(1, Relaxed);
     let inputs = Inputs {
