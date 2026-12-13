@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Remaining measured levers are each <= ~0.1-0.2 ms: mip uploads from card memory (move mips.rs readbacks first); RT index-decode reuse for updates; remaining extra submissions (bottom-of-pipe 'ends' splits ~2 a frame, only needed when another queue waits). 60 FPS native 4K is not reachable by runtime work on the RX 7900 XT (power-bound, ~42 FPS theoretical ceiling); the user-side lever is the card's power limit.",
+  "next_action": "Largest remaining measured levers, each about 0.5-2 ms: (1) translated register pressure in the 8 programs that lose occupancy (find the lowering that inflates their live ranges; RGA before/after; in-game A/B); (2) DX9 product expansion (half the VALU excess; exact 1-op form unreachable through DXIL, pipeline blobs are references to the driver's global cache); (3) RGP instruction timing on FinalGather/TemporalResolve to confirm latency-bound at full occupancy.",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1656,5 +1656,17 @@
       ],
       "order": "7b6a327, 056a5ad, 7b6a327, 056a5ad"
     }
+  },
+  "cross_cutting_20261213": {
+    "question": "Owner: the remaining optimizations are not each under 1%; find the one across all passes. Tested every cross-cutting hypothesis the data allows; all native 3840x2160, no FG, Clancy 7b6a327, bench cutscene.",
+    "small_pass_overhead": "closed: GPA serialized GPUTime (g3-gpa, g4-sq): ~2000 samples a frame; the ~1800 under 20 us add to ~3.6 ms serialized (overlapping in real time); ~35 passes over 0.3 ms take 60-70% of the frame. No per-pass fixed cost of size.",
+    "texture_unit_reading_corrected": "R6-STATE per_pass_limits said big passes are bound by the texture/memory unit request rate. Corrected: clancy 475fe40 texel_path_bench (4x4 neighbourhood reads at 4K) puts RDNA3 texture loads at 9.0 texels a clock a CU (R32), 4.7 (64-bit), 3.6 (128-bit); the hot passes reach 2-3.5 lanes a clock a CU by their ISA census while TexUnitBusy reads ~91% on all of them. TexUnitBusy counts requests in flight, not throughput used: the passes are memory-latency bound, not texture-rate bound.",
+    "texel_path_bypass": "rejected by measurement (475fe40): raw buffer loads of the same texels are no faster than texture loads (R32 rows 11.1 / blocks 7.2 vs 9.0; RGBA16F 5.8/5.9 vs 4.7; RGBA32 3.4/3.7 vs 3.6; RGBA8 5.0/4.1 vs 4.7); stores equal (RGBA32 full-screen store 0.21 ms, DRAM-bound). Re-laying compute-only targets as buffers buys nothing.",
+    "occupancy": "gfx1100 occupancy from census c44 registers: the three heaviest programs (FinalGather x2, ScreenProbes TemporalResolve) are at the 16-wave maximum; translated registers cost 11% of waves time-weighted, all in 8 mid programs (~2.5 ms timed): 191ecaed -67%, c89f7bd3 -50%, 0a5ecfee -44%, 5cf00dc3 -38%, 6d7fe774 -38%, f22a76fc/03c01507/982f3ccc -25%. Bounded lever, not frame-wide.",
+    "valu_excess_by_opcode": "c44 time-weighted per console instruction: VALU issue host 1.507 vs console 0.669 (2.25x); DX9 product expansion (v_mul + v_min + v_cmp_neq + v_cndmask for each v_mul_legacy, 0.10) is ~half of the excess; the rest is spread thin (extra v_cndmask +0.12, v_add +0.04, v_fma +0.03, int compares +0.04, lane reads +0.02). No second large form.",
+    "layer_stages": "layer-owned passes (g4-sq serialized, a frame): FSR 4.1.2 3.10 ms (AMD's runtime, the title's own version), RT structure builds 0.91, depth twins 0.77, position copies 0.02; timed 0.59 + 0.33 outside FSR. Both previously shown required.",
+    "gpa_sq_counters": "GPA 4.4.1.3 exposes SQWGP<n>_SQ_PERF_SEL_{INSTS_VALU,INST_CYCLES_VALU,LEVEL_WAVES,WAVES,INSTS_TEX_*,...} with open flag 0x80 but they read 0 in game (g4-sq untimed) and every non-timestamp counter reads 0 in a standalone test (gpa::tests::sample_known_kernels, 75961df). Per-pass VALU busy is not obtainable this way; RGP instruction timing is the remaining direct source.",
+    "sampler_fix": "clancy 75961df: with card times on, layer lists marked in a sampled frame never ended their GPA list (session stuck, later triggers refused). Fixed.",
+    "conclusion": "No frame-wide cost of runtime origin beyond translation VALU (DX9 half measured at <= ~7% card time by the plain-multiply diagnostic) and ~0.9 ms of required layer stages. The hot passes are the title's own memory-latency-bound work at full occupancy. The ~42 FPS estimate for all runtime work stands; 60 FPS at native 4K max quality on this card needs the title's per-pixel work itself to cost less."
   }
 }
