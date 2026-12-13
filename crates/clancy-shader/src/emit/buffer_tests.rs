@@ -1257,6 +1257,50 @@ mod gpu {
             }
         }
 
+        /// DX9 products whose factors other products share (bit 4: one zero test a block for a
+        /// shared factor) give the bits of the two-compare baseline: every product, a constant
+        /// factor beside a shared one, and a multiply-accumulate made of one product.
+        #[test]
+        fn shared_dx9_product_factors_match_baseline() {
+            let mut body = Vec::new();
+            body.extend_from_slice(&v_mov_lit(8, 0x8000_0000)); // v8 = -0, the accumulator
+            body.push(vop2(0x07, 5, 2, vgpr(1))); // v5 = legacy(v1, v2)
+            body.push(vop2(0x07, 6, 3, vgpr(1))); // v6 = legacy(v1, v3): v1 shared
+            body.push(vop2(0x07, 7, 2, 244)); // v7 = legacy(2.0, v2): v2 shared, constant
+            body.push(vop2(0x06, 8, 3, vgpr(2))); // v8 += legacy(v2, v3): both shared
+            let mut cases = Vec::new();
+            for &a in &EDGE_F32 {
+                for &b in &EDGE_F32 {
+                    for &c in &EDGE_F32 {
+                        cases.push([a, b, c, 0]);
+                    }
+                }
+            }
+            for out in [5u8, 6, 7, 8] {
+                let mut shader = body.clone();
+                shader.push(vop1(0x01, 0, vgpr(out))); // v0 = the product
+                let base = eval_shader(0, &shader, &cases);
+                for mask in [16u32, 0b1_1101, 0b1_0101] {
+                    let fast = eval_shader(mask, &shader, &cases);
+                    assert_eq!(base.len(), fast.len());
+                    for ((backend, b_res), (_, f_res)) in base.iter().zip(fast.iter()) {
+                        for (case, (&g0, &g1)) in cases.iter().zip(b_res.iter().zip(f_res.iter())) {
+                            assert!(
+                                bits_match_nan_aware(g1, g0),
+                                "{backend} v{out} mask={mask:#b} {case:08x?}: fast={g1:#010x}, base={g0:#010x}"
+                            );
+                        }
+                    }
+                }
+            }
+            // bit 4 takes shared factors from the one-test minimum form (bit 3)
+            let mut probe = body.clone();
+            probe.push(vop1(0x01, 0, vgpr(6)));
+            let least = with_float_bits(8, || build_valu_cs(&probe).dxil);
+            let shared = with_float_bits(24, || build_valu_cs(&probe).dxil);
+            assert_ne!(least, shared, "bit 4 must change the lowering of shared DX9 product factors");
+        }
+
         #[test]
         fn all_bitmask_combinations_match_baseline_on_combined_shader() {
             // Exercises v_max_f32, v_min_f32, v_mul_legacy_f32, and med3(x, -1.0, 1.0) together.

@@ -587,6 +587,12 @@ struct Lower<'a> {
     lane_fail: HashMap<Value, Why>,
     vals: HashMap<Value, Val>,
     floats: HashMap<Value, V>,
+    /// How many DX9 products (`v_mul_legacy_f32` and the multiply-adds made of one) take each
+    /// value as a factor, over the program ([`Self::legacy_factor`]).
+    legacy_factors: HashMap<Value, u32>,
+    /// The zero test of a factor shared by DX9 products, by DXIL block and value
+    /// ([`Self::legacy_mul`]).
+    legacy_zero: HashMap<(usize, Value), V>,
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
@@ -2791,7 +2797,7 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
-        return bits & 0b111;
+        return bits & 0b11111;
     }
     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let bits = *ASKED.get_or_init(|| {
@@ -2810,7 +2816,8 @@ pub fn host_float_bits() -> u32 {
 }
 
 /// The float forms taken on an AMD host (`CLANCY_AMD_FLOAT`, a bitmask as `CLANCY_HOST_FLOAT`'s,
-/// and bit 3: one zero test for both factors of a DX9 product, [`Lower::legacy_mul`]); 0 on
+/// bit 3: one zero test for both factors of a DX9 product, and bit 4: one zero test a block
+/// for a factor shared by DX9 products, [`Lower::legacy_mul`]); 0 on
 /// other hosts. Each is the console's result on the card: bit 3 for any host (the minimum
 /// skips a NaN, so NaN * 0 still gives 0); bits 0 and 2 where the host's FMax/FMin order -0
 /// below +0 as the hardware does (`tests/native_float_forms.rs`).
@@ -2823,7 +2830,7 @@ fn amd_float_bits() -> u32 {
         std::env::var("CLANCY_AMD_FLOAT")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1101)
+            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b11101)
     })
 }
 
@@ -2832,6 +2839,10 @@ fn amd_float_bits() -> u32 {
 /// two variables, a constant zero and a clamp to constant bounds). Offline (RGA gfx1100, the 18
 /// heaviest native compute programs): 3.1 % fewer instructions weighted by their card time.
 const AMD_FLOAT_DEFAULT: u32 = 0b1101;
+
+/// The console instructions [`Lower::legacy_mul`] lowers: DX9 products and the multiply-adds
+/// made of one.
+const LEGACY_PRODUCTS: [&str; 3] = ["v_mul_legacy_f32", "v_mac_legacy_f32", "v_mad_legacy_f32"];
 
 #[cfg(test)]
 thread_local! {
@@ -3687,6 +3698,20 @@ impl<'a> Lower<'a> {
             lane_fail: HashMap::new(),
             vals: HashMap::new(),
             floats: HashMap::new(),
+            legacy_factors: {
+                let mut n = HashMap::new();
+                for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+                    if LEGACY_PRODUCTS.contains(&inst.name()) {
+                        for k in 0..2 {
+                            if let Some(v) = Lower::legacy_factor(inst, k) {
+                                *n.entry(v).or_insert(0u32) += 1;
+                            }
+                        }
+                    }
+                }
+                n
+            },
+            legacy_zero: HashMap::new(),
             block: vec![None; p.blocks.len()],
             cur: 0,
             bools: HashMap::new(),
@@ -6266,6 +6291,23 @@ impl<'a> Lower<'a> {
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
     }
 
+    /// The value factor `k` of DX9 product `inst` reads, when it is a whole register as read
+    /// (no sub-dword selection, no lane shuffle): products with the same one can share its zero
+    /// test ([`Self::legacy_mul`]).
+    fn legacy_factor(inst: &Inst, k: usize) -> Option<Value> {
+        let Fields::Valu(v) = &inst.fields else {
+            return None;
+        };
+        if Self::sdwa_src(inst, k).is_some() || (k == 0 && v.dpp.is_some()) {
+            return None;
+        }
+        match *v.src.get(k)? {
+            Operand::Vector { reg, .. } => inst.read(Reg::V(reg)),
+            Operand::Scalar { code, .. } if code != NULL => inst.read(Reg::S(code)),
+            _ => None,
+        }
+    }
+
     /// `0 × anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
     /// and `b` as [`Self::fsrc`] reads them.
     ///
@@ -6281,6 +6323,48 @@ impl<'a> Lower<'a> {
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);
+        // A factor shared with another DX9 product (bit 4, AMD) takes one zero test a block, and
+        // the product the union of its factors' tests: AMD's compiler keeps such a test once
+        // for all its products, where `min(|a|, |b|) == 0` is made again for every pair. RGA
+        // gfx1100 against the minimum form (bit 3) alone, time-weighted: 29 hot compute programs
+        // -3.5 % VALU instructions (+21 % SALU, the unions), 11 hot pixel programs -1.7 % VALU.
+        // The same result bits: `x == 0` for each factor is the two-compare baseline below. A
+        // normal non-zero constant factor needs no test.
+        if host_float_bits() & 16 != 0 {
+            let shared = |this: &Self, k: usize| {
+                (k != 0 || this.src0.is_none())
+                    .then(|| Self::legacy_factor(inst, k))
+                    .flatten()
+                    .filter(|v| this.legacy_factors.get(v).is_some_and(|&n| n > 1))
+            };
+            let keys = [shared(self, 0), shared(self, 1)];
+            if keys.iter().any(Option::is_some) {
+                let mut tests = Vec::with_capacity(2);
+                for (x, key) in [(a, keys[0]), (b, keys[1])] {
+                    if self.s.m.float_k(x).is_some_and(|k| k.is_normal()) {
+                        continue;
+                    }
+                    let test = match key.and_then(|v| self.legacy_zero.get(&(c, v)).copied()) {
+                        Some(t) => t,
+                        None => {
+                            let t = self.s.m.cmp(c, pred::OEQ, x, zero);
+                            if let Some(v) = key {
+                                self.legacy_zero.insert((c, v), t);
+                            }
+                            t
+                        }
+                    };
+                    tests.push(test);
+                }
+                let z = match tests[..] {
+                    [] => return m,
+                    [t] => t,
+                    [t, u] => self.s.m.bin(c, Bin::Or, t, u),
+                    _ => unreachable!(),
+                };
+                return self.s.m.select(c, z, zero, m);
+            }
+        }
         // NVIDIA host float fast-path (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4):
         // check only the non-constant factor when one factor is a finite non-zero constant;
         // for two dynamic operands fall through to the 2-compare baseline instead of emitting
