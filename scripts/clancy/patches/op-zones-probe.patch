@@ -1,0 +1,100 @@
+diff --git a/crates/clancy-gpu/src/list.rs b/crates/clancy-gpu/src/list.rs
+index 6032a25..4238c40 100644
+--- a/crates/clancy-gpu/src/list.rs
++++ b/crates/clancy-gpu/src/list.rs
+@@ -1246,6 +1246,20 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
+ 
+ /// Buffer to buffer: both are host memory, copied at submission (on the
+ /// card where a side is memory the GPU owns, [`copy_owned`]).
++/// PROBE (local measurement, not for commit): a card-time/GPA zone per clear,
++/// copy and resolve, and one for what follows it up to the next draw or dispatch.
++fn probe_op(list: &crate::host::HostList, kind: &'static str, res: Option<&windows::Win32::Graphics::Direct3D12::ID3D12Resource>, extra: u64, detail: impl FnOnce() -> String) {
++    // SAFETY: a live resource.
++    let d = res.map(|r| unsafe { r.GetDesc() });
++    let (w, h, f) = d.map_or((0u64, 0u64, 0u64), |d| (d.Width, u64::from(d.Height), d.Format.0 as u64));
++    let key = (kind.as_ptr() as u64) ^ (w << 8) ^ (h << 28) ^ (f << 48) ^ extra.rotate_left(17);
++    crate::cardzones::mark(list, key, || std::borrow::Cow::Owned(format!("op: {kind} {w}x{h} f{f} {}", detail())));
++}
++
++fn probe_after(list: &crate::host::HostList) {
++    crate::cardzones::own(list, "op: after a clear, copy or resolve, before a draw or dispatch");
++}
++
+ extern "system" fn copy_buffer_region(
+     this: This,
+     dst: This,
+@@ -1302,8 +1316,10 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
+         crate::texture::host_written(dst);
+         #[cfg(feature = "diagnostics")]
+         list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
++        probe_op(list, "copy resource", Some(to), 0, String::new);
+         // SAFETY: an open list and live textures.
+         unsafe { list.list.CopyResource(to, from) };
++        probe_after(list);
+     } else if let (Some((to, a)), Some((from, b))) = (
+         crate::resource::buffer_bytes(dst),
+         crate::resource::buffer_bytes(src),
+@@ -1338,6 +1354,29 @@ extern "system" fn copy_texture_region(
+     z: u32,
+     src: *const CopyLocation,
+     source_box: *const [u32; 6],
++) {
++    let list = host_list(this);
++    if let Some(list) = list {
++        // SAFETY: the title passes a whole location.
++        let (to, kind) = unsafe { dst.as_ref() }.map_or((std::ptr::null(), 9), |d| (d.resource, d.kind));
++        // SAFETY: as above.
++        let skind = unsafe { src.as_ref() }.map_or(9, |s| s.kind);
++        probe_op(list, "copy texture region", crate::resource::host_resource(to), u64::from(kind) * 16 + u64::from(skind), || format!("dst kind {kind} src kind {skind} box {}", !source_box.is_null()));
++    }
++    copy_texture_region_inner(this, dst, x, y, z, src, source_box);
++    if let Some(list) = list {
++        probe_after(list);
++    }
++}
++
++fn copy_texture_region_inner(
++    this: This,
++    dst: *const CopyLocation,
++    x: u32,
++    y: u32,
++    z: u32,
++    src: *const CopyLocation,
++    source_box: *const [u32; 6],
+ ) {
+     let _zone = clancy_tracy::zone_fine!("list: copy texture region");
+     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
+@@ -1749,6 +1788,7 @@ extern "system" fn resolve(
+             crate::resource::host_resource(src),
+         )
+     {
++        probe_op(list, "resolve", Some(to), 0, String::new);
+         use windows::Win32::Foundation::RECT;
+         use windows::Win32::Graphics::Direct3D12::{
+             D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
+@@ -1846,8 +1886,11 @@ extern "system" fn clear_rtv(
+     // SAFETY: an open list, a fresh view of a live texture.
+     unsafe {
+         uses(list, record.resource, RENDER_TARGET);
++        let bits = color.iter().fold(0u64, |h, c| h.rotate_left(13) ^ u64::from(c.to_bits()));
++        probe_op(list, "clear colour", Some(texture), bits ^ u64::from(count), || format!("to {color:?} rects {count}"));
+         list.list.ClearRenderTargetView(rtv, color, rects);
+     }
++    probe_after(list);
+ }
+ 
+ /// `ClearDepthStencilView(handle, flags, depth, stencil, count, rects)`;
+@@ -1896,11 +1939,13 @@ extern "system" fn clear_dsv(
+         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+     }
+     let dsv = host.dsv(texture, record.depth_desc().as_ref());
++    probe_op(list, "clear depth", Some(texture), u64::from(flags) ^ (u64::from(depth.to_bits()) << 4) ^ u64::from(count) << 40, || format!("flags {flags} depth {depth} stencil {stencil} rects {count}"));
+     // SAFETY: an open list, a fresh view of a live texture.
+     unsafe {
+         list.list
+             .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags as i32 & 3), depth, stencil, rects)
+     };
++    probe_after(list);
+ }
+ 
+ /// `CopyMemoryToMemoryX(destination, source, size, flags)`: GPU addresses

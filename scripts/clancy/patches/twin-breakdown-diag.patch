@@ -1,0 +1,99 @@
+diff --git a/crates/clancy-gpu/src/barriers.rs b/crates/clancy-gpu/src/barriers.rs
+index c7a0e0b..9d0482d 100644
+--- a/crates/clancy-gpu/src/barriers.rs
++++ b/crates/clancy-gpu/src/barriers.rs
+@@ -1130,6 +1130,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
+         for (_, at, twin, sub) in read.twins.iter().filter(|t| t.0) {
+             list.twin_in(&read.copies[*at], twin, *sub);
+         }
++        #[cfg(feature = "diagnostics")]
++        for (texture, &(at, _)) in read.textures.iter().zip(&read.says) {
++            stats::layout_now(read.copies[at].texture.as_raw() as usize, texture.layout[1]);
++        }
+         // (The list holds the textures from here: `HostList::stated`.)
+         read.textures.clear();
+         read.copies.clear();
+@@ -1460,6 +1464,50 @@ pub(crate) mod stats {
+ 
+     use super::Global;
+ 
++    /// Twin copies by their texture's shape, range and way (diagnostics).
++    pub(crate) static TWIN_SEEN: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
++
++    /// Counts one twin copy of `depth`'s subresources `sub`, `colour` the way into the twin,
++    /// `written` whether the depth texture took a layout it may be written in since its last
++    /// twin copy (None: no copy before).
++    pub(crate) fn twin_seen(depth: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, sub: [u32; 6], colour: bool, stencil: bool, written: Option<bool>) {
++        // SAFETY: a live texture.
++        let d = unsafe { depth.GetDesc() };
++        let key = format!(
++            "{} {}x{}x{} mips {} f{} sub {:?}{} written {}",
++            if colour { "in" } else { "out" },
++            d.Width,
++            d.Height,
++            d.DepthOrArraySize,
++            d.MipLevels,
++            d.Format.0,
++            sub,
++            if stencil { " stencil" } else { "" },
++            match written { None => "first", Some(true) => "yes", Some(false) => "no" },
++        );
++        *TWIN_SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(key).or_default() += 1;
++    }
++
++    /// Depth textures (and others) by host pointer: whether they took a layout they may be
++    /// written in since their last twin copy (diagnostics).
++    static WRITTEN_SINCE: Mutex<Option<HashMap<usize, bool>>> = Mutex::new(None);
++
++    /// A title barrier left texture `at` in `layout`.
++    pub(crate) fn layout_now(at: usize, layout: u32) {
++        // Read-only layouts: GENERIC_READ, DEPTH_STENCIL_READ, SHADER_RESOURCE, COPY_SOURCE,
++        // RESOLVE_SOURCE, SHADING_RATE_SOURCE and the queue-specific read layouts.
++        let read_only = matches!(layout, 1 | 5 | 6 | 7 | 9 | 11 | 19 | 21 | 22 | 25 | 27 | 28);
++        if !read_only {
++            WRITTEN_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(at, true);
++        }
++    }
++
++    /// At a twin copy of texture `at`: whether it took a writable layout since the last one
++    /// (None: never seen), and it is counted as not written from here.
++    pub(crate) fn written_since(at: usize) -> Option<bool> {
++        WRITTEN_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(at, false)
++    }
++
+     pub(crate) const CALLS: usize = 0;
+     pub(crate) const BUFFER_ENTRIES: usize = 1;
+     pub(crate) const TEXTURE_ENTRIES: usize = 2;
+@@ -1586,6 +1634,13 @@ pub(crate) mod stats {
+             c[TWINS_OUT],
+             c[TWINS_NOT],
+         );
++        {
++            let seen = TWIN_SEEN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
++            let mut seen: Vec<(String, u64)> = seen.into_iter().collect();
++            seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
++            let text: Vec<String> = seen.iter().take(24).map(|(k, n)| format!("{k}: {:.2}", *n as f64 / frames)).collect();
++            tracing::debug!("  twin copies per frame, by texture, range and way: {}", text.join("; "));
++        }
+         {
+             let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+             let other = MOVED_OTHER.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+diff --git a/crates/clancy-gpu/src/host.rs b/crates/clancy-gpu/src/host.rs
+index 4fe8200..6593813 100644
+--- a/crates/clancy-gpu/src/host.rs
++++ b/crates/clancy-gpu/src/host.rs
+@@ -12274,6 +12274,14 @@ impl HostList {
+             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+             named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
+         }
++        #[cfg(feature = "diagnostics")]
++        crate::barriers::stats::twin_seen(
++            &depth.texture,
++            sub,
++            colour,
++            twin.through.is_some(),
++            crate::barriers::stats::written_since(depth.texture.as_raw() as usize),
++        );
+         crate::cardzones::own(self, "layer: depth textures and their twins");
+         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
+         record_twin_copy(&self.list, depth, twin, sub, colour);
