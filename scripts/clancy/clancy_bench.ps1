@@ -3,6 +3,9 @@ param(
     [int]$WorldS = 240,
     [int]$MaxS = 4200,
     [int]$NoWorldS = 240,
+    [int]$GpaAt = 0,
+    [int]$GpaEvery = 20,
+    [int]$GpaCount = 4,
     [switch]$Capture,
     [string]$Script = 'D:\Dev\leila-out\clancy_input.txt',
     [string]$SetList = '',
@@ -38,6 +41,7 @@ $env:CLANCY_SKIP_INTRO = '1'
 $env:CLANCY_INPUT_SCRIPT = $Script
 # Screenshots on demand only: CLANCY_CAPTURE saves the next presented frame when a file named `now` appears in the folder.
 foreach ($kv in ($SetList.Split(';') | Where-Object { $_ })) { $k, $v = $kv.Split('=', 2); Set-Item -Path "env:$k" -Value $v }
+if ($GpaAt -gt 0) { $env:CLANCY_GPA_TRIGGER = "$run\gpa-trigger"; $env:CLANCY_GPA_OUT = "$run\gpa.csv"; $gpaNext = $GpaAt; $gpaLeft = $GpaCount }
 if ($Capture) { New-Item -ItemType Directory -Force "$run\shots" | Out-Null; $env:CLANCY_CAPTURE = "$run\shots" }
 Get-ChildItem env: | Where-Object { $_.Name -like 'CLANCY_*' } | ForEach-Object { "$($_.Name)=$($_.Value)" } | Set-Content "$run\env.txt"
 $exe = $Exe
@@ -90,6 +94,10 @@ while (-not $p.HasExited) {
             New-Item -ItemType Directory -Force "$run\card-times" | Out-Null
             Copy-Item $cardCsv "$run\card-times\$([int64]$nowMs).csv"
         }
+    }
+    if ($GpaAt -gt 0 -and $world -and $gpaLeft -gt 0) {
+        $gat = [int]((Get-Date) - $world).TotalSeconds
+        if ($gat -ge $gpaNext) { New-Item -ItemType File -Force "$run\gpa-trigger" | Out-Null; "GPA sample asked at world+$gat s" | Add-Content "$run\bench.log"; $gpaNext += $GpaEvery; $gpaLeft -= 1 }
     }
     if ($Capture -and $world) {
         $at = [int]((Get-Date) - $world).TotalSeconds

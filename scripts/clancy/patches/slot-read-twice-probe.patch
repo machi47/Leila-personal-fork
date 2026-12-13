@@ -1,0 +1,45 @@
+diff --git a/crates/clancy-shader/src/emit/lower.rs b/crates/clancy-shader/src/emit/lower.rs
+index ee059f3..3bd1007 100644
+--- a/crates/clancy-shader/src/emit/lower.rs
++++ b/crates/clancy-shader/src/emit/lower.rs
+@@ -2533,6 +2533,10 @@ pub fn set_native_half(on: bool) {
+ }
+ 
+ /// Whether [`set_native_half`] said the host's half operations are the console's.
++/// Measurement builds only: every table descriptor's slot read twice, the second read behind
++/// the first ([`Lower::heap_slot`]); what one dependent scalar load more costs in game. Off.
++const SLOT_READ_TWICE: bool = false;
++
+ pub(super) fn native_half() -> bool {
+     NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
+ }
+@@ -11302,7 +11306,28 @@ impl<'a> Lower<'a> {
+                     &[h, byte, iu, mask, align],
+                 );
+                 let f = self.s.m.extract(c, r, 0);
+-                self.as_int(f)
++                let slot = self.as_int(f);
++                if !SLOT_READ_TWICE {
++                    return slot;
++                }
++                // Measurement build only (SLOT_READ_TWICE): the same list entry read again behind
++                // the first read: its offset, or the next entry's where the word is 0x7FFFFFFE,
++                // which no list word is (heap slots are below 2^21; words with CONSTANTS_IN_HEAP
++                // have bit 31): one dependent scalar load more before each table descriptor.
++                let (never, four) = (self.s.m.i32(0x7FFF_FFFE), self.s.m.i32(4));
++                let is = self.s.m.cmp(c, pred::EQ, slot, never);
++                let next = self.s.m.bin(c, Bin::Add, byte, four);
++                let byte2 = self.s.m.select(c, is, next, byte);
++                let r2 = self.s.op(
++                    c,
++                    "rawBufferLoad.f32",
++                    Attr::ReadOnly,
++                    self.s.t.res_ret,
++                    139,
++                    &[h, byte2, iu, mask, align],
++                );
++                let f2 = self.s.m.extract(c, r2, 0);
++                self.as_int(f2)
+             }
+             RootType::ResourceHeap => match super::shader::view_title_limit() {
+                 0 => index,
