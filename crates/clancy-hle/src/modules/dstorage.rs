@@ -723,6 +723,14 @@ fn work(scheduler: &'static Scheduler) {
             clancy_gpu::mips::landed(into, result.is_ok());
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+        if let Ok(served) = &result {
+            clancy_gpu::overlay::perf::note_streamed(match served {
+                Served::Stored => 0,
+                Served::Decoded if job.request.options & BCPACK != 0 => 1,
+                Served::Decoded => 2,
+                _ => 3,
+            });
+        }
         // Release the file handle before taking the scheduler lock and before
         // `Lanes::finish` publishes status completion.
         job.request.release_file();

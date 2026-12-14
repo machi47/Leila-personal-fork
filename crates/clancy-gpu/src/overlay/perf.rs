@@ -21,6 +21,25 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+/// Storage requests served so far (`clancy_hle`'s DirectStorage): BCPack textures from the
+/// decoded-result store, BCPack decoded on the processor, zlib alone inflated, and plain.
+static STREAMED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// A storage request was served as [`STREAMED`]'s `kind`; every 5,000 the counts are logged.
+pub fn note_streamed(kind: usize) {
+    let Some(n) = STREAMED.get(kind) else { return };
+    n.fetch_add(1, Ordering::Relaxed);
+    let [stored, bcpack, zlib, plain] = streamed();
+    if (stored + bcpack + zlib + plain) % 5000 == 0 {
+        tracing::info!(stored, bcpack_decoded = bcpack, zlib, plain, "storage requests so far");
+    }
+}
+
+/// [`STREAMED`]'s counts.
+pub fn streamed() -> [u64; 4] {
+    STREAMED.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
 /// The panel's size: off, small or medium.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
@@ -629,6 +648,13 @@ mod sampler {
             }
             if !copied.is_nan() {
                 rows.push(line(text("perf.copies"), format!("{copied:.0} MB/frame"), Tone::Value));
+            }
+            // Streamed textures: BCPack ones from the decoded-result store, and those decoded on
+            // the processor while playing (none once the store is filled: `clancy dstorage-prefill`).
+            let [stored, bcpack, ..] = crate::overlay::perf::streamed();
+            if stored + bcpack > 0 {
+                let tone = if bcpack > 0 { Tone::Fixed } else { Tone::Value };
+                rows.push(line("Textures", format!("{stored} stored, {bcpack} decoded"), tone));
             }
             // What the picture is: the size the game renders at (while
             // DLSS or FSR upscaled in the last 2 s, with its share of the
