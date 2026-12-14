@@ -1688,5 +1688,25 @@
     "bench_measures_cutscenes": "2026-12-13: every Leila and Clancy bench window (clancy_analyze --world 66, 66-166 s after the first 500-draw frame; Leila analyze --gameplay) measured the opening live-rendered cutscenes (Lucia prison scenes, Chapter I flyover, Gone Fishing opening) and the X-hold skips between them, not gameplay. A/B directions hold; absolute FPS and change sizes are cutscene numbers (letterboxed 13 % black, no traffic, constant cuts). The 115 s / 125 s freezes fall on skip points. Gameplay route in progress (gx1-explore: leila-out/clancy_input_explore2.txt, WorldS 330, shots every 10 s, stick probes after the last skip).",
     "task_manager_gpu_reading": "Windows GPU Engine counters (Task Manager's source) read 0 % on every engine of clancy.exe while it renders (Get-Counter on gx1-explore at world+45 s: 3d 0, compute 0, copy 0.1), while card timestamps in the same setup log 26-29 ms of programs per 33-35 ms frame. Task Manager cannot judge GPU load for this runtime; use card times or the in-game F9 overlay.",
     "binary_routes_closed": "No supported route puts rewritten machine code under a D3D12 pipeline: CachedPSO blobs are 954-byte references (hashes only); AMD's shader-analyzer extension returns the ELF but has no create-from-binary; the driver verifies its own on-disk pipeline cache contents and refuses a modified entry (pipeline creation fails). Getting past that check would mean working around a driver integrity protection and changing global driver state: closed for good, not pursued further. The DX9 product stays at the DXIL floor; only proofs (range/uniformity) can shrink it."
+  },
+  "plain_multiply_gameplay_20261214": {
+    "what": "CLANCY_AMD_FLOAT=77 (every DX9 product a plain multiply) against the default, clancy 3c7eaa2, CLANCY_CARD_TIMES=0, PIPELINE_HOLD=drawn, boat route (clancy_input_boat.txt), order warm/plain/def/plain/def",
+    "window": "world+277..289: the first 12 s of control on open water, the same scene in all four runs (draws/frame 4182..4297). Later the throttled boat goes to different places each run (control comes at world+249..275), so longer windows do not compare",
+    "fps": {
+      "gb2-plain": 31.82,
+      "gb3-def": 29.12,
+      "gb4-plain": 30.22,
+      "gb5-def": 29.11
+    },
+    "result": "plain 31.02 against 29.12 FPS: +6.5 %, -2.1 ms a frame (cutscene series 2026-12-13: +5.4 %)",
+    "shots": "24 gameplay shots: no NaN signature (dark lone pixels: 1 in a plain shot of mangroves, 35 bright ones there are leaves); stray pixels as many in both arms",
+    "risk": "in the 7 hot compute programs 19.0 % of console DX9 products (22.8 % time-weighted) take a factor written by v_rcp/v_rsq/v_log/v_exp, where 0 x inf can happen (normalize of a zero vector): there plain gives NaN for the console 0. Not seen in any shot; not ruled out",
+    "next": "exact form kept only for products fed by rcp/rsq/log/exp, plain for the rest (one translator change, a full pipeline rebuild)"
+  },
+  "dstorage_prefill_20261214": {
+    "what": "clancy dstorage-prefill (clancy a2f45a0 + 1026e34): decodes every BCPack texture named by the .ttpf packs RDS5 tables into the decoded-result store ahead of play",
+    "table": "8-byte entries: bytes 0-2 offset/256, bytes 3-5 bits 2-4 BCPack format, bit 5 zlib alone, bits 6-23 running decoded total in 4 KiB mod 2^18, bytes 6-7 >>4 unused tail. Matches all 19,267 requests the title made",
+    "packs": "57 packs, 1,026,829 entries: 108,606 BCPack (16.8 GB decoded), 918,223 zlib alone (134.8 GB decoded; not kept: inflating is cheaper than reading 4x the bytes), 5 raw",
+    "run": "88,931 decoded (14.3 GB) in 27 s, 1 failed (shared_minigame000 maps: a table row past the file end); store now 108,605 entries, 16.8 GB"
   }
 }
