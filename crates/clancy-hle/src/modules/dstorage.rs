@@ -35,8 +35,11 @@ use clancy_formats::bcpack::{self, Tables};
 use clancy_gpu::mips::Destination;
 
 mod destinations;
+mod prefill;
 mod stats;
 mod store;
+
+pub use prefill::{Prefilled, prefill};
 
 use stats::{Phase, Served, Stamp};
 

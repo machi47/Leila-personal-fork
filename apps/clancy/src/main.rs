@@ -284,6 +284,23 @@ enum Command {
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
     },
+    /// Decode every BCPack texture of the title's `.ttpf` packs into the
+    /// decoded-result store (`<cache>/dstorage`) ahead of play, so streamed
+    /// textures are read from the store while the title runs, not decoded.
+    /// What the store holds already is skipped.
+    DstoragePrefill {
+        /// The title's folder (default: `CLANCY_GAME_DIR`).
+        game: Option<PathBuf>,
+        /// Only packs whose path contains one of these (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Decoding threads (default: every logical core).
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
+        /// Count what would be decoded and its size; decode nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The release check of the shader cache's key (docs/shader-cache.md): translate every
     /// shader container found (default: the game directory, `CLANCY_GAME_DIR`) for each host
     /// profile, compare each program's output with the last run's and write the manifest the
@@ -493,6 +510,17 @@ fn main() -> Result<()> {
                 clancy_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+        }
+        Command::DstoragePrefill { game, only, jobs, dry_run } => {
+            let cfg = clancy_core::Config::load()?;
+            let game = game
+                .or_else(|| cfg.game_dir.clone())
+                .ok_or_else(|| anyhow::anyhow!("name the title's folder or set CLANCY_GAME_DIR"))?;
+            let workers = jobs.map_or_else(|| std::thread::available_parallelism().map_or(8, std::num::NonZeroUsize::get), std::num::NonZeroUsize::get);
+            let done = clancy_hle::modules::dstorage::prefill(&game, cfg.cache_subdir("dstorage")?, workers, &only, dry_run)
+                .map_err(anyhow::Error::msg)?;
+            println!("{done:?}");
+            Ok(())
         }
         Command::ShaderManifest {
             paths,

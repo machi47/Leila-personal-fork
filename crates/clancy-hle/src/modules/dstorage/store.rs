@@ -215,6 +215,32 @@ fn enqueue_entry(store: &Store, writing: &AtomicBool, entry: Entry) -> bool {
     true
 }
 
+/// For [`super::prefill`]: `Some(true)` once the store has read its index,
+/// `Some(false)` while it reads it, `None` when it is not open or failed.
+pub(crate) fn ready() -> Option<bool> {
+    match STATE.load(Acquire) {
+        READY => Some(true),
+        LOADING => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether entries are still taken: no write failed, and neither the cap
+/// nor the drive's free space was reached.
+pub(crate) fn taking() -> bool {
+    WRITING.load(Acquire) && !FULL.load(Relaxed) && STATE.load(Acquire) != FAILED
+}
+
+/// Decoded bytes kept for the writer and not yet written.
+pub(crate) fn pending() -> u64 {
+    PENDING.load(Relaxed)
+}
+
+/// The store's entries and the end of its data file.
+pub(crate) fn size() -> (u64, u64) {
+    (ENTRIES.load(Relaxed), DATA_END.load(Relaxed))
+}
+
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
@@ -807,6 +833,30 @@ impl Wanted<'_> {
         } else {
             READER.with(|cell| cell.borrow_mut().return_scratch(std::mem::take(&mut record)));
             Err(Unread::Bad)
+        }
+    }
+
+    /// Whether the store's index names this request: a look at the index, no
+    /// read of the record ([`super::prefill`]).
+    pub(crate) fn held(&self) -> bool {
+        STORE.get().is_some_and(|store| store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(&self.key))
+    }
+
+    /// [`Self::keep`] that waits for room in the writer's queue instead of
+    /// dropping the result: for [`super::prefill`], which decodes faster than
+    /// one writer stores. `None` once nothing more is taken (a write failed,
+    /// the cap or the drive's free space was reached).
+    pub(crate) fn keep_waiting(&self, bytes: &[u8]) -> Option<Kept> {
+        let n = bytes.len() as u64;
+        loop {
+            if !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED || FULL.load(Relaxed) {
+                return None;
+            }
+            if PENDING.fetch_add(n, Relaxed) + n <= QUEUE_BYTES.max(n) {
+                return Some(Kept(bytes.to_vec()));
+            }
+            PENDING.fetch_sub(n, Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
