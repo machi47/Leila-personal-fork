@@ -1337,6 +1337,32 @@ mod gpu {
             assert_ne!(least, shared, "bit 4 must change the lowering of shared DX9 product factors");
         }
 
+        // Bit 7 with bit 6: a DX9 product whose factor can be an infinity made of finite values
+        // (here 1 / 0, carried by a move) keeps the exact form; the others are plain.
+        #[test]
+        fn bit7_keeps_the_exact_product_where_a_factor_can_be_infinite() {
+            let body = [
+                vop1(0x2A, 5, vgpr(1)),    // v5 = rcp(v1)
+                vop1(0x01, 6, vgpr(5)),    // v6 = v5
+                vop2(0x07, 0, 2, vgpr(6)), // v0 = legacy_mul(v6, v2)
+            ];
+            let cases: Vec<[u32; 4]> =
+                EDGE_F32.iter().flat_map(|&a| EDGE_F32.iter().map(move |&b| [a, b, 0, 0])).collect();
+            let base = eval_shader(0, &body, &cases);
+            let guarded = eval_shader(0b1100_0000, &body, &cases);
+            for ((backend, b_res), (_, g_res)) in base.iter().zip(guarded.iter()) {
+                for (&[a, b, ..], (&g0, &g1)) in cases.iter().zip(b_res.iter().zip(g_res.iter())) {
+                    assert!(
+                        bits_match_nan_aware(g1, g0),
+                        "{backend} bits 6+7 ({a:#010x}, {b:#010x}): got {g1:#010x}, exact {g0:#010x}"
+                    );
+                }
+            }
+            // bit 6 alone multiplies plainly: rcp(0) x 0 is NaN there
+            let plain = eval_shader(0b0100_0000, &body, &cases);
+            assert!(plain.iter().all(|(_, r)| r.iter().any(|&g| f32::from_bits(g).is_nan())));
+        }
+
         #[test]
         fn all_bitmask_combinations_match_baseline_on_combined_shader() {
             // Exercises v_max_f32, v_min_f32, v_mul_legacy_f32, and med3(x, -1.0, 1.0) together.

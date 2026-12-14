@@ -590,6 +590,9 @@ struct Lower<'a> {
     /// How many DX9 products (`v_mul_legacy_f32` and the multiply-adds made of one) take each
     /// value as a factor, over the program ([`Self::legacy_factor`]).
     legacy_factors: HashMap<Value, u32>,
+    /// The values that can be an infinity made of finite inputs ([`inf_values`]), with AMD float
+    /// bits 6 and 7 ([`Self::legacy_mul`]).
+    inf: HashSet<Value>,
     /// The zero test of a factor shared by DX9 products, by DXIL block and value
     /// ([`Self::legacy_mul`]).
     legacy_zero: HashMap<(usize, Value), V>,
@@ -2797,7 +2800,7 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
-        return bits & 0b111111;
+        return bits & 0b1111_1111;
     }
     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let bits = *ASKED.get_or_init(|| {
@@ -2817,8 +2820,9 @@ pub fn host_float_bits() -> u32 {
 
 /// The float forms taken on an AMD host (`CLANCY_AMD_FLOAT`, a bitmask as `CLANCY_HOST_FLOAT`'s,
 /// bit 3: one zero test for both factors of a DX9 product, bit 4: one zero test a block
-/// for a factor shared by DX9 products, and bit 6: every DX9 product as a plain multiply, not
-/// exact, [`Lower::legacy_mul`]); 0 on
+/// for a factor shared by DX9 products, bit 6: every DX9 product as a plain multiply, not
+/// exact, and bit 7 with bit 6: the exact form kept where a factor can be an infinity made of
+/// finite values, [`Lower::legacy_mul`]); 0 on
 /// other hosts. Each is the console's result on the card: bit 3 for any host (the minimum
 /// skips a NaN, so NaN * 0 still gives 0); bits 0 and 2 where the host's FMax/FMin order -0
 /// below +0 as the hardware does (`tests/native_float_forms.rs`).
@@ -2831,7 +2835,7 @@ fn amd_float_bits() -> u32 {
         std::env::var("CLANCY_AMD_FLOAT")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1011101)
+            .map_or(AMD_FLOAT_DEFAULT, |b| b & 0b1101_1101)
     })
 }
 
@@ -2847,6 +2851,52 @@ const AMD_FLOAT_DEFAULT: u32 = 0b1101;
 /// The console instructions [`Lower::legacy_mul`] lowers: DX9 products and the multiply-adds
 /// made of one.
 const LEGACY_PRODUCTS: [&str; 3] = ["v_mul_legacy_f32", "v_mac_legacy_f32", "v_mad_legacy_f32"];
+
+/// Instructions that make an infinity of finite inputs: a reciprocal or a reciprocal square
+/// root of 0, a logarithm of 0, an exponential or a division past the float range.
+const INF_MAKERS: [&str; 9] = [
+    "v_rcp_f32",
+    "v_rcp_iflag_f32",
+    "v_rcp_legacy_f32",
+    "v_rsq_f32",
+    "v_rsq_legacy_f32",
+    "v_log_f32",
+    "v_log_legacy_f32",
+    "v_exp_f32",
+    "v_div_fixup_f32",
+];
+
+/// Instructions whose result is one of their sources unchanged (or the larger of two): an
+/// infinity read is written on.
+const INF_KEEPERS: [&str; 6] =
+    ["v_mov_b32", "v_cndmask_b32", "v_readfirstlane_b32", "v_readlane_b32", "v_max_f32", "v_max_legacy_f32"];
+
+/// The values of `p` that can be an infinity made of finite inputs: those an [`INF_MAKERS`]
+/// instruction writes, and what moves, selects, maxima and phis make of them.
+fn inf_values(p: &Program) -> HashSet<Value> {
+    let mut set = HashSet::new();
+    for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+        if INF_MAKERS.contains(&inst.name()) {
+            set.extend(inst.writes.iter().map(|w| w.1));
+        }
+    }
+    loop {
+        let before = set.len();
+        for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+            if INF_KEEPERS.contains(&inst.name()) && inst.reads.iter().any(|r| set.contains(&r.1)) {
+                set.extend(inst.writes.iter().map(|w| w.1));
+            }
+        }
+        for phi in p.blocks.iter().flat_map(|b| &b.phis) {
+            if phi.args.iter().any(|a| set.contains(a)) {
+                set.insert(phi.value);
+            }
+        }
+        if set.len() == before {
+            return set;
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -3715,6 +3765,7 @@ impl<'a> Lower<'a> {
                 }
                 n
             },
+            inf: if host_float_bits() & 0b1100_0000 == 0b1100_0000 { inf_values(p) } else { HashSet::new() },
             legacy_zero: HashMap::new(),
             block: vec![None; p.blocks.len()],
             cur: 0,
@@ -6338,9 +6389,15 @@ impl<'a> Lower<'a> {
         // Every DX9 product as the plain one (bit 6, AMD, opt-in): one multiply where the exact
         // forms below take three or four. Not the console's result where a factor is a zero and
         // the other an infinity or a NaN (NaN for 0) or a negative non-zero (-0 for +0); the
-        // hand-written replacements (`shaders/replace`) multiply plainly too.
+        // hand-written replacements (`shaders/replace`) multiply plainly too. With bit 7 a product
+        // with a factor that can be an infinity made of finite values ([`inf_values`]: 1 / 0,
+        // rsq(0) of a zero vector's length) keeps the exact form, where 0 x inf comes up: in the
+        // hot compute programs 19 % of the products, 23 % time-weighted (2026-12-13).
         if host_float_bits() & 64 != 0 {
-            return m;
+            let inf = |k| Self::legacy_factor(inst, k).is_some_and(|v| self.inf.contains(&v));
+            if host_float_bits() & 128 == 0 || !(inf(0) || inf(1)) {
+                return m;
+            }
         }
         let zero = self.s.m.f32(0);
         // A factor shared with another DX9 product (bit 4, AMD) takes one zero test a block, and
