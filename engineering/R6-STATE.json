@@ -1708,5 +1708,11 @@
     "table": "8-byte entries: bytes 0-2 offset/256, bytes 3-5 bits 2-4 BCPack format, bit 5 zlib alone, bits 6-23 running decoded total in 4 KiB mod 2^18, bytes 6-7 >>4 unused tail. Matches all 19,267 requests the title made",
     "packs": "57 packs, 1,026,829 entries: 108,606 BCPack (16.8 GB decoded), 918,223 zlib alone (134.8 GB decoded; not kept: inflating is cheaper than reading 4x the bytes), 5 raw",
     "run": "88,931 decoded (14.3 GB) in 27 s, 1 failed (shared_minigame000 maps: a table row past the file end); store now 108,605 entries, 16.8 GB"
+  },
+  "inf_guarded_plain_20261214": {
+    "what": "clancy ec2cdfd: AMD float bit 7 with bit 6 (CLANCY_AMD_FLOAT=205) keeps the exact DX9 product where a factor can be an infinity of finite values (rcp/rsq/log/exp/div_fixup results and their moves, selects, maxima, phis); plain elsewhere. Card + WARP test: rcp(0) x 0 is 0 with 205, NaN with 77",
+    "census": "RGA gfx1100 static instructions of the 29 hot compute programs (c44), time-weighted against the default (13): 77 plain -12.8 %, 205 guarded -9.5 % (keeps ~3/4 of the saving). Lane transfers (SGPR spills) unchanged by either. Hand-ported replacements (2dc364df, 34fb51b8, 940c2635, f22a76fc, 6d7fe774, 191ecaed) unchanged: they multiply plainly already",
+    "static_bloat_caveat": "translated/console static ratios (fd465200 45x) are mostly the driver unrolling loops (fd465200: 924 DXIL instructions, 3 loops -> 21,032 ISA); not executed work, not a target by itself",
+    "next": "runtime A/B 205 against 13 on ec2cdfd (warm-up each, then alternating, gameplay window world+277..289, runs stop at world+292); then a CARD_TIMES=1 gameplay profile to pick the next program"
   }
 }
