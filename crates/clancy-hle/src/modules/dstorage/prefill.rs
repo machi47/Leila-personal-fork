@@ -21,9 +21,10 @@ use super::{BCPACK, Request, store};
 
 /// A `.ttpf` pack's table ("RDS5"): a 24-byte header with the entry count at
 /// byte 4, then 8 bytes an entry in file order. Bytes 0-2: the entry's offset
-/// in 256-byte units. Bytes 3-5: bits 0-5 the request's options shifted
-/// left by one (the BCPack format in their bits 1-4; 0: not BCPack; only
-/// BCPack alone was seen), bits 6-23 the running total of
+/// in 256-byte units. Bytes 3-5: bits 2-4 the BCPack format (1, 3, 4, 5, 6,
+/// 7; 0: none), bit 5 zlib alone (a `78 da` stream that inflates to the
+/// decoded size; 918,223 of the 1,026,829 entries, which the store does not
+/// keep), bits 6-23 the running total of
 /// decoded bytes in 4 KiB units, modulo 2^18. Bytes 6-7: bits 4-15 the
 /// unused bytes at the end of the entry's slot. An entry's sizes are the
 /// differences to the next entry, so the last one has none and is left out.
@@ -58,7 +59,9 @@ pub(crate) fn entries(head: &[u8]) -> Option<Vec<Entry>> {
     for i in 0..count.saturating_sub(1) {
         let (offset, decoded, unused) = field(i);
         let (next, next_decoded, _) = field(i + 1);
-        let options = u64::from(decoded & 63) >> 1;
+        // Bits 2-4: the BC format (the request's options bits 1-4 hold it); bit 5: zlib alone.
+        let kind = decoded & 63;
+        let options = u64::from(kind >> 2 & 7) << 1 | u64::from(kind >> 5 & 1);
         let source = next.checked_sub(offset).and_then(|s| s.checked_sub(unused)).unwrap_or(0);
         let destination = ((next_decoded >> 6).wrapping_sub(decoded >> 6) & ((1 << 18) - 1)) as u64 * 4096;
         if options & BCPACK == 0 || options & !BCPACK != 0 || source == 0 || destination == 0 {
@@ -202,14 +205,19 @@ pub fn prefill(game: &Path, cache: PathBuf, workers: usize, only: &[String], dry
                             continue;
                         }
                         source.resize(e.source_size as usize, 0);
-                        if source_file.seek_read(&mut source, e.offset).ok() != Some(source.len()) {
-                            failed.fetch_add(1, Relaxed);
+                        let got = source_file.seek_read(&mut source, e.offset);
+                        if got.as_ref().ok() != Some(&source.len()) {
+                            if failed.fetch_add(1, Relaxed) < 4 {
+                                println!("  read failed: {e:?}: {got:?}");
+                            }
                             continue;
                         }
                         let mut out = vec![0u8; e.destination_size as usize];
                         let bc = ((e.options & BCPACK) >> 1) as u8;
-                        if clancy_formats::bcpack::decode(bc, &source, &mut out, tables).is_err() {
-                            failed.fetch_add(1, Relaxed);
+                        if let Err(why) = clancy_formats::bcpack::decode(bc, &source, &mut out, tables) {
+                            if failed.fetch_add(1, Relaxed) < 4 {
+                                println!("  decode failed: {e:?}: {why}");
+                            }
                             continue;
                         }
                         let Some(kept) = wanted.keep_waiting(&out) else {
@@ -287,6 +295,14 @@ mod tests {
         assert_eq!(list[0].destination_size, 256 * 4096);
         assert_eq!(list[0].options, 14);
         assert_eq!(list[0].source_size, 256 * 256 - 1);
+    }
+
+    // Kind 32 is zlib alone (left out: the store keeps BCPack only); kind 16 is BC4.
+    #[test]
+    fn zlib_alone_left_out() {
+        let head = table(&[(0x10, (1 << 6) | 32, 0), (0x20, (9 << 6) | 16, 0), (0x30, (17 << 6) | 4, 0)]);
+        let list = entries(&head).unwrap();
+        assert_eq!(list, vec![Entry { offset: 0x2000, source_size: 4096, destination_size: 8 * 4096, options: 8 }]);
     }
 
     #[test]
