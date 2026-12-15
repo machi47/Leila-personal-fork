@@ -1731,7 +1731,9 @@
     "tests": "clancy-gpu 725, clancy-hle 501, clancy-shader 181 pass",
     "gameplay_ab": "gh11 merged 31.26, gh21 r6 31.30, gh31 merged 31.52, gh41 r6 31.27 FPS (boat window world+277..289, CARD_TIMES=0, AMD_FLOAT=205, same pre-merge replacement folder r6\\bin\\shader-replace): merged 31.39 vs 31.29, equal within noise; shots clean",
     "note": "bench exes are copied into r6\\bin and read r6\\bin\\shader-replace; the merge's own compiled replacements (upstream changed 63 sources) are snapshotted in r6\\sr-191 and used by the next runs via CLANCY_SHADER_REPLACE",
-    "next": "power tuning A/B (power limit +15 %, max GPU voltage 1060 mV) on the merged build with sr-191; then play build -> merged (452dba1 + sr-191, AMD_FLOAT=205), old kept as bin-4009ed4"
+    "next": "power tuning A/B (power limit +15 %, max GPU voltage 1060 mV) on the merged build with sr-191; then play build -> merged (452dba1 + sr-191, AMD_FLOAT=205), old kept as bin-4009ed4",
+    "replacements": "the merge's own compiled replacements (sr-191) at stock: gp21/gp41 31.28/31.45 against gh merged with the pre-merge folder 31.26/31.52: equal",
+    "play_build": "play\\bin = clancy 452dba1 + sr-191, launcher CLANCY_AMD_FLOAT=205 (was 4009ed4 with the default float mode); old build kept as play\\bin-4009ed4"
   },
   "constant_reads_finding_20261215": {
     "program": "compute 776d835d, top gameplay item 1.27 ms (gt1): console 3258 instructions, host 5255 (205); VALU at parity (2158 vs 2075, hot inner loop 179 vs 184); the excess is scalar: SALU +514, SMEM +264, v_readlane/writelane 234 vs 22 (SGPR spills of descriptors), waits +194",
@@ -1739,5 +1741,12 @@
     "slot_form_static": "776d835d with constants in the slot form: 5258 -> 4840 instructions, hot inner loop 428 -> 364 (SALU 68->40, SMEM 78->53, spills 5->0), outer loop spills 62->37; VALU unchanged",
     "switch": "CLANCY_SLOT_CONSTANTS=1 (uncommitted, r6-on-191 working tree): translator emits the dword as the view slot, offset 0; runtime makes a raw view per bind at 16-byte alignment (fed heap) in place of the in-heap word; keyed as a LATER_SWITCH (unset keeps keys)",
     "next": "census of the gameplay-hot translated compute set (gt1 top 30, 6.5 ms) both forms; then a runtime A/B (warm-up each arm, CPU cost of the per-bind views included)"
+  },
+  "gpu_tuning_20261215": {
+    "asked": "owner 2026-12-15: power limit +15 % and undervolt, alongside the 1.9.1 merge",
+    "tool": "D:\\Dev\\clancy-bench\\tuning\\od8.py (ADL Overdrive8 via ctypes: fixed-size Init/Current_Setting_Get; the X2 forms answer -9 on this driver), pm_log.py / pm_window.py (board W, clocks, mV, hotspot over the window)",
+    "runs": "gp11 tuned 32.93, gp21 stock 31.28, gp31 tuned 33.02, gp41 stock 31.45 FPS (merged 452dba1 + sr-191, AMD_FLOAT=205, boat window world+277..289, CARD_TIMES=0)",
+    "result": "power limit +15 %, max GPU voltage 1060 mV: 32.98 against 31.37 FPS, +5.1 %, -1.56 ms a frame. Window means: 2.87 GHz / 400 W / 0.99 V / hotspot 104-105 C tuned; 2.63 GHz / 350 W / 0.94 V / 95 C stock. No device errors, shots clean",
+    "applied": "play launcher re-applies it before each start (ADL settings do not survive a reboot); bench A/Bs stay at stock"
   }
 }
