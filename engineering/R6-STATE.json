@@ -1739,8 +1739,10 @@
     "program": "compute 776d835d, top gameplay item 1.27 ms (gt1): console 3258 instructions, host 5255 (205); VALU at parity (2158 vs 2075, hot inner loop 179 vs 184); the excess is scalar: SALU +514, SMEM +264, v_readlane/writelane 234 vs 22 (SGPR spills of descriptors), waits +194",
     "cause": "a table constant view is read in the in-heap form: rawBufferLoad at (word<<4)+K through the heap view. RGA (AMD DX12 compiler, gfx1100) never uses register+immediate offsets for scalar buffer loads: each read gets its own s_lshl4_add and SGPR, no merging (shape test: bounded base and structured index forms the same); a zero-base slot view gets immediate offsets and merged b256 loads",
     "slot_form_static": "776d835d with constants in the slot form: 5258 -> 4840 instructions, hot inner loop 428 -> 364 (SALU 68->40, SMEM 78->53, spills 5->0), outer loop spills 62->37; VALU unchanged",
-    "switch": "CLANCY_SLOT_CONSTANTS=1 (uncommitted, r6-on-191 working tree): translator emits the dword as the view slot, offset 0; runtime makes a raw view per bind at 16-byte alignment (fed heap) in place of the in-heap word; keyed as a LATER_SWITCH (unset keeps keys)",
-    "next": "census of the gameplay-hot translated compute set (gt1 top 30, 6.5 ms) both forms; then a runtime A/B (warm-up each arm, CPU cost of the per-bind views included)"
+    "switch": "clancy 9500c85 (r6-on-191): CLANCY_SLOT_CONSTANTS=1. Translator takes a table constant view's list word as the slot of a raw view beginning at its constants (offset 0); host makes that view at a bind (16-byte start, own bytes, zeros past them as the console range check gives) in place of the in-heap word. Keyed only when set (LATER_SWITCHES)",
+    "census": "gameplay-hot translated compute (gt1 top 30, 6.52 ms): -3.6 % time-weighted, nearly all SALU (776d835d -8.0, be6ce5d8 -6.6, 8bbcbda6 -7.8, 9938c251 -10.8, 39f0e9ae +7.4 by driver unrolling); mesh+pixel pairs (top 12, 4.2 ms): -1.4 %",
+    "gameplay_ab": "gs11 slot 31.63, gs21 heap 31.14, gs31 slot 31.54, gs41 heap 31.45 (and gp21/gp41 heap 31.28/31.45 same config): slot 31.59 against heap 31.33, +0.8 % (-0.26 ms), per-bind views included; warm-up and runs without device errors; shots alike",
+    "decision": "kept as an opt-in switch, set in the play launcher (play build -> clancy 9500c85, keys 9544de1bb5094ab5, same replacements as sr-191)"
   },
   "gpu_tuning_20261215": {
     "asked": "owner 2026-12-15: power limit +15 % and undervolt, alongside the 1.9.1 merge",
@@ -1748,5 +1750,9 @@
     "runs": "gp11 tuned 32.93, gp21 stock 31.28, gp31 tuned 33.02, gp41 stock 31.45 FPS (merged 452dba1 + sr-191, AMD_FLOAT=205, boat window world+277..289, CARD_TIMES=0)",
     "result": "power limit +15 %, max GPU voltage 1060 mV: 32.98 against 31.37 FPS, +5.1 %, -1.56 ms a frame. Window means: 2.87 GHz / 400 W / 0.99 V / hotspot 104-105 C tuned; 2.63 GHz / 350 W / 0.94 V / 95 C stock. No device errors, shots clean",
     "applied": "play launcher re-applies it before each start (ADL settings do not survive a reboot); bench A/Bs stay at stock"
+  },
+  "next_leads_20261215": {
+    "exec_merge_selects": "9a33a94e (0.31 ms): under AMD_FLOAT=77 still +4,300 compare/selects over the console (v_cndmask 4706 vs 680, v_cmp_ne_i32 708 vs 0): per-lane values merged under scalar loop conditions where the console relied on EXEC masking; a translator-design item",
+    "inf_guard_range": "9a33a94e under 205 keeps ~1,430 exact DX9 products (v_min_f32 1544 vs 110 under 77): factors from 1/(fma(a,b,1))-style reciprocals; a proof that the divisor is not zero would let them go plain"
   }
 }
