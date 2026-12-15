@@ -103,6 +103,11 @@ const KNOWN_ENDS: &[KnownEnd] = &[
         what_helps: "set Streaming budget to Automatic in the launcher (never below it); on 6 GB and 8 GB cards play as Series S and lower Texture detail instead",
     },
     KnownEnd {
+        rvas: &[0x4da6315],
+        cause: "the title could not read its own data: the drive the game is on stopped answering, or a game file is damaged (the read that failed is named below, and in play.log as `dstorage: request failed`)",
+        what_helps: "if the drive stopped answering, check its cable or USB port and its health, or move the game to another drive; if a file is damaged, restore it from a complete game package, and test the PC's memory if it comes back",
+    },
+    KnownEnd {
         rvas: &[0x2215c35, WATCHDOG_TRAP],
         cause: "the title's 30-second watchdog ended the run because its main loop stood still (usually pipelines compiling for the first time, or a slow disk)",
         what_helps: "start again: the pipelines compiled so far are kept. CLANCY_STACKS_AT_KILL=1 shows what stood still; CLANCY_TITLE_WATCHDOG=0 tells the watchdog to quit",

@@ -177,6 +177,37 @@ pub fn holds(at: u64, len: u64) -> bool {
     at.wrapping_sub(base) < size
 }
 
+/// Whether `[start, end)` has a byte in the range of pieces' addresses: it
+/// starts there, or starts below it and runs into it.
+#[inline]
+pub(crate) fn meets(start: u64, end: u64) -> bool {
+    meets_range(start, end, RANGE[0].load(Relaxed), RANGE[1].load(Relaxed))
+}
+
+/// [`meets`] for the range `[base, base + size)`.
+fn meets_range(start: u64, end: u64, base: u64, size: u64) -> bool {
+    size != 0 && start < end && end > base && start < base.saturating_add(size)
+}
+
+#[cfg(test)]
+mod meets_tests {
+    use super::meets_range;
+
+    #[test]
+    fn an_ask_meets_the_pieces_range_when_any_of_its_bytes_is_in_it() {
+        let (base, size) = (0x7000_0000, 0x1_0000);
+        assert!(meets_range(base, base + 1, base, size));
+        assert!(meets_range(base + size - 1, base + size + 8, base, size));
+        // Below it, running into it: met; ending at its first byte: not.
+        assert!(meets_range(base - 0x40, base + 1, base, size));
+        assert!(!meets_range(base - 0x40, base, base, size));
+        // Past it, empty, or no range at all: not.
+        assert!(!meets_range(base + size, base + size + 1, base, size));
+        assert!(!meets_range(base + 2, base + 2, base, size));
+        assert!(!meets_range(base, base + 1, base, 0));
+    }
+}
+
 /// The classes of buffer objects a piece is counted by: the vtables of a
 /// buffer placed in a streamed resource (`gbuf_place_from_resource`) and of
 /// a vertex buffer (`gbuf_vertex_buffer_create`; in the arena, a vertex
@@ -998,19 +1029,52 @@ const READERS: [&str; 6] = ["fills", "constant views", "rectangles", "vertex hea
 /// where a program was declared to write the piece: its bytes on the card
 /// are not the system copy's), else `at`.
 pub(crate) fn readable(at: u64, len: u64, reader: Reader) -> u64 {
+    readable_live(at, len, reader).0
+}
+
+/// A piece whose system copy is read later than it was looked up (at a
+/// submission): its address and which making of it it was.
+#[derive(Clone, Copy)]
+pub(crate) struct LivePiece {
+    address: u64,
+    id: u64,
+}
+
+impl LivePiece {
+    /// Runs `read` over `[from, from + len)` of the piece's system copy if
+    /// it is still the piece looked up (not released, not made again) and
+    /// the bytes lie in what its copy uses; None otherwise. The pieces'
+    /// lock is held through `read`, and the streaming allocator releases a
+    /// block's pieces ([`released`]) before it decommits the block or hands
+    /// it out again, so the bytes read are this piece's, not the next
+    /// owner's. `read` must not take the allocator's lock.
+    pub(crate) fn read<T>(self, from: usize, len: usize, read: impl FnOnce() -> T) -> Option<T> {
+        let g = state();
+        let p = g.as_ref()?.pieces.get(&self.address)?;
+        let end = from.checked_sub(p.system)?.checked_add(len)?;
+        if p.id != self.id || end > p.used {
+            return None;
+        }
+        Some(read())
+    }
+}
+
+/// [`readable`], with the piece `at` lies in where it is a piece's address
+/// (for a read made later: [`LivePiece::read`]).
+pub(crate) fn readable_live(at: u64, len: u64, reader: Reader) -> (u64, Option<LivePiece>) {
     if !holds(at, len) {
-        return at;
+        return (at, None);
     }
     let g = state();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
-        return at;
+        return (at, None);
     };
     add(READS + reader as usize, 1);
     if p.written {
         add(READS_WRITTEN + reader as usize, 1);
     }
-    p.system as u64 + (at - a)
+    (p.system as u64 + (at - a), Some(LivePiece { address: *a, id: p.id }))
 }
 
 /// [`readable`] for a piece no program was declared to write: None for

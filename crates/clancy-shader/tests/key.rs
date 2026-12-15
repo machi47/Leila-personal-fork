@@ -79,6 +79,12 @@ fn the_host_settings_name_every_switch_and_follow_the_host() {
     for name in clancy_shader::SWITCHES {
         assert!(settings.contains(&format!(" {name}=")), "{name} missing from {settings}");
     }
+    // The later switches, unset, leave the settings as they were.
+    for name in clancy_shader::LATER_SWITCHES {
+        if std::env::var_os(name).is_none() {
+            assert!(!settings.contains(&format!(" {name}=")), "{name} in {settings}");
+        }
+    }
     let before = key::host_signature();
     clancy_shader::emit::set_host_nvidia(true);
     let nvidia = key::host_signature();

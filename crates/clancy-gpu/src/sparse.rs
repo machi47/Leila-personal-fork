@@ -497,7 +497,10 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     let now = crate::host::now_us();
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
-    // Whether a chunk of the pieces' buffers is among those mapped (module comment).
+    // Whether a chunk of the pieces' buffers is among those mapped (module comment), or among
+    // the idle ones unmapped from a buffer still alive: the copy queue goes on writing that
+    // buffer's other chunks, and its writes after this are to wait for the unmapping as for a
+    // mapping (an ended buffer gets no more writes).
     let mut geometry = false;
     // Whether any mapping or unmapping is of the pieces' buffers, which the copy queue writes.
     let mut geometry_any = false;
@@ -535,6 +538,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
+            geometry |= e.class == Class::Geometry;
             geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });

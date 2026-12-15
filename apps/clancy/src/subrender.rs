@@ -623,6 +623,14 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 /// `CLANCY_SUBRENDER_WORKERS` asks for, else `most`.
 fn asked(most: usize) -> Option<usize> {
     let Ok(text) = std::env::var("CLANCY_SUBRENDER_WORKERS") else {
+        // On an RX 9000 card (RDNA 4) the added threads made every lit window of the towers go
+        // dark together for a frame every few seconds at night; with the title's own five they
+        // do not (a player's RX 9060 XT; the same on RX 9070 XT cards). `CLANCY_SUBRENDER_WORKERS`
+        // still asks for more there.
+        if most > BUILT && clancy_gpu::amdgen::first_card_is_rdna4() {
+            tracing::info!("recording threads: the title's own {BUILT} on an RX 9000 card (more made the towers' lit windows blink at night; CLANCY_SUBRENDER_WORKERS asks for more)");
+            return None;
+        }
         return (most > BUILT).then_some(most);
     };
     match text.trim().parse::<usize>() {

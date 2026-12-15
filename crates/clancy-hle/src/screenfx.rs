@@ -1,5 +1,6 @@
 //! The title's screen effects that can be turned off, build 1.0.2.1 only:
-//! the settings' `vignette`, `film_grain` and `lens_flares` rows.
+//! the settings' `vignette`, `film_grain`, `lens_flares` and
+//! `depth_of_field` rows.
 //!
 //! Once a frame the title builds its post-processing settings from the
 //! frame's time-of-day values (one `f32` a variable) and the vignettes asked
@@ -16,7 +17,14 @@
 //!   bottom and sides) white, which is its default;
 //! - the film grain: `postfx_noise` 0, which is its default (what the title
 //!   itself has where no time of day gives it one);
-//! - the lens flares: `postfx_lens_flares_intensity` 0.
+//! - the lens flares: `postfx_lens_flares_intensity` 0;
+//! - the depth of field: the lens all but closed (`postfx_dof_fnumber`
+//!   [`CLOSED`]), its blur then far under a pixel. The builder hands the
+//!   frame's lens to the camera's, which mixes its own f-number with the
+//!   time of day's by the variable before the three others of the lens
+//!   (0x298: 0 the camera's, 1 the time of day's), aiming and in scenes
+//!   too: 1 here, so the camera's is not used. The focus and the focal
+//!   length are left as they are.
 //!
 //! How a variable's index is known: the title's table of them (0x1465d9a20,
 //! 24 bytes a variable: its index, its name's hash, its default) has the
@@ -59,6 +67,12 @@ const VIGNETTE: &[Neutral] = &[
 const FILM_GRAIN: &[Neutral] = &[(0x28f, 1, 0.0)];
 /// `postfx_lens_flares_intensity`.
 const LENS_FLARES: &[Neutral] = &[(0x33c, 1, 0.0)];
+/// An f-number no lens has: the blur goes by one over it (the title's own
+/// default is 8).
+const CLOSED: f32 = 1000.0;
+/// How much of the f-number is the time of day's rather than the camera's,
+/// and `postfx_dof_fnumber`.
+const DEPTH_OF_FIELD: &[Neutral] = &[(0x298, 1, 1.0), (0x29b, 1, CLOSED)];
 
 /// A screen effect of the title's with a row of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,10 +80,11 @@ pub enum Effect {
     Vignette,
     FilmGrain,
     LensFlares,
+    DepthOfField,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 3] = [Effect::Vignette, Effect::FilmGrain, Effect::LensFlares];
+    pub const ALL: [Effect; 4] = [Effect::Vignette, Effect::FilmGrain, Effect::LensFlares, Effect::DepthOfField];
 
     /// The variables that leave it out, and their values.
     const fn neutral(self) -> &'static [Neutral] {
@@ -77,12 +92,13 @@ impl Effect {
             Effect::Vignette => VIGNETTE,
             Effect::FilmGrain => FILM_GRAIN,
             Effect::LensFlares => LENS_FLARES,
+            Effect::DepthOfField => DEPTH_OF_FIELD,
         }
     }
 }
 
 /// Whether each effect is left out, by its place in [`Effect::ALL`].
-static OFF: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static OFF: [AtomicBool; Effect::ALL.len()] = [const { AtomicBool::new(false) }; Effect::ALL.len()];
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static RETURN_STUB: AtomicUsize = AtomicUsize::new(0);
 
@@ -117,7 +133,7 @@ pub fn is_off(effect: Effect) -> bool {
 
 /// The effects of `off` (by their place in [`Effect::ALL`]) that are left
 /// out.
-fn left_out(off: [bool; 3]) -> impl Iterator<Item = Effect> {
+fn left_out(off: [bool; Effect::ALL.len()]) -> impl Iterator<Item = Effect> {
     Effect::ALL.into_iter().filter(move |&e| off[e as usize])
 }
 
@@ -186,7 +202,7 @@ unsafe extern "C" fn building(regs: *mut Regs) {
     let base = BASE.load(Ordering::Acquire);
     let values = (base + VALUES) as *mut f32;
     let stub = RETURN_STUB.load(Ordering::Acquire);
-    if off == [false; 3] || stub == 0 {
+    if off == [false; Effect::ALL.len()] || stub == 0 {
         return;
     }
     UNDER_WAY.with_borrow_mut(|under_way| {
@@ -231,13 +247,13 @@ unsafe extern "C" fn built(_rax: u64, back_to: *mut u64) {
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
     if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
-        tracing::warn!("screen effects: not for this build, the vignette, film grain and lens flares options do nothing");
+        tracing::warn!("screen effects: not for this build, the vignette, film grain, lens flares and depth of field options do nothing");
         return;
     }
     let stub = match callhook::after_stub(built) {
         Ok(stub) => stub,
         Err(e) => {
-            tracing::warn!(error = %e, "screen effects: no return stub, the vignette, film grain and lens flares options do nothing");
+            tracing::warn!(error = %e, "screen effects: no return stub, the vignette, film grain, lens flares and depth of field options do nothing");
             return;
         }
     };
@@ -245,8 +261,8 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     RETURN_STUB.store(stub, Ordering::Release);
     // SAFETY: the caller's promise; the bytes are checked to be that call first.
     match unsafe { callhook::redirect_call(base + BUILD_CALL_SITE, base + BUILDER, building) } {
-        Ok(()) => tracing::info!("screen effects: hook installed (F10: vignette, film grain, lens flares)"),
-        Err(e) => tracing::warn!(error = %e, "screen effects: not hooked, the vignette, film grain and lens flares options do nothing"),
+        Ok(()) => tracing::info!("screen effects: hook installed (F10: vignette, film grain, lens flares, depth of field)"),
+        Err(e) => tracing::warn!(error = %e, "screen effects: not hooked, the vignette, film grain, lens flares and depth of field options do nothing"),
     }
 }
 
@@ -302,12 +318,22 @@ mod tests {
     }
 
     #[test]
+    fn the_depth_of_field_is_the_f_number_and_whose_it_is() {
+        // The camera's lens takes `camera + (time of day - camera) * weight`
+        // for its f-number: a weight of 1 leaves nothing of the camera's.
+        assert_eq!(Effect::DepthOfField.neutral(), &[(0x298, 1, 1.0), (0x29b, 1, CLOSED)]);
+        for camera in [1.4f32, 8.0, 22.0] {
+            assert_eq!(camera + (CLOSED - camera) * 1.0, CLOSED);
+        }
+    }
+
+    #[test]
     fn several_effects_off_together_all_come_back() {
         let before = values();
         let mut now = before.clone();
         let mut saved = Vec::new();
-        let off = [true, false, true];
-        assert_eq!(left_out(off).collect::<Vec<_>>(), [Effect::Vignette, Effect::LensFlares]);
+        let off = [true, false, true, true];
+        assert_eq!(left_out(off).collect::<Vec<_>>(), [Effect::Vignette, Effect::LensFlares, Effect::DepthOfField]);
         for effect in left_out(off) {
             // SAFETY: an array holding every index named.
             unsafe { neutralise(now.as_mut_ptr(), effect.neutral(), &mut saved) };
@@ -317,7 +343,7 @@ mod tests {
         // SAFETY: as above.
         unsafe { put_back(now.as_mut_ptr(), &mut saved) };
         assert_eq!(now, before);
-        assert_eq!(left_out([false; 3]).count(), 0, "nothing is left out by default");
+        assert_eq!(left_out([false; 4]).count(), 0, "nothing is left out by default");
     }
 
     #[test]

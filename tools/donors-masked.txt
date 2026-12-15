@@ -1,0 +1,3 @@
+# Words (one a line, case ignored) the supporters list shows as their first letter and
+# asterisks, in names and messages.
+buceta

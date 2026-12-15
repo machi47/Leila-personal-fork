@@ -768,7 +768,8 @@ pub fn written(address: usize, len: usize, event: Event) {
 
 /// The layer itself wrote title memory `[at, at + len)` on the CPU (a value
 /// a title list writes when it has run, what a card wrote put back, a title
-/// copy carried out in memory: `crate::watch::our_write`,
+/// copy carried out in memory, a file or storage read into it:
+/// `crate::watch::our_write`, `crate::watch::write_told`,
 /// `crate::queue::Written`): what of it lies in the fed heap goes up to the
 /// card buffer as an announcement does, since title memory is the truth of
 /// every byte the CPU writes there.

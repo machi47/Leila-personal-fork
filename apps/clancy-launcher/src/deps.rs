@@ -7,6 +7,9 @@
 //! - `bin\fsr\`: AMD FidelityFX SDK v2.4.0's loader, upscaler and frame generation (AMD's
 //!   GitHub, `signedbin`);
 //! - `bin\dlss\`: NVIDIA DLSS v310.9.16 (NVIDIA's GitHub), on a PC with an NVIDIA card;
+//! - `bin\dlss-<version>\`: an older DLSS upscaler of [`DLSS_OLDER`], when the Graphics page
+//!   asks for it, with the frame generation of `bin\dlss\` beside it (NGX finds both in the
+//!   folder `CLANCY_DLSS_PATH` names);
 //! - `bin\xess\`: Intel XeSS frame generation and XeLL from the XeSS SDK v3.0.2 (Intel's GitHub
 //!   release; the whole package, 73 MB, of which two DLLs and Intel's license are kept), when asked.
 //!
@@ -30,10 +33,22 @@ const FSR_FILES: [(&str, &str); 3] = [
     ("amd_fidelityfx_upscaler_dx12.dll", "AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE"),
     ("amd_fidelityfx_framegeneration_dx12.dll", "E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6"),
 ];
+/// The DLSS fetched by default, and the older upscalers that can be picked in its place (the
+/// SHA-256 of each `nvngx_dlss.dll`, all signed by NVIDIA): 310.5.3, the first of the second
+/// transformer model's presets (M); 3.7.20, the last of the convolutional model, lighter on RTX
+/// 20 and 30 cards.
+pub const DLSS_VERSION: &str = "310.9.16";
+pub const DLSS_OLDER: [(&str, &str); 2] = [
+    ("310.5.3", "8707E53B26C68C606B98BF31C223485FF30D310A261B1A36D48B2EAABC1507EC"),
+    ("3.7.20", "0D5560F8C09E23BCA5FF6922E41FE70FEFBEE2ED9D0D613EA3F12EF971D2D81B"),
+];
 const DLSS_BASE: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/";
-const DLSS_FILES: [(&str, &str); 2] = [
+/// Upscaling, frame generation and Ray Reconstruction (1.9: Ray Reconstruction too, which the
+/// F10 switch had no file for).
+const DLSS_FILES: [(&str, &str); 3] = [
     ("nvngx_dlss.dll", "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E"),
     ("nvngx_dlssg.dll", "8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7"),
+    ("nvngx_dlssd.dll", "B49435AE346F227FEAFE7BBE937D88277EA0EE7323975EC06488F377FDB46CEE"),
 ];
 
 const XESS_URL: &str = "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip";
@@ -68,6 +83,8 @@ pub enum Set {
     Agility,
     Fsr,
     Dlss,
+    /// The older DLSS upscaler [`DLSS_OLDER`]`[n]`.
+    DlssOlder(usize),
     Xess,
     Sdl,
     Streamline,
@@ -227,6 +244,30 @@ pub fn install(bin: &Path, set: Set, progress: &Progress) -> Result<Vec<String>>
                 done.push(format!("SDL3 3.4.22: installed in {} (SHA-256 checked)", dir.display()));
             }
         }
+        Set::DlssOlder(n) => {
+            let (version, sha) = DLSS_OLDER[n];
+            let dir = bin.join(format!("dlss-{version}"));
+            std::fs::create_dir_all(&dir)?;
+            let to = dir.join("nvngx_dlss.dll");
+            if has_sha(&to, sha) {
+                done.push(format!("DLSS {version}: already in place"));
+            } else {
+                let url = format!("https://raw.githubusercontent.com/NVIDIA/DLSS/v{version}/lib/Windows_x86_64/rel/nvngx_dlss.dll");
+                save_checked(&url, &to, sha, &say)?;
+                if !signed_by(&to, "NVIDIA Corporation") {
+                    let _ = std::fs::remove_file(&to);
+                    bail!("nvngx_dlss.dll {version} is not signed by NVIDIA Corporation");
+                }
+                done.push(format!("DLSS {version}: nvngx_dlss.dll installed (signed, SHA-256 checked)"));
+            }
+            // Frame generation and Ray Reconstruction from the newest, beside it.
+            for name in ["nvngx_dlssg.dll", "nvngx_dlssd.dll"] {
+                let from = bin.join("dlss").join(name);
+                if from.is_file() {
+                    std::fs::copy(&from, dir.join(name)).with_context(|| format!("copying {} into {}", from.display(), dir.display()))?;
+                }
+            }
+        }
         Set::Fsr | Set::Dlss => {
             let (sub, base, files, who, label) = match set {
                 Set::Fsr => ("fsr", FSR_BASE, &FSR_FILES[..], "Advanced Micro Devices", "FSR"),
@@ -251,4 +292,52 @@ pub fn install(bin: &Path, set: Set, progress: &Progress) -> Result<Vec<String>>
     }
     let _ = std::fs::remove_dir_all(&temp);
     Ok(done)
+}
+
+#[cfg(test)]
+mod older_dlss_tests {
+    use super::*;
+
+    /// With `CLANCY_TEST_DLSS_FETCH` set: the newest DLSS's three files are fetched from NVIDIA and
+    /// checked, and a folder that lacks only Ray Reconstruction's gets that one alone.
+    #[test]
+    fn the_newest_dlss_is_fetched_and_a_missing_file_alone_completed() {
+        if std::env::var_os("CLANCY_TEST_DLSS_FETCH").is_none() {
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("clancy-dlss-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        let progress: Progress = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let lines = install(&bin, Set::Dlss, &progress).unwrap();
+        assert_eq!(lines.iter().filter(|l| l.contains("installed")).count(), 3, "{lines:?}");
+        std::fs::remove_file(bin.join("dlss").join("nvngx_dlssd.dll")).unwrap();
+        let lines = install(&bin, Set::Dlss, &progress).unwrap();
+        assert_eq!(lines.iter().filter(|l| l.contains("installed")).count(), 1, "{lines:?}");
+        assert!(bin.join("dlss").join("nvngx_dlssd.dll").is_file());
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    /// With `CLANCY_TEST_DLSS_FETCH` set: each older DLSS is fetched from NVIDIA, checked, and the
+    /// newest's frame generation copied beside it (downloads about 100 MB).
+    #[test]
+    fn older_dlss_upscalers_are_fetched_checked_and_given_frame_generation() {
+        if std::env::var_os("CLANCY_TEST_DLSS_FETCH").is_none() {
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("clancy-dlss-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(bin.join("dlss")).unwrap();
+        std::fs::write(bin.join("dlss").join("nvngx_dlssg.dll"), b"fg").unwrap();
+        let progress: Progress = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        for (n, (version, _)) in DLSS_OLDER.iter().enumerate() {
+            let lines = install(&bin, Set::DlssOlder(n), &progress).unwrap();
+            assert!(lines[0].contains("installed"), "{lines:?}");
+            let dir = bin.join(format!("dlss-{version}"));
+            assert_eq!(std::fs::read(dir.join("nvngx_dlssg.dll")).unwrap(), b"fg");
+            // Again: kept, not fetched.
+            let lines = install(&bin, Set::DlssOlder(n), &progress).unwrap();
+            assert!(lines[0].contains("already"), "{lines:?}");
+        }
+        let _ = std::fs::remove_dir_all(&bin);
+    }
 }

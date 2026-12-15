@@ -75,6 +75,38 @@ pub(crate) fn driver_version(umd: i64) -> String {
     format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xffff, (v >> 16) & 0xffff, v & 0xffff)
 }
 
+/// Whether the card the host will pick (the first high-performance adapter that is not
+/// software, as `crate::host` enumerates them) is an RX 9000 card (RDNA 4), read from DXGI alone,
+/// before the host's device is made: the title's recording threads are set before that.
+pub fn first_card_is_rdna4() -> bool {
+    first_card().is_some_and(|(vendor, device)| vendor == 0x1002 && generation(device) == Some(AmdGen::Rdna4))
+}
+
+/// The PCI vendor id of the card the host will pick (as [`first_card_is_rdna4`] finds it), read
+/// before the host's device is made; `None` if DXGI lists none.
+pub fn first_card_vendor() -> Option<u32> {
+    first_card().map(|(vendor, _)| vendor)
+}
+
+/// The vendor and device ids of the first high-performance adapter that is not software.
+fn first_card() -> Option<(u32, u32)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory6};
+    // SAFETY: plain DXGI enumeration; nothing is kept.
+    unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        let mut n = 0;
+        while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(n, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
+            n += 1;
+            let Ok(d) = adapter.GetDesc1() else { continue };
+            if d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            return Some((d.VendorId, d.DeviceId));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

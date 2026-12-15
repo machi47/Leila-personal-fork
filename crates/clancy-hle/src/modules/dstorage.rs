@@ -29,7 +29,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::Duration;
 
 use clancy_formats::bcpack::{self, Tables};
 use clancy_gpu::mips::Destination;
@@ -307,6 +308,41 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// Where the host has it, to open it again when its drive went away and came back.
+    path: Option<std::path::PathBuf>,
+    /// The file opened again ([`File::open_again`]); reads go through it from then on.
+    again: RwLock<Option<Arc<std::fs::File>>>,
+    /// Its drive did not come back within [`AGAIN`]: later reads fail without the waits.
+    lost: AtomicBool,
+}
+
+/// The waits before a read that failed for its drive is tried again, each through the file
+/// opened anew: a USB or a loose drive is back within a few seconds or not at all, and the
+/// title's watchdog ends a run that stands still for 30.
+const AGAIN: [Duration; 5] = [
+    Duration::from_millis(100),
+    Duration::from_millis(400),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+];
+
+/// Whether a read failed for its drive, not for what was asked: not ready, a bad sector, a
+/// general failure, gone from the network, timed out, no such device, a hardware error, the
+/// volume changed under the file, an input/output error, not connected.
+fn the_drive_failed(hr: HRESULT) -> bool {
+    let hr = hr as u32;
+    hr >> 16 == 0x8007 && matches!(hr & 0xffff, 21 | 23 | 31 | 55 | 121 | 433 | 483 | 1006 | 1117 | 1167)
+}
+
+/// The path `file` has on the host.
+fn path_of(file: &std::fs::File) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut name = vec![0u16; 1024];
+    // SAFETY: an open handle and a buffer of the length given.
+    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), name.len() as u32, 0) } as usize;
+    (1..name.len()).contains(&len).then(|| std::ffi::OsString::from_wide(&name[..len]).into())
 }
 
 /// Whether reads of one file may run side by side, each worker through a handle of its own, on
@@ -322,7 +358,35 @@ impl File {
     /// host can't tell). Reads go side by side only where it's known not to.
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
         let side_by_side = seeks == Some(false) && side_by_side_reads();
-        File { file, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(!side_by_side), id }
+        let path = path_of(&file);
+        File {
+            file,
+            readers: Mutex::new(Vec::new()),
+            no_readers: AtomicBool::new(!side_by_side),
+            id,
+            path,
+            again: RwLock::new(None),
+            lost: AtomicBool::new(false),
+        }
+    }
+
+    /// The file opened again, if it was.
+    fn opened_again(&self) -> Option<Arc<std::fs::File>> {
+        self.again.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Opens the file by its path: handles of before its drive went away stay dead.
+    fn open_again(&self) {
+        if let Some(path) = &self.path
+            && let Ok(file) = std::fs::File::open(path)
+        {
+            *self.again.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(file));
+        }
+    }
+
+    /// Its name without its folders, for reports.
+    fn name(&self) -> String {
+        self.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| "a file".to_owned(), |n| n.to_string_lossy().into_owned())
     }
 
     /// A handle of its own for one read: a returned one, else `file`
@@ -1271,9 +1335,20 @@ fn failure_hint(hr: HRESULT) -> Option<&'static str> {
     }
 }
 
+/// The file a request reads (none for a memory source, or without one).
+fn file_of(request: &Request) -> Option<&File> {
+    if request.options & MEMORY_SOURCE != 0 || request.source.is_null() {
+        return None;
+    }
+    // SAFETY: a file object we created; `QueuedRequest` holds a reference on
+    // it until the request finishes.
+    Some(&unsafe { &*request.source.cast::<Instance<File>>() }.state)
+}
+
 /// Says why a request failed; its result.
 fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
     tracing::warn!(
+        file = file_of(request).map(File::name),
         options = format_args!("{:#x}", request.options),
         offset = request.offset,
         source_size = request.source_size,
@@ -1288,9 +1363,38 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
     hr
 }
 
+/// [`execute_once`], and once more from the file where what it read did not unpack: a drive or
+/// memory that fails now and then gives other bytes the second time. The title ends itself at a
+/// read that failed for good, so its crash report is told which one it was.
+fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+    let mut done = execute_once(request, into);
+    let Some(file) = file_of(request) else { return done };
+    if matches!(done, Err(INVALID_DATA)) {
+        done = execute_once(request, into);
+        if done.is_ok() {
+            tracing::warn!(
+                file = file.name(),
+                offset = request.offset,
+                "dstorage: the same data read again was good: this PC's drive or memory gave other bytes the first time"
+            );
+        }
+    }
+    if let Err(hr) = done {
+        let why = if the_drive_failed(hr) {
+            "the drive stopped answering"
+        } else if hr == INVALID_DATA || hr == END_OF_FILE {
+            "the file is damaged"
+        } else {
+            "the read failed"
+        };
+        clancy_loader::read_failed(format!("{} at {}, {why} ({:#010x})", file.name(), request.offset, hr as u32));
+    }
+    done
+}
+
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
-fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+fn execute_once(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
     let _zone = clancy_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -1509,14 +1613,50 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 /// The range is checked against the file's length first: a request past the
 /// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
 /// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
+///
+/// A read its drive failed is tried again after each wait of [`AGAIN`].
 fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+    let mut tries = 0;
+    loop {
+        let read = read_file_once(request);
+        let Some(file) = file_of(request) else { return read };
+        match read {
+            Err(hr) if the_drive_failed(hr) && !file.lost.load(Ordering::Relaxed) => {
+                let Some(&wait) = AGAIN.get(tries) else {
+                    file.lost.store(true, Ordering::Relaxed);
+                    return Err(hr);
+                };
+                if tries == 0 {
+                    tracing::warn!(
+                        file = file.name(),
+                        offset = request.offset,
+                        hr = format_args!("{:#010x}", hr as u32),
+                        "dstorage: the drive did not answer a read; it is tried again for a few seconds"
+                    );
+                }
+                std::thread::sleep(wait);
+                file.open_again();
+                tries += 1;
+            }
+            Ok(bytes) if tries > 0 => {
+                tracing::warn!(file = file.name(), offset = request.offset, tries, "dstorage: the drive answered again");
+                return Ok(bytes);
+            }
+            read => return read,
+        }
+    }
+}
+
+/// One try of [`read_file_bytes`].
+fn read_file_once(request: &Request) -> Result<Vec<u8>, HRESULT> {
     let size = request.source_size as usize;
     if size == 0 {
         return Ok(Vec::new());
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    let file_len = state.file.metadata().map_err(|error| from_win32(&error))?.len();
+    let again = state.opened_again();
+    let file_len = again.as_deref().unwrap_or(&state.file).metadata().map_err(|error| from_win32(&error))?.len();
     if request
         .offset
         .checked_add(u64::from(request.source_size))
@@ -1595,8 +1735,9 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    let reader = state.reader();
-    let file = reader.as_ref().unwrap_or(&state.file);
+    let again = state.opened_again();
+    let reader = if again.is_some() { None } else { state.reader() };
+    let file = again.as_deref().or(reader.as_ref()).unwrap_or(&state.file);
     let mut done = 0;
     let read = loop {
         if done == out.len() {
@@ -1761,10 +1902,8 @@ mod queue_tests {
         let bytes: Vec<u8> = (0..64u8).collect();
         std::fs::write(&path, &bytes).unwrap();
         let state = File {
-            file: std::fs::File::open(&path).unwrap(),
-            readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
-            id: None,
+            ..File::new(std::fs::File::open(&path).unwrap(), Some(false), None)
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
@@ -1840,12 +1979,8 @@ mod queue_tests {
         let path = std::env::temp_dir().join(format!("clancy-dstorage-unshared-{}", std::process::id()));
         let bytes: Vec<u8> = (0..64u8).collect();
         std::fs::write(&path, &bytes).unwrap();
-        let state = File {
-            file: std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap(),
-            readers: Mutex::new(Vec::new()),
-            no_readers: AtomicBool::new(false),
-            id: None,
-        };
+        let file = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let state = File { no_readers: AtomicBool::new(false), ..File::new(file, Some(false), None) };
         assert!(state.reader().is_none());
         assert!(state.no_readers.load(Ordering::Relaxed));
 
@@ -2546,6 +2681,39 @@ mod queue_tests {
         release(q4);
 
         assert_eq!(release::<File>(file), 0);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A failure of the drive is told from one of the request, the file is opened again by its
+    /// path, and reads then go through it.
+    #[test]
+    fn a_file_whose_drive_came_back_is_read_through_a_new_handle() {
+        for code in [433u32, 1167, 1117, 23, 21] {
+            assert!(the_drive_failed((0x8007_0000 | code) as i32), "{code}");
+        }
+        for hr in [END_OF_FILE, INVALID_DATA, E_INVALIDARG, 0x8007_0005u32 as i32] {
+            assert!(!the_drive_failed(hr), "{hr:#x}");
+        }
+        assert!(AGAIN.iter().sum::<Duration>() < Duration::from_secs(10));
+        let path = std::env::temp_dir().join(format!("clancy-dstorage-again-{}.bin", std::process::id()));
+        std::fs::write(&path, b"hello").unwrap();
+        let state = File::new(std::fs::File::open(&path).unwrap(), Some(false), None);
+        assert_eq!(state.name(), path.file_name().unwrap().to_string_lossy());
+        assert!(state.opened_again().is_none());
+        state.open_again();
+        let again = state.opened_again().expect("opened by its path");
+        assert_ne!(again.as_raw_handle(), state.file.as_raw_handle());
+        drop(again);
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+        let request = Request {
+            options: 0, destination: std::ptr::null_mut(), _page_offset: 0, destination_size: 4,
+            source: file.cast_const(), offset: 1, source_size: 4, intermediate_size: 0, tag: 0,
+            name: std::ptr::null(),
+        };
+        assert_eq!(read_file_bytes(&request).unwrap(), b"ello");
+        // SAFETY: created above and not shared.
+        assert!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().is_empty());
+        release::<File>(file.cast());
         std::fs::remove_file(&path).unwrap();
     }
 

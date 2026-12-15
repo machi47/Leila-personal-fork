@@ -410,6 +410,11 @@ pub fn reserve_low4g_cushion() {
             return;
         }
     }
+    // Said, so a 32-bit allocation that fails later is read with it.
+    tracing::warn!(
+        error = %std::io::Error::last_os_error(),
+        "xmem: no low-4GiB cushion: no free run of 256 MiB or more below 4 GiB"
+    );
 }
 
 fn release_low4g_cushion() -> bool {

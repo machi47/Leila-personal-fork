@@ -257,10 +257,12 @@ impl PadState {
 pub enum LastInput {
     /// A key, a mouse button or a mouse movement.
     KeyboardMouse,
-    /// A host pad read through XInput or SDL, which do not say what it is.
+    /// A host pad read through XInput or an unclassified SDL pad.
     Pad,
     /// A DualSense or DualShock 4 read over native HID.
     PlayStationPad,
+    /// A Switch Pro or paired Joy-Con identified by SDL.
+    NintendoPad,
 }
 
 /// [`LastInput`] as a number; 0 until anything is used.
@@ -272,6 +274,7 @@ impl LastInput {
             Self::KeyboardMouse => 1,
             Self::Pad => 2,
             Self::PlayStationPad => 3,
+            Self::NintendoPad => 4,
         }
     }
 
@@ -280,6 +283,7 @@ impl LastInput {
             1 => Some(Self::KeyboardMouse),
             2 => Some(Self::Pad),
             3 => Some(Self::PlayStationPad),
+            4 => Some(Self::NintendoPad),
             _ => None,
         }
     }
@@ -297,7 +301,7 @@ pub fn last_input() -> Option<LastInput> {
 #[cfg(test)]
 #[test]
 fn each_last_device_kind_reads_back_and_nothing_used_reads_as_none() {
-    for input in [LastInput::Pad, LastInput::KeyboardMouse, LastInput::PlayStationPad] {
+    for input in [LastInput::Pad, LastInput::KeyboardMouse, LastInput::PlayStationPad, LastInput::NintendoPad] {
         assert_eq!(LastInput::from_code(input.code()), Some(input));
     }
     assert_eq!(LastInput::from_code(0), None);
@@ -306,6 +310,20 @@ fn each_last_device_kind_reads_back_and_nothing_used_reads_as_none() {
 /// A pad of the host's (not the script, not the keyboard) has pressed
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Latest physical host gamepad right thumbstick `(rx, ry)` (`f32::to_bits`),
+/// refreshed on every async host poll (~4–8 ms) so Reflex 2 Frame Warp
+/// sub-frame look prediction can gate controller extrapolation against live
+/// stick deflection (zeroing immediately on stick release or reversal).
+static LIVE_STICK_RX: AtomicU32 = AtomicU32::new(0);
+static LIVE_STICK_RY: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn live_right_stick() -> (f32, f32) {
+    (
+        f32::from_bits(LIVE_STICK_RX.load(Ordering::Relaxed)),
+        f32::from_bits(LIVE_STICK_RY.load(Ordering::Relaxed)),
+    )
+}
 
 struct PadActivity([AtomicU64; PADS]);
 
@@ -409,6 +427,11 @@ impl Packets {
     /// A read of `slot`: its packet number (a count of the host state's
     /// changes), what is down (in [`Packets::down`]'s layout), its state.
     fn read(&mut self, slot: usize, packet: u32, down: u32, pad: &PadState) {
+        self.read_as(slot, packet, down, pad, LastInput::Pad);
+    }
+
+    /// Keep SDL's controller family with the input snapshot that caused it.
+    fn read_as(&mut self, slot: usize, packet: u32, down: u32, pad: &PadState, input: LastInput) {
         let steps = self.packet[slot].map_or(0, |before| packet.wrapping_sub(before));
         if self.packet[slot] != Some(packet) {
             self.packet[slot] = Some(packet);
@@ -430,7 +453,7 @@ impl Packets {
         }
         observe_host_pad(slot, pad);
         if pad.pressed() {
-            note_input(LastInput::Pad);
+            note_input(input);
         }
         if !HOST_PAD_USED.load(Ordering::Relaxed) && pad.pressed() {
             HOST_PAD_USED.store(true, Ordering::Relaxed);
@@ -1021,6 +1044,10 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
+        // The mouse let go for the map, F10 or a focus loss: taken back once
+        // they are over, with no mouse move needed.
+        #[cfg(windows)]
+        mouse::retake_after_release();
         let (pads, keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
@@ -1099,6 +1126,17 @@ impl State {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
         }
+        // Snapshot the strongest physical pad right-stick deflection for
+        // Reflex 2 Frame Warp sub-frame look prediction (before keyboard merge).
+        let (mut stick_rx, mut stick_ry, mut stick_mag2) = (0.0f32, 0.0f32, 0.0f32);
+        for p in pads.iter().flatten() {
+            let m2 = p.right_x * p.right_x + p.right_y * p.right_y;
+            if m2 > stick_mag2 {
+                (stick_rx, stick_ry, stick_mag2) = (p.right_x, p.right_y, m2);
+            }
+        }
+        LIVE_STICK_RX.store(stick_rx.to_bits(), Ordering::Relaxed);
+        LIVE_STICK_RY.store(stick_ry.to_bits(), Ordering::Relaxed);
         if !keys.is_empty() {
             note_input(LastInput::KeyboardMouse);
         }

@@ -275,6 +275,21 @@ pub fn use_console_timers() {
     }
 }
 
+/// The process's priority class above normal when `CLANCY_PRIORITY=above_normal` (the
+/// launcher's Advanced switch): ahead of the desktop's other programs, never ahead of the
+/// system's own work (audio, input, the display driver), as the high class would be. Off by
+/// default until measured. What was done, for the log.
+pub fn use_game_priority() -> Option<&'static str> {
+    use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
+    let asked = std::env::var("CLANCY_PRIORITY").ok()?;
+    if !asked.trim().eq_ignore_ascii_case("above_normal") {
+        return Some("normal (CLANCY_PRIORITY takes only above_normal)");
+    }
+    // SAFETY: the process's own pseudo handle.
+    let ok = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
+    Some(if ok { "above normal" } else { "normal (Windows refused above normal)" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

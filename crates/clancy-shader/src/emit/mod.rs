@@ -122,6 +122,7 @@ pub mod validator;
 mod wave;
 
 pub use omm::{rt_omm, rt_omm_bake_enabled, rt_omm_refused};
+pub use lower::rayquery::rt_tmin;
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
@@ -134,12 +135,13 @@ pub fn host_is_amd_now() -> bool {
 }
 
 pub use lower::{
-    bvh_fences_enabled, coherent_views_enabled, heap_first_lane, heap_first_lane_enabled, heap_nonuniform_programs,
-    host_float_bits, host_nvidia, host_uses_wave32, quad_live_on, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2, set_native_half,
+    bvh_fences_enabled, clamp_hdr_enabled, coherent_views_enabled, heap_first_lane, heap_first_lane_enabled,
+    heap_nonuniform_programs, host_float_bits, host_nvidia, host_uses_wave32, quad_live_on, set_host_amd,
+    set_host_max_wave, set_host_nvidia, set_host_rdna2, set_native_half,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
-    BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
+    BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, memory_pages, memory_pages_for, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
     SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_ZERO,
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_single_return, set_view_heap_limit, set_view_title_limit, single_return, view_heap_limit, view_title_limit,
 };
@@ -605,8 +607,8 @@ const DEFAULT_NO_LIVE_QUADS: [u64; 5] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NoLiveQuads {
-    /// Not set, or not readable: every such program on an AMD host under Windows, none on another
-    /// (nor under Wine, [`live_quads_host`]).
+    /// Not set, or not readable: the programs of [`DEFAULT_NO_LIVE_QUADS`] on an AMD host under
+    /// Windows, none on another (nor under Wine, [`live_quads_host`]).
     ByHost,
     /// `0`, `off`, `none`, `false`, `no`.
     None,
@@ -639,7 +641,7 @@ fn read_no_live_quads(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
     if NO_LIVE_QUADS_ALL.contains(&word.as_str()) {
         return (NoLiveQuads::All, Vec::new());
     }
-    // The three programs device-removed reports named on AMD (off by default: see `takes`).
+    // The programs device-removed reports named on AMD, on any host (an AMD host's default).
     if word == "reports" {
         return (NoLiveQuads::Named(DEFAULT_NO_LIVE_QUADS.to_vec()), Vec::new());
     }
@@ -675,15 +677,14 @@ impl NoLiveQuads {
     /// Whether the pixel program `hash` is translated with its killed lanes leaving at the kill.
     fn takes(&self, host_amd: bool, hash: u64) -> bool {
         match self {
-            // Off by default: the form makes AMD's driver compiler very slow, and each of the
-            // three programs is in thousands of pipelines. On an RX 7800 XT the first start after
-            // a translation change made 3,000 of 94,000 pipelines in 9 minutes with them, all in
-            // about 3 minutes without. Testers name them (`all`, or hashes).
-            NoLiveQuads::ByHost => {
-                let _ = host_amd;
-                let _ = hash;
-                false
-            }
+            // The reported programs only, and only where they removed the device: an AMD card
+            // under Windows, where in the first form they hung RX 6000, RX 7000 and RX 9000
+            // cards as the world came in. Not every program: the other form makes AMD's driver
+            // compiler slow, and each of these is in thousands of pipelines, so the first start
+            // after a translation change takes longer on AMD (on an RX 7800 XT, 3,000 of 94,000
+            // pipelines in 9 minutes with three of them, all in about 3 minutes without). `0`
+            // gives that start back to a card that never hung.
+            NoLiveQuads::ByHost => host_amd && DEFAULT_NO_LIVE_QUADS.binary_search(&hash).is_ok(),
             NoLiveQuads::None => false,
             NoLiveQuads::All => true,
             NoLiveQuads::Named(named) => named.binary_search(&hash).is_ok(),
@@ -694,17 +695,18 @@ impl NoLiveQuads {
     /// the hosts and runs it changes nothing for stay as they were.
     fn key(&self, host_amd: bool) -> Option<String> {
         match self {
-            NoLiveQuads::ByHost => {
-                let _ = host_amd;
-                None
-            }
+            // Keyed as the same list asked for by name is: both translate the same programs.
+            NoLiveQuads::ByHost => host_amd.then(|| hashes_key(&DEFAULT_NO_LIVE_QUADS)),
             NoLiveQuads::None => None,
             NoLiveQuads::All => Some("all".to_owned()),
-            NoLiveQuads::Named(named) => {
-                Some(named.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(","))
-            }
+            NoLiveQuads::Named(named) => Some(hashes_key(named)),
         }
     }
+}
+
+/// Program hashes in order as the cache keys them: 16 hex digits each, by commas.
+fn hashes_key(hashes: &[u64]) -> String {
+    hashes.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(",")
 }
 
 fn no_live_quads_read() -> &'static (NoLiveQuads, Vec<String>) {
@@ -1684,15 +1686,16 @@ mod no_live_quads_tests {
     const B: u64 = 0x43fc_2af1_f709_20f1;
 
     #[test]
-    fn unset_takes_none_and_reports_takes_the_three_named_programs() {
+    fn unset_takes_the_reported_programs_on_an_amd_host_only_and_reports_takes_them_anywhere() {
         assert!(DEFAULT_NO_LIVE_QUADS.windows(2).all(|w| w[0] < w[1]), "the list is searched: keep it in order");
         for unset in [None, Some(""), Some("  ")] {
             let asked = parse_no_live_quads(unset);
             assert_eq!(asked, NoLiveQuads::ByHost);
             for program in DEFAULT_NO_LIVE_QUADS {
-                assert!(!asked.takes(true, program) && !asked.takes(false, program));
+                assert!(asked.takes(true, program) && !asked.takes(false, program));
             }
-            assert_eq!(asked.key(true), None);
+            assert!(!asked.takes(true, A + 1) && !asked.takes(false, A + 1));
+            assert_eq!(asked.key(false), None);
         }
         let asked = parse_no_live_quads(Some(" Reports "));
         for program in DEFAULT_NO_LIVE_QUADS {
@@ -1774,10 +1777,11 @@ mod no_live_quads_tests {
         assert_eq!(key(None, false), None);
         assert_eq!(key(Some("0"), false), None);
         assert_eq!(key(Some("0"), true), None);
-        // Unset is off on every host (as before the switch); `reports` is its list, keyed as that
-        // list asked for is; `all` is another key.
-        assert_eq!(key(None, true), None);
+        // An AMD host's default is the reported list, keyed as that list asked for by name or
+        // by hashes is; `all` is another key.
         assert_eq!(key(Some("reports"), true).as_deref(), Some("35dff73759428365,43fc2af1f70920f1,59b1ba494f18c894,b37565055f2f7d3b,c10e7d95d8266d2a"));
+        assert_eq!(key(None, true), key(Some("reports"), true));
+        assert_eq!(key(Some("junk"), true), key(Some("reports"), true));
         assert_eq!(key(Some("c10e7d95d8266d2a,b37565055f2f7d3b,59b1ba494f18c894,43fc2af1f70920f1,35dff73759428365"), false), key(Some("reports"), true));
         assert_eq!(key(Some("ALL"), false).as_deref(), Some("all"));
         assert_ne!(key(Some("1"), true), key(Some("reports"), true));

@@ -1,0 +1,14 @@
+# Donations by PIX straight to the project's account (not through the donation page):
+# <date>\t<amount in cents>\t<name as shown>, one a line. tools/donors.py adds them in.
+2026-12-12	1000	Romulo Vasconcelos
+2026-12-11	5000	Marcos Nogueira
+2026-12-11	5000	Jeferson Amaral
+2026-12-11	500	Kael Nascimento
+2026-12-11	10000	Matheus Braz
+2026-12-11	1000	Samuel Lucio
+2026-12-11	1000	Helio Santos
+2026-12-11	2500	Caio Lima
+2026-12-11	150	Bruno Etges
+2026-12-11	74	Iury Lima
+2026-12-11	500	Wallysson Santos
+2026-12-11	10000	Lucas Rezende

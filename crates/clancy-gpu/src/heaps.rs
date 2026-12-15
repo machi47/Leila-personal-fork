@@ -60,22 +60,56 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// The heap size by default: 128 MB.
 const HEAP_DEFAULT: u64 = 128 << 20;
 
-/// A heap's size: `CLANCY_HEAP_MB=<MB>` (32 to 512, a multiple of 32), else
-/// [`HEAP_DEFAULT`]. A heap goes back only once every piece in it is free,
-/// so heaps hold free space where pieces of short and long life share them
-/// (a drive through the world left 1.2 GB free in 32 heaps of 128 MB);
+/// The heap size on a card with under [`SMALL_CARD`] of its own memory: the
+/// buffers a frame makes come and go a few megabytes at a time, and a heap goes
+/// back only when every piece of it is free (on a 6 GB card in a drive the
+/// card's heaps of placed buffers held 380 MB free, with the card past its
+/// budget). Half the size lets a heap empty sooner, and the spare kept empty is
+/// half as large. Still twice [`MOST`].
+const SMALL_CARD_HEAP: u64 = 64 << 20;
+// Checked when the crate builds: twice the largest piece, and a whole number of steps.
+const _: () = assert!(SMALL_CARD_HEAP >= 2 * MOST && SMALL_CARD_HEAP.is_multiple_of(STEP));
+/// Cards under this get heaps of [`SMALL_CARD_HEAP`].
+const SMALL_CARD: u64 = 10 << 30;
+
+/// The heaps' size for the run ([`size_heaps`]).
+static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// The heap size for a card of `dedicated` bytes of its own memory (0: unknown) and a size asked
+/// for in `CLANCY_HEAP_MB` (MB; 32 to 512, a multiple of 32, else not asked).
+fn heap_size_for(dedicated: u64, asked: Option<u64>) -> u64 {
+    match asked.filter(|mb| (32..=512).contains(mb) && mb.is_multiple_of(32)) {
+        Some(mb) => mb << 20,
+        None if dedicated != 0 && dedicated < SMALL_CARD => SMALL_CARD_HEAP,
+        None => HEAP_DEFAULT,
+    }
+}
+
+/// Settles the heaps' size once, at the first heap, by the device's card: `CLANCY_HEAP_MB=<MB>`,
+/// else [`SMALL_CARD_HEAP`] on a card under [`SMALL_CARD`], else [`HEAP_DEFAULT`]. A heap goes
+/// back only once every piece in it is free, so heaps hold free space where pieces of short and
+/// long life share them (a drive through the world left 1.2 GB free in 32 heaps of 128 MB);
 /// smaller heaps empty more often. Not below [`MOST`], the largest piece.
-fn heap_size() -> u64 {
-    static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *SIZE.get_or_init(|| {
-        let size = std::env::var("CLANCY_HEAP_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|mb| (32..=512).contains(mb) && mb.is_multiple_of(32))
-            .map_or(HEAP_DEFAULT, |mb| mb << 20);
-        tracing::info!(mb = size >> 20, "placed buffers: heaps of this size");
+fn size_heaps(device: &ID3D12Device) {
+    SIZE.get_or_init(|| {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+        // SAFETY: plain queries of the device's adapter.
+        let dedicated = unsafe {
+            CreateDXGIFactory1::<IDXGIFactory4>()
+                .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter>(device.GetAdapterLuid()))
+                .and_then(|a| a.GetDesc())
+                .map_or(0, |d| d.DedicatedVideoMemory as u64)
+        };
+        let asked = std::env::var("CLANCY_HEAP_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        let size = heap_size_for(dedicated, asked);
+        tracing::info!(mb = size >> 20, card_mb = dedicated >> 20, "placed buffers: heaps of this size");
         size
-    })
+    });
+}
+
+/// The heaps' size ([`size_heaps`], settled before the first heap is made).
+fn heap_size() -> u64 {
+    SIZE.get().copied().unwrap_or(HEAP_DEFAULT)
 }
 
 /// The largest buffer cut from a heap (larger ones are committed, as before).
@@ -167,9 +201,9 @@ struct Heap {
     free: BTreeMap<u64, u64>,
     /// Their bytes.
     free_bytes: u64,
-    /// When a card heap was left with every piece free (ms, `host::now_ms`);
-    /// `None` while a piece is in use ([`trim_idle_card_spare`]).
-    empty_since: Option<u64>,
+    /// The host's sweeps in a row that found this card heap with every piece
+    /// free ([`let_go_quiet_spares`]); back to 0 when a piece is taken.
+    quiet_sweeps: u8,
 }
 
 impl Heap {
@@ -279,6 +313,7 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
 /// ([`HeapCreation`]).
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+    size_heaps(device);
     let attempt = {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
@@ -300,7 +335,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
                 h.free.insert(at + len, n - len);
             }
             h.free_bytes -= len;
-            h.empty_since = None;
+            h.quiet_sweeps = 0;
             return Some((h.heap.clone(), i, at));
         }
         pool.creation.begin(Instant::now)?
@@ -359,7 +394,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     if heap_size() > len {
         free.insert(len, heap_size() - len);
     }
-    let made = Heap { heap: heap.clone(), free, free_bytes: heap_size() - len, empty_since: None };
+    let made = Heap { heap: heap.clone(), free, free_bytes: heap_size() - len, quiet_sweeps: 0 };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     let number = match pool.heaps.iter().position(Option::is_none) {
@@ -407,9 +442,6 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
-        if h.empty() && on_card(kind) {
-            h.empty_since = Some(crate::host::now_ms());
-        }
         let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
         if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
             pool.heaps[heap].take()
@@ -430,51 +462,88 @@ fn release(kind: usize, released: Option<Heap>) {
     }
 }
 
-/// How long a card heap's spare stays empty before [`trim_idle_card_spare`]
-/// may release it: buffers made and let go every frame keep reusing it.
-const SPARE_IDLE_MS: u64 = 5_000;
+/// The sweeps in a row (one a second) a card heap must be found empty before
+/// [`let_go_quiet_spares`] may let it go: buffers made and dropped every frame
+/// keep taking pieces of it and set the count back.
+const QUIET_SWEEPS: u8 = 5;
 
-fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
-    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+/// A heap's count of quiet sweeps after one more sweep that found it `empty`
+/// or not.
+fn after_sweep(count: u8, empty: bool) -> u8 {
+    if empty { count.saturating_add(1) } else { 0 }
 }
 
-/// Whether [`trim_idle_card_spare`] runs; CLANCY_SPARE_TRIM=0 keeps the spares.
-fn spare_trim_on() -> bool {
+/// Whether [`let_go_quiet_spares`] runs; CLANCY_SPARE_TRIM=0 keeps the spares.
+fn quiet_spares_go() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !std::env::var("CLANCY_SPARE_TRIM").is_ok_and(|v| v.trim() == "0"))
 }
 
-/// While the card's memory in use is at the layer's target or past it, the
-/// spare card heap of each card kind (kept empty for the next buffers, see
-/// "Heaps go back") is released once it has been empty for
-/// [`SPARE_IDLE_MS`]: on a small card that heap is memory the textures
-/// want. Under the pools' lock, so an allocation racing it either takes the
-/// heap (and clears its age) or makes another. From the host's sweep, once
-/// a second.
-pub(crate) fn trim_idle_card_spare() {
-    if !spare_trim_on() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
+/// From the host's sweep, once a second: each card heap's quiet count moves on,
+/// and while the card's memory in use is at the layer's target or past it, one
+/// card heap of each card kind found empty for [`QUIET_SWEEPS`] sweeps is let
+/// go (the spare kept for the next buffers, see "Heaps go back": on a small
+/// card it is memory the textures want). The count and the choice are made
+/// under the pools' lock, so an allocation racing it either takes a piece
+/// first (and the count is 0) or finds the heap gone and makes another.
+///
+/// With the low-RAM mode on (`crate::lowram`) the kinds in the PC's memory
+/// (upload, read-back, shared) are swept too, and their quiet spare goes
+/// whatever the card's use: what it holds is committed memory of the PC's,
+/// up to a heap of each kind. Off, they are not swept, as before.
+pub(crate) fn let_go_quiet_spares() {
+    if !quiet_spares_go() {
         return;
     }
-    let now = crate::host::now_ms();
-    for kind in [Kind::Card as usize, Kind::CardTiles as usize, Kind::CardMapped as usize] {
-        let released = {
+    let tight = crate::cardmem::figures().is_some_and(|f| f.used >= f.target());
+    let low_ram = crate::lowram::on();
+    for kind in [Kind::Card, Kind::CardTiles, Kind::CardMapped, Kind::Upload, Kind::ReadBack, Kind::Shared] {
+        let Some(goes) = spare_may_go(kind, tight, low_ram) else { continue };
+        let on_card = kind.place() == crate::hostmem::Place::Card;
+        let kind = kind as usize;
+        let gone = {
             let mut pools = pools();
-            pools[kind]
-                .heaps
-                .iter_mut()
-                .find(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now)))
-                .and_then(Option::take)
+            let mut pick = None;
+            for (i, slot) in pools[kind].heaps.iter_mut().enumerate() {
+                if let Some(h) = slot {
+                    h.quiet_sweeps = after_sweep(h.quiet_sweeps, h.empty());
+                    if pick.is_none() && h.quiet_sweeps >= QUIET_SWEEPS {
+                        pick = Some(i);
+                    }
+                }
+            }
+            pick.filter(|_| goes).and_then(|i| pools[kind].heaps[i].take())
         };
-        if released.is_some() {
-            let n = SPARES_TRIMMED.fetch_add(1, Ordering::Relaxed) + 1;
-            tracing::debug!(kind, trimmed = n, "placed buffers: an idle spare card heap released (CLANCY_SPARE_TRIM)");
+        if gone.is_some() {
+            let n = QUIET_SPARES_GONE.fetch_add(1, Ordering::Relaxed) + 1;
+            if on_card {
+                tracing::debug!(kind, gone = n, "placed buffers: a quiet spare card heap let go (CLANCY_SPARE_TRIM)");
+            } else {
+                tracing::debug!(
+                    kind,
+                    gone = n,
+                    "placed buffers: a quiet spare heap in the PC's memory let go (CLANCY_SPARE_TRIM, CLANCY_LOW_RAM)"
+                );
+            }
         }
-        release(kind, released);
+        release(kind, gone);
     }
 }
 
-/// Spare card heaps [`trim_idle_card_spare`] released.
-static SPARES_TRIMMED: AtomicU64 = AtomicU64::new(0);
+/// Whether the quiet spare of `kind` may go at a sweep: a card kind's while
+/// the card's use is at the layer's target or past it (`card_tight`); a
+/// kind's in the PC's memory with the low-RAM mode on, whatever the card's
+/// use. `None`: the kind is not swept (its quiet count stays as it is).
+fn spare_may_go(kind: Kind, card_tight: bool, low_ram: bool) -> Option<bool> {
+    match kind {
+        Kind::Card | Kind::CardTiles | Kind::CardMapped => Some(card_tight),
+        Kind::Upload | Kind::ReadBack | Kind::Shared => low_ram.then_some(true),
+    }
+}
+
+/// Heaps [`let_go_quiet_spares`] let go (the card's, and with the low-RAM
+/// mode those in the PC's memory).
+static QUIET_SPARES_GONE: AtomicU64 = AtomicU64::new(0);
 
 /// The piece a placed buffer lies in, given back when the host destroys the
 /// buffer: private data of the buffer, a minimal COM object (its first
@@ -687,15 +756,57 @@ pub(crate) fn counts() -> [u64; 5] {
 }
 
 #[cfg(test)]
-mod spare_tests {
-    use super::{SPARE_IDLE_MS, spare_idle};
+mod size_tests {
+    use super::{HEAP_DEFAULT, SMALL_CARD_HEAP, heap_size_for};
 
     #[test]
-    fn a_spare_is_trimmed_only_after_staying_empty() {
-        assert!(!spare_idle(None, 20_000));
-        assert!(!spare_idle(Some(1_000), 999));
-        assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
-        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
+    fn small_cards_get_smaller_buffer_heaps_that_still_hold_the_largest_buffer() {
+        assert_eq!(heap_size_for(6 << 30, None), SMALL_CARD_HEAP);
+        assert_eq!(heap_size_for(8 << 30, None), SMALL_CARD_HEAP);
+        assert_eq!(heap_size_for(12 << 30, None), HEAP_DEFAULT);
+        assert_eq!(heap_size_for(0, None), HEAP_DEFAULT);
+        assert_eq!(heap_size_for(8 << 30, Some(256)), 256 << 20);
+        assert_eq!(heap_size_for(16 << 30, Some(33)), HEAP_DEFAULT);
+    }
+}
+
+#[cfg(test)]
+mod spare_tests {
+    use super::{Kind, QUIET_SWEEPS, after_sweep, spare_may_go};
+
+    #[test]
+    fn a_heap_counts_quiet_only_while_it_stays_empty() {
+        let mut n = 0;
+        for _ in 0..QUIET_SWEEPS - 1 {
+            n = after_sweep(n, true);
+        }
+        assert!(n < QUIET_SWEEPS);
+        assert_eq!(after_sweep(n, true), QUIET_SWEEPS);
+        assert_eq!(after_sweep(n, false), 0);
+        assert_eq!(after_sweep(u8::MAX, true), u8::MAX);
+    }
+
+    #[test]
+    fn without_the_low_ram_mode_only_the_card_kinds_are_swept_as_before() {
+        for card_tight in [false, true] {
+            assert_eq!(spare_may_go(Kind::Card, card_tight, false), Some(card_tight));
+            assert_eq!(spare_may_go(Kind::CardTiles, card_tight, false), Some(card_tight));
+            for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+                assert_eq!(spare_may_go(kind, card_tight, false), None);
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_low_ram_mode_the_pc_kinds_spares_go_whatever_the_card() {
+        for card_tight in [false, true] {
+            for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+                assert_eq!(spare_may_go(kind, card_tight, true), Some(true));
+            }
+            // The card kinds still wait for the card's use.
+            assert_eq!(spare_may_go(Kind::Card, card_tight, true), Some(card_tight));
+            assert_eq!(spare_may_go(Kind::CardTiles, card_tight, true), Some(card_tight));
+        }
     }
 }
 

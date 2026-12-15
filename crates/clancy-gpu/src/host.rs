@@ -129,6 +129,9 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether the device's memory is the PC's own (an integrated GPU),
+    /// `None` where the driver does not say ([`memory_is_unified`]).
+    uma: Option<bool>,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -884,8 +887,10 @@ fn sweep() {
         return;
     }
     crate::pipeline::save_lists_soon();
+    // The commit headroom, with the low-RAM mode on, before what it shortens.
+    crate::lowram::look();
     crate::shadow::let_go_idle();
-    crate::heaps::trim_idle_card_spare();
+    crate::heaps::let_go_quiet_spares();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
@@ -932,7 +937,11 @@ fn notes_on() -> bool {
 /// and one as the host destroys it ([`Gone`]), to name the objects whose
 /// memory a fault report's address lay in: the report lists every range
 /// that ever held the address, with the times it was bound and unbound.
+///
+/// Also gives the buffer `what` as its name, where names are on: a maker that knows more names it
+/// again.
 pub(crate) fn note_buffer(what: &'static str, buffer: &ID3D12Resource, size: u64) {
+    name(buffer, || what.to_owned());
     if size < (1 << 20) || !notes_on() {
         return;
     }
@@ -1462,6 +1471,7 @@ pub(crate) fn log_removal_context() {
         return;
     }
     tracing::error!("device removal: {}", removal_context());
+    crate::tdr::note_removal();
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -1967,7 +1977,8 @@ pub fn on_frame_thread(start: fn()) {
 
 /// Called first by each of the layer's frame threads: the relay, its
 /// helper and the lander, the memory value watcher, the shadow refresh
-/// workers, the texture thread, the frame pacer. The layer's other
+/// workers, the texture thread, the mip handles' thread that makes their
+/// textures ahead, the frame pacer. The layer's other
 /// threads (pipeline compiles, writers, watchers, the window) do not call
 /// it.
 pub(crate) fn frame_thread() {
@@ -2086,6 +2097,9 @@ pub(crate) fn host() -> Option<&'static Host> {
 
     HOST.get_or_init(|| match create() {
         Ok(host) => {
+            // Said once at the start: whether the layer keeps less on a PC
+            // with little memory (`crate::lowram`).
+            crate::lowram::on();
             // Shader capabilities first: a card refused for them is not
             // told that `CLANCY_ALLOW_NO_RT` bypasses the ray-tracing check.
             let verdict =
@@ -2146,6 +2160,27 @@ pub(crate) fn barycentrics_supported(device: &ID3D12Device) -> Option<bool> {
         )
     };
     asked.is_ok().then_some(options.BarycentricsSupported.as_bool())
+}
+
+/// Whether the device's memory is the PC's own, shared with the processor
+/// (`D3D12_FEATURE_ARCHITECTURE1.UMA`, or the older `D3D12_FEATURE_ARCHITECTURE`'s
+/// where the driver answers only that): an integrated GPU. `None` if neither
+/// query is answered.
+fn memory_is_unified(device: &ID3D12Device) -> Option<bool> {
+    let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    // SAFETY: a plain query into a struct of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch1).cast(), size_of_val(&arch1) as u32)
+    };
+    if asked.is_ok() {
+        return Some(arch1.UMA.as_bool());
+    }
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
+    // SAFETY: as above.
+    let asked = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+    };
+    asked.is_ok().then_some(arch.UMA.as_bool())
 }
 
 /// Whether the device runs mesh shaders at shader model 6.6
@@ -2771,7 +2806,7 @@ fn create() -> windows::core::Result<Host> {
             crate::pix::mark_attached();
         }
         let device = create_host_device()?;
-        clancy_shader::emit::omm::set_device_supports(crate::rt_hw::tier_1_2_supported(&device));
+        clancy_shader::emit::omm::set_device_supports(crate::rt_hw::omm_device_ok(&device));
         crate::rt_hw::report(&device);
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
@@ -2958,6 +2993,11 @@ fn create() -> windows::core::Result<Host> {
                 "shader translation: a pixel program's discard exits are made one exit (CLANCY_DEFER_DISCARDS)"
             );
         }
+        let uma = memory_is_unified(&device);
+        tracing::info!(
+            uma = ?uma,
+            "host device: memory architecture (uma: the card's memory is the PC's own, None where the driver does not say)"
+        );
         say_card(adapter.as_ref());
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
@@ -2985,6 +3025,7 @@ fn create() -> windows::core::Result<Host> {
             presenter: Mutex::new(None),
             pix_queue_events: [Mutex::default(), Mutex::default()],
             adapter,
+            uma,
         })
     }
 }
@@ -3083,8 +3124,12 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
 /// same choice as [`create_host_device`] (and whether the card cannot have one at all,
 /// [`crate::bar::card_lacks_bar`]; on a PC with an integrated and a
 /// separate card, the high-performance one). `None`: no card makes a device the
-/// layer can use.
-pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>, bool)> {
+/// layer can use. Last, whether the card draws what the game's translated pipelines need
+/// (`SV_Barycentrics` and mesh shaders at shader model 6.6; `None` if a query failed): a card
+/// without them (GeForce GTX 10 and older, Radeon RX 5000 and older) cannot run the game. And
+/// whether the layer uses opacity micromaps on it by itself ([`crate::rt_hw::omm_on`]).
+#[allow(clippy::type_complexity)]
+pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>, bool, Option<bool>, bool)> {
     // SAFETY: device creation and plain queries; the device is dropped here.
     let (device, desc) = unsafe { select_host_adapter() }.ok()?;
     let desc = match desc {
@@ -3117,7 +3162,13 @@ pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>, bool)> {
     // that cannot have one is small without asking Vulkan.
     let lacks = crate::bar::card_lacks_bar(desc.VendorId, desc.DeviceId);
     let bar = if lacks { Some(false) } else { crate::bar::large_bar(desc.VendorId, desc.DeviceId) };
-    Some((String::from_utf16_lossy(&desc.Description[..end]), desc.DedicatedVideoMemory as u64, desc.VendorId, maps, bar, lacks))
+    let draws = match (barycentrics_supported(&device), mesh_shaders_supported(&device)) {
+        (Some(b), Some(m)) => Some(b && m),
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        _ => None,
+    };
+    let omm = crate::rt_hw::omm_on(&device, desc.VendorId, desc.DeviceId);
+    Some((String::from_utf16_lossy(&desc.Description[..end]), desc.DedicatedVideoMemory as u64, desc.VendorId, maps, bar, lacks, draws, omm))
 }
 
 /// [`create_host_device`]'s choice: the device and, where the enumeration
@@ -3371,6 +3422,9 @@ pub(crate) struct HostList {
     /// Its timestamps of the card's clock, for the profiler's zones
     /// (`crate::cardzones`).
     pub(crate) zones: crate::cardzones::OnList,
+    /// Its draws, dispatches and drops since it was last closed, added into
+    /// the frame line's totals at [`HostList::close`] (and when dropped).
+    pub(crate) draw_counts: crate::draw::ListDrawCounts,
     /// The texts of the markers `note_op` and `note_program` set, in order
     /// (for device-removed data without marker texts), with the host GPU
     /// range a copy reads.
@@ -3828,14 +3882,13 @@ fn record_twin_copy(
         unsafe {
             if whole {
                 list.CopyResource(to, from);
-            } else if sub[1] == 0 {
-                list.CopyTextureRegion(&subresource(to, sub[0]), 0, 0, 0, &subresource(from, sub[0]), None);
             } else {
-                for slice in sub[2]..(sub[2] + sub[3]).min(slices) {
-                    for mip in sub[0]..(sub[0] + sub[1]).min(mips) {
-                        let index = mip + slice * mips;
-                        list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &subresource(from, index), None);
-                    }
+                // The depth plane's subresources (the twin has that plane
+                // alone), none outside the texture: an index past it is an
+                // invalid copy on the host.
+                let plane = [sub[0], sub[1], sub[2], sub[3], 0, 1];
+                for index in crate::resource::subresources_named(plane, [mips, slices, 1]) {
+                    list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &subresource(from, index), None);
                 }
             }
         }
@@ -7849,6 +7902,7 @@ impl Host {
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
+                draw_counts: crate::draw::ListDrawCounts::new(),
                 notes: Mutex::default(),
                 pix_depth: std::sync::atomic::AtomicU32::new(0),
                 #[cfg(feature = "diagnostics")]
@@ -8608,13 +8662,19 @@ impl Host {
             texture: ID3D12Resource,
             state: D3D12_RESOURCE_STATES,
         }
+        // Where each texture is in `seen`, by its address (`seen` keeps it alive): a burst of
+        // streaming, as when the player aims, sends thousands at once, and a look through all
+        // those before it for each op took tens of milliseconds of this thread.
+        type At = std::collections::HashMap<usize, usize>;
         // (A texture the host had no memory for has no copy and no state.)
-        fn find(seen: &mut Vec<Seen>, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
-            if let Some(i) = seen.iter().position(|s| std::sync::Arc::ptr_eq(&s.hosted, hosted)) {
+        fn find(seen: &mut Vec<Seen>, at: &mut At, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
+            let key = std::sync::Arc::as_ptr(hosted) as usize;
+            if let Some(&i) = at.get(&key) {
                 return Some(i);
             }
             let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
             let state = if hosted.ready() { hosted.rest() } else { D3D12_RESOURCE_STATE_COPY_DEST };
+            at.insert(key, seen.len());
             seen.push(Seen { hosted: hosted.clone(), texture, state });
             Some(seen.len() - 1)
         }
@@ -8630,6 +8690,7 @@ impl Host {
         };
         crate::cardzones::layer(&list, true, "layer: mip handles' copies");
         let mut seen: Vec<Seen> = Vec::new();
+        let mut at = At::new();
         let mut shows = Vec::new();
         let mut buffers = Vec::new();
         // SAFETY: the list's last submission finished; live textures and
@@ -8642,7 +8703,7 @@ impl Host {
                     match op {
                         Op::Upload { into, buffer, copies } => {
                             buffers.push(buffer.clone());
-                            let Some(i) = find(&mut seen, into) else { continue };
+                            let Some(i) = find(&mut seen, &mut at, into) else { continue };
                             move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
                             if !barriers.is_empty() {
                                 list.ResourceBarrier(&std::mem::take(&mut barriers));
@@ -8662,7 +8723,7 @@ impl Host {
                             }
                         }
                         Op::Copy { from, into, subresources } => {
-                            let (Some(f), Some(i)) = (find(&mut seen, from), find(&mut seen, into)) else {
+                            let (Some(f), Some(i)) = (find(&mut seen, &mut at, from), find(&mut seen, &mut at, into)) else {
                                 continue;
                             };
                             move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
@@ -8685,7 +8746,7 @@ impl Host {
                             }
                         }
                         Op::Shows { handle, hosted } => {
-                            let _ = find(&mut seen, hosted);
+                            let _ = find(&mut seen, &mut at, hosted);
                             shows.push((*handle, hosted.clone()));
                         }
                     }
@@ -11695,9 +11756,11 @@ impl Host {
                 ] {
                     let mut names = Vec::new();
                     let mut node = head;
-                    while let Some(n) = node.as_ref()
-                        && names.len() < 8
-                    {
+                    while let Some(n) = node.as_ref() {
+                        if names.len() == 24 {
+                            names.push("and more".to_owned());
+                            break;
+                        }
                         let name = if n.ObjectNameW.is_null() {
                             "unnamed".to_owned()
                         } else {
@@ -12019,6 +12082,8 @@ impl HostList {
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
         }
+        // On the thread that recorded it: its counts into the frame line's totals.
+        self.draw_counts.flush();
         self.closed_side(LEASE_LIST);
     }
 
@@ -15075,6 +15140,7 @@ impl Meter {
     fn frame_at(&mut self, hwnd: HWND, now: std::time::Instant) {
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            crate::hitch::presented(&self.intervals);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "clancy_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -16251,6 +16317,7 @@ impl Host {
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::latewarp::before_resize();
             crate::slfg::resizing();
             // Also retire windows whose destruction we did not observe.
             window_destroyed(p.hwnd.0);
@@ -16276,6 +16343,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::latewarp::before_resize();
             crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -16306,11 +16374,25 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+        // The frame's colour without the interface (`crate::hudless`), taken once
+        // per present so a copy is never left for a later frame. Shared between
+        // frame generation (`dlssfg`) and Reflex 2 Frame Warp (`latewarp`).
+        let mut hudless = crate::hudless::presented(&shown.texture);
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; clancy's own stays out.
         let streamline = crate::slfg::live();
         if !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
+            && crate::dlssfg::present(
+                self,
+                &p.swap_chain,
+                shown,
+                &mut hudless,
+                &laid,
+                [own.0, own.1],
+                [width, height],
+                format,
+                read_now,
+            )
         {
             p.meter.frame(p.hwnd);
             return Some(false);
@@ -16346,7 +16428,19 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
-            let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
+            // Reflex 2 Frame Warp (`CLANCY_REFLEX_WARP=1` or F10 toggle): runs via direct NGX
+            // whenever frame generation is off (even if Streamline is loaded in standby).
+            let prepared_warp = if crate::latewarp::active() && !crate::latewarp::fg_active() && !read_now {
+                crate::latewarp::prepare_frame(hudless, [own.0, own.1], format)
+            } else {
+                None
+            };
+            let warp_tried = prepared_warp.is_some();
+            let reads = if whole && !warp_tried {
+                crate::barriers::ACCESS_COPY_SOURCE
+            } else {
+                crate::barriers::ACCESS_SHADER_RESOURCE
+            };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -16354,6 +16448,7 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            let warped = prepared_warp.and_then(|w| crate::latewarp::record(self, list, copy, texture, w, whole));
             // Intel's swap chain is told the HUD-less picture's state as a legacy one (COPY_SOURCE) and moves it with
             // legacy barriers from that state and back, so the picture must be in exactly the COPY_SOURCE layout:
             // `read` leaves subresources whose layout merely allows a copy (COMMON, GENERIC_READ, the direct queue's)
@@ -16387,20 +16482,31 @@ impl Host {
             }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
-            let drawn = !whole || !over.is_empty();
+            let copy_whole = whole && (!warp_tried || warped.is_some());
+            let drawn = !copy_whole || !over.is_empty();
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
-            if whole {
+            if copy_whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                if let Some((ref warped_tex, warped_state)) = warped {
+                    list.CopyResource(&back, warped_tex);
+                    crate::latewarp::finish_output(list, warped_tex, warped_state);
+                } else {
+                    list.CopyResource(&back, texture);
+                }
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                if !whole {
-                    crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                if !copy_whole {
+                    if let Some((ref warped_tex, warped_state)) = warped {
+                        crate::planes::record(self, list, &back, [width, height], format, warped_tex, format, false);
+                        crate::latewarp::finish_output(list, warped_tex, warped_state);
+                    } else {
+                        crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    }
                     // Taken now (valid only now), before the interface planes go over it; left as a render target.
                     if let Some(inputs) = crate::xefg::tag(list, &back, D3D12_RESOURCE_STATE_RENDER_TARGET, [width, height]) {
                         copy.hold(Box::new(inputs));
@@ -17000,11 +17106,19 @@ impl Host {
     /// The host adapter's dedicated video memory in bytes (its physical
     /// size), or 0 where it cannot be asked. Unlike [`Self::video_memory`]'s
     /// budget this does not move with other processes or `--card-budget`.
+    /// On an integrated GPU ([`Self::uma`]) it is only the part of the PC's
+    /// memory set aside for the GPU, which may be as little as 128 MB.
     pub(crate) fn adapter_memory(&self) -> u64 {
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
+    }
+
+    /// Whether the host device's memory is the PC's own (an integrated
+    /// GPU); `None` where the driver does not say.
+    pub(crate) fn uma(&self) -> Option<bool> {
+        self.uma
     }
 
     /// The host adapter's name as its driver gives it (`DXGI_ADAPTER_DESC1::Description`).
@@ -17510,6 +17624,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
+        name(&heap, || format!("a heap of {pool:?}"));
         crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
@@ -17564,6 +17679,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
+        name(&heap, || format!("a heap of {pool:?}"));
         crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -17618,6 +17734,7 @@ impl Host {
         match made.as_ref().ok().and(heap) {
             Some(heap) => {
                 crate::hostmem::heap(pool, &heap);
+                name(&heap, || format!("a heap of {pool:?}"));
                 crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
                 Some(heap)
             }
@@ -17652,6 +17769,7 @@ impl Host {
         match made.as_ref().ok().and(heap) {
             Some(heap) => {
                 crate::hostmem::heap(pool, &heap);
+                name(&heap, || format!("a heap of {pool:?}"));
                 // As the shader-writable buffers placed in it would be, committed.
                 crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
                 Some(heap)
@@ -19602,6 +19720,7 @@ pub(crate) mod pix_test_support {
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),
+            draw_counts: crate::draw::ListDrawCounts::new(),
             notes: Mutex::default(),
             pix_depth: AtomicU32::new(0),
             #[cfg(feature = "diagnostics")]

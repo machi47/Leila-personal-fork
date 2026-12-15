@@ -5,6 +5,12 @@
 use std::path::{Path, PathBuf};
 
 pub const REPO_URL: &str = "https://github.com/ka1qux/clancy-larp";
+/// Where a player can support the project (a PIX donation page, LivePix).
+pub const DONATE_URL: &str = "https://livepix.gg/ka1qux";
+/// Clancy's Discord server (1.9): a permanent invite.
+pub const DISCORD_URL: &str = "https://discord.gg/CTUvmvEMRu";
+/// The same donation as a PIX "copy and paste" code (a random key; any amount), for a bank app.
+pub const PIX_CODE: &str = "00020101021126580014br.gov.bcb.pix0136a608181f-dd05-4d02-aa97-12161256f2175204000053039865802BR5920KAIQUE C DE OLIVEIRA6009SAO PAULO62070503***6304FE77";
 pub const RELEASE_LATEST: &str = "https://github.com/ka1qux/clancy-larp/releases/latest";
 pub const RELEASE_API: &str = "https://api.github.com/repos/ka1qux/clancy-larp/releases/latest";
 /// The last 30 releases and pre-releases (the test channel).
@@ -170,6 +176,16 @@ pub fn folder_mb(dir: &Path) -> u64 {
 
 /// Whether a process named `clancy.exe` (the game) runs.
 pub fn game_running() -> bool {
+    process_running(&["clancy.exe"])
+}
+
+/// Whether RivaTuner Statistics Server (MSI Afterburner's overlay) runs.
+pub fn rtss_running() -> bool {
+    process_running(&["RTSS.exe"])
+}
+
+/// Whether a process of one of `names` runs.
+fn process_running(names: &[&str]) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -185,7 +201,8 @@ pub fn game_running() -> bool {
         let mut more = Process32FirstW(snap, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("clancy.exe") {
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if names.iter().any(|n| name.eq_ignore_ascii_case(n)) {
                 found = true;
                 break;
             }
@@ -261,6 +278,53 @@ pub fn end_processes(pids: &[u32]) -> Vec<u32> {
         }
     }
     left
+}
+
+/// Windows' GPU timeout, `TdrDelay` (seconds), as the registry has it now: `None` where it is not
+/// set (Windows' default, 2 s). Read with no rights needed; Windows uses a change after a restart.
+pub fn tdr_delay() -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let (key, name) = (wide(r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"), wide("TdrDelay"));
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: terminated strings; a DWORD's room, its size given.
+    let status = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut value).cast(), &mut size)
+    };
+    (status == 0).then_some(value)
+}
+
+/// Runs `exe` with `args` as Administrator (Windows asks the user), with no window, and waits for
+/// it: its exit code, or `None` where it did not run (the question declined, or no program).
+pub fn run_elevated(exe: &Path, args: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let (verb, file, params) = (wide("runas"), wide(&exe.display().to_string()), wide(args));
+    let dir = exe.parent().map(|d| wide(&d.display().to_string()));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: params.as_ptr(),
+        lpDirectory: dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: a sized structure of terminated strings that outlive the call; the process handle
+    // it gives is waited on and closed.
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return None;
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        Some(code)
+    }
 }
 
 /// Opens `target` (a page's address, a folder) the way Explorer would.

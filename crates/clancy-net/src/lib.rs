@@ -36,9 +36,72 @@ impl Drop for Handle {
     }
 }
 
-fn last_error(what: &str) -> anyhow::Error {
-    anyhow::anyhow!("{what} failed ({})", std::io::Error::last_os_error())
+/// A failure of WinHTTP itself (its codes 12001-12192). Windows' `FormatMessageW` has no text
+/// for them without winhttp.dll's messages (it answered error 317), so they are named here.
+#[derive(Debug)]
+pub struct NetError {
+    pub what: String,
+    pub code: i32,
 }
+
+impl NetError {
+    fn text(&self) -> &'static str {
+        match self.code {
+            12002 => "the server took too long to answer",
+            12007 => "the server's name could not be resolved (DNS)",
+            12029 => "could not connect to the server",
+            12030 => "the connection with the server was ended",
+            12152 => "the server's answer could not be read",
+            12157 | 12175 => "the secure connection could not be made",
+            _ => "a WinHTTP error",
+        }
+    }
+
+    /// Whether the server was never reached: a name not resolved, no connection, no answer in
+    /// time, or a connection cut or refused before any answer (a network or provider blocking
+    /// the host, a firewall, no internet).
+    pub fn unreachable(&self) -> bool {
+        matches!(self.code, 12002 | 12007 | 12029 | 12030 | 12157 | 12175)
+    }
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed (WinHTTP {}: {})", self.what, self.code, self.text())
+    }
+}
+
+impl std::error::Error for NetError {}
+
+/// Whether `err` (or what it wraps) says a server could not be reached ([`NetError::unreachable`]).
+pub fn unreachable(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| e.downcast_ref::<NetError>().is_some_and(NetError::unreachable))
+}
+
+fn last_error(what: &str) -> anyhow::Error {
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(code @ 12001..=12192) => anyhow::Error::new(NetError { what: what.to_owned(), code }),
+        _ => anyhow::anyhow!("{what} failed ({e})"),
+    }
+}
+
+/// The same file as a `raw.githubusercontent.com` address, from GitHub's API
+/// (`api.github.com`, asked for the raw bytes): another host, for networks that block the raw one
+/// (some providers' DNS, some firewalls). The files are checked by their SHA-256 and signature
+/// after either. `None` for any other address.
+pub fn github_api_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://raw.githubusercontent.com/")?;
+    let mut parts = rest.splitn(4, '/');
+    let (owner, repo, reference, path) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if [owner, repo, reference, path].iter().any(|p| p.is_empty() || p.contains('?') || p.contains('#')) {
+        return None;
+    }
+    Some(format!("https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={reference}"))
+}
+
+/// What GitHub's API asks of a request for a file's raw bytes.
+const GITHUB_RAW: &str = "Accept: application/vnd.github.raw\r\nX-GitHub-Api-Version: 2022-11-28";
 
 /// The host, port and path (with the query) of an `https` address.
 pub fn split(url: &str) -> Result<(String, u16, String)> {
@@ -66,6 +129,10 @@ struct Answer {
 }
 
 fn ask(url: &str, verb: &str, follow: bool) -> Result<Answer> {
+    ask_with(url, verb, follow, "")
+}
+
+fn ask_with(url: &str, verb: &str, follow: bool, headers: &str) -> Result<Answer> {
     let (host, port, path) = split(url)?;
     let agent = wide(concat!("Clancy/", env!("CARGO_PKG_VERSION")));
     // SAFETY: terminated strings that outlive each call; handles kept in `Handle`s.
@@ -96,7 +163,9 @@ fn ask(url: &str, verb: &str, follow: bool) -> Result<Answer> {
             let never: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
             WinHttpSetOption(request.0, WINHTTP_OPTION_REDIRECT_POLICY, (&raw const never).cast(), size_of::<u32>() as u32);
         }
-        if WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) == 0 {
+        let headers_w = wide(headers);
+        let (headers_p, headers_n) = if headers.is_empty() { (std::ptr::null(), 0) } else { (headers_w.as_ptr(), u32::MAX) };
+        if WinHttpSendRequest(request.0, headers_p, headers_n, std::ptr::null(), 0, 0, 0) == 0 {
             return Err(last_error(&format!("the request to {host}")));
         }
         if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
@@ -144,7 +213,28 @@ pub fn size(url: &str) -> Result<u64> {
 /// `url` into `out` (made as `<out>.part`, renamed when complete); `progress` is told the bytes
 /// so far and the length the answer gave.
 pub fn download(url: &str, out: &Path, mut progress: impl FnMut(u64, Option<u64>)) -> Result<()> {
-    let answer = ask(url, "GET", true)?;
+    match download_from(url, out, "", &mut progress) {
+        Ok(()) => Ok(()),
+        // A raw GitHub address that failed: once more through GitHub's API, another host.
+        Err(first) => match github_api_url(url) {
+            Some(api) => download_from(&api, out, GITHUB_RAW, &mut progress).map_err(|second| {
+                // GitHub's API serves 60 requests an hour to a connection without an account
+                // (shared by everyone behind the same address): 403 or 429 when they are used up.
+                let text = format!("{second:#}");
+                let limit = if text.ends_with("answered 403") || text.ends_with("answered 429") {
+                    " (GitHub's API limit for this connection, 60 requests an hour, is used up: try again later)"
+                } else {
+                    ""
+                };
+                first.context(format!("also from api.github.com: {text}{limit}"))
+            }),
+            None => Err(first),
+        },
+    }
+}
+
+fn download_from(url: &str, out: &Path, headers: &str, progress: &mut impl FnMut(u64, Option<u64>)) -> Result<()> {
+    let answer = ask_with(url, "GET", true, headers)?;
     if answer.status != 200 {
         bail!("{url} answered {}", answer.status);
     }
@@ -329,6 +419,52 @@ mod tests {
         assert!(split("http://github.com/a").is_err());
         assert!(split("https:///a").is_err());
         assert!(split("https://user@host/a").is_err());
+    }
+
+    #[test]
+    fn a_raw_github_address_has_an_api_twin_and_others_none() {
+        assert_eq!(
+            github_api_url("https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll").as_deref(),
+            Some("https://api.github.com/repos/NVIDIA/DLSS/contents/lib/Windows_x86_64/rel/nvngx_dlss.dll?ref=v310.9.16")
+        );
+        assert_eq!(github_api_url("https://github.com/NVIDIA/DLSS/raw/v1/a.dll"), None);
+        assert_eq!(github_api_url("https://raw.githubusercontent.com/NVIDIA/DLSS/v1"), None);
+        assert_eq!(github_api_url("https://raw.githubusercontent.com/a/b/c/d?x=1"), None);
+    }
+
+    /// The second way in, for real: FSR's loader and DLSS (the launcher's pinned files) through
+    /// GitHub's API, byte for byte the raw address's. Needs the network: `--ignored`.
+    #[test]
+    #[ignore]
+    fn the_api_twin_gives_the_pinned_files() {
+        let dir = std::env::temp_dir().join(format!("clancy-net-api-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (url, sha) in [
+            (
+                "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+                "E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB",
+            ),
+            (
+                "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+                "D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E",
+            ),
+        ] {
+            let out = dir.join(url.rsplit('/').next().unwrap());
+            download_from(&github_api_url(url).unwrap(), &out, GITHUB_RAW, &mut |_, _| {}).unwrap();
+            assert_eq!(sha256_file(&out).unwrap(), sha, "{url}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn winhttp_failures_are_named_and_the_blocked_ones_told_apart() {
+        let blocked = anyhow::Error::new(NetError { what: "the request to raw.githubusercontent.com".into(), code: 12029 })
+            .context("download of https://raw.githubusercontent.com/x");
+        assert!(unreachable(&blocked));
+        assert!(format!("{blocked:#}").contains("WinHTTP 12029: could not connect to the server"));
+        let other = anyhow::Error::new(NetError { what: "reading".into(), code: 12152 });
+        assert!(!unreachable(&other));
+        assert!(!unreachable(&anyhow::anyhow!("https://x answered 404")));
     }
 
     #[test]

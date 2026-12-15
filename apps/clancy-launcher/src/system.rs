@@ -12,6 +12,10 @@ pub const RES_SIZES: [&str; 12] =
 #[derive(Clone, Debug)]
 pub struct Hardware {
     pub gpu: String,
+    /// The processor's name as the registry has it, and the threads Windows gives a program
+    /// (0: unknown).
+    pub cpu: String,
+    pub threads: u32,
     pub vram_gb: f64,
     pub screen_w: u32,
     pub screen_h: u32,
@@ -28,6 +32,19 @@ pub struct Hardware {
     /// The card has no Resizable BAR at all (an NVIDIA card before the RTX 30, 1.7.6): no BIOS
     /// setting turns it on.
     pub bar_none: bool,
+    /// The card lacks what the game's pipelines need (mesh shaders, barycentrics), as
+    /// `clancy.exe adapter` says (1.8.7): a GeForce GTX 10 or older, a Radeon RX 5000 or older.
+    pub unsupported: bool,
+    /// The layer uses opacity micromaps on this card (1.9), as `clancy.exe adapter` says: ray
+    /// tracing tier 1.2 and micromap hardware. `None`: it did not say.
+    pub omm: Option<bool>,
+    /// The name the layer read (through a `dxgi.dll` beside it, OptiScaler's) is no card Windows
+    /// lists: `gpu` is then Windows' own name for the card (1.9). OptiScaler can make an AMD or
+    /// Intel card pass for an NVIDIA RTX 4090, and the suggestion went by that.
+    pub spoofed: Option<String>,
+    /// Windows' HDR on the main monitor (Settings > Display > Use HDR), 1.9: the game's HDR10
+    /// output needs it. `None`: unknown.
+    pub hdr: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +138,47 @@ fn reg_u64(key: &str, name: &str) -> Option<u64> {
     })
 }
 
+/// Why Windows holds this PC below its full speed now, if it does: a key of the launcher's
+/// texts (`power_r_*`). Battery saver on, a laptop on its battery, the Power saver plan, Windows
+/// 11's power mode at Best power efficiency, or a laptop's Balanced (Windows 11's Balanced mode
+/// lowers a laptop's processor and card limits; a desktop's hardly).
+pub fn power_limit() -> Option<&'static str> {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
+    let mut st = SYSTEM_POWER_STATUS::default();
+    // SAFETY: a sized structure.
+    let ok = unsafe { GetSystemPowerStatus(&mut st) } != 0;
+    // ACLineStatus: 0 on battery, 1 plugged in, 255 unknown; BatteryFlag 128: no battery, 255: unknown.
+    let on_ac = !ok || st.ACLineStatus != 0;
+    let battery = ok && st.BatteryFlag != 128 && st.BatteryFlag != 255;
+    let plan = reg_text(KEY, "ActivePowerScheme").unwrap_or_default();
+    let overlay = reg_text(KEY, if on_ac { "ActiveOverlayAcPowerScheme" } else { "ActiveOverlayDcPowerScheme" }).unwrap_or_default();
+    power_reason(ok && st.SystemStatusFlag == 1, battery, on_ac, &plan, &overlay)
+}
+
+/// [`power_limit`]'s choice, from what it read: battery saver, a battery, an on-AC power, the
+/// plan's GUID and the power mode's (Windows 11's overlay; none or zeros: Balanced).
+fn power_reason(saver: bool, battery: bool, on_ac: bool, plan: &str, overlay: &str) -> Option<&'static str> {
+    const SAVER_PLAN: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+    const BALANCED_PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+    const EFFICIENCY: &str = "961cc777-2547-4f9d-8174-7d86181b8a7a";
+    const BEST: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+    let is = |v: &str, guid: &str| v.trim().trim_matches(['{', '}']).eq_ignore_ascii_case(guid);
+    if saver {
+        Some("power_r_saver")
+    } else if battery && !on_ac {
+        Some("power_r_battery")
+    } else if is(plan, SAVER_PLAN) {
+        Some("power_r_plan")
+    } else if is(overlay, EFFICIENCY) {
+        Some("power_r_efficiency")
+    } else if battery && is(plan, BALANCED_PLAN) && !is(overlay, BEST) {
+        Some("power_r_balanced")
+    } else {
+        None
+    }
+}
+
 const DISPLAY_CLASS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
 /// The display adapters the registry lists: (name, provider, memory bytes).
@@ -207,6 +265,56 @@ pub struct Display {
     pub primary: bool,
 }
 
+/// Whether Windows' HDR is on for the monitor `device` shows on (`\\.\DISPLAY1`...): its
+/// advanced colour enabled, as the display configuration says. `None` where it does not say.
+pub fn windows_hdr(device: &str) -> Option<bool> {
+    use windows_sys::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    let (mut paths, mut modes) = (0u32, 0u32);
+    // SAFETY: two counts written by the call.
+    if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) } != 0 {
+        return None;
+    }
+    let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+    let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+    // SAFETY: arrays of the sizes the counts give; the topology is not asked for.
+    if unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths, path.as_mut_ptr(), &mut modes, mode.as_mut_ptr(), std::ptr::null_mut()) } != 0 {
+        return None;
+    }
+    path.truncate(paths as usize);
+    for p in &path {
+        let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        name.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        name.header.adapterId = p.sourceInfo.adapterId;
+        name.header.id = p.sourceInfo.id;
+        // SAFETY: a packet of the size its header says.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } != 0 {
+            continue;
+        }
+        let len = name.viewGdiDeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+        if !String::from_utf16_lossy(&name.viewGdiDeviceName[..len]).eq_ignore_ascii_case(device) {
+            continue;
+        }
+        let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
+        color.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+        color.header.size = size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32;
+        color.header.adapterId = p.targetInfo.adapterId;
+        color.header.id = p.targetInfo.id;
+        // SAFETY: as above; the union is read as its plain bits.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut color.header) } != 0 {
+            return None;
+        }
+        // Bit 0: the monitor can; bit 1: Windows has it on.
+        return Some(unsafe { color.Anonymous.value } & 2 != 0);
+    }
+    None
+}
+
 /// The monitors of the desktop, in Windows' order.
 pub fn displays() -> Vec<Display> {
     use windows_sys::Win32::Graphics::Gdi::{
@@ -252,8 +360,8 @@ pub fn fits_output(w: u32, h: u32) -> bool {
 }
 
 /// `clancy.exe adapter`'s card: name, memory in GB, Resizable BAR in use, the card's own BAR,
-/// and whether the card has none at all.
-type AdapterLine = (String, f64, Option<bool>, Option<bool>, bool);
+/// whether the card has none at all, whether it cannot run the game, and opacity micromaps.
+type AdapterLine = (String, f64, Option<bool>, Option<bool>, bool, bool, Option<bool>);
 
 /// What `clancy.exe adapter` says: the card the layer runs on (`name\tMiB\t0xVVVV`).
 fn layer_adapter(layer: &Layer) -> Option<AdapterLine> {
@@ -264,7 +372,9 @@ fn layer_adapter(layer: &Layer) -> Option<AdapterLine> {
 
 /// `clancy.exe adapter`'s line (`name\tMiB\t0xVVVV[\trebar=on|off[\tbar=on|off|none|unknown]]`):
 /// the card, its memory in GB, Resizable BAR in use where the line says it (1.7.4 and later),
-/// the card's own BAR (1.7.5), and whether the card has none at all (`none`, 1.7.6: off).
+/// the card's own BAR (1.7.5), whether the card has none at all (`none`, 1.7.6: off), and
+/// whether it lacks what the game needs (`caps=missing`, 1.8.7) and whether the layer uses
+/// opacity micromaps on it (`omm=on|off`, 1.9).
 fn adapter_line(text: &str) -> Option<AdapterLine> {
     let line = text.lines().rev().find(|l| l.contains('\t'))?;
     let mut parts = line.split('\t');
@@ -278,23 +388,175 @@ fn adapter_line(text: &str) -> Option<AdapterLine> {
         "off" | "none" => Some(false),
         _ => None,
     });
-    Some((name, mib / 1024.0, rebar, bar, said == Some("none")))
+    let unsupported = rest.contains(&"caps=missing");
+    let omm = rest.iter().find_map(|p| p.strip_prefix("omm=")).map(|v| v == "on");
+    Some((name, mib / 1024.0, rebar, bar, said == Some("none"), unsupported, omm))
 }
 
 pub fn hardware(layer: Option<&Layer>) -> Hardware {
-    let (mut gpu, mut vram_gb, rebar, bar, bar_none) =
-        layer.and_then(layer_adapter).unwrap_or_else(|| ("?".to_owned(), 0.0, None, None, false));
+    let (mut gpu, mut vram_gb, rebar, bar, bar_none, unsupported, omm) =
+        layer.and_then(layer_adapter).unwrap_or_else(|| ("?".to_owned(), 0.0, None, None, false, false, None));
+    let listed = adapters();
     if vram_gb <= 0.0
-        && let Some((name, _, mem)) = adapters().into_iter().max_by_key(|a| a.2)
+        && let Some((name, _, mem)) = listed.iter().max_by_key(|a| a.2).cloned()
         && mem > 0
     {
         gpu = name;
         vram_gb = mem as f64 / f64::from(1u32 << 30);
     }
+    let spoofed = real_card(&gpu, &listed).map(|real| std::mem::replace(&mut gpu, real));
     let (w, h, hz) = screen();
     let (ram, _) = memory();
     let driver = driver_of(&gpu);
-    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none }
+    let cpu = reg_text(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|n| n.trim().to_owned()).unwrap_or_default();
+    let threads = std::thread::available_parallelism().map_or(0, |n| n.get() as u32);
+    let hdr = displays().into_iter().find(|d| d.primary).and_then(|d| windows_hdr(&d.device));
+    Hardware { gpu, cpu, threads, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none, unsupported, omm, spoofed, hdr }
+}
+
+/// The maker a card's name says: NVIDIA, AMD or Intel; `None` for another.
+fn maker(name: &str) -> Option<&'static str> {
+    let n = name.to_ascii_uppercase();
+    if n.contains("NVIDIA") || n.contains("GEFORCE") || n.contains("QUADRO") {
+        Some("NVIDIA")
+    } else if n.contains("AMD") || n.contains("RADEON") {
+        Some("AMD")
+    } else if n.contains("INTEL") || n.contains(" ARC") {
+        Some("Intel")
+    } else {
+        None
+    }
+}
+
+/// Windows' own name for the card when the layer's `name` is no card the registry lists and
+/// its maker is not among them (a name another program put in place: OptiScaler's spoofing);
+/// the listed card with the most memory, Microsoft's software adapter aside.
+fn real_card(name: &str, listed: &[(String, String, u64)]) -> Option<String> {
+    let cards: Vec<&(String, String, u64)> = listed.iter().filter(|(n, _, _)| !n.to_ascii_uppercase().contains("MICROSOFT BASIC")).collect();
+    if cards.is_empty() || cards.iter().any(|(n, _, _)| n.trim().eq_ignore_ascii_case(name.trim())) {
+        return None;
+    }
+    let said = maker(name)?;
+    if cards.iter().any(|(n, _, _)| maker(n) == Some(said)) {
+        return None;
+    }
+    cards.iter().max_by_key(|c| c.2).map(|c| c.0.trim().to_owned())
+}
+
+/// The crowd and traffic suggested for the processor of `hw` (the game's own `crowd_density`
+/// and `traffic_density`): a weak processor holds the frame with many people and cars, so 50 %
+/// up to 4 threads, 75 % up to 8, 100 % beyond; an old Xeon E5 (many threads, each slow) at
+/// most 75 %. `None` where the processor is unknown.
+pub fn population_for(hw: &Hardware) -> Option<&'static str> {
+    let by_threads = match hw.threads {
+        0 => return None,
+        1..=4 => "50%",
+        5..=8 => "75%",
+        _ => "100%",
+    };
+    let name = hw.cpu.to_ascii_uppercase();
+    let old_server = name.contains("XEON") && name.contains("E5-");
+    Some(if old_server && by_threads == "100%" { "75%" } else { by_threads })
+}
+
+/// A processor's registry name without its marks and clock: "Intel(R) Core(TM) i5-13600KF"
+/// becomes "Intel Core i5-13600KF", "AMD Ryzen 5 5600 6-Core Processor" "AMD Ryzen 5 5600".
+pub fn cpu_short(name: &str) -> String {
+    let mut s = name.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    if let Some(i) = s.find(" @ ") {
+        s.truncate(i);
+    }
+    let words: Vec<&str> = s
+        .split_whitespace()
+        .filter(|w| !w.eq_ignore_ascii_case("CPU") && !w.eq_ignore_ascii_case("Processor") && !w.to_ascii_lowercase().ends_with("-core"))
+        .collect();
+    if words.is_empty() { "?".to_owned() } else { words.join(" ") }
+}
+
+/// How much a graphics card can draw, from its name (1.9): the suggestion went by the card's
+/// memory alone, and an RTX 3060 of 12 GB was given native 1080p like a strong card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    /// A processor's own graphics, a GTX 16, an RX 6400 / 6500: the least.
+    Low,
+    /// An RTX 2060, 3050, 3060, 4050, 4060, 5050, an RX 6600, 7600, an Arc A or B.
+    Entry,
+    /// An RTX 2070 / 2080, 3060 Ti, 3070, 4060 Ti, 5060, an RX 6700, 6750, 6800, 7700, 9060.
+    Mid,
+    /// An RTX 3080 / 3090, 4070 and up, 5070 and up, an RX 6800 XT and up, 7800, 7900, 9070.
+    High,
+}
+
+/// The [`Tier`] of a card named `gpu`; a laptop's card one lower (its power is capped). An
+/// unknown name: [`Tier::Mid`].
+pub fn gpu_tier(gpu: &str) -> Tier {
+    let g = gpu.to_ascii_uppercase();
+    let number = |after: &str| -> Option<u32> {
+        g.split(after).skip(1).find_map(|rest| {
+            let digits: String = rest.trim_start().chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+    };
+    let ti = g.contains(" TI") || g.contains("-TI");
+    let xt = g.contains(" XT") || g.contains(" XTX");
+    let tier = if let Some(n) = number("RTX") {
+        match (n / 1000, n % 1000) {
+            (2, m) if m < 70 => Tier::Entry,
+            (2, _) => Tier::Mid,
+            (3, m) if m <= 50 => Tier::Entry,
+            (3, 60) if !ti => Tier::Entry,
+            (3, m) if m < 80 => Tier::Mid,
+            (4 | 5, m) if m <= 50 => Tier::Entry,
+            (4, 60) if !ti => Tier::Entry,
+            (4 | 5, m) if m < 70 => Tier::Mid,
+            (2..=9, _) => Tier::High,
+            _ => Tier::Mid,
+        }
+    } else if g.contains("GTX") {
+        Tier::Low
+    } else if let Some(n) = number("RX") {
+        match n {
+            ..=6500 => Tier::Low,
+            6600..=6699 => Tier::Entry,
+            6700..=6799 => Tier::Mid,
+            6800 if !xt => Tier::Mid,
+            6800..=6999 => Tier::High,
+            7600..=7699 => Tier::Entry,
+            7700..=7799 => Tier::Mid,
+            7800..=7999 => Tier::High,
+            9060..=9069 => Tier::Mid,
+            9070..=9099 => Tier::High,
+            _ => Tier::Mid,
+        }
+    } else if g.contains("ARC") {
+        Tier::Entry
+    } else if g.contains("INTEL") || (g.contains("RADEON") && (g.contains("GRAPHICS") || g.contains("780M") || g.contains("890M"))) {
+        // A processor's own graphics (Intel UHD / Iris / Arc-less, Radeon 680M / 780M).
+        Tier::Low
+    } else {
+        Tier::Mid
+    };
+    if g.contains("LAPTOP") || g.contains("MOBILE") || g.contains(" MAX-Q") {
+        match tier {
+            Tier::High => Tier::Mid,
+            Tier::Mid => Tier::Entry,
+            _ => Tier::Low,
+        }
+    } else {
+        tier
+    }
+}
+
+/// The game's own options the suggestion sets for `hw` (in its `settings.ini`): the crowd and
+/// traffic by the processor and, on cards under 7 GB or of the two lowest [`Tier`]s (1.9), the
+/// distances of the Light profile (the detail kept farther away takes the card's memory the
+/// textures need, and its drawing the card's time).
+pub fn recommendation_game(hw: &Hardware) -> Vec<(&'static str, String)> {
+    let mut out = population_for(hw).map_or_else(Vec::new, |part| vec![("crowd_density", part.to_owned()), ("traffic_density", part.to_owned())]);
+    if (hw.vram_gb > 0.0 && hw.vram_gb < 7.0) || gpu_tier(&hw.gpu) <= Tier::Entry {
+        out.extend([("object_detail_distance", "0.75".to_owned()), ("grass_lod", "0.5".to_owned()), ("texture_distance_all", "0.75".to_owned())]);
+    }
+    out
 }
 
 /// The version of [`recommendation`]: a launcher that finds an older one in its settings
@@ -304,8 +566,20 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
 /// FSR's anti-aliasing alone) suggested only up to 1080p: it had been on every card of 12 GB
 /// and more up to 1440p, where the card bound the frame (2560x1440 on an RX 7800 XT: 30 fps,
 /// the card 98 % busy), so players took the layer for slow; a part of the output below 1440p
-/// no smaller than ultra quality's, to stay sharp.
-pub const RECO_VERSION: &str = "3";
+/// no smaller than ultra quality's, to stay sharp. 4 (1.8.5): the crowd and traffic by the
+/// processor ([`recommendation_game`]). 5 (1.9): the DLSS version on RTX 20 and 30 cards, HDR
+/// as Windows has it on the main monitor, the Light distances on cards under 7 GB. 6 (1.9):
+/// by the card's [`Tier`] as well as its memory, and more sparing: native size never
+/// suggested, a smaller part of the output on the weaker cards, 30 FPS but on the strongest,
+/// the Light distances on the two lowest tiers, more texture upgrades only on the strongest.
+pub const RECO_VERSION: &str = "6";
+
+/// Whether the card has too little memory to hold every known pipeline from the start
+/// (Advanced > Make every known pipeline): over a gigabyte of it, on 8 GB cards what puts the
+/// game past the card's budget.
+pub fn holds_few_pipelines(hw: &Hardware) -> bool {
+    hw.vram_gb > 0.0 && hw.vram_gb < 10.0
+}
 
 /// The suggestion for `hw`: resolution, upscaler, frame rate, texture detail, console,
 /// streaming budget, texture upgrades a frame and, on cards under 9 GB, frame generation.
@@ -318,6 +592,75 @@ pub const RECO_VERSION: &str = "3";
 /// by the card since 1.6.4 (`clancy_gpu` `pager`): a value pinned in the launcher stays the
 /// same on every card. On cards of 12 GB and more the budget is not what holds textures
 /// back: the title upgrades at most 5 a frame, and more fill a new scene sooner.
+/// The Graphics page's profiles: a set of choices for the whole picture at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// What costs least: for a PC that struggles.
+    Light,
+    /// The console's own look at 60 FPS, as the card's memory allows.
+    Balanced,
+    /// A sharper picture and farther detail, for a strong PC.
+    High,
+}
+
+/// The launcher's choices of `profile` for `hw`, then the game's own options (its
+/// `settings.ini`, live while it runs). The recommendation for this PC is the fourth way.
+/// Settings as keys and values.
+pub type Choices = Vec<(&'static str, String)>;
+
+pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
+    let g = hw.gpu.to_ascii_uppercase();
+    let by = if g.contains("NVIDIA") && g.contains("RTX") { "dlss" } else { "fsr" };
+    let v = hw.vram_gb;
+    let known = v > 0.0;
+    let (upscaler, rate, texture, console, ultra_off) = match profile {
+        Profile::Light => ("performance", "30", if known && v < 7.0 { "2 levels down" } else { "1 level down" }, "series-s", true),
+        Profile::Balanced => (
+            "quality",
+            "60",
+            if known && v < 7.0 {
+                "2 levels down"
+            } else if known && v < 9.0 {
+                "1 level down"
+            } else {
+                "full"
+            },
+            if known && v < 9.0 { "series-s" } else { "series-x" },
+            true,
+        ),
+        Profile::High => (
+            if hw.screen_h > 0 && hw.screen_h <= 1080 { "native" } else { "quality" },
+            "60",
+            if known && v < 9.0 { "1 level down" } else { "full" },
+            "series-x",
+            false,
+        ),
+    };
+    let mut ours = vec![
+        ("upscaler", format!("{by} {upscaler}")),
+        ("frame_rate", rate.to_owned()),
+        ("texture_detail", texture.to_owned()),
+        ("frame_generation", "off".to_owned()),
+        ("console", console.to_owned()),
+    ];
+    if ultra_off {
+        ours.push(("quality_ultra", "off".to_owned()));
+    }
+    let (render, grass, textures, people) = match profile {
+        Profile::Light => ("0.75", "0.5", "0.75", "50%"),
+        Profile::Balanced => ("1", "1", "1", "100%"),
+        Profile::High => ("1.5", "1", "1", "100%"),
+    };
+    let game = vec![
+        ("object_detail_distance", render.to_owned()),
+        ("grass_lod", grass.to_owned()),
+        ("texture_distance_all", textures.to_owned()),
+        ("crowd_density", people.to_owned()),
+        ("traffic_density", people.to_owned()),
+    ];
+    (ours, game)
+}
+
 pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     let screen = format!("{}x{}", hw.screen_w, hw.screen_h);
     let sizes: Vec<(&str, u32, u32)> = RES_SIZES
@@ -346,33 +689,39 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     // `monitor` (the screen's own size) has its height in the screen, not in its text.
     let h: u32 = if res == "monitor" { hw.screen_h } else { res.split_once('x').and_then(|(_, h)| h.parse().ok()).unwrap_or(1080) };
     let v = hw.vram_gb;
-    // Native size (DLAA, FSR's anti-aliasing alone) only up to 1080p, where it is cheap and a
-    // part of it would be blurred (quality at 1080p draws 720 lines, at 720p 480); from 1440p
-    // up a part, the larger the output the smaller, never under about 720 lines drawn.
-    let mut upscaler = match (h, v) {
-        (..=720, v) if v >= 7.0 => "fsr native",
+    // 1.9: by the card's tier, the part of the output drawn, never the native size (DLAA,
+    // FSR's anti-aliasing alone: players took the layer for slow). From players' reports of
+    // 1.8: the suggestion asked too much of the weaker cards, which went by their memory alone.
+    let tier = gpu_tier(&hw.gpu);
+    let mut upscaler = match (h, tier) {
+        (..=720, Tier::Low) => "fsr quality",
         (..=720, _) => "fsr ultra quality",
-        (..=1080, v) if v >= 11.0 => "fsr native",
-        (..=1080, v) if v >= 7.0 => "fsr ultra quality",
-        (..=1080, _) => "fsr quality",
-        (..=1440, v) if v >= 11.0 => "fsr quality",
-        (..=1440, v) if v >= 7.0 => "fsr balanced",
-        (..=1440, _) => "fsr performance",
-        (_, v) if v >= 11.0 => "fsr balanced",
-        _ => "fsr performance",
+        (..=1080, Tier::Low) => "fsr performance",
+        (..=1080, Tier::Entry) => "fsr balanced",
+        (..=1080, Tier::Mid) => "fsr quality",
+        (..=1080, Tier::High) => "fsr ultra quality",
+        (..=1440, Tier::Low | Tier::Entry) => "fsr performance",
+        (..=1440, Tier::Mid) => "fsr balanced",
+        (..=1440, Tier::High) => "fsr quality",
+        (_, Tier::Low | Tier::Entry) => "fsr ultra performance",
+        (_, Tier::Mid) => "fsr performance",
+        (_, Tier::High) => "fsr balanced",
     }
     .to_owned();
+    // Less memory than the tier's usual: a step smaller still (a part of a 6 GB card's memory
+    // the larger targets would take).
+    if v > 0.0 && v < 7.0 && upscaler == "fsr quality" {
+        upscaler = "fsr balanced".to_owned();
+    }
     let g = hw.gpu.to_ascii_uppercase();
-    if g.contains("NVIDIA") && g.contains("RTX") {
+    let upscaler_is_dlss = g.contains("NVIDIA") && g.contains("RTX");
+    if upscaler_is_dlss {
         upscaler = upscaler.replacen("fsr ", "dlss ", 1);
     }
-    let rate = if hw.hz >= 59 {
-        "60"
-    } else if hw.hz >= 40 {
-        "40"
-    } else {
-        "30"
-    };
+    // 30 FPS, which the game holds evenly on most cards (it draws 26 to 40 in the city on
+    // them; a cap it cannot reach leaves the frames uneven); 60 only on the strongest tier with a
+    // screen of 60 Hz or more.
+    let rate = if tier == Tier::High && hw.hz >= 59 { "60" } else { "30" };
     let small = v > 0.0 && v < 9.0;
     let texture = if v > 0.0 && v < 7.0 {
         "2 levels down"
@@ -382,7 +731,7 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         "full"
     };
     let console = if small { "series-s" } else { "series-x" };
-    let upgrades = if v >= 11.5 { "20" } else { "default" };
+    let upgrades = if v >= 11.5 && tier == Tier::High { "20" } else { "default" };
     let mut out = vec![
         ("resolution", res),
         ("upscaler", upscaler),
@@ -394,6 +743,19 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     ];
     if small {
         out.push(("frame_generation", "off".to_owned()));
+    }
+    if holds_few_pipelines(hw) {
+        out.push(("pipelines_all", "off".to_owned()));
+    }
+    // The newest DLSS (its transformer model) costs RTX 20 and 30 cards more of the frame than
+    // on RTX 40 and 50, whose tensor cores run it faster: 3.7.20's older model there.
+    if upscaler_is_dlss {
+        let older = matches!(rtx_series(&hw.gpu), Some(2 | 3));
+        out.push(("dlss_version", if older { "3.7.20" } else { "newest" }.to_owned()));
+    }
+    // The game's HDR10 shows right only with Windows' HDR on for its monitor.
+    if let Some(on) = hw.hdr {
+        out.push(("hdr", if on { "on" } else { "off" }.to_owned()));
     }
     out
 }
@@ -509,8 +871,61 @@ pub fn memory_check(lang: Lang) -> Option<(String, bool)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn power_limits_are_said_from_saver_battery_plan_and_mode() {
+        const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        const BEST: &str = "{ded574b5-45a0-4f42-8737-46345c09c238}";
+        // A desktop on Balanced: nothing to say.
+        assert_eq!(power_reason(false, false, true, BALANCED, ""), None);
+        assert_eq!(power_reason(true, true, true, BALANCED, BEST), Some("power_r_saver"));
+        assert_eq!(power_reason(false, true, false, BALANCED, BEST), Some("power_r_battery"));
+        assert_eq!(power_reason(false, false, true, "a1841308-3541-4fab-bc81-f71556f20b4a", ""), Some("power_r_plan"));
+        assert_eq!(power_reason(false, false, true, BALANCED, "961CC777-2547-4F9D-8174-7D86181B8A7A"), Some("power_r_efficiency"));
+        // A laptop plugged in: Balanced said, Best performance not.
+        assert_eq!(power_reason(false, true, true, BALANCED, "00000000-0000-0000-0000-000000000000"), Some("power_r_balanced"));
+        assert_eq!(power_reason(false, true, true, BALANCED, BEST), None);
+        // The High performance plan on a laptop: nothing.
+        assert_eq!(power_reason(false, true, true, "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", ""), None);
+    }
+
+    #[test]
+    fn crowd_and_traffic_follow_the_processor() {
+        let with = |cpu: &str, threads: u32| Hardware { cpu: cpu.into(), threads, ..hw("AMD Radeon RX 6600", 8.0, 1920, 1080, 60) };
+        assert_eq!(population_for(&with("Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz", 4)), Some("50%"));
+        assert_eq!(population_for(&with("Intel(R) Core(TM) i3-10100F CPU @ 3.60GHz", 8)), Some("75%"));
+        assert_eq!(population_for(&with("AMD Ryzen 5 5600 6-Core Processor", 12)), Some("100%"));
+        assert_eq!(population_for(&with("Intel(R) Xeon(R) CPU E5-2670 v3 @ 2.30GHz", 24)), Some("75%"));
+        assert_eq!(population_for(&with("", 0)), None);
+        assert_eq!(cpu_short("13th Gen Intel(R) Core(TM) i5-13600KF"), "13th Gen Intel Core i5-13600KF");
+        assert_eq!(cpu_short("AMD Ryzen 5 5600 6-Core Processor             "), "AMD Ryzen 5 5600");
+        assert_eq!(cpu_short("Intel(R) Xeon(R) CPU E5-2670 v3 @ 2.30GHz"), "Intel Xeon E5-2670 v3");
+        // An RX 6600 is of the entry tier: the Light distances too (1.9).
+        assert_eq!(recommendation_game(&with("AMD Ryzen 5 5600 6-Core Processor", 12)).len(), 5);
+    }
+
+    #[test]
+    fn profiles_follow_the_card() {
+        let get = |list: &[(&str, String)], k: &str| list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let amd = hw("AMD Radeon RX 6600", 8.0, 1920, 1080, 60);
+        let (ours, game) = profile(&amd, Profile::Light);
+        assert_eq!(get(&ours, "upscaler").unwrap(), "fsr performance");
+        assert_eq!(get(&ours, "console").unwrap(), "series-s");
+        assert_eq!(get(&game, "crowd_density").unwrap(), "50%");
+        let (ours, _) = profile(&amd, Profile::Balanced);
+        assert_eq!(get(&ours, "texture_detail").unwrap(), "1 level down");
+        let rtx = hw("NVIDIA GeForce RTX 4070", 12.0, 2560, 1440, 165);
+        let (ours, game) = profile(&rtx, Profile::High);
+        assert_eq!(get(&ours, "upscaler").unwrap(), "dlss quality");
+        assert_eq!(get(&ours, "texture_detail").unwrap(), "full");
+        assert_eq!(get(&ours, "quality_ultra"), None);
+        assert_eq!(get(&game, "object_detail_distance").unwrap(), "1.5");
+        let (ours, _) = profile(&hw("NVIDIA GeForce RTX 3050", 6.0, 1920, 1080, 60), Profile::Light);
+        assert_eq!(get(&ours, "upscaler").unwrap(), "dlss performance");
+        assert_eq!(get(&ours, "texture_detail").unwrap(), "2 levels down");
+    }
+
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {
-        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false }
+        Hardware { gpu: gpu.into(), cpu: String::new(), threads: 0, vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false, unsupported: false, omm: None, spoofed: None, hdr: None }
     }
 
     #[test]
@@ -539,7 +954,7 @@ mod tests {
 
     #[test]
     fn the_adapter_line_says_resizable_bar_where_it_can() {
-        let (name, gb, rebar, bar, none) = adapter_line("D3D12 runtime: ...\nNVIDIA GeForce RTX 3060 Ti\t8192\t0x10de\trebar=off\n").unwrap();
+        let (name, gb, rebar, bar, none, _, _) = adapter_line("D3D12 runtime: ...\nNVIDIA GeForce RTX 3060 Ti\t8192\t0x10de\trebar=off\n").unwrap();
         assert_eq!((name.as_str(), gb, rebar, bar, none), ("NVIDIA GeForce RTX 3060 Ti", 8.0, Some(false), None, false));
         // A card with none at all: off, and said so.
         let line = adapter_line("NVIDIA GeForce RTX 2060 SUPER\t8192\t0x10de\trebar=off\tbar=none").unwrap();
@@ -551,6 +966,29 @@ mod tests {
         assert_eq!(adapter_line("X\t8192\t0x1002\trebar=off\tbar=unknown").unwrap().3, None);
         // An older clancy.exe says nothing of it.
         assert_eq!(adapter_line("AMD Radeon RX 7800 XT\t16368\t0x1002").unwrap().2, None);
+        // 1.8.7: whether the card has what the game's pipelines need.
+        assert!(adapter_line("NVIDIA GeForce GTX 1080\t8059\t0x10de\trebar=off\tbar=none\tcaps=missing").unwrap().5);
+        assert!(!adapter_line("AMD Radeon RX 7800 XT\t16368\t0x1002\trebar=on\tbar=on\tcaps=ok").unwrap().5);
+        assert!(!adapter_line("AMD Radeon RX 7800 XT\t16368\t0x1002\trebar=on").unwrap().5);
+        assert_eq!(adapter_line("AMD Radeon RX 7800 XT\t16368\t0x1002\trebar=on\tbar=on\tcaps=ok\tomm=off").unwrap().6, Some(false));
+        assert_eq!(adapter_line("NVIDIA GeForce RTX 4070\t12282\t0x10de\trebar=on\tbar=on\tcaps=ok\tomm=on").unwrap().6, Some(true));
+        assert_eq!(adapter_line("AMD Radeon RX 7800 XT\t16368\t0x1002\trebar=on").unwrap().6, None);
+    }
+
+    #[test]
+    fn a_card_name_no_card_of_windows_has_is_replaced_by_windows_own() {
+        let card = |n: &str, mem: u64| (n.to_owned(), String::new(), mem << 30);
+        let amd = [card("AMD Radeon RX 7600", 8), card("Microsoft Basic Render Driver", 0)];
+        // OptiScaler's spoofing: an RTX 4090 on a PC with only an AMD card.
+        assert_eq!(real_card("NVIDIA GeForce RTX 4090", &amd).as_deref(), Some("AMD Radeon RX 7600"));
+        // The real name, or one of a maker Windows lists: kept.
+        assert_eq!(real_card("AMD Radeon RX 7600", &amd), None);
+        assert_eq!(real_card("AMD Radeon RX 7600 XT", &amd), None);
+        let both = [card("AMD Radeon(TM) Graphics", 1), card("NVIDIA GeForce RTX 4060 Laptop GPU", 8)];
+        assert_eq!(real_card("NVIDIA GeForce RTX 4060 Laptop GPU", &both), None);
+        // Nothing listed, or a name of no known maker: kept.
+        assert_eq!(real_card("NVIDIA GeForce RTX 4090", &[]), None);
+        assert_eq!(real_card("Some card", &amd), None);
     }
 
     #[test]
@@ -565,30 +1003,85 @@ mod tests {
     }
 
     #[test]
+    fn cards_are_ranked_by_name() {
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 3060"), Tier::Entry);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 3060 Ti"), Tier::Mid);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 4060"), Tier::Entry);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 4060 Ti"), Tier::Mid);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 4070 SUPER"), Tier::High);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 4070 Laptop GPU"), Tier::Mid);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 2060"), Tier::Entry);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 2080 Ti"), Tier::Mid);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 3080"), Tier::High);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 5060"), Tier::Mid);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 5050"), Tier::Entry);
+        assert_eq!(gpu_tier("NVIDIA GeForce RTX 5090"), Tier::High);
+        assert_eq!(gpu_tier("NVIDIA GeForce GTX 1660 SUPER"), Tier::Low);
+        assert_eq!(gpu_tier("AMD Radeon RX 6600"), Tier::Entry);
+        assert_eq!(gpu_tier("AMD Radeon RX 6750 XT"), Tier::Mid);
+        assert_eq!(gpu_tier("AMD Radeon RX 6800"), Tier::Mid);
+        assert_eq!(gpu_tier("AMD Radeon RX 6800 XT"), Tier::High);
+        assert_eq!(gpu_tier("AMD Radeon RX 7600"), Tier::Entry);
+        assert_eq!(gpu_tier("AMD Radeon RX 7800 XT"), Tier::High);
+        assert_eq!(gpu_tier("AMD Radeon RX 9060 XT"), Tier::Mid);
+        assert_eq!(gpu_tier("AMD Radeon RX 9070 XT"), Tier::High);
+        assert_eq!(gpu_tier("AMD Radeon RX 6500 XT"), Tier::Low);
+        assert_eq!(gpu_tier("AMD Radeon 780M Graphics"), Tier::Low);
+        assert_eq!(gpu_tier("Intel(R) Arc(TM) B580 Graphics"), Tier::Entry);
+        assert_eq!(gpu_tier("Intel(R) UHD Graphics 770"), Tier::Low);
+        assert_eq!(gpu_tier("Some Card"), Tier::Mid);
+    }
+
+    #[test]
     fn the_suggestion_follows_the_card_and_the_screen() {
         let r = recommendation(&hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 165));
         assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["2560x1440", "fsr quality", "60", "full", "series-x", "default", "20"]);
         let r = recommendation(&hw("NVIDIA GeForce RTX 4060", 8.0, 1920, 1080, 60));
-        assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["1920x1080", "dlss ultra quality", "60", "1 level down", "series-s", "default", "default", "off"]);
-        // Native only up to 1080p: DLAA at 1080p on 12 GB, DLSS quality at 1440p, balanced at 4K.
+        assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["1920x1080", "dlss balanced", "30", "1 level down", "series-s", "default", "default", "off", "off", "newest"]);
+        // 1.9: DLSS 3.7.20 on RTX 20 and 30 cards, HDR as Windows has it on the main monitor.
+        let pick = |r: &[(&str, String)], k: &str| r.iter().find(|x| x.0 == k).map(|x| x.1.clone());
+        assert_eq!(pick(&recommendation(&hw("NVIDIA GeForce RTX 3070", 8.0, 1920, 1080, 60)), "dlss_version").as_deref(), Some("3.7.20"));
+        assert_eq!(pick(&recommendation(&hw("NVIDIA GeForce RTX 2060", 6.0, 1920, 1080, 60)), "dlss_version").as_deref(), Some("3.7.20"));
+        assert_eq!(pick(&recommendation(&hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 165)), "dlss_version"), None);
+        // Every pipeline held from the start: turned off where the card has little memory, else
+        // as the player has it.
+        assert_eq!(pick(&recommendation(&hw("AMD Radeon RX 7600", 8.0, 1920, 1080, 60)), "pipelines_all").as_deref(), Some("off"));
+        assert_eq!(pick(&recommendation(&hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 165)), "pipelines_all"), None);
+        let mut on = hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 165);
+        on.hdr = Some(true);
+        assert_eq!(pick(&recommendation(&on), "hdr").as_deref(), Some("on"));
+        on.hdr = Some(false);
+        assert_eq!(pick(&recommendation(&on), "hdr").as_deref(), Some("off"));
+        // The Light distances on cards under 7 GB and on the two lowest tiers.
+        assert_eq!(pick(&recommendation_game(&hw("NVIDIA GeForce RTX 2060", 6.0, 1920, 1080, 60)), "grass_lod").as_deref(), Some("0.5"));
+        assert_eq!(pick(&recommendation_game(&hw("NVIDIA GeForce RTX 3060", 12.0, 1920, 1080, 60)), "grass_lod").as_deref(), Some("0.5"));
+        assert_eq!(pick(&recommendation_game(&hw("NVIDIA GeForce RTX 4070", 12.0, 1920, 1080, 60)), "grass_lod"), None);
+        // Never the native size; the part drawn by the card's tier.
         let up = |g: &str, v: f64, w: u32, h: u32| recommendation(&hw(g, v, w, h, 60))[1].1.clone();
-        assert_eq!(up("NVIDIA GeForce RTX 3060", 12.0, 1920, 1080), "dlss native");
+        assert_eq!(up("NVIDIA GeForce RTX 3060", 12.0, 1920, 1080), "dlss balanced");
+        assert_eq!(up("NVIDIA GeForce RTX 3070", 8.0, 1920, 1080), "dlss quality");
         assert_eq!(up("NVIDIA GeForce RTX 4070 SUPER", 12.0, 2560, 1440), "dlss quality");
+        assert_eq!(up("NVIDIA GeForce RTX 4060", 8.0, 2560, 1440), "dlss performance");
         assert_eq!(up("NVIDIA GeForce RTX 4090", 24.0, 3840, 2160), "dlss balanced");
-        assert_eq!(up("AMD Radeon RX 6600", 8.0, 1280, 720), "fsr native");
+        assert_eq!(up("AMD Radeon RX 6600", 8.0, 1280, 720), "fsr ultra quality");
+        assert_eq!(up("NVIDIA GeForce GTX 1660", 6.0, 1920, 1080), "fsr performance");
+        // 30 FPS but on the strongest tier with a 60 Hz screen or more.
+        let rate = |g: &str, v: f64, hz: u32| recommendation(&hw(g, v, 1920, 1080, hz))[2].1.clone();
+        assert_eq!(rate("NVIDIA GeForce RTX 3060", 12.0, 144), "30");
+        assert_eq!(rate("NVIDIA GeForce RTX 4080", 16.0, 144), "60");
+        assert_eq!(rate("NVIDIA GeForce RTX 4080", 16.0, 50), "30");
         // A 2560x1600 screen gets its own size, and the upscaler of a 1600-line output.
         let r = recommendation(&hw("NVIDIA GeForce RTX 4080", 16.0, 2560, 1600, 60));
         assert_eq!((r[0].1.as_str(), r[1].1.as_str()), ("monitor", "dlss balanced"));
         // 1366x768 is in no list: its own size (1.7.2), a 768-line output.
         let r = recommendation(&hw("Intel Arc", 6.0, 1366, 768, 50));
-        assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["monitor", "fsr quality", "40", "2 levels down", "series-s", "default", "default", "off"]);
-        // 2560x1600 (16:10): in no list, the monitor's own size (1.7.2), a 1600-line output.
+        assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["monitor", "fsr balanced", "30", "2 levels down", "series-s", "default", "default", "off", "off"]);
+        // 2560x1600 (16:10) with an unknown card of 12 GB: the middle tier, Series X, the card's
+        // own texture detail, the title's texture upgrades, frame generation left as chosen.
         let r = recommendation(&hw("AMD", 12.0, 2560, 1600, 60));
         assert_eq!(r[0].1, "monitor");
-        assert_eq!(r[1].1, "fsr balanced");
-        // 12 GB: Series X, the card's own texture detail, more texture upgrades, frame
-        // generation left as chosen.
-        assert_eq!(r.iter().map(|x| x.1.as_str()).skip(3).collect::<Vec<_>>(), ["full", "series-x", "default", "20"]);
+        assert_eq!(r[1].1, "fsr performance");
+        assert_eq!(r.iter().map(|x| x.1.as_str()).skip(3).collect::<Vec<_>>(), ["full", "series-x", "default", "default"]);
     }
 
     #[test]

@@ -75,17 +75,18 @@ struct Tab {
 
 /// The tested options' places: tab, then its sections and their keys. A
 /// key that is not an option is passed over; `*style` is the menu's style.
-const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
+pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
             ("look.section.output", &["*console", "+output", "+display_mode", "resolution", "frame_rate", "vsync", "sync_interval"]),
             ("look.section.image", &["gamma", "exposure"]),
             ("look.section.hdr", &["hdr", "hdr_paper_white", "hdr_peak_nits"]),
-            ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
+            ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.language", &["language"]),
             ("look.section.weather", &["weather_fix"]),
+            ("look.section.population", &["crowd_density", "traffic_density"]),
             ("look.section.output", &["+stretch"]),
             ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*restart"]),
         ],
@@ -117,7 +118,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_rr", "title_denoisers", "upscaler_sharpening"]),
             ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
         ],
     ),
@@ -126,16 +127,16 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
             ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex", "antilag2"]),
+            ("look.section.latency", &["reflex", "reflex_warp", "antilag2"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
     ),
 ];
 
 /// The untested options' tabs, by their keys.
-const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
+pub(super) const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
 
-fn untested_tab(key: &str) -> usize {
+pub(super) fn untested_tab(key: &str) -> usize {
     if key.contains("shadow") || key.starts_with("rt_") {
         1
     } else if key.starts_with("water") || key.starts_with("volumetrics") {
@@ -280,7 +281,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::Start(i) => {
-            if super::extra::current(s, i) != to {
+            if !super::extra::selection(s, i).selected(to) {
                 super::extra::set(s, i, to);
             }
         }
@@ -518,6 +519,7 @@ impl ListLayout {
 struct View {
     chinese: bool,
     title: String,
+    playtime: Option<String>,
     tabs: Vec<String>,
     tab: usize,
     lines: Vec<Line>,
@@ -672,14 +674,14 @@ fn view(s: &mut State) -> View {
                 }
                 Item::Start(i) => {
                     let o = &super::extra::STARTS[i];
-                    let at = super::extra::current(s, i);
+                    let at = super::extra::selection(s, i);
                     let fixed = super::extra::fixed(i);
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
                     Line::Row {
                         label: t(&format!("look.start.{}.label", o.key)).to_owned(),
-                        value: values[at].clone(),
-                        control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
+                        value: at.custom.map_or_else(|| values[at.index].clone(), |sens| sens.to_string()),
+                        control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed,
                         pending: false,
@@ -797,17 +799,8 @@ fn view(s: &mut State) -> View {
         }
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
-            let at = super::extra::current(s, i);
-            let mut notes = if matches!(
-                o.key,
-                "display_mode"
-                    | "graphics_preset"
-                    | "ds_trigger_strength"
-                    | "ds_lightbar"
-                    | "haptics_gain"
-            ) || o.key.starts_with("panel_")
-                || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
-            {
+            let at = super::extra::selection(s, i);
+            let mut notes = if super::extra::live_now(o) {
                 Vec::new()
             } else {
                 vec![t("look.console.next").to_owned()]
@@ -818,7 +811,7 @@ fn view(s: &mut State) -> View {
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
                 t(&format!("look.start.{}.about", o.key)).to_owned(),
-                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
+                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), at.selected(j))).collect(),
                 notes,
             )
         }
@@ -906,6 +899,7 @@ fn view(s: &mut State) -> View {
     View {
         chinese,
         title: t("look.title").to_owned(),
+        playtime: menu::playtime_line(s),
         tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
         tab,
         lines,
@@ -1533,6 +1527,11 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // The title and the tabs.
     c.text(geo.x(33.0), geo.y(45.0), &v.title, (TITLE_FACE, geo.px(37.0), 400), WHITE);
+    if let Some(line) = &v.playtime {
+        let font = (BODY_FACE, geo.px(24.0), 400);
+        let x = geo.x(1884.0) - c.width(line, font);
+        c.text(x, geo.y(45.0), line, font, WHITE);
+    }
     // As Darner's tab bar: a narrow strip over the list's width, each tab a light see-through
     // block as wide as its name, slanted at both sides, the tab shown white with dark letters.
     // What does not fit is hidden, faded out where it begins; the strip slides so the tab shown
@@ -1768,7 +1767,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -1779,6 +1778,126 @@ mod tests {
         assert_eq!(untested_tab("texture_distance_hd_models"), 2);
         assert_eq!(untested_tab("object_detail_distance"), 2);
         assert_eq!(untested_tab("lighting_quality"), 0);
+    }
+
+    // The input store initializes once per process. Run the named test again
+    // with its own controls file and known environment defaults.
+    pub(in crate::settings) fn with_controls(ini: &[u8], check: impl FnOnce(&mut State, &std::path::Path)) {
+        const CHILD: &str = "CLANCY_TEST_F10_CONTROLS_CHILD";
+        let thread = std::thread::current();
+        let test = thread.name().expect("named test");
+        let name = test.rsplit("::").next().unwrap();
+        let scratch = |pid| std::env::temp_dir().join(format!("clancy-{name}-{pid}"));
+        if std::env::var_os(CHILD).is_none() {
+            let dir = scratch(std::process::id());
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("controls.ini");
+            std::fs::write(&path, ini).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, std::process::id().to_string())
+                .env("CLANCY_CONTROLS_INI", &path)
+                .env("CLANCY_MOUSE_SENS", "0.75")
+                .env("CLANCY_MOUSE_INVERT_Y", "1")
+                .env("CLANCY_WHEEL_SCROLL_INVERT", "1")
+                .env("CLANCY_VEHICLE_AUTO_CENTER", "0")
+                .output().unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+        let parent: u32 = std::env::var(CHILD).unwrap().parse().unwrap();
+        let path = scratch(parent).join("controls.ini");
+        assert_eq!(mouse::controls_path(), path);
+        let mut s = State {
+            path: path.with_extension("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(), menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        check(&mut s, &path);
+    }
+
+    #[test]
+    fn f10_controls_survive_a_key_rebind() {
+        use super::super::extra::{STARTS, selection, start};
+        let untouched = "; Caméra\r\nfocus = F\r\n";
+        let ini = format!("{untouched}profile = custom\r\njump = E\r\nsensitivity = 1.48\r\ninvert_y = off\r\nwheel_invert = off\r\nvehicle_auto_center = on\r\n");
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(ini.encode_utf16().flat_map(u16::to_le_bytes));
+        with_controls(&bytes, |s, path| {
+            let sens = start("sensitivity").unwrap();
+            let before = selection(s, sens);
+            assert_eq!(before.custom, Some(1.48));
+            assert_eq!(STARTS[sens].values[before.index].0, "1.5");
+            assert!(!before.selected(before.index));
+            set_to(s, Item::Start(sens), before.index);
+            assert_eq!(mouse::look_sensitivity(), 1.5);
+            assert!(selection(s, sens).selected(before.index));
+            let one = STARTS[sens].values.iter().position(|&(v, _)| v == "1").unwrap();
+            set_to(s, Item::Start(sens), one);
+            assert_eq!(mouse::look_sensitivity(), 1.0);
+            assert!(selection(s, sens).selected(one));
+            // The first F10 save converts the UTF-16 fixture to UTF-8.
+            assert!(std::fs::read_to_string(path).unwrap().starts_with(untouched));
+            for key in ["invert_y", "wheel_invert", "vehicle_auto_center"] {
+                assert!(selection(s, start(key).unwrap()).selected(0), "{key} from controls.ini");
+            }
+            for (key, value) in [("sensitivity", "2"), ("invert_y", "1"), ("wheel_invert", "1"), ("vehicle_auto_center", "auto")] {
+                let i = start(key).unwrap();
+                let choice = STARTS[i].values.iter().position(|&(v, _)| v == value).unwrap();
+                set_to(s, Item::Start(i), choice);
+                assert!(selection(s, i).selected(choice), "{key}");
+            }
+            mouse::rebind_control("jump", b'Q').unwrap();
+            let after = std::fs::read_to_string(path).unwrap();
+            assert!(after.starts_with(untouched));
+            for line in ["jump = Q", "sensitivity = 2.00", "invert_y = 1", "wheel_invert = 1", "vehicle_auto_center = auto"] {
+                assert!(after.lines().any(|l| l == line), "{line} missing from {after}");
+            }
+        });
+    }
+
+    #[test]
+    fn f10_reads_effective_values_and_updates_the_first_key_after_a_bom() {
+        use super::super::extra::{STARTS, selection, start};
+        let ini = "\u{FEFF}sensitivity = 2\r\nprofile = custom\r\ninvert_y = 1\r\nINVERT_Y = 0\r\nwheel_invert = 0\r\nwheel_invert =\r\n";
+        with_controls(ini.as_bytes(), |s, path| {
+            for (key, value) in [("sensitivity", "2"), ("invert_y", "0"), ("wheel_invert", "0"), ("vehicle_auto_center", "0")] {
+                let i = start(key).unwrap();
+                let choice = STARTS[i].values.iter().position(|&(v, _)| v == value).unwrap();
+                assert!(selection(s, i).selected(choice), "{key}");
+            }
+            let i = start("sensitivity").unwrap();
+            let choice = STARTS[i].values.iter().position(|&(v, _)| v == "3").unwrap();
+            set_to(s, Item::Start(i), choice);
+            let saved = std::fs::read_to_string(path).unwrap();
+            assert_eq!(saved.lines().next(), Some("\u{FEFF}sensitivity = 3.00"));
+            assert_eq!(saved.matches("sensitivity =").count(), 1);
+        });
+    }
+
+    #[test]
+    fn f10_can_override_all_four_environment_defaults() {
+        use super::super::extra::{STARTS, selection, start};
+        with_controls(b"profile = custom\r\njump = E\r\n", |s, path| {
+            for (key, initial, edit, saved) in [
+                ("sensitivity", "0.75", "2", "2.00"),
+                ("invert_y", "1", "0", "0"),
+                ("wheel_invert", "1", "0", "0"),
+                ("vehicle_auto_center", "0", "auto", "auto"),
+            ] {
+                let i = start(key).unwrap();
+                let values = STARTS[i].values;
+                let index = |value: &str| values.iter().position(|&(v, _)| v == value).unwrap();
+                assert_eq!(values_of(s, &Item::Start(i)), Some((values.len(), index(initial))), "{key}");
+                set_to(s, Item::Start(i), index(edit));
+                assert!(selection(s, i).selected(index(edit)), "{key}");
+                let text = std::fs::read_to_string(path).unwrap();
+                let line = format!("{key} = {saved}");
+                assert!(text.lines().any(|l| l == line), "{line} missing from {text}");
+            }
+        });
     }
 
     #[test]
@@ -1798,8 +1917,8 @@ mod tests {
         let display = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.display").expect("display tab");
         let section = |title: &str| display.1.iter().find(|(t, _)| *t == title).map(|(_, keys)| *keys);
         assert_eq!(section("look.section.hdr"), Some(&["hdr", "hdr_paper_white", "hdr_peak_nits"][..]));
-        assert_eq!(section("look.section.effects"), Some(&["vignette", "film_grain", "lens_flares"][..]));
-        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits", "vignette", "film_grain", "lens_flares", "motion_blur"] {
+        assert_eq!(section("look.section.effects"), Some(&["vignette", "film_grain", "lens_flares", "depth_of_field"][..]));
+        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits", "vignette", "film_grain", "lens_flares", "depth_of_field", "motion_blur"] {
             assert!(clancy_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
             assert!(
                 LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).any(|(_, keys)| keys.contains(&key)),
@@ -1839,6 +1958,7 @@ mod tests {
             layout: ListLayout::new(&lines, 1, 0.0),
             chinese: false,
             title: "CLANCY SETTINGS".into(),
+            playtime: Some("Session 0:15   Total 2:30".into()),
             tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
             tab: 5,
             lines,

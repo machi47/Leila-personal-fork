@@ -110,6 +110,11 @@ pub fn host_settings() -> String {
             None => put(name, &"-"),
         }
     }
+    for name in crate::LATER_SWITCHES {
+        if let Some(value) = std::env::var_os(name) {
+            put(name, &format!("{:?}", value.to_string_lossy()));
+        }
+    }
     out
 }
 

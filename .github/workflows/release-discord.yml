@@ -1,0 +1,41 @@
+# Every published release (not a test build) is posted to the Clancy Discord's releases
+# channel: what's new in Portuguese and English, the downloads and a link to every change
+# (tools/release_discord.py). Needs the repository secret DISCORD_RELEASE_WEBHOOK (the
+# channel's webhook URL); without it the job only warns. Run by hand with a tag to post a
+# release again.
+name: release-discord
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to post (e.g. v1.9.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+      - name: The release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            jq '.release' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/release.json"
+          else
+            gh api "repos/${{ github.repository }}/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          fi
+      - name: Post it to Discord
+        env:
+          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+        run: python3 tools/release_discord.py "$RUNNER_TEMP/release.json"

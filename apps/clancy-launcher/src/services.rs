@@ -30,6 +30,27 @@ pub fn last_crash(layer: Option<&Layer>) -> Option<Crash> {
     (crate::paths::unix_now() - best.when <= 3 * 24 * 3600).then_some(best)
 }
 
+/// The text key of what to try for a crash whose line is `what`: the card stopped (device
+/// removed: its memory full, or Windows resetting it for taking too long), the known crash while
+/// loading, memory, or the report.
+pub fn crash_hint(what: &str) -> &'static str {
+    let w = what.to_ascii_lowercase();
+    if ["0x887a0005", "0x887a0006", "0x887a0007", "device removed", "device_hung", "device hung"].iter().any(|k| w.contains(k)) {
+        "hint_device_removed"
+    } else if w.contains("+0x23cf683") {
+        "hint_load_crash"
+    } else if w.contains("+0x4da6315") {
+        // (the report's line on the read, which `newest_in` adds)
+        if w.contains("the drive stopped answering") { "hint_drive_gone" } else { "hint_game_file" }
+    } else if w.contains("+0x2219650") {
+        "hint_series_s_native"
+    } else if ["0x8007000e", "out of memory", "e_outofmemory"].iter().any(|k| w.contains(k)) {
+        "hint_memory"
+    } else {
+        "hint_generic"
+    }
+}
+
 fn newest_in(text: &str) -> Option<Crash> {
     let lines: Vec<&str> = text.lines().collect();
     for i in (0..lines.len()).rev() {
@@ -37,7 +58,12 @@ fn newest_in(text: &str) -> Option<Crash> {
             && let Some((n, _)) = rest.split_once(',')
             && let Ok(when) = n.trim().parse::<i64>()
         {
-            return Some(Crash { when, what: lines.get(i + 1).map_or(String::new(), |l| l.trim().to_owned()) });
+            let mut what = lines.get(i + 1).map_or(String::new(), |l| l.trim().to_owned());
+            // Which read of the game's files failed, where the report says it (1.9.1).
+            if let Some(read) = lines[i + 1..].iter().find_map(|l| l.trim().strip_prefix("the read that failed: ")) {
+                what.push_str(&format!(" ({read})"));
+            }
+            return Some(Crash { when, what });
         }
     }
     None
@@ -93,29 +119,37 @@ pub fn log_zip(layer: &Layer) -> Option<PathBuf> {
     Some(zip)
 }
 
-/// The save files under `data\<title>\saves`, and the newest one's time.
-fn saves_in(data: &Path) -> (usize, Option<std::time::SystemTime>) {
-    fn walk(d: &Path, n: &mut usize, newest: &mut Option<std::time::SystemTime>) {
-        let Ok(entries) = std::fs::read_dir(d) else { return };
-        for e in entries.flatten() {
-            match e.file_type() {
-                Ok(t) if t.is_dir() => walk(&e.path(), n, newest),
-                Ok(_) => {
-                    *n += 1;
-                    if let Ok(m) = e.metadata().and_then(|m| m.modified())
-                        && newest.is_none_or(|x| m > x)
-                    {
-                        *newest = Some(m);
-                    }
+fn walk_files(d: &Path, n: &mut usize, newest: &mut Option<std::time::SystemTime>) {
+    let Ok(entries) = std::fs::read_dir(d) else { return };
+    for e in entries.flatten() {
+        match e.file_type() {
+            Ok(t) if t.is_dir() => walk_files(&e.path(), n, newest),
+            Ok(_) => {
+                *n += 1;
+                if let Ok(m) = e.metadata().and_then(|m| m.modified())
+                    && newest.is_none_or(|x| m > x)
+                {
+                    *newest = Some(m);
                 }
-                Err(_) => {}
             }
+            Err(_) => {}
         }
     }
+}
+
+/// The files under `dir`, at any depth, and the newest one's time.
+pub fn files_in(dir: &Path) -> (usize, Option<std::time::SystemTime>) {
+    let (mut n, mut newest) = (0, None);
+    walk_files(dir, &mut n, &mut newest);
+    (n, newest)
+}
+
+/// The save files under `data\<title>\saves`, and the newest one's time.
+fn saves_in(data: &Path) -> (usize, Option<std::time::SystemTime>) {
     let (mut n, mut newest) = (0, None);
     let Ok(titles) = std::fs::read_dir(data) else { return (0, None) };
     for t in titles.flatten() {
-        walk(&t.path().join("saves"), &mut n, &mut newest);
+        walk_files(&t.path().join("saves"), &mut n, &mut newest);
     }
     (n, newest)
 }
@@ -214,5 +248,24 @@ mod tests {
         assert!(url.contains("%2A%2AGPU%2A%2A%20AMD%20Radeon%20RX%207800%20XT%20%2816%20GB%29"));
         assert!(url.contains("clancy-logs-1.zip"));
         assert_eq!(escape("a b~é"), "a%20b~%C3%A9");
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::crash_hint;
+
+    #[test]
+    fn crashes_get_the_hint_of_their_kind() {
+        assert_eq!(crash_hint("clancy: host GPU failure: a host command list did not reset (The GPU device instance has been suspended. (0x887A0005)); device removed:"), "hint_device_removed");
+        assert_eq!(crash_hint("clancy: unhandled exception 0xc0000005 at clancy-image-b99f876b74d4a77f.dll+0x23cf683 (write 0x0: nothing mapped there)"), "hint_load_crash");
+        assert_eq!(crash_hint("clancy: unhandled exception 0xc0000005 at clancy-image-b99f876b74d4a77f.dll+0x2219650"), "hint_series_s_native");
+        assert_eq!(crash_hint("allocation failed: E_OUTOFMEMORY"), "hint_memory");
+        assert_eq!(crash_hint("clancy: unhandled exception 0xc0000005 at clancy-image.dll+0x1234567"), "hint_generic");
+        assert_eq!(crash_hint("clancy: unhandled exception 0x80000003 at clancy-image.dll+0x4da6315"), "hint_game_file");
+        let log = "unix time 5, process 1\nclancy: unhandled exception 0x80000003 at clancy-image.dll+0x4da6315\n  known cause: x\n  the read that failed: a.rpf at 64, the drive stopped answering (0x800701b1)\n  rax 0x2\n";
+        let crash = super::newest_in(log).unwrap();
+        assert!(crash.what.ends_with("+0x4da6315 (a.rpf at 64, the drive stopped answering (0x800701b1))"), "{}", crash.what);
+        assert_eq!(crash_hint(&crash.what), "hint_drive_gone");
     }
 }

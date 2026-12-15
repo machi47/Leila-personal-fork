@@ -1,6 +1,9 @@
 # Crash reports from the launcher (Tools > Report) open a blank issue already filled in.
 blank_issues_enabled: true
 contact_links:
+  - name: "Discord da Clancy: dúvidas e ajuda / Clancy's Discord: questions and help"
+    url: https://discord.gg/CTUvmvEMRu
+    about: "Dúvidas de instalação e configuração vão melhor no Discord; crashes e bugs, aqui com o zip de logs. Setup questions fit the Discord best; crashes and bugs go here with the logs zip."
   - name: "Aviso: golpe com comandos do PowerShell / Warning: PowerShell command scam"
     url: https://github.com/ka1qux/clancy-larp/issues/354
     about: "O Clancy nunca pede para colar comandos no PowerShell. Clancy never asks you to paste commands into PowerShell."

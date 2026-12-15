@@ -31,8 +31,8 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 ### `+0x2219650` — Crashes During Boot Screens on Series S
 - **Registers:** `rdx = rdi = 0x882000`, `r8 = rsi = 0x10000`
-- **Exact Cause:** Series S mode does not support native `1920x1080` DLAA (`upscaler_mode = native`).
-- **Fix:** In the launcher pick an upscaler mode other than native (*Quality* or *Performance*), or play as Series X.
+- **Exact Cause:** The Series S profile found no room for native size (DLAA or FSR native, `upscaler_mode = native`). Since 1.9 native is allowed as Series S (it ran at 1080p and 1440p, on 8 and 16 GB cards); this crash was reported before that.
+- **Fix:** After this crash the launcher's next PLAY uses *Quality* instead of native and says so on the Graphics page. To keep native size, play as Series X.
 
 ### `+0x2237178` or `+0x2237320` — Crashes Within 1 Second (`System Init, Frame 0`)
 - **Exact Cause:** Package mount failure — `appdata0.rpf` is missing, corrupted, renamed (e.g. `appdata0 (1).rpf`), or `game_scarlett_master.exe` is in a parent folder above the `.rpf` files.
@@ -49,12 +49,17 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 ### `+0x2279daa` — Crashes Minutes Into Play at a Scripted Streaming Wait (Prologue, Prison → Heist, Bank Heist)
 - **Seen on:** 6 GB and 8 GB cards, with the streaming budget lowered well below the title's (one report also played as Series X on an 8 GB card).
-- **Exact Cause:** The title's own streaming deadlock check. The game is paused for a scripted prestream while its stream pool is full, the queued requests stop moving, and the title breaks. The pool is full because its budget is far below what the title is sized for: the title's own budget is 3977 MB as Series S and 6236 MB as Series X. On cards with less than 10 GiB of dedicated VRAM, clancy lowers it automatically (2300 MB on 6 GB cards, 2800 MB on 8 GB cards since 1.6.4) (`play.log`: `streamed memory: the title's pool budget lowered from N MB to M MB`), and a manual `stream_budget` can lower it further. The title's check itself stays.
+- **Exact Cause:** The title's own streaming deadlock check. The game is paused for a scripted prestream while its stream pool is full, the queued requests stop moving, and the title breaks. The pool is full because its budget is far below what the title is sized for: the title's own budget is 3977 MB as Series S and 6236 MB as Series X. On cards with less than 10 GiB of dedicated VRAM, clancy lowers it automatically (2300 MB on 6 GB cards, 2800 MB on 8 GB cards from 1.6.4, 3000 MB since 1.8.5) (`play.log`: `streamed memory: the title's pool budget lowered from N MB to M MB`), and a manual `stream_budget` can lower it further. The title's check itself stays.
 - **What helps (likely, not certain):**
   1. Set *Streaming budget* in the launcher to *Automatic*. Never set it below the automatic value.
   2. On 6–8 GB cards play as Series S and lower *Texture detail* in the launcher or F10 to save VRAM, rather than lowering `stream_budget`.
   3. If it still happens and the card has room (the `card memory` line in `play.log` shows its use below its budget), raise *Streaming budget* a few hundred MB above the automatic value at a time.
   4. On 16 GB RAM PCs, give Windows a page file of 16 GB or more on an SSD (one report was nearly out of commit at the crash).
+
+### `+0x4da6315` — Crashes When the Game Cannot Read Its Files
+- **Exact Cause:** The title ends itself when a read of its own data fails. Either the drive the game is on stopped answering (a USB drive, a loose cable, a failing drive), or a game file is damaged. The crash report names the read (`the read that failed: <file> at <place>, <why>`), and `play.log` has it as `dstorage: request failed`.
+- **What clancy does:** A read its drive did not answer is tried again for about 6 seconds, with the file opened anew; data that does not unpack is read once more. `play.log` says when a second try was good: then the drive or the PC's memory is not reliable.
+- **Fix:** *The drive stopped answering:* check the cable or the USB port and the drive's health, or move the game to another drive. *The file is damaged:* restore that file from a complete game package; if it comes back damaged elsewhere, test the PC's memory.
 
 ### `+0x2215c35` or `+0x23cf683` — Freeze for 30 Seconds Followed by Crash
 - **Exact Cause:** The title's 30-second hang watchdog fired because the main loop stalled (usually heavy first-time shader compilation or disk I/O stall).

@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "clancy"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-core"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "thiserror 2.0.21",
@@ -304,11 +304,11 @@ dependencies = [
 
 [[package]]
 name = "clancy-formats"
-version = "1.7.6"
+version = "1.9.1"
 
 [[package]]
 name = "clancy-game"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "clancy-core",
  "clancy-formats",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-gpu"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-hle"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "blake3",
  "clancy-core",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-launcher"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "clancy-net",
@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-loader"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-net"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "windows-sys 0.61.2",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-pe"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "object",
  "thiserror 2.0.21",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-pipeline"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-shader"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "blake3",
  "clancy-tracy",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "clancy-tracy"
-version = "1.7.6"
+version = "1.9.1"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",

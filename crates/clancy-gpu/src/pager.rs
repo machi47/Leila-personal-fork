@@ -272,8 +272,62 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64, sized: boo
 
 /// The automatic pool budget of a card under 7 GiB (6 GB cards), in MB.
 const AUTO_SMALL_MB: u64 = 2300;
-/// The automatic pool budget of a card from 7 to 10 GiB (8 GB cards), in MB.
-const AUTO_MEDIUM_MB: u64 = 2800;
+/// The automatic pool budget of a card from 7 to 10 GiB (8 GB cards), in MB. 2500 was measured
+/// against it for 1.8.4 (`--card-budget 7178`, two runs of each): 37 and 47 million hand-outs
+/// refused in 5 minutes against none to 4,839, the 99th percentile frame 47 and 54 ms against 33
+/// and 29, and the card's use no lower (the layer's other pools take what the pool gives up).
+/// 3000 since 1.8.5, the top of what players found to work: a player's 8 GB card (RTX 5060) kept
+/// its textures from going coarse and sharp again with it. Not measured here against 2800.
+const AUTO_MEDIUM_MB: u64 = 3000;
+
+/// The automatic pool budget for the host adapter ([`auto_stream_budget`] with no budget asked
+/// for), from the system's figures of this moment, the adapter's dedicated memory, the card
+/// budget the launch named (`--card-budget`, 0 for none) and whether the adapter's memory is
+/// the PC's own (`uma`). 0: the title's budget stands.
+///
+/// A card is sized by its dedicated memory. An integrated GPU's dedicated memory is only the
+/// part of the PC's memory set aside for it (128 MB to a few GB), which says nothing of what
+/// it can hold (by it every integrated GPU was lowered as a 6 GB card); it is sized instead by the
+/// system's budget of the GPU's memory for this process (`Figures::system`, which a
+/// `--card-budget` does not lower). Where the driver does not say which the adapter is, or an
+/// integrated GPU has no figures, the title's budget stands. A named card budget below the
+/// memory sizes it as a card of that much, as for a card.
+///
+/// An integrated GPU whose budget is zero has no memory left, and one whose third rounds to
+/// zero (under 192 KiB) is near that: 0 would leave the title's whole pool in place, so both
+/// get the least automatic budget ([`AUTO_SMALL_MB`]). A card's zero third keeps the title's,
+/// as before.
+fn auto_stream_budget_for_adapter(
+    figures: Option<crate::cardmem::Figures>,
+    dedicated: u64,
+    named: u64,
+    uma: Option<bool>,
+    sized: bool,
+) -> u64 {
+    let Some(uma) = uma else {
+        return 0;
+    };
+    let process = figures.map_or(0, |f| f.budget);
+    let mut memory = if uma {
+        let Some(figures) = figures else {
+            return 0;
+        };
+        if figures.budget == 0 {
+            return AUTO_SMALL_MB << 20;
+        }
+        figures.system
+    } else {
+        dedicated
+    };
+    if named != 0 && named < memory {
+        memory = named;
+    }
+    let budget = auto_stream_budget(0, process, memory, sized);
+    if uma && budget == 0 && memory != 0 && memory < (10 << 30) {
+        return AUTO_SMALL_MB << 20;
+    }
+    budget
+}
 
 /// Whether the automatic budget is sized by the card ([`auto_stream_budget`]): on unless
 /// `CLANCY_STREAM_AUTO=third`.
@@ -297,11 +351,29 @@ fn budget_from(from: u8) -> &'static str {
     }
 }
 
+/// A category budget under this stays the title's own when the pool's is lowered (1.9).
+const SMALL_CATEGORY: u64 = 64 << 20;
+
+/// The budget of a category whose title's own is `own_category`, with the pool's lowered from
+/// `own` to `asked`: in the same ratio, a multiple of 64 KiB, but a small one (under
+/// [`SMALL_CATEGORY`]) stays the title's. The small ones (16, 8, 16 and 1 MB as Series X)
+/// save little lowered, and on 8 GB cards the title crashed in its script interpreter reading a
+/// page of a running script that was not there (+0x3de62ca, +0x3de5030), after many streamed
+/// loads were refused: what the small categories hold is not known, and the title may not
+/// take a refusal there.
+fn lowered_category(own_category: u64, asked: u64, own: u64) -> u64 {
+    if own_category < SMALL_CATEGORY || own == 0 {
+        return own_category;
+    }
+    ((u128::from(own_category) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF
+}
+
 /// The budget the launch asked for (`clancy run --stream-budget`) takes
 /// the place of the title's, with the category budgets lowered in its
 /// ratio. Where the launch asked for none and the adapter's dedicated
-/// memory is under 10 GiB, a third of the smaller of that and the
-/// process's card budget is asked for instead ([`auto_stream_budget`]).
+/// memory is under 10 GiB (an integrated GPU's budget of the PC's memory),
+/// a budget sized by it is asked for instead
+/// ([`auto_stream_budget_for_adapter`]).
 ///
 /// The title's budgets are constants its graphics init sets by the console
 /// it sees (`xmem_set_stream_budgets`: the pool's and one for each
@@ -323,16 +395,24 @@ fn budget_from(from: u8) -> &'static str {
 fn lower_budget() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
     let from = if asked != 0 { BUDGET_ASKED } else { BUDGET_AUTO };
-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
-    let mut physical = crate::host::host().map_or(0, |h| h.adapter_memory());
+    let host = crate::host::host();
+    let uma = host.and_then(crate::host::Host::uma);
+    let source = if asked != 0 {
+        "--stream-budget"
+    } else if uma == Some(true) {
+        "auto for this integrated GPU's memory budget"
+    } else {
+        "auto for this card's memory"
+    };
     // A card budget the launch named (`--card-budget`) below the card's memory sizes it as a
     // card of that much (how a smaller card is played on a larger one to measure it).
-    let named = crate::cardmem::asked();
-    if named != 0 && named < physical {
-        physical = named;
-    }
-    let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_stream_budget(asked, process, physical, auto_sized());
+    let asked = if asked != 0 {
+        asked
+    } else {
+        let dedicated = host.map_or(0, crate::host::Host::adapter_memory);
+        let named = crate::cardmem::asked();
+        auto_stream_budget_for_adapter(crate::cardmem::figures(), dedicated, named, uma, auto_sized())
+    };
     if asked == 0 {
         return;
     }
@@ -356,7 +436,7 @@ fn lower_budget() {
         // them before a hand-out.
         unsafe {
             c[0] = at.read_volatile();
-            c[1] = ((u128::from(c[0]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
+            c[1] = lowered_category(c[0], asked, own);
             at.write_volatile(c[1]);
         }
     }
@@ -365,6 +445,11 @@ fn lower_budget() {
     OWN.store(own, Relaxed);
     LOWERED.store(asked, Relaxed);
     BUDGET_FROM.store(from, Relaxed);
+    if from == BUDGET_AUTO {
+        let arena = (ARENA[1].load(Relaxed) as u64) & !0xFFFF;
+        ELASTIC_MOST.store(own.min(arena).max(asked), Relaxed);
+        ELASTIC_BASE.store(asked, Relaxed);
+    }
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
@@ -1037,13 +1122,16 @@ impl State {
             ));
             return None;
         }
+        // The buffers whose memory lies in it have their pieces released, and the
+        // ray-tracing structures named in it end, before the block is given back
+        // (decommitted, or free to hand out): a read of a piece's copy made at a
+        // submission holds the pieces' lock and is waited for here (lock order:
+        // this one, then the pieces').
+        crate::pieces::released(address, PAGE << b.order);
+        crate::rt::released(address, PAGE << b.order);
         self.blocks.remove(&page);
         self.give(page, b.order as usize, b.committed);
         self.counted = self.counted.saturating_sub(round64k(bytes));
-        // The buffers whose memory lies in it have their pieces released, and the
-        // ray-tracing structures named in it end.
-        crate::pieces::released(address, PAGE << b.order);
-        crate::rt::released(address, PAGE << b.order);
         Some(b)
     }
 
@@ -1458,7 +1546,147 @@ fn add(i: usize, n: u64) {
 /// [`REFUSED_ROOM`]): counted, and its bytes summed.
 fn refuse(i: usize, bytes: u64) {
     add(i, 1);
+    REFUSED_TOTAL.fetch_add(1, Relaxed);
+    if i == REFUSED_BUDGET {
+        REFUSED_FOR_BUDGET.fetch_add(1, Relaxed);
+    }
     add(if i == REFUSED_BUDGET { REFUSED_BUDGET_BYTES } else { REFUSED_ROOM_BYTES }, bytes);
+}
+
+/// Hand-outs refused since the start, for any reason: never reset, so a
+/// reader takes differences (`crate::cardmem`'s streaming pressure).
+static REFUSED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// The streamed pool as the streaming pressure reads it: hand-outs refused
+/// since the start (all, and those for the budget), and the title's pool use
+/// and budget in bytes. `None` before the arena is open (the title's counters
+/// are not known yet).
+pub(crate) fn pressure_sample() -> Option<([u64; 2], u64, u64)> {
+    if ARENA[1].load(Relaxed) == 0 {
+        return None;
+    }
+    let (used, budget) = title_use();
+    Some(([REFUSED_TOTAL.load(Relaxed), REFUSED_FOR_BUDGET.load(Relaxed)], used, budget))
+}
+
+/// Hand-outs refused for the title's budget since the start (of
+/// [`REFUSED_TOTAL`]).
+static REFUSED_FOR_BUDGET: AtomicU64 = AtomicU64::new(0);
+
+// ---------------------------------------------------------------------------
+// The elastic budget.
+//
+// The budget lowered for a small card ([`lower_budget`]) is what the title's
+// streaming holds as it runs; a new scene asks for more at once, while the
+// old one's memory is still held. At the budget the title's pager refuses,
+// and the title retries until its own fit has let the old scene go: seconds
+// of models and textures not there (roads, faces), with the card's memory
+// under its target all the while (a drive on a 6 GB card: the pool at 2399
+// of 2400 MB, 13,439 refusals in a frame, the card at 2.7 of 4.9 GB). So
+// while the title is refused for the budget and the card has room under its
+// target, the budget rises by [`ELASTIC_STEP`] a frame, up to the title's own
+// budget and the arena; once the refusals have stopped for [`ELASTIC_CALM`]
+// frames, or the card is past its target, it goes back down by a step a frame
+// toward the lowered one, never under what the pool holds then: a budget
+// lowered under the pool's use had the title retry tens of thousands of
+// times a frame and shed slowly (`crate::cardmem` module comment), one at its
+// use refuses only what is new, as at any budget. Only for the budget set
+// automatically for this card: one the launch asked for stands.
+//
+// The card's use counts the free space in the texture heaps (`crate::texheap`),
+// which the pool's next textures are placed in before any heap is made: on a
+// 6 GB card the use sat at the target with 170-250 MB of it free there, and
+// the budget never rose from its floor while the title was refused tens of
+// millions of hand-outs a minute. That room, less the
+// allocator's one spare heap, counts as room under the target.
+
+/// The budget set for this card, and the most the elastic one rises to (the
+/// title's own, within the arena); 0: none set, nothing moves.
+static ELASTIC_BASE: AtomicU64 = AtomicU64::new(0);
+static ELASTIC_MOST: AtomicU64 = AtomicU64::new(0);
+/// Refusals for the budget at the last step, and frames since one.
+static ELASTIC_SEEN: AtomicU64 = AtomicU64::new(0);
+static ELASTIC_CALM_FRAMES: AtomicU64 = AtomicU64::new(0);
+const ELASTIC_STEP: u64 = 32 << 20;
+const ELASTIC_CALM: u64 = 300;
+
+/// Whether the elastic budget can rise a step: under `most`, with the card's
+/// use a step under its target.
+fn elastic_grows(budget: u64, most: u64, card: u64, room: u64, target: u64) -> bool {
+    card.saturating_sub(room) + ELASTIC_STEP <= target && budget < most
+}
+
+/// The most the pool could hold now: its budget, or its use and the card's
+/// room under the target where the elastic budget may rise to that.
+fn elastic_roof(budget: u64, most: u64, used: u64, card: u64, room: u64, target: u64) -> u64 {
+    budget.max(most.min(used + target.saturating_sub(card.saturating_sub(room))))
+}
+
+/// For the streaming pressure (`crate::cardmem`): whether the budget rises at
+/// a refusal, which is then no shortage, and [`elastic_roof`]. `None`: the
+/// budget is not elastic.
+pub(crate) fn elastic_room(used: u64, budget: u64, card: u64, room: u64, target: u64) -> Option<(bool, u64)> {
+    if ELASTIC_BASE.load(Relaxed) == 0 {
+        return None;
+    }
+    let most = ELASTIC_MOST.load(Relaxed);
+    Some((elastic_grows(budget, most, card, room, target), elastic_roof(budget, most, used, card, room, target)))
+}
+
+/// The elastic budget's next value: `budget` now, `base` and `most` its
+/// bounds, the pool's use `used`, refusals for the budget this frame,
+/// `calm` frames without any, and the card's use against its target, of it
+/// `room` free in the texture heaps for the pool's next textures.
+#[allow(clippy::too_many_arguments)]
+fn elastic_next(
+    budget: u64,
+    base: u64,
+    most: u64,
+    used: u64,
+    refused: u64,
+    calm: u64,
+    card: u64,
+    room: u64,
+    target: u64,
+) -> u64 {
+    if refused > 0 && elastic_grows(budget, most, card, room, target) {
+        return (budget + ELASTIC_STEP).min(most);
+    }
+    if budget > base && refused == 0 && (calm >= ELASTIC_CALM || card > target) {
+        // Never under the pool's use, rounded up to a step.
+        let floor = base.max(used.div_ceil(ELASTIC_STEP) * ELASTIC_STEP);
+        return budget.saturating_sub(ELASTIC_STEP).max(floor).min(budget);
+    }
+    budget
+}
+
+/// One frame's step of the elastic budget (comment above), with the card's
+/// use, the free space in the texture heaps and the target: the new budget
+/// if it moved.
+pub(crate) fn elastic_tick(card: u64, room: u64, target: u64) -> Option<u64> {
+    let base = ELASTIC_BASE.load(Relaxed);
+    if base == 0 || ARENA[1].load(Relaxed) == 0 {
+        return None;
+    }
+    let total = REFUSED_FOR_BUDGET.load(Relaxed);
+    let refused = total.saturating_sub(ELASTIC_SEEN.swap(total, Relaxed));
+    let calm = if refused > 0 {
+        ELASTIC_CALM_FRAMES.store(0, Relaxed);
+        0
+    } else {
+        ELASTIC_CALM_FRAMES.fetch_add(1, Relaxed) + 1
+    };
+    let (used, budget) = title_use();
+    let next = elastic_next(budget, base, ELASTIC_MOST.load(Relaxed), used, refused, calm, card, room, target);
+    if next == budget {
+        return None;
+    }
+    let l = Locked::take();
+    // SAFETY: the title's pool budget, eight bytes in its image, written
+    // under its lock as its pager reads it.
+    unsafe { (l.0.budget as *mut u64).write_volatile(next) };
+    drop(l);
+    Some(next)
 }
 
 /// The shortest time between two INFO lines of refused hand-outs.
@@ -1880,6 +2108,19 @@ fn loan_past_room() -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_small_category_keeps_the_titles_budget() {
+        let mb = |n: u64| n << 20;
+        // Series X's 3977 MB pool lowered to 3000: the large categories in its ratio.
+        assert_eq!(super::lowered_category(mb(1029), mb(3000), mb(3977)), 0x3083_0000);
+        assert_eq!(super::lowered_category(mb(100), mb(3000), mb(3977)) >> 20, 75);
+        // The small ones stay.
+        for small in [16, 8, 1, 0] {
+            assert_eq!(super::lowered_category(mb(small), mb(3000), mb(3977)), mb(small));
+        }
+    }
+
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -1905,6 +2146,80 @@ mod tests {
     }
 
     #[test]
+    fn the_pools_roof_counts_the_cards_room_and_a_rise_is_no_shortage() {
+        const MB: u64 = 1 << 20;
+        let (most, target) = (3977 * MB, 6645 * MB);
+        // Shrunk to its use with the card under its target: room again.
+        let roof = elastic_roof(2400 * MB, most, 2328 * MB, 6186 * MB, 0, target);
+        assert_eq!(roof, 2787 * MB);
+        assert!(2328 * MB * 1000 / roof < 900);
+        // The card at or past its target: the budget alone.
+        assert_eq!(elastic_roof(3552 * MB, most, 3537 * MB, 6700 * MB, 0, target), 3552 * MB);
+        // Never past the title's own.
+        assert_eq!(elastic_roof(3900 * MB, most, 3890 * MB, 5000 * MB, 0, target), most);
+        assert!(elastic_grows(3008 * MB, most, 5500 * MB, 0, target));
+        assert!(!elastic_grows(most, most, 5500 * MB, 0, target));
+        assert!(!elastic_grows(3008 * MB, most, target, 0, target));
+    }
+
+    /// The budget follows the pool's use down, so against the budget the pool stays
+    /// full after a scene: against what it could hold, the pressure comes off.
+    #[test]
+    fn the_pressure_comes_off_once_the_elastic_budget_fell_to_the_pools_use() {
+        use crate::cardmem::{MOST_PRESSURE, Pressure, Sample};
+        const MB: u64 = 1 << 20;
+        let (base, most, target) = (2400 * MB, 3977 * MB, 6645 * MB);
+        let (used, card) = (2769 * MB, 5900 * MB);
+        // What the pressure ends at, the pool's use taken against `full` of the budget.
+        let after = |full: &dyn Fn(u64) -> u64| {
+            let mut p = Pressure::default();
+            while p.level < MOST_PRESSURE {
+                p.step(Sample { refused: 1, pool_milli: 1000, card_most: 0 });
+            }
+            let mut budget = most;
+            for calm in 0..20_000 {
+                budget = elastic_next(budget, base, most, used, 0, calm, card, 0, target);
+                let pool_milli = used * 1000 / full(budget);
+                p.step(Sample { refused: 0, pool_milli, card_most: 0 });
+            }
+            (p.level, budget)
+        };
+        assert_eq!(after(&|budget| budget).1, 2784 * MB);
+        assert_eq!(after(&|budget| elastic_roof(budget, most, used, card, 0, target)).0, 0);
+        assert_eq!(after(&|budget| budget).0, MOST_PRESSURE);
+    }
+
+    #[test]
+    fn the_elastic_budget_rises_for_a_scene_while_the_card_has_room_and_never_drops_under_the_use() {
+        const MB: u64 = 1 << 20;
+        let (base, most) = (2400 * MB, 3968 * MB);
+        let target = 4899 * MB;
+        // Refused at the budget, the card with room: one step up a frame.
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, 2700 * MB, 0, target), base + ELASTIC_STEP);
+        // Not past the title's own.
+        assert_eq!(elastic_next(most, base, most, most, 500, 0, 2700 * MB, 0, target), most);
+        // The card at its target: refused as before, no rise.
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, 0, target), base);
+        // At its target with room in the texture heaps: that room counts.
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, 200 * MB, target), base + ELASTIC_STEP);
+        // Less room than a step: no rise.
+        assert_eq!(elastic_next(base, base, most, base, 500, 0, target, ELASTIC_STEP / 2, target), base);
+        // Room never lowers it: calm or past the target it goes down as before.
+        assert_eq!(elastic_next(3000 * MB, base, most, 1500 * MB, 0, 1, target + MB, 500 * MB, target), 3000 * MB - ELASTIC_STEP);
+        // Calm: a step down a frame, toward the lowered budget.
+        let raised = 3000 * MB;
+        assert_eq!(elastic_next(raised, base, most, 1500 * MB, 0, ELASTIC_CALM, 4000 * MB, 0, target), raised - ELASTIC_STEP);
+        // Never under the pool's use (rounded up to a step).
+        assert_eq!(elastic_next(raised, base, most, 2990 * MB, 0, ELASTIC_CALM, 4000 * MB, 0, target), raised);
+        // The card past its target lowers it without the calm, still not under the use.
+        assert_eq!(elastic_next(raised, base, most, 2500 * MB, 0, 1, 5000 * MB, 0, target), raised - ELASTIC_STEP);
+        // Not calm yet and the card with room: it stays.
+        assert_eq!(elastic_next(raised, base, most, 1500 * MB, 0, 10, 4000 * MB, 0, target), raised);
+        // At the lowered budget nothing goes lower.
+        assert_eq!(elastic_next(base, base, most, 100 * MB, 0, ELASTIC_CALM, 6000 * MB, 0, target), base);
+    }
+
+    #[test]
     fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {
         const MIB: u64 = 1 << 20;
         // An asked-for budget always stands, whatever the card.
@@ -1926,11 +2241,89 @@ mod tests {
         // budget and the adapter's physical memory.
         assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30, false), ((8 << 30) / 3) & !0xFFFF);
         assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30, false), 2 << 30);
-        // Sized: 2300 MB under 7 GiB (6 GB cards), 2800 MB under 10 GiB (8 GB), whatever the
+        // Sized: 2300 MB under 7 GiB (6 GB cards), 3000 MB under 10 GiB (8 GB), whatever the
         // process budget; never under the title's stop at 2000 MB.
         assert_eq!(auto_stream_budget(0, 5 << 30, 6 << 30, true), 2300 * MIB);
-        assert_eq!(auto_stream_budget(0, 7 << 30, 8 << 30, true), 2800 * MIB);
-        assert_eq!(auto_stream_budget(0, 4 << 30, 8 << 30, true), 2800 * MIB);
+        assert_eq!(auto_stream_budget(0, 7 << 30, 8 << 30, true), 3000 * MIB);
+        assert_eq!(auto_stream_budget(0, 4 << 30, 8 << 30, true), 3000 * MIB);
+    }
+
+    fn sample(system: u64, budget: u64) -> Option<crate::cardmem::Figures> {
+        Some(crate::cardmem::Figures { budget, system, used: 0 })
+    }
+
+    #[test]
+    fn an_integrated_gpu_is_sized_by_its_memory_budget_not_its_dedicated_share() {
+        const MIB: u64 = 1 << 20;
+        let uma = |system, budget, sized| {
+            auto_stream_budget_for_adapter(sample(system, budget), 512 * MIB, 0, Some(true), sized)
+        };
+        // A 512 MB share sized it as a 6 GB card; 9,240 MB of budget is an 8 GB card's.
+        assert_eq!(auto_stream_budget(0, 9_240 * MIB, 512 * MIB, true), 2300 * MIB);
+        assert_eq!(uma(9_240 * MIB, 9_240 * MIB, true), 3000 * MIB);
+        assert_eq!(uma(6 << 30, 6 << 30, true), 2300 * MIB);
+        // The third: of the process's budget, rounded down to 64 KiB.
+        assert_eq!(uma(9_240 * MIB, 9_240 * MIB, false), 3_080 * MIB);
+        assert_eq!(uma(9_240 * MIB, 8_924 * MIB, false), 2_974 * MIB + 640 * 1024);
+        // At and above 10 GiB of budget the title's stands, as for a card.
+        for sized in [false, true] {
+            assert_eq!(uma(10 << 30, 10 << 30, sized), 0);
+            assert_eq!(uma(12 << 30, 6 << 30, sized), 0);
+            assert_eq!(uma(12 << 30, 1, sized), 0);
+        }
+    }
+
+    #[test]
+    fn an_integrated_gpu_with_no_memory_left_gets_the_least_automatic_budget() {
+        const MIB: u64 = 1 << 20;
+        for sized in [false, true] {
+            // A budget of zero is no memory left, whatever the gate says.
+            for system in [0, 8 << 30, 12 << 30] {
+                let asked = auto_stream_budget_for_adapter(sample(system, 0), 512 * MIB, 0, Some(true), sized);
+                assert_eq!(asked, AUTO_SMALL_MB << 20, "system = {system}, sized = {sized}");
+            }
+        }
+        // A third that rounds to zero (a budget under 192 KiB) gets it too; one of 64 KiB is
+        // kept, as the third is for a card.
+        for budget in [1, 196_607] {
+            let asked = auto_stream_budget_for_adapter(sample(8 << 30, budget), 512 * MIB, 0, Some(true), false);
+            assert_eq!(asked, AUTO_SMALL_MB << 20, "budget = {budget}");
+        }
+        let asked = auto_stream_budget_for_adapter(sample(8 << 30, 196_608), 512 * MIB, 0, Some(true), false);
+        assert_eq!(asked, 64 << 10);
+        // Sized, the budget is the integrated GPU's size, whatever the process's share.
+        let asked = auto_stream_budget_for_adapter(sample(8 << 30, 1), 512 * MIB, 0, Some(true), true);
+        assert_eq!(asked, 3000 * MIB);
+    }
+
+    #[test]
+    fn an_unknown_architecture_or_an_integrated_gpu_without_figures_keeps_the_titles_budget() {
+        for sized in [false, true] {
+            assert_eq!(auto_stream_budget_for_adapter(sample(8 << 30, 8 << 30), 8 << 30, 0, None, sized), 0);
+            assert_eq!(auto_stream_budget_for_adapter(None, 8 << 30, 0, Some(true), sized), 0);
+        }
+        // A card needs no figures to be sized; its third does.
+        assert_eq!(auto_stream_budget_for_adapter(None, 8 << 30, 0, Some(false), true), 3000 << 20);
+        assert_eq!(auto_stream_budget_for_adapter(None, 8 << 30, 0, Some(false), false), 0);
+    }
+
+    #[test]
+    fn a_card_is_sized_as_before_by_its_dedicated_memory_and_a_named_card_budget() {
+        const MIB: u64 = 1 << 20;
+        for sized in [false, true] {
+            for (dedicated, budget) in [(8u64 << 30, 9u64 << 30), (6 << 30, 5226 * MIB), (16 << 30, 4 << 30), (0, 8 << 30)] {
+                assert_eq!(
+                    auto_stream_budget_for_adapter(sample(9 << 30, budget), dedicated, 0, Some(false), sized),
+                    auto_stream_budget(0, budget, dedicated, sized),
+                    "dedicated = {dedicated}, budget = {budget}, sized = {sized}"
+                );
+            }
+            // A card's third of zero keeps the title's.
+            assert_eq!(auto_stream_budget_for_adapter(sample(9 << 30, 1), 8 << 30, 0, Some(false), false), 0);
+        }
+        // A card budget named under the memory sizes the adapter as one of that much.
+        assert_eq!(auto_stream_budget_for_adapter(sample(16 << 30, 6 << 30), 16 << 30, 6 << 30, Some(false), true), 2300 * MIB);
+        assert_eq!(auto_stream_budget_for_adapter(sample(16 << 30, 8 << 30), 512 * MIB, 8 << 30, Some(true), true), 3000 * MIB);
     }
 
     fn refused(budget: u64, budget_bytes: u64, room: u64, room_bytes: u64) -> Refused {

@@ -33,11 +33,20 @@ pub enum Target {
     /// The driver's low latency mode (`clancy_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// NVIDIA Reflex 2 Frame Warp (`clancy_gpu::latewarp`): 0 off, 1 on.
+    ReflexWarp,
     /// AMD Radeon Anti-Lag 2 (`clancy_gpu::antilag`): 0 off, 1 on.
     AntiLag2,
     /// What answers the title's upscaler (`clancy_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
+    /// NVIDIA DLSS Ray Reconstruction (`clancy_gpu::dlssd`): 0 off, 1 on.
+    DlssRr,
+    /// Title RT denoiser patch mode (`clancy_hle::settings::title_denoisers`):
+    /// 0 on (default), 1 reflections (spatial filters off), 2 reflections raw
+    /// (reflection filters + reflection temporal history off, GI preserved),
+    /// 3 off (all reflection + GI filters and temporal history off).
+    TitleDenoisers,
     /// The upscaled picture's sharpening (`clancy_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
@@ -82,6 +91,9 @@ pub enum Target {
     /// The title's lens flares (`clancy_hle::screenfx`): 0 left out, 1 as
     /// the title draws them.
     LensFlares,
+    /// The title's depth of field (`clancy_hle::screenfx`): 0 left out, 1 as
+    /// the title draws it.
+    DepthOfField,
     /// V-Sync (`clancy_gpu::host::set_vsync`): 0 frames go to the screen when made
     /// (tearing allowed where the system has it), 1 each waits for the screen's refresh.
     VSync,
@@ -91,6 +103,12 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`clancy_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// The pedestrians the title keeps around, as a part of its own number
+    /// (`clancy_hle::population`): 0.25 to 1.
+    Crowd,
+    /// The vehicles on its roads and parked, as a part of its own number
+    /// (`clancy_hle::population`): 0.25 to 1.
+    Traffic,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -105,6 +123,8 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::DlssRr => Some("off"),
+            Target::TitleDenoisers => Some("on"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -115,6 +135,7 @@ impl Target {
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
+            Target::ReflexWarp => Some("off"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
@@ -123,9 +144,10 @@ impl Target {
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
             Target::WeatherFix => Some("off"),
-            Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
+            Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::DepthOfField => Some("on"),
             Target::VSync => Some("off"),
             Target::Fov(_) => Some("the title's own"),
+            Target::Crowd | Target::Traffic => Some("100%"),
         }
     }
 
@@ -136,8 +158,11 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::ReflexWarp
             | Target::AntiLag2
             | Target::Upscaler
+            | Target::DlssRr
+            | Target::TitleDenoisers
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -155,8 +180,11 @@ impl Target {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::DepthOfField
             | Target::VSync
             | Target::Fov(_)
+            | Target::Crowd
+            | Target::Traffic
             | Target::Language => false,
         }
     }
@@ -423,6 +451,31 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("CLANCY_UPSCALER_SCALE"),
     },
     Setting {
+        key: "dlss_rr",
+        page: Page::Picture,
+        label: "DLSS Ray Reconstruction (Experimental)",
+        about: "Replaces DLSS Super Resolution with NVIDIA DLSS Ray Reconstruction via local nvngx_dlssd.dll (in bin\\dlss), using the title's unpacked G-buffer (albedo, specular, normals, roughness). Needs DLSS upscaling. NVIDIA cards.",
+        target: Target::DlssRr,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("CLANCY_DLSS_RR"),
+    },
+    Setting {
+        key: "title_denoisers",
+        page: Page::Picture,
+        label: "Title RT denoisers",
+        about: "Experimental: disables the title's own ray-tracing denoisers at startup for DLSS Ray Reconstruction: on (default), reflections (disables spatial reflection filters), reflections raw (also disables reflection temporal history while keeping GI/AO history), or off (also resets GI temporal history). Game build 1.0.2.1 only; takes effect on next start.",
+        target: Target::TitleDenoisers,
+        choices: &[
+            c("on", 0.0),
+            c("reflections", 1.0),
+            c("reflections raw", 2.0),
+            c("off", 3.0),
+        ],
+        when: When::Start("title denoiser patches are applied once at startup before the title runs"),
+        env: Some("CLANCY_TITLE_DENOISERS"),
+    },
+    Setting {
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
@@ -577,6 +630,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("CLANCY_REFLEX"),
     },
     Setting {
+        key: "reflex_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp",
+        about: "Reprojects the finished frame to your newest look angle right before scanout via local nvngx_latewarp.dll (in bin\\dlss or bin\\streamline), with sub-frame mouse and stick prediction. Runs while frame generation is off. NVIDIA cards.",
+        target: Target::ReflexWarp,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("CLANCY_REFLEX_WARP"),
+    },
+    Setting {
         key: "antilag2",
         page: Page::Picture,
         label: "AMD Anti-Lag 2",
@@ -631,6 +694,26 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("CLANCY_WEATHER_FIX"),
     },
     Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Pedestrian density",
+        about: "How many people the streets have, as a part of the title's own number (those of scenarios too): fewer is lighter on the processor. Changes as people come and go. Game build 1.0.2.1 only.",
+        target: Target::Crowd,
+        choices: &[c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: Some("CLANCY_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "How many vehicles drive the roads and stand parked, as a part of the title's own number: fewer is lighter on the processor. Changes as vehicles come and go. Game build 1.0.2.1 only.",
+        target: Target::Traffic,
+        choices: &[c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: Some("CLANCY_TRAFFIC_DENSITY"),
+    },
+    Setting {
         key: "vsync",
         page: Page::Picture,
         label: "V-Sync",
@@ -666,6 +749,16 @@ pub const SETTINGS: &[Setting] = &[
         label: "Lens flares",
         about: "Experimental: the flares bright lights and the sun leave on the lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
         target: Target::LensFlares,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "depth_of_field",
+        page: Page::Picture,
+        label: "Depth of field",
+        about: "The blur of what is out of focus, also when aiming and in scenes. Off keeps everything sharp. Game build 1.0.2.1 only.",
+        target: Target::DepthOfField,
         choices: SWITCH,
         when: When::Now,
         env: None,
@@ -895,9 +988,12 @@ mod picture_effect_tests {
 
     #[test]
     fn the_screen_effects_are_switches_of_the_menu_and_the_file_with_no_variable() {
-        for (key, target) in
-            [("vignette", Target::Vignette), ("film_grain", Target::FilmGrain), ("lens_flares", Target::LensFlares)]
-        {
+        for (key, target) in [
+            ("vignette", Target::Vignette),
+            ("film_grain", Target::FilmGrain),
+            ("lens_flares", Target::LensFlares),
+            ("depth_of_field", Target::DepthOfField),
+        ] {
             let s = option(key);
             assert_eq!(s.target, target);
             // F10 and settings.ini only: no variable for a look of the title's.

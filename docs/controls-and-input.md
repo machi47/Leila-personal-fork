@@ -49,11 +49,13 @@ Stock `clancy` only supported keyboard-as-gamepad buttons with no mouse input. O
 
 Use `profile = classic`, `profile = modern` or `profile = custom` in `controls.ini`. A file with an older or unknown profile name is recognised by its layout: the Classic PC layout loads as Classic PC, anything else as Custom. Existing Classic PC preset files pick up the inventory and puzzle shortcuts automatically. Edited layouts retain their bindings. Some INI names predate the game's Default layout. For example, `sprint` sends Xbox A, `crouch` sends L3, and `reload` sends Xbox B. The table above lists what those buttons do in the game.
 
+In **F10 → Controls**, mouse sensitivity, invert Y, wheel direction and vehicle auto-center remain editable even when their environment variables are set. On startup, each row uses the value in `controls.ini` if present. Otherwise it starts from `CLANCY_MOUSE_SENS`, `CLANCY_MOUSE_INVERT_Y`, `CLANCY_WHEEL_SCROLL_INVERT` or `CLANCY_VEHICLE_AUTO_CENTER`, respectively. Selecting a value saves it in `controls.ini` for the next launch. Mouse and wheel changes take effect immediately. Vehicle auto-center takes effect immediately when its camera hook is active.
+
 ### Sharing `F10` settings (export / import)
 `F10` → Picture → **Export settings** writes every `F10` setting to `clancy-settings-export.ini` beside `settings.ini` and shows it in Explorer; **Import settings** (same tab; `F10` → Display → Menu in the new look) reads such a file chosen in the Windows file dialog and applies it through the menu's own save. The file has `[clancy-settings]` (`format`, `version = 1`), `[settings]` (the `settings.ini` options), `[menu]` (the menu's own options and start options) and `[controls]` (profile, mouse options, keyboard driving and, for a Custom profile, every binding). Unknown keys are ignored; invalid values are skipped, and the result line says how many were applied, skipped and ignored and whether some wait for the next start. Never exported or imported: folders and paths (`pipeline_cache_dir`, anything `*_dir` / path / DLL / device-like), and the memory budgets (`stream_budget`, `card_budget`), which depend on the machine. An option fixed by an environment variable or the command line is skipped.
 
 ### Vehicle Controls
-- **Keyboard driving** (on by default in Classic PC, configurable with `keyboard_driving` in `controls.ini`). At the wheel, `W` / `S` are gas / brake, `A` / `D` steer, `Space` is the handbrake, and `Shift` / `Ctrl` lean.
+- **Keyboard driving** (on by default in Classic PC, configurable with `keyboard_driving` in `controls.ini`). At the wheel, `W` / `S` are gas / brake, `A` / `D` steer, `Space` is the handbrake, and `Shift` / `Ctrl` lean. A quick tap of `Ctrl` (shorter than a quarter of a second) still goes back (B), so it closes the phone and the menus opened from the seat; `Backspace` goes back too.
 - **Vehicle camera auto-center** (`vehicle_auto_center`, or `CLANCY_VEHICLE_AUTO_CENTER`; F8 cycles it): `auto` (the default) re-centres the camera 1.5 s after the mouse stops moving it; `0` leaves it where you left it; `1` is the game's own behaviour.
 - **`F5`** switches on-foot keys on and off. While it's on, keyboard driving and the flight keys are off, so in a vehicle your keys do what they do on foot. It isn't saved, so it is always off when the game starts.
 
@@ -68,10 +70,18 @@ When a puzzle shows the **R** stick icon, hold **R** or **Mouse5** and move the 
 
 Classic PC uses **Mouse4** for left-stick puzzles. Both drag bindings are editable in F10 or with `left_stick_drag` and `right_stick_drag`. The camera pauses during a drag. With both held, the mouse moves only the stick whose key was pressed last and the other stays where it was left, so two-stick puzzles such as hotwiring are set one stick at a time. `stick_drag_range` (default 400 mouse counts) sets how far you move the mouse to reach the edge of the stick's range.
 
+### Native keyboard and mouse controls (launcher, 1.8.5)
+
+The launcher's **Game and mods > Mods** page has an optional **Native keyboard and mouse** switch, off by default. Turned on, the launcher downloads the truekeys release it pins (its zip and each file checked against their SHA-256, kept in `bin\truekeys`) and runs its installer on the game's folder: keys then send the game's own actions, with the right keys on screen for the state you are in (on foot, driving, flying, menus). Clancy's own keyboard and mouse to controller mapping is off for the game while it is installed (`CLANCY_CONTROLS=pad`). **With it the game does not switch to a controller**: it is for keyboard and mouse players. Turned off, its uninstall puts the game's files back.
+
+While it is on, **Controls > Keys** lists 26 functions with their keys: click a key cap and press the new key (Esc gives up). The two keys swap everything they do in `truekeys.ini`, in every state, and a running game takes the change within a second; **Default keys** swaps them back.
+
 ### Customizing Keybinds & Sensitivity (`controls.ini`)
 `controls.ini` is **optional** (defaults work automatically without creating it). To customize bindings or sensitivity:
 1. Copy [`docs/controls.example.ini`](controls.example.ini) into your main **`Clancy\`** folder and rename it to **`controls.ini`** (next to `options.ini`).
 2. Edit any key or sensitivity value and restart the game. The four `right_stick_*` bindings can also be changed live in **F10 → Controls**. They act only while the mouse is idle, and only in mouse & keyboard mode (with `CLANCY_CONTROLS=pad` the keyboard stand-in pad keeps `I` `J` `K` `L`).
+
+F10 saves `controls.ini` as UTF-8. It reads UTF-16 files with a byte order mark and converts them to UTF-8 on the first save. Editing a setting or binding preserves an existing UTF-8 byte order mark. **Reset defaults** in the classic menu writes a fresh UTF-8 file without one.
 
 ### Showing PC Key-Cap Button Prompts In-Game
 With `CLANCY_PROMPTS=auto` (the default) and `CLANCY_CONTROLS=auto`, prompts follow the last device you used: key caps after a key, a mouse click or a deliberate mouse movement; PlayStation symbols after a DualSense/DS4; Xbox prompts after another pad. Prompts already on screen (doors, vehicle and quick-time prompts) switch as soon as you change device. With `CLANCY_CONTROLS=mnk` or `pad`, `auto` is chosen once at start (key caps for `mnk` or when no controller is connected). To force key caps always, set in `Clancy\bin\launch.ps1`:
@@ -132,6 +142,16 @@ Notes:
 If Steam's desktop layout sends keyboard or mouse input, you can use the controller directly through SDL for the sticks, d-pad and face buttons. Exit Steam, install the Windows x64 SDL3 DLL as described above, connect the controller and start your usual Series S or Series X launcher. SDL 3.4.22 was tested with the wireless puck.
 
 In `Clancy\logs\play.log`, `host pads: from SDL` identifies the SDL version and DLL path, and `host pads: connected: <pad name>` confirms CLANCY opened the controller. The messages can appear in either order.
+
+### Nintendo Switch Pro and paired Joy-Con prompts
+
+With **Controls** and **Button icons** both set to **Auto**, using an SDL-recognized Switch Pro or combined Joy-Con (L/R) selects Nintendo prompts. The style takes effect on first input from that controller. Face labels follow physical positions: Xbox A/B/X/Y become Nintendo B/A/Y/X, LB/RB become L/R, LT/RT become ZL/ZR, and Menu/View become +/−. Input bindings are unchanged. Prompts already on screen, including cached hints, use main's existing live selector. Keyboard/mouse or another controller selects its corresponding style again.
+
+Pair both original Switch Joy-Cons with Windows over Bluetooth. SDL's default HIDAPI settings combine them into one **Nintendo Switch Joy-Con (L/R)** controller. Individual Joy-Cons have different layouts and are not automatically assigned this style. Family travels with each input snapshot, so a replacement controller cannot inherit a disconnected Nintendo pad's identity.
+
+Choose **Nintendo** in **Button icons**, or set `CLANCY_PROMPTS=nintendo` (aliases `switch`, `switch-pro`), for a fixed style at the next launch. This also works when a receiver or streaming application presents the controller as Xbox and hides its Nintendo identity. Automatic detection needs SDL3.dll; no additional controller driver is introduced here.
+
+Labels assume positional input mapping. A custom SDL mapping that swaps the face buttons to match their printed letters should instead use Xbox prompts (`CLANCY_PROMPTS=xbox`).
 
 ### Nintendo Layout: Buttons by Printed Letter Instead of Position
 

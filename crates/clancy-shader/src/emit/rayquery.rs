@@ -573,9 +573,47 @@ fn emit_trace_ray_inline(
     s.op(block, "rayQuery_TraceRayInline", Attr::NoUnwind, s.t.void, 179, &args);
 }
 
-/// Emits DXIL ray-validity checks (`origin`, `direction` ordered, and when `clamp_tmin`
-/// is set `tmin` ordered and `select(tmin > 0.0, tmin, 0.0) <= tmax`; otherwise
-/// `tmin <= tmax` directly) in block `c`, returning `(valid, non_negative_tmin)`.
+/// `CLANCY_RT_TMIN=<t>` (unset: `0.0`, as the title's walk compares `t` with
+/// zero): optional minimum `TMin` floor for inline ray queries, in the ray's
+/// own units (direction is not normalized). Host ray-triangle intersection can
+/// differ from the console's in the last ULP so a ray starting on a surface
+/// can self-intersect at a tiny `t`; setting e.g. `CLANCY_RT_TMIN=0.001` skips
+/// that self-intersection noise.
+pub fn rt_tmin() -> f32 {
+    #[cfg(test)]
+    if let Some(t) = TEST_RT_TMIN.get() {
+        return t;
+    }
+    static T: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        parse_rt_tmin(std::env::var("CLANCY_RT_TMIN").ok().as_deref())
+    })
+}
+
+fn parse_rt_tmin(value: Option<&str>) -> f32 {
+    value
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RT_TMIN: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The farthest an origin's or direction's coordinate may be from 0 for its ray to be traced, as
+/// the structures' own positions and transforms have it (`clancy_gpu::rt`).
+const RAY_REACH: f32 = 1e10;
+/// A direction with no coordinate past this from 0 is none.
+const RAY_STILL: f32 = 1e-20;
+
+/// Emits DXIL ray-validity checks (`origin`, `direction` within [`RAY_REACH`], which nothing that
+/// is no number or infinite is, and a direction that goes somewhere: a ray that goes nowhere
+/// divides by zero at every box, and can send a card through a whole structure; and when `clamp_tmin`
+/// is set `tmin` ordered and `select(tmin > floor, tmin, floor) <= tmax`; otherwise
+/// `tmin <= tmax` directly, floored by `CLANCY_RT_TMIN` when non-zero) in block `c`,
+/// returning `(valid, non_negative_tmin)`.
 fn emit_ray_valid(
     s: &mut crate::emit::shader::Shader,
     c: usize,
@@ -585,23 +623,46 @@ fn emit_ray_valid(
     origin: [V; 3],
     direction: [V; 3],
 ) -> (V, V) {
+    let floor = rt_tmin();
     let (mut valid, clamped_tmin) = if clamp_tmin {
         let tmin_ord = s.m.cmp(c, pred::ORD, tmin, tmin);
-        let zero_f = s.m.f32(0);
-        // `fcmp ogt(tmin, +0.0)` with `select` guarantees `-0.0`, negative subnormals,
-        // and NaN produce canonical `+0.0` (`0x0000_0000`) across all drivers (some
+        let floor_f = s.m.f32(floor.to_bits());
+        // `fcmp ogt(tmin, floor)` with `select` guarantees `-0.0`, negative subnormals,
+        // and NaN produce canonical `+0.0` (or `CLANCY_RT_TMIN`) across all drivers (some
         // drivers implement DXIL `FMax(0.0, -0.0)` using `maxss` and return `-0.0`).
-        let tmin_pos = s.m.cmp(c, pred::OGT, tmin, zero_f);
-        let clamped_tmin = s.m.select(c, tmin_pos, tmin, zero_f);
+        let tmin_pos = s.m.cmp(c, pred::OGT, tmin, floor_f);
+        let clamped_tmin = s.m.select(c, tmin_pos, tmin, floor_f);
         let in_order = s.m.cmp(c, pred::OLE, clamped_tmin, tmax);
         (s.m.bin(c, Bin::And, tmin_ord, in_order), clamped_tmin)
+    } else if floor > 0.0 {
+        let floor_f = s.m.f32(floor.to_bits());
+        let above = s.m.cmp(c, pred::OGT, tmin, floor_f);
+        let clamped_tmin = s.m.select(c, above, tmin, floor_f);
+        (s.m.cmp(c, pred::OLE, clamped_tmin, tmax), clamped_tmin)
     } else {
         (s.m.cmp(c, pred::OLE, tmin, tmax), tmin)
     };
+    let (reach, back) = (s.m.f32(RAY_REACH.to_bits()), s.m.f32((-RAY_REACH).to_bits()));
     for &v in origin.iter().chain(&direction) {
-        let ordered = s.m.cmp(c, pred::ORD, v, v);
-        valid = s.m.bin(c, Bin::And, valid, ordered);
+        // (false for what is no number)
+        let under = s.m.cmp(c, pred::OLT, v, reach);
+        let over = s.m.cmp(c, pred::OGT, v, back);
+        valid = s.m.bin(c, Bin::And, valid, under);
+        valid = s.m.bin(c, Bin::And, valid, over);
     }
+    let (still, still_back) = (s.m.f32(RAY_STILL.to_bits()), s.m.f32((-RAY_STILL).to_bits()));
+    let mut goes = None;
+    for &v in &direction {
+        for (p, by) in [(pred::OGT, still), (pred::OLT, still_back)] {
+            let moves = s.m.cmp(c, p, v, by);
+            goes = Some(match goes {
+                None => moves,
+                Some(g) => s.m.bin(c, Bin::Or, g, moves),
+            });
+        }
+    }
+    let goes = goes.expect("a direction has coordinates");
+    valid = s.m.bin(c, Bin::And, valid, goes);
     (valid, clamped_tmin)
 }
 
@@ -1156,5 +1217,32 @@ mod tests {
     #[test]
     fn ray_flag_force_omm_2_state_matches_d3d12() {
         assert_eq!(crate::emit::omm::d3d12::RAY_FLAG_FORCE_OMM_2_STATE, 0x400);
+    }
+
+    #[test]
+    fn parse_rt_tmin_accepts_non_negative_finite_and_rejects_bad_values() {
+        assert_eq!(parse_rt_tmin(None), 0.0);
+        assert_eq!(parse_rt_tmin(Some("0.001")), 0.001);
+        assert_eq!(parse_rt_tmin(Some(" 0.01 ")), 0.01);
+        assert_eq!(parse_rt_tmin(Some("-0.001")), 0.0);
+        assert_eq!(parse_rt_tmin(Some("NaN")), 0.0);
+        assert_eq!(parse_rt_tmin(Some("inf")), 0.0);
+    }
+
+    #[test]
+    fn rt_tmin_floor_emits_clamp_for_const_and_dynamic_tmin() {
+        let was = TEST_RT_TMIN.replace(Some(0.0));
+        let (off_const, _) = build_ray_valid_shader(false);
+        let (off_dyn, _) = build_ray_valid_shader(true);
+        TEST_RT_TMIN.set(Some(0.001));
+        let (mut on_const, _) = build_ray_valid_shader(false);
+        let (mut on_dyn, _) = build_ray_valid_shader(true);
+        TEST_RT_TMIN.set(was);
+        assert!(on_const.dxil.len() > off_const.dxil.len(), "CLANCY_RT_TMIN should emit floor select on !clamp_tmin");
+        assert_ne!(on_dyn.dxil, off_dyn.dxil, "CLANCY_RT_TMIN should replace 0.0 floor on clamp_tmin");
+        if let Ok(mut val) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            val.validate(&mut on_const.dxil).expect("on_const DXIL valid");
+            val.validate(&mut on_dyn.dxil).expect("on_dyn DXIL valid");
+        }
     }
 }

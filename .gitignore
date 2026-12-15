@@ -85,3 +85,4 @@ Thumbs.db
 # The launcher's own settings (a player's game folder)
 /launcher/launcher.ini
 !crates/clancy-gpu/src/rt_omm_bake/bake.dxil
+__pycache__/

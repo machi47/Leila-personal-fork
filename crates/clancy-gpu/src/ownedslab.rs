@@ -118,7 +118,17 @@ impl<H: Clone> Slabs<H> {
     /// A heap and an offset in it, never placed before, for a buffer of
     /// `size` bytes, made by `make` if the last does not hold it; `None`
     /// for a copy to commit on its own.
+    #[cfg(test)]
     fn place(&mut self, size: u64, make: impl FnOnce() -> Option<H>) -> Option<(H, u64, Placed)> {
+        let mut gone = None;
+        self.place_keeping(size, make, &mut gone)
+    }
+
+    /// [`Slabs::place`], the heap placed in before put in `gone` when it is
+    /// let go for a new one: the caller drops it once the slabs' lock is let
+    /// go, as it may be the heap's last reference, and its release waits in
+    /// the driver while other placements would wait on the lock.
+    fn place_keeping(&mut self, size: u64, make: impl FnOnce() -> Option<H>, gone: &mut Option<H>) -> Option<(H, u64, Placed)> {
         if size == 0 || size > LARGEST {
             return None;
         }
@@ -135,15 +145,17 @@ impl<H: Clone> Slabs<H> {
             };
             return Some((n.heap.clone(), at, placed));
         }
-        // The last heap is let go here: the copies in it hold it.
-        self.now = None;
+        // The last heap is let go here (the copies in it hold it): its book
+        // now, the heap itself by the caller, after the lock.
+        *gone = self.now.take().map(|n| n.heap);
         if !may_grow(counts.live.load(Relaxed), counts.kept.load(Relaxed), bytes) {
             return None;
         }
         let heap = make()?;
+        // Counted only once the placement is certain.
+        let (at, end) = fit(0, bytes)?;
         counts.kept.fetch_add(HEAP, Relaxed);
         let book = Arc::new(Book { counts });
-        let (at, end) = fit(0, bytes)?;
         counts.live.fetch_add(bytes, Relaxed);
         let placed = Placed {
             book: book.clone(),
@@ -167,10 +179,11 @@ static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
 /// `size` bytes, and the place to keep with the copy; `None` for a copy to
 /// commit on its own.
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
-    SLABS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .place(size, make)
+    let mut gone = None;
+    let placed = SLABS.lock().unwrap_or_else(|e| e.into_inner()).place_keeping(size, make, &mut gone);
+    // The heap let go, dropped with the lock let go (its release may wait in the driver).
+    drop(gone);
+    placed
 }
 
 fn make() -> Option<ID3D12Heap> {

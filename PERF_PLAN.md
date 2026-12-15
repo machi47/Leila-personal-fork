@@ -358,7 +358,7 @@ within 0.6% (w64-a/b).
   programs whose 32-lane forms carry the halves exchange, so that loss does
   not show wave64 is faster here by itself. Left: 39f0's register pressure
   (values the console keeps scalar), a research-sized job.
-- 09/12, items from VODKA (skuza-oss/vodka, a GPL-3.0 larp fork) and three
+- 09/12, items from another larp fork's changes and three
   open larp pull requests, after a read-only triage of its 68 commits (its
   README gains are from an RTX 3070 at 720p internal with a 6-core CPU, mostly
   CPU prep; its fast-math, legacy-mul shortcut, stripped `precise` and native
@@ -387,7 +387,7 @@ within 0.6% (w64-a/b).
   AMD driver's cache emptied), #4179 (typed buffer views checked against the
   device's format support), #4418, #3292, #3307. Debug-layer run up-debug:
   0 errors, 0 exceptions, no buffer view read as null, the picture as before.
-- 09/12, 8 GB items from VODKA, on an 8 GB card's limits (--card-budget
+- 09/12, 8 GB items, on an 8 GB card's limits (--card-budget
   7365 --stream-budget 2455), g8-*, diag build, the fixed start: the
   streamed textures kept apart by size, each class in heaps of its own size,
   least-memory placement (CLANCY_TEXHEAP_SIZED), with the idle spare card heap

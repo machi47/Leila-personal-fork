@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 /// A part of the panels that can be hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// The frame time and the 1 % low after the rate (small).
+    /// The frame time and the 1 % low beside the rate, and the line of the last frames' times
+    /// under them (small).
     SmallDetail = 0,
 }
 

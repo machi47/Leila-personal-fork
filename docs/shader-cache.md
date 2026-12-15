@@ -81,6 +81,10 @@ A profile that does not match a real card is harmless: those hosts key on the so
 and Proton hosts are not stood in for (the translator reads Wine once per process); they key
 on the sources, as do runs with any translator switch set and diagnostics builds.
 
+## In the launcher (1.8.5)
+
+**Support > Shader cache** measures the cache folder on a thread of its own and splits it into this version and the old ones: compiled pipelines are kept per card and driver (`pipelines\blobs-windows-v1-<card>-<driver>-<mode>`), so after a driver update the old driver's folder is never read again. The folder written last is the one in use; **Delete old** removes the others, **Clear** empties everything. Past 3 GB of old folders the launcher offers their removal once at its start (declined, again only after 2 GB more). The graphics driver's own shader caches (AMD `DxcCache` and `DxCache`, NVIDIA `DXCache` under `%LOCALAPPDATA%`) are shown too, with a Clear that keeps files in use.
+
 ## Release step
 
 After the last change to `crates/clancy-shader` of the release, before tagging:

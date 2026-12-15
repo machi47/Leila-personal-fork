@@ -40,7 +40,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use clancy_shader::emit::{MEMORY_FAULTS, MEMORY_PAGES};
+use clancy_shader::emit::{MEMORY_FAULTS, memory_pages};
 use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::askwhy::{Ask, Who};
@@ -245,7 +245,7 @@ fn direct_fill_offset(offset: u64) -> Result<u32, &'static str> {
 fn whole_copy_fills(first: u64, len: u64, has_copy: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
     let mut fills = Vec::new();
     let mut at = first.next_multiple_of(PAGE);
-    while at + PAGE <= first + len && at / PAGE < u64::from(MEMORY_PAGES) - 1 {
+    while at + PAGE <= first + len && at / PAGE < u64::from(memory_pages()) - 1 {
         if !has_copy(at / PAGE)
             && let Some(off) = directory_offset(at - first)
         {
@@ -269,7 +269,7 @@ impl Memory {
             Some((buffer, data.cast::<u32>(), gpu))
         };
         tracing::debug!("title memory by address: a shader reads or writes through raw addresses");
-        let dwords = u64::from(MEMORY_PAGES) * 2;
+        let dwords = u64::from(memory_pages()) * 2;
         // The directory is in the card's memory where the host can map it
         // there: every access of a shader that walks a structure reads it
         // first, and the next node's address waits for the read. In the
@@ -304,7 +304,7 @@ impl Memory {
         let faults = make(fault_dwords, "faults")?;
         Some(Memory {
             directory,
-            copy_numbers: vec![0; MEMORY_PAGES as usize],
+            copy_numbers: vec![0; memory_pages() as usize],
             faults,
             copies: Vec::new(),
             by_shadow: HashMap::new(),
@@ -323,7 +323,7 @@ impl Memory {
     fn map(&mut self, address: u64) -> Result<(), &'static str> {
         let page = address / PAGE;
         // The last entry stays empty: addresses past the directory read it.
-        if page >= u64::from(MEMORY_PAGES) - 1 {
+        if page >= u64::from(memory_pages()) - 1 {
             return Err("past the directory");
         }
         let n = self.copy_number(page);
@@ -883,7 +883,7 @@ mod tests {
             "the page at offset 1 << 32 stays unmapped"
         );
         assert_eq!(whole_copy_fills(0, 2 * PAGE, |page| page == 1), vec![(0, 0)]);
-        let last = (u64::from(MEMORY_PAGES) - 1) * PAGE;
+        let last = (u64::from(memory_pages()) - 1) * PAGE;
         assert!(whole_copy_fills(last, PAGE, |_| false).is_empty());
     }
 

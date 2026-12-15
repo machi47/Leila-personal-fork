@@ -1164,6 +1164,29 @@ fn base_plane(planes: &[Plane]) -> usize {
         .unwrap_or(0)
 }
 
+/// With `CLANCY_MMCSS=1` (the launcher's Advanced switch), the title's presenting thread joins
+/// Windows' "Games" multimedia task (MMCSS), once per thread: the scheduler then runs it ahead of
+/// ordinary threads, as Windows does for a game's frame thread. Off by default until measured.
+fn games_task() {
+    use std::cell::Cell;
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    thread_local!(static JOINED: Cell<bool> = const { Cell::new(false) });
+    if !*ASKED.get_or_init(|| std::env::var("CLANCY_MMCSS").is_ok_and(|v| v.trim() == "1")) || JOINED.get() {
+        return;
+    }
+    JOINED.set(true);
+    let name: Vec<u16> = "Games\0".encode_utf16().collect();
+    let mut index = 0u32;
+    // SAFETY: a nul-ended name and an out index, on this thread; the task is left when the
+    // thread ends.
+    let task = unsafe { windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
+    if task.is_null() {
+        tracing::warn!(error = std::io::Error::last_os_error().to_string(), "MMCSS: the presenting thread could not join the Games task");
+    } else {
+        tracing::info!("MMCSS: the presenting thread joined the Games task (CLANCY_MMCSS)");
+    }
+}
+
 /// Shows the planes' first resources in our window, the others laid over
 /// the base plane ([`base_plane`], `crate::planes`).
 ///
@@ -1177,6 +1200,7 @@ extern "system" fn present(
     _parameters: *const u8,
 ) -> HRESULT {
     clancy_tracy::title_thread_name("title: presents");
+    games_task();
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(feature = "diagnostics")]

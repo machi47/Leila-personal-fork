@@ -19,13 +19,13 @@
 //! prologue matches that build's bytes.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 use clancy_loader::callhook::{self, Regs};
 
-use crate::modules::gameinput::mouse;
+use crate::modules::gameinput::{self, mouse};
 
 const PREFERRED: usize = 0x1_4000_0000;
 const LOOK_PULL: usize = 0x00e4_e3d0;
@@ -69,6 +69,54 @@ static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 /// `(block, when, dx, dy)` of the last hand-out, for the second camera.
 static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Sub-frame input kind tag shared with `clancy_gpu::latewarp`.
+pub const SUBFRAME_MOUSE: u8 = 1;
+pub const SUBFRAME_STICK: u8 = 2;
+
+/// Last `look_pull` timestamp across both mouse and gamepad input (µs since [`START`]).
+static LAST_ANY_LOOK_US: AtomicU64 = AtomicU64::new(0);
+/// Last zoom multipliers observed in `LookInputBlock` (`+0x30`, `+0x34`), `f32::to_bits`.
+static LAST_ZOOM_X: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static LAST_ZOOM_Y: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Gamepad look-rate snapshot observed from RAGE's own `LookInputBlock` output
+/// (`+0x00` dHeading, `+0x04` dPitch) before mouse injection, paired with the
+/// live host right-stick deflection at that tick.
+#[derive(Clone, Copy, Default)]
+struct PadLookSample {
+    at_us: u64,
+    omega_h: f32,
+    omega_p: f32,
+    tick_rx: f32,
+    tick_ry: f32,
+}
+
+static PAD_LOOK: Mutex<PadLookSample> = Mutex::new(PadLookSample {
+    at_us: 0,
+    omega_h: 0.0,
+    omega_p: 0.0,
+    tick_rx: 0.0,
+    tick_ry: 0.0,
+});
+
+/// Raw mouse counts consumed by `look_pull` during the current simulation tick,
+/// bridged until `note_tick_camera_published()` runs at `tick_end` so
+/// `SIM_LATEST_CAMERA + SUBFRAME_BRIDGE + CAM_DX` stays mathematically continuous
+/// with zero 1-frame drop/jump across the `look_pull` -> `tick_end` boundary.
+static SUBFRAME_BRIDGE: Mutex<(i32, i32)> = Mutex::new((0, 0));
+
+/// Max single sub-frame mouse prediction (radians, ~5°).
+const MAX_SUBFRAME_MOUSE_RAD: f32 = 0.08726646;
+/// Max single sub-frame gamepad extrapolation (radians, ~2°).
+const MAX_SUBFRAME_STICK_RAD: f32 = 0.034906585;
+/// Conservative damping on gamepad velocity extrapolation so stick acceleration
+/// curves never overshoot.
+const STICK_EXTRAP_DAMPING: f32 = 0.65;
+/// Max age of a gamepad look sample for sub-frame extrapolation (µs).
+const MAX_STICK_EXTRAP_US: u64 = 30_000;
+/// Minimum live/tick stick deflection to extrapolate (clears drift/release).
+const STICK_DEADZONE: f32 = 0.15;
 
 fn parse_direct_camera(value: Option<&str>) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()) {
@@ -155,8 +203,22 @@ pub fn add_motion(dx: i32, dy: i32) {
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
-    CAM_DX.store(0, Ordering::Relaxed);
-    CAM_DY.store(0, Ordering::Relaxed);
+    if clancy_gpu::latewarp::active() {
+        let mut bridge = SUBFRAME_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        CAM_DX.store(0, Ordering::Relaxed);
+        CAM_DY.store(0, Ordering::Relaxed);
+        *bridge = (0, 0);
+    } else {
+        CAM_DX.store(0, Ordering::Relaxed);
+        CAM_DY.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Clears the bridged in-tick mouse counts once `ingame_ticking` has published
+/// the updated simulation camera snapshot at `tick_end`.
+pub fn note_tick_camera_published() {
+    let mut bridge = SUBFRAME_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    *bridge = (0, 0);
 }
 
 /// Whether the mouse turns the camera directly now: the hook is in, the
@@ -181,9 +243,19 @@ fn take_motion(block: usize) -> (i32, i32) {
     if block != last_block && last_block != 0 && now.saturating_sub(last_us) < BLEND_US {
         return (last_dx, last_dy);
     }
-    let dx = CAM_DX.swap(0, Ordering::AcqRel);
-    let dy = CAM_DY.swap(0, Ordering::AcqRel);
-    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) };
+    let (dx, dy) = if clancy_gpu::latewarp::active() {
+        let mut bridge = SUBFRAME_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let dx = CAM_DX.swap(0, Ordering::AcqRel);
+        let dy = CAM_DY.swap(0, Ordering::AcqRel);
+        let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) };
+        bridge.0 = bridge.0.saturating_add(dx);
+        bridge.1 = bridge.1.saturating_add(dy);
+        (dx, dy)
+    } else {
+        let dx = CAM_DX.swap(0, Ordering::AcqRel);
+        let dy = CAM_DY.swap(0, Ordering::AcqRel);
+        if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) }
+    };
     *latch = (block, now, dx, dy);
     (dx, dy)
 }
@@ -199,12 +271,162 @@ unsafe extern "C" fn look_entered(regs: *mut Regs) {
     regs.ret = AFTER.load(Ordering::Relaxed) as u64;
 }
 
+/// Computes live-gated gamepad right-stick sub-frame `(dHeading, dPitch)` in
+/// radians from the last observed RAGE `LookInputBlock` angular rate and the
+/// asynchronously polled live right-stick vector.
+fn compute_stick_subframe(
+    sample: PadLookSample,
+    now_us: u64,
+    live_rx: f32,
+    live_ry: f32,
+) -> Option<(f32, f32)> {
+    if sample.at_us == 0 {
+        return None;
+    }
+    let elapsed_us = now_us.saturating_sub(sample.at_us);
+    if elapsed_us == 0 || elapsed_us > MAX_STICK_EXTRAP_US {
+        return None;
+    }
+    let dt = elapsed_us as f32 * 1e-6;
+    let axis_delta = |omega: f32, tick_axis: f32, live_axis: f32| -> f32 {
+        if !omega.is_finite()
+            || live_axis.abs() < STICK_DEADZONE
+            || tick_axis.abs() < STICK_DEADZONE
+            || live_axis * tick_axis <= 0.0
+        {
+            return 0.0;
+        }
+        let scale = (live_axis / tick_axis).clamp(0.0, 1.25);
+        (omega * dt * scale * STICK_EXTRAP_DAMPING).clamp(-MAX_SUBFRAME_STICK_RAD, MAX_SUBFRAME_STICK_RAD)
+    };
+    let dh = axis_delta(sample.omega_h, sample.tick_rx, live_rx);
+    let dp = axis_delta(sample.omega_p, sample.tick_ry, live_ry);
+    if dh.abs() > 1e-5 || dp.abs() > 1e-5 {
+        Some((dh, dp))
+    } else {
+        None
+    }
+}
+
+/// Peeks unconsumed sub-frame look input `(dHeading_rad, dPitch_rad, kind)`
+/// accumulated since the title's last `look_pull` simulation tick, for Reflex 2
+/// Frame Warp (`clancy_gpu::latewarp`).
+///
+/// - For mouse (Direct 1:1 camera): reads `CAM_DX`/`CAM_DY` without clearing
+///   them so RAGE still consumes the exact counts on its next tick.
+/// - For gamepad: extrapolates RAGE's measured tick turn rate over elapsed
+///   sub-frame time, gated against the live host right stick so release or
+///   reversal zeroes immediately with no overshoot.
+pub fn subframe_look_delta() -> Option<(f32, f32, u8)> {
+    if BASE.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let now = now_us();
+    let last_any = LAST_ANY_LOOK_US.load(Ordering::Relaxed);
+    if last_any == 0 || now.saturating_sub(last_any) >= LIVE_US || cached_radial_wheel_active() {
+        return None;
+    }
+
+    // 1. Direct 1:1 mouse counts arrived since last published sim camera (exact,
+    //    bridged continuously across the `look_pull` -> `tick_end` window).
+    if mouse::mouse_captured() && !mouse::right_stick_mouse_active() {
+        let (dx, dy) = {
+            let bridge = SUBFRAME_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                bridge.0.saturating_add(CAM_DX.load(Ordering::Acquire)),
+                bridge.1.saturating_add(CAM_DY.load(Ordering::Acquire)),
+            )
+        };
+        if dx != 0 || dy != 0 {
+            let sens = *CAMERA_SENS * mouse::camera_look_sensitivity();
+            let sx = f32::from_bits(LAST_ZOOM_X.load(Ordering::Relaxed));
+            let sy = f32::from_bits(LAST_ZOOM_Y.load(Ordering::Relaxed));
+            let sx = if sx.is_finite() && (0.02..=2.0).contains(&sx) { sx } else { 1.0 };
+            let sy = if sy.is_finite() && (0.02..=2.0).contains(&sy) { sy } else { 1.0 };
+            let dh = (-(dx as f32) * sens * sx).clamp(-MAX_SUBFRAME_MOUSE_RAD, MAX_SUBFRAME_MOUSE_RAD);
+            let dp = (if mouse::look_invert_y() { dy as f32 } else { -(dy as f32) } * sens * sy)
+                .clamp(-MAX_SUBFRAME_MOUSE_RAD, MAX_SUBFRAME_MOUSE_RAD);
+            if dh.abs() > 1e-5 || dp.abs() > 1e-5 {
+                return Some((dh, dp, SUBFRAME_MOUSE));
+            }
+        }
+    }
+
+    // 2. Gamepad right-stick live-gated sub-frame extrapolation.
+    let (live_rx, live_ry) = gameinput::live_right_stick();
+    if live_rx.abs() >= STICK_DEADZONE || live_ry.abs() >= STICK_DEADZONE {
+        let sample = *PAD_LOOK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((dh, dp)) = compute_stick_subframe(sample, now, live_rx, live_ry) {
+            return Some((dh, dp, SUBFRAME_STICK));
+        }
+    }
+
+    None
+}
+
+/// Records zoom scales and RAGE's native gamepad look rate from `block`
+/// before any mouse delta is added, so sub-frame Latewarp prediction works for
+/// both mouse and controller players.
+fn observe_look_block(block: u64) {
+    let now = now_us();
+    LAST_ANY_LOOK_US.store(now, Ordering::Relaxed);
+    if !ptr_ok(block) {
+        return;
+    }
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: `block` is the live `LookInputBlock` just filled by `look_pull`.
+        let (cur_h, cur_p, zoom_x, zoom_y) = unsafe {
+            let p = block as *const u8;
+            (
+                p.cast::<f32>().read_unaligned(),
+                p.add(0x04).cast::<f32>().read_unaligned(),
+                p.add(0x30).cast::<f32>().read_unaligned(),
+                p.add(0x34).cast::<f32>().read_unaligned(),
+            )
+        };
+        if zoom_x.is_finite() && (0.02..=2.0).contains(&zoom_x) {
+            LAST_ZOOM_X.store(zoom_x.to_bits(), Ordering::Relaxed);
+        }
+        if zoom_y.is_finite() && (0.02..=2.0).contains(&zoom_y) {
+            LAST_ZOOM_Y.store(zoom_y.to_bits(), Ordering::Relaxed);
+        }
+        let (rx, ry) = gameinput::live_right_stick();
+        let mut pad = PAD_LOOK.lock().unwrap_or_else(|e| e.into_inner());
+        let dt_us = now.saturating_sub(pad.at_us);
+        // Skip the second blended look camera call within `BLEND_US` so `dt_us`
+        // reflects the real inter-tick interval.
+        if pad.at_us != 0 && dt_us < BLEND_US {
+            return;
+        }
+        if pad.at_us != 0 && (4_000..=100_000).contains(&dt_us) {
+            let inv_dt = 1e6 / dt_us as f32;
+            let clamp_rate = |delta: f32| -> f32 {
+                if delta.is_finite() { (delta * inv_dt).clamp(-12.0, 12.0) } else { 0.0 }
+            };
+            pad.omega_h = clamp_rate(cur_h);
+            pad.omega_p = clamp_rate(cur_p);
+            pad.tick_rx = rx;
+            pad.tick_ry = ry;
+        } else {
+            pad.omega_h = 0.0;
+            pad.omega_p = 0.0;
+            pad.tick_rx = rx;
+            pad.tick_ry = ry;
+        }
+        pad.at_us = now;
+    });
+}
+
 unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     let Some((ret, block)) = LOOK_CALLS.with(|c| c.borrow_mut().pop()) else {
         crate::hook_return_lost("the mouse look hook (mousehook)");
     };
     // SAFETY: `after_code`'s return-address slot on the stack.
     unsafe { *slot = ret };
+
+    if clancy_gpu::latewarp::active() && !cached_radial_wheel_active() {
+        observe_look_block(block);
+    }
 
     if !mouse::mouse_captured() {
         clear_motion();
@@ -375,7 +597,7 @@ pub unsafe fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_direct_camera;
+    use super::{PadLookSample, compute_stick_subframe, parse_direct_camera};
 
     /// The HUD names hash to the values the title's HUD manager keys by.
     #[test]
@@ -398,5 +620,34 @@ mod tests {
         assert!(!parse_direct_camera(Some("off")));
         assert!(!parse_direct_camera(Some("false")));
         assert!(!parse_direct_camera(Some(" OFF ")));
+    }
+
+    #[test]
+    fn stick_subframe_extrapolates_proportionally_and_zeros_on_release_or_reversal() {
+        let sample = PadLookSample {
+            at_us: 1_000_000,
+            omega_h: -2.0, // turning right at 2 rad/s
+            omega_p: 1.0,  // tilting up at 1 rad/s
+            tick_rx: 0.8,
+            tick_ry: 0.5,
+        };
+        // 10 ms later with identical stick deflection -> damped omega * 0.01s * 0.65
+        let (dh, dp) = compute_stick_subframe(sample, 1_010_000, 0.8, 0.5).expect("active stick");
+        assert!((dh - (-0.013)).abs() < 1e-5, "dh={dh}");
+        assert!((dp - 0.0065).abs() < 1e-5, "dp={dp}");
+
+        // Half stick deflection -> tapers smoothly to half rate
+        let (dh_half, dp_half) = compute_stick_subframe(sample, 1_010_000, 0.4, 0.25).expect("tapered");
+        assert!((dh_half - (-0.0065)).abs() < 1e-5, "dh_half={dh_half}");
+        assert!((dp_half - 0.00325).abs() < 1e-5, "dp_half={dp_half}");
+
+        // Released stick -> instant None (zero overshoot)
+        assert_eq!(compute_stick_subframe(sample, 1_010_000, 0.05, 0.0), None);
+
+        // Reversed stick -> instant None
+        assert_eq!(compute_stick_subframe(sample, 1_010_000, -0.8, -0.5), None);
+
+        // Stale sample (>30 ms) -> None
+        assert_eq!(compute_stick_subframe(sample, 1_050_000, 0.8, 0.5), None);
     }
 }

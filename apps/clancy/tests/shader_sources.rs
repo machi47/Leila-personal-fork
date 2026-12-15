@@ -42,3 +42,23 @@ fn a_full_listing_keeps_every_path() {
     let listed = shader_sources::collect_paths(sources, paths.clone().into_iter().map(Ok)).unwrap();
     assert_eq!(listed, paths);
 }
+
+/// AMD's Windows driver removes the device (0x887A0020) when it compiles a program with a
+/// function call left in its DXIL, and the pipeline workers share that device with the title:
+/// no replacement may keep a function out of line.
+#[test]
+fn no_replacement_keeps_a_function_out_of_line() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let sources: Vec<_> = shader_sources::source_files(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "hlsl" || e == "hlsli"))
+        .collect();
+    assert!(!sources.is_empty());
+    for path in sources {
+        let source = std::fs::read_to_string(&path).unwrap();
+        // Code only: a comment may name the attribute.
+        let code = source.lines().any(|line| line.split("//").next().unwrap().contains("noinline"));
+        assert!(!code, "{}", path.display());
+    }
+}

@@ -23,6 +23,7 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     clancy_hle::modules::lifecycle::wait_for_previous();
     let cfg = clancy_core::Config::load()?;
+    clancy_hle::modules::xstore::set_owned(cfg.store.owned.clone());
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = clancy_loader::prepare(&original).with_context(|| format!("reading the game: {}", exe.display()))?;
     let original_hash = prepared.original_hash;
@@ -156,8 +157,9 @@ pub fn run(
     //   CLANCY_PROMPTS=auto (default):
     //     CLANCY_CONTROLS=auto: follow the last device used, prompts already on
     //       screen included (key caps after a key or the mouse; PlayStation
-    //       symbols after a DualSense/DS4; stock Xbox prompts after another
-    //       pad). Until anything is used, as below.
+    //       symbols after a DualSense/DS4; Nintendo labels after a Switch Pro
+    //       or paired Joy-Con; stock Xbox prompts after another pad). Until
+    //       anything is used, as below.
     //     otherwise, chosen once at start:
     //       CLANCY_CONTROLS=mnk                      -> keyboard key caps
     //       a DualSense/DS4 pad is connected       -> PlayStation prompts
@@ -165,6 +167,7 @@ pub fn run(
     //       no controller at all                   -> keyboard key caps
     //   CLANCY_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   CLANCY_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
+    //   CLANCY_PROMPTS=nintendo|switch|switch-pro: force Nintendo labels
     //   CLANCY_PROMPTS=xbox: keep stock Xbox prompts
     {
         use clancy_game::prompts::Style;
@@ -179,7 +182,7 @@ pub fn run(
                 == clancy_hle::modules::gameinput::mouse::ControlsMode::Auto;
         let plan: Option<(Vec<Style>, clancy_game::prompts::hook::Pick, &str)> = if live {
             Some((
-                vec![Style::KeyCaps, Style::PlayStation],
+                vec![Style::KeyCaps, Style::PlayStation, Style::Nintendo],
                 Box::new(move || {
                     follow_last_input(clancy_hle::modules::gameinput::last_input(), at_start)
                 }),
@@ -189,6 +192,7 @@ pub fn run(
             at_start.map(|style| {
                 let label = match style {
                     Style::PlayStation => "PlayStation symbols",
+                    Style::Nintendo => "Nintendo labels",
                     Style::KeyCaps => "Keyboard key caps",
                 };
                 let pick: clancy_game::prompts::hook::Pick = Box::new(move || Some(style));
@@ -215,7 +219,8 @@ pub fn run(
     }
     // Reserve a virtual-only cushion below 4 GiB before the host D3D12 device
     // (e.g. AMD `amdxc64.dll`) is created, so the title's 32-bit descriptor
-    // heap reservation always fits.
+    // heap reservation always fits. A run with --execute took it already, at
+    // its start (main.rs); this keeps it for any other path here.
     clancy_hle::modules::xmem::reserve_low4g_cushion();
     // Release DualSense adaptive triggers and stop pad rumble if `run` returns
     // normally or unwinds after startup.
@@ -231,6 +236,7 @@ pub fn run(
     // The settings file before the hooks that read it.
     clancy_hle::settings::load(clancy_hle::runtime::title().settings_file());
     if let Some(res) = clancy_hle::settings::requested_resolution() {
+        let _ = clancy_core::OUTPUT_SIZE.set(res);
         let series_s = matches!(console, Console::SeriesS);
         // Wider than 16:9 (21:9, 32:9): the title's mode and its HUD set up for
         // that output (`ultrawide_output`); a 16:9 size only resizes the UI pool,
@@ -264,14 +270,17 @@ pub fn run(
     if std::env::var_os("CLANCY_D3D12_DRED").is_none()
         && let Ok(text) = std::fs::read_to_string(&crashes)
         && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        && last_crash_was_gpu_failure(&text, now.as_secs())
+        && recent_gpu_failure(&text, now.as_secs())
     {
         clancy_gpu::dred_after_crash();
-        println!("crashes       the last run ended in a host GPU failure: device-removed data is on for this one (CLANCY_D3D12_DRED=0 turns it off)");
+        println!("crashes       a run of the last three days ended in a host GPU failure: device-removed data is on for this one (CLANCY_D3D12_DRED=0 turns it off)");
     }
     clancy_loader::log_crashes_to(crashes);
     clancy_hle::modules::kernel::report_host_aborts();
     clancy_hle::runtime::use_console_timers();
+    if let Some(class) = clancy_hle::runtime::use_game_priority() {
+        println!("priority      the process's priority class: {class} (CLANCY_PRIORITY)");
+    }
     // Every thread's stack when the title stops for good (the stall observer).
     clancy_hle::modules::d3d12x::stacks_at_stall(clancy_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
@@ -298,6 +307,7 @@ pub fn run(
     // After the other hooks, whose checks read the title's own bytes.
     zero_loops(&image);
     dlss(&hash, &image)?;
+    apply_denoiser_patches(&hash, image.base());
     if clancy_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = clancy_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
         && let Some(&output) = clancy_core::NATIVE_OUTPUT.get()
@@ -308,6 +318,10 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
+    crate::hooks::lod_scale(&hash, image.base());
+    crate::hooks::population(&hash, image.base());
+    crate::hooks::title_guards(&hash, image.base());
+    keep_display_on();
     crate::hooks::first_person(&hash, image.base());
     // The vignette switch (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
@@ -352,6 +366,7 @@ pub fn run(
     // SAFETY: imports are bound; from here on we run title code.
     let main =
         unsafe { image.clone().spawn_main(dlls, clancy_hle::modules::placement::title_thread)? };
+    clancy_hle::playtime::track(&main, settings.with_file_name("playtime.txt"));
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
@@ -365,21 +380,25 @@ pub fn run(
 /// the title starts), else the cache's `pipelines`. A folder asked for that
 /// is inside the source tree or cannot be made is said once, and the
 /// cache's is used.
-/// Whether the last entry of `crashes.log` (`text`) is a host GPU failure of
-/// the last three days (`now` in Unix seconds). An entry starts with a line
-/// `unix time <seconds>, process <id>`; the line after it says what ended the
-/// run.
-fn last_crash_was_gpu_failure(text: &str, now: u64) -> bool {
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(at) = lines.iter().rposition(|l| l.starts_with("unix time ")) else {
-        return false;
-    };
-    let when = lines[at]
-        .strip_prefix("unix time ")
-        .and_then(|rest| rest.split(',').next())
-        .and_then(|n| n.trim().parse::<u64>().ok());
-    let failure = lines.get(at + 1).is_some_and(|l| l.contains("host GPU failure"));
-    failure && when.is_some_and(|t| now.saturating_sub(t) <= 3 * 24 * 3600)
+/// Whether `crashes.log` (`text`) has a host GPU failure of the last three days (`now` in Unix
+/// seconds), whatever else ended a run since: many reports of a card that stopped came without
+/// the recorder's data, a crash of the title having been the last entry. An entry starts with a
+/// line `unix time <seconds>, process <id>`; the line after it says what ended the run.
+fn recent_gpu_failure(text: &str, now: u64) -> bool {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(when) = line
+            .strip_prefix("unix time ")
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|n| n.trim().parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if lines.peek().is_some_and(|l| l.contains("host GPU failure")) && now.saturating_sub(when) <= 3 * 24 * 3600 {
+            return true;
+        }
+    }
+    false
 }
 
 fn pipelines_dir(cfg: &clancy_core::Config, settings: &Path) -> Result<std::path::PathBuf> {
@@ -497,6 +516,65 @@ fn bvh_builder(image: &clancy_loader::LoadedImage, hash: &str) -> Result<()> {
     }
     bvh::now_hooked(console_prebuild);
     Ok(())
+}
+
+/// Tier 2 opt-in title RT denoiser patches (`title_denoisers` / `CLANCY_TITLE_DENOISERS`),
+/// applied once at startup before any title thread runs.
+fn apply_denoiser_patches(hash: &str, base: usize) {
+    let mode = clancy_hle::settings::title_denoisers();
+    if mode == 0 {
+        return;
+    }
+    // The game's denoisers are only to be turned off for DLSS Ray Reconstruction, which needs an
+    // NVIDIA RTX card; on any other card nothing takes their place, and the ray-traced lighting,
+    // shadows and reflections flicker as raw noise (indoors most, where they are most of the light).
+    if let Some(vendor) = clancy_gpu::amdgen::first_card_vendor()
+        && vendor != 0x10de
+    {
+        println!("dlss           title RT denoisers: kept on (turning them off is for DLSS Ray Reconstruction, NVIDIA cards)");
+        tracing::warn!(mode, vendor = format_args!("{vendor:#x}"), "dlss: title_denoisers asks the game's RT denoisers off, but this card is not NVIDIA's (no DLSS Ray Reconstruction takes their place); they are kept on");
+        return;
+    }
+    let Some(build) = clancy_game::identify(hash) else {
+        tracing::warn!(mode, "dlss: title_denoisers requested, but this build has no denoiser patches");
+        return;
+    };
+    let label = match mode {
+        1 => "reflections (spatial filters off)",
+        2 => "reflections raw (spatial filters + reflection history off, GI preserved)",
+        _ => "off (spatial filters + reflection/GI temporal history off)",
+    };
+    let mut applied = 0usize;
+    let mut total = 0usize;
+    let apply_slice = |patches: &[clancy_game::CodePatch], applied: &mut usize, total: &mut usize| {
+        for p in patches {
+            *total += 1;
+            // SAFETY: mapped title image; no title thread runs yet; bytes checked against `p.expect`.
+            match unsafe { clancy_loader::patch(base + p.rva, p.expect, p.write) } {
+                Ok(()) => {
+                    *applied += 1;
+                    tracing::debug!(patch = p.name, rva = format_args!("{:#x}", p.rva), "dlss: applied title denoiser patch");
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        patch = p.name,
+                        rva = format_args!("{:#x}", p.rva),
+                        error = %err,
+                        "dlss: title denoiser patch mismatch, skipped"
+                    );
+                }
+            }
+        }
+    };
+    apply_slice(build.denoiser_filters, &mut applied, &mut total);
+    if mode >= 2 {
+        apply_slice(build.denoiser_reflection_histories, &mut applied, &mut total);
+    }
+    if mode >= 3 {
+        apply_slice(build.denoiser_gi_histories, &mut applied, &mut total);
+    }
+    println!("dlss           title RT denoisers: {label} ({applied}/{total} patches applied)");
+    tracing::info!(mode, label, applied, total, "dlss: applied title RT denoiser patches");
 }
 
 /// Unless `CLANCY_UPSCALER=off` (or `0`): the title's FidelityFX upscaler is answered
@@ -820,6 +898,9 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "playstation",
         "ps",
         "dualsense",
+        "nintendo",
+        "switch",
+        "switch-pro",
         "keys",
         "keycaps",
         "keyboard",
@@ -829,6 +910,7 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     match clancy_core::switch::word_in("CLANCY_PROMPTS", value, &words) {
         Some("xbox") => PromptsAsked::Xbox,
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
+        Some("nintendo" | "switch" | "switch-pro") => PromptsAsked::Forced(Style::Nintendo),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,
     }
@@ -855,6 +937,7 @@ fn auto_prompt_style() -> Option<clancy_game::prompts::Style> {
         style = match style {
             Some(clancy_game::prompts::Style::KeyCaps) => "key caps",
             Some(clancy_game::prompts::Style::PlayStation) => "PlayStation",
+            Some(clancy_game::prompts::Style::Nintendo) => "Nintendo",
             None => "Xbox",
         },
         "prompts: CLANCY_PROMPTS=auto picked the button style"
@@ -862,12 +945,10 @@ fn auto_prompt_style() -> Option<clancy_game::prompts::Style> {
     style
 }
 
-/// What `CLANCY_PROMPTS=auto` shows under `CLANCY_CONTROLS=auto` for the last
-/// device used: key caps for the keyboard and mouse, PlayStation symbols for
-/// a native DualSense/DS4, and for another pad (XInput or SDL, which do not
-/// say what it is) PlayStation symbols when a PlayStation pad was there at
-/// start, else the stock Xbox prompts (`None`). `at_start` until anything is
-/// used.
+/// What `CLANCY_PROMPTS=auto` shows for the last device used. SDL Switch
+/// Pro and paired Joy-Con input selects Nintendo labels. Generic pads
+/// retain the existing PlayStation startup fallback; until any input,
+/// `at_start` is used.
 fn follow_last_input(
     last: Option<clancy_hle::modules::gameinput::LastInput>,
     at_start: Option<clancy_game::prompts::Style>,
@@ -878,6 +959,7 @@ fn follow_last_input(
         None => at_start,
         Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
         Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
+        Some(LastInput::NintendoPad) => Some(Style::Nintendo),
         Some(LastInput::Pad) => (at_start == Some(Style::PlayStation)).then_some(Style::PlayStation),
     }
 }
@@ -919,6 +1001,9 @@ mod prompt_style_tests {
         for v in ["playstation", "ps", "dualsense", " PS "] {
             assert_eq!(asked(v), PromptsAsked::Forced(Style::PlayStation), "{v:?}");
         }
+        for v in ["nintendo", "switch", "switch-pro", " Nintendo "] {
+            assert_eq!(asked(v), PromptsAsked::Forced(Style::Nintendo), "{v:?}");
+        }
         for v in ["keys", "keycaps", "keyboard", "kb", "Keys\r"] {
             assert_eq!(asked(v), PromptsAsked::Forced(Style::KeyCaps), "{v:?}");
         }
@@ -951,7 +1036,7 @@ mod prompt_style_tests {
 
     #[test]
     fn auto_prompts_follow_the_last_device_used() {
-        for at_start in [None, Some(Style::KeyCaps), Some(Style::PlayStation)] {
+        for at_start in [None, Some(Style::KeyCaps), Some(Style::PlayStation), Some(Style::Nintendo)] {
             assert_eq!(follow_last_input(None, at_start), at_start, "nothing used yet");
             assert_eq!(
                 follow_last_input(Some(LastInput::KeyboardMouse), at_start),
@@ -964,13 +1049,14 @@ mod prompt_style_tests {
                 "{at_start:?}"
             );
         }
-        // Started on key caps with no pad, then picked up an Xbox pad.
-        assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::KeyCaps)), None);
-        assert_eq!(follow_last_input(Some(LastInput::Pad), None), None);
-        assert_eq!(
-            follow_last_input(Some(LastInput::Pad), Some(Style::PlayStation)),
-            Some(Style::PlayStation)
-        );
+        for previous in [None, Some(Style::KeyCaps), Some(Style::PlayStation), Some(Style::Nintendo)] {
+            assert_eq!(follow_last_input(Some(LastInput::NintendoPad), previous), Some(Style::Nintendo));
+            assert_eq!(
+                follow_last_input(Some(LastInput::Pad), previous),
+                (previous == Some(Style::PlayStation)).then_some(Style::PlayStation),
+            );
+        }
+        assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::Nintendo)), None);
     }
 
     #[test]
@@ -1012,6 +1098,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "xbox" => Some("xbox"),
             "auto" => Some("auto"),
             "playstation" => Some("playstation"),
+            "nintendo" => Some("nintendo"),
             "keys" => Some("keys"),
             _ => None,
         }),
@@ -1209,21 +1296,22 @@ mod quiet_title_watchdog_tests {
 
 #[cfg(test)]
 mod crash_log_tests {
-    use super::last_crash_was_gpu_failure;
+    use super::recent_gpu_failure;
 
     const GPU: &str = "unix time 1796682035, process 12996\nclancy: host GPU failure: host GPU device removed after 12 submissions\n\n";
     const TITLE: &str = "unix time 1796690291, process 14644\nclancy: unhandled exception 0x80000003 at clancy-image.dll+0x1330a44\n  rax 0x0\n";
 
     #[test]
-    fn only_a_recent_gpu_failure_as_the_last_entry_counts() {
+    fn a_gpu_failure_of_the_last_three_days_counts_whatever_came_after() {
         let now = 1796682035 + 3600;
-        assert!(last_crash_was_gpu_failure(GPU, now));
-        // An exception of the title after it: the last entry is not a GPU failure.
-        assert!(!last_crash_was_gpu_failure(&format!("{GPU}{TITLE}"), 1796690291 + 60));
-        // Older than three days.
-        assert!(!last_crash_was_gpu_failure(GPU, 1796682035 + 4 * 24 * 3600));
-        assert!(!last_crash_was_gpu_failure("", now));
-        assert!(!last_crash_was_gpu_failure("unix time x, process 1\nclancy: host GPU failure\n", now));
+        assert!(recent_gpu_failure(GPU, now));
+        assert!(recent_gpu_failure(&format!("{GPU}{TITLE}"), 1796690291 + 60));
+        assert!(!recent_gpu_failure(TITLE, 1796690291 + 60));
+        // Older than three days, also with a newer crash of the title.
+        assert!(!recent_gpu_failure(GPU, 1796682035 + 4 * 24 * 3600));
+        assert!(!recent_gpu_failure(&format!("{GPU}{TITLE}"), 1796682035 + 4 * 24 * 3600));
+        assert!(!recent_gpu_failure("", now));
+        assert!(!recent_gpu_failure("unix time x, process 1\nclancy: host GPU failure\n", now));
     }
 }
 
@@ -1252,5 +1340,32 @@ fn zero_loops(image: &clancy_loader::LoadedImage) {
             "console instructions: the title's clzero loops done by stores of ours (CLANCY_ZERO_LOOPS)"
         ),
         Err(e) => tracing::warn!("console instructions: clzero loops not patched: {e}"),
+    }
+}
+
+/// Keeps the screen and the PC awake while the game runs: Windows counts only the keyboard and
+/// the mouse as someone being there, so a player on a controller saw the screen go dark and the
+/// PC sleep mid-game. The request belongs to the thread that makes it and ends with it, so a
+/// thread of its own makes it and stays; it ends with the process. `CLANCY_KEEP_DISPLAY_ON=0`
+/// leaves Windows' own timers alone.
+fn keep_display_on() {
+    if std::env::var("CLANCY_KEEP_DISPLAY_ON").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+        return;
+    }
+    let made = std::thread::Builder::new().name("keep display on".into()).spawn(|| {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        // SAFETY: flags only; the call has no pointers.
+        let before = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+        if before == 0 {
+            tracing::warn!("display: Windows did not take the request to keep the screen on");
+            return;
+        }
+        tracing::info!("display: the screen and the PC stay awake while the game runs (CLANCY_KEEP_DISPLAY_ON=0: Windows' timers)");
+        loop {
+            std::thread::park();
+        }
+    });
+    if let Err(e) = made {
+        tracing::warn!("display: no thread to keep the screen on: {e}");
     }
 }

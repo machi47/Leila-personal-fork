@@ -425,6 +425,55 @@ pub(crate) fn twin_resource<'a>(
     twin.map(|t| unsafe { &*std::ptr::from_ref(&t.colour.texture) })
 }
 
+/// The flattened subresources a barrier's range `sub` names in a texture of
+/// `shape` (mips, slices, planes), none outside it. The range is
+/// `[first mip, mips, first slice, slices, first plane, planes]`, a count of
+/// `u32::MAX` being all that remain past the first; a mip count of 0 names
+/// one subresource, `sub[0]`, by its index (`u32::MAX`: every one). Summed
+/// unchecked, a first mip or slice past 0 with all that remain wrapped (the
+/// range then named nothing, or the wrong subresources).
+pub(crate) fn subresources_named(sub: [u32; 6], shape: [u32; 3]) -> Vec<u32> {
+    let [mips, slices, planes] = shape;
+    let Some(count) = mips.checked_mul(slices).and_then(|n| n.checked_mul(planes)) else {
+        return Vec::new();
+    };
+    if sub[1] == 0 {
+        return match sub[0] {
+            u32::MAX => (0..count).collect(),
+            index if index < count => vec![index],
+            _ => Vec::new(),
+        };
+    }
+    let end = |first: u32, n: u32, most: u32| first.saturating_add(n).min(most);
+    let (mip_end, slice_end, plane_end) = (end(sub[0], sub[1], mips), end(sub[2], sub[3], slices), end(sub[4], sub[5], planes));
+    let mut named = Vec::new();
+    for plane in sub[4]..plane_end {
+        for slice in sub[2]..slice_end {
+            for mip in sub[0]..mip_end {
+                named.push(mip + slice * mips + plane * mips * slices);
+            }
+        }
+    }
+    named
+}
+
+#[test]
+fn a_barrier_range_names_only_subresources_of_its_texture() {
+    // 4 mips, 3 slices, 1 plane.
+    let shape = [4, 3, 1];
+    assert_eq!(subresources_named([1, 2, 1, 2, 0, 1], shape), [5, 6, 9, 10]);
+    // All that remain after a first mip or slice past 0.
+    assert_eq!(subresources_named([1, u32::MAX, 0, 1, 0, 1], shape), [1, 2, 3]);
+    assert_eq!(subresources_named([0, 1, 1, u32::MAX, 0, 1], shape), [4, 8]);
+    assert_eq!(subresources_named([3, u32::MAX, 2, u32::MAX, 0, u32::MAX], shape), [11]);
+    // One by its index, inside the texture or not, and every one.
+    assert_eq!(subresources_named([11, 0, 0, 0, 0, 0], shape), [11]);
+    assert!(subresources_named([12, 0, 0, 0, 0, 0], shape).is_empty());
+    assert_eq!(subresources_named([u32::MAX, 0, 0, 0, 0, 0], shape).len(), 12);
+    // A second plane follows the first's subresources.
+    assert_eq!(subresources_named([0, 1, 0, 1, 1, 1], [2, 2, 2]), [4]);
+}
+
 /// The texture of the twin of the depth plane of `this`, a depth texture
 /// with a stencil plane, for the unordered access views of that plane.
 pub(crate) fn twin_plane_resource<'a>(
@@ -1306,6 +1355,9 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
+    /// Placed in the alias pool's heap (`crate::poolheap::in_heap`): its
+    /// memory may hold what another member wrote ([`HostTexture::pooled`]).
+    pooled: bool,
 }
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
@@ -1478,6 +1530,45 @@ static TEXTURES: std::sync::Mutex<std::collections::BTreeSet<usize>> =
 
 fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize>> {
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// An owned reference to a live title texture `Resource`, preventing its
+/// deallocation until dropped (e.g., while held across GPU command list
+/// execution via `HostList::hold`).
+pub(crate) struct Held(This);
+
+// SAFETY: `Resource` is thread-safe and reference-counted atomically; the
+// pointer stays valid until `Drop` invokes `resource_release`.
+unsafe impl Send for Held {}
+
+impl Held {
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        resource_release(self.0);
+    }
+}
+
+/// Acquires a strong reference to the title texture at `address` if it is
+/// still registered in `TEXTURES` and its reference count is `> 0`.
+pub(crate) fn held_texture(address: usize) -> Option<Held> {
+    if address == 0 {
+        return None;
+    }
+    let all = textures();
+    if all.contains(&address) {
+        let this = address as This;
+        // SAFETY: `all` holds `TEXTURES`, which `Resource::drop` must acquire
+        // before freeing `this`; `add_ref_alive` succeeds only if `refs > 0`.
+        if unsafe { object::add_ref_alive(this) } {
+            return Some(Held(this));
+        }
+    }
+    None
 }
 
 /// The title textures the host renders to or writes (targets, depth,
@@ -1727,6 +1818,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         }
         let mut host = HostTexture::new(texture, layout);
         host.filled = fills(&r.desc);
+        host.pooled = crate::poolheap::in_heap(&host.texture);
         if !casts.is_empty() {
             use crate::formatviews::{N, add};
             add(N::Made, 1);
@@ -2033,6 +2125,7 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             rest: None,
+            pooled: false,
         }
     }
 
@@ -2054,6 +2147,13 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_sub(own.bytes, Relaxed);
         own.bytes = 0;
         own
+    }
+
+    /// Whether it lies in the alias pool's heap, where what another member
+    /// last wrote is in its memory until it is written (`crate::barriers`
+    /// gives a texture zeros where the title reads it unwritten).
+    pub(crate) fn pooled(&self) -> bool {
+        self.pooled
     }
 
     /// The state it rests in, if it is a texture of the layer's own
@@ -2084,23 +2184,19 @@ impl HostTexture {
             layouts.each.clear();
             return;
         }
+        let named = subresources_named(sub, self.shape);
+        if named.is_empty() {
+            return;
+        }
         if layouts.each.is_empty() {
             if layouts.all == layout {
                 return;
             }
             layouts.each = vec![layouts.all; (mips * slices * planes) as usize];
         }
-        if sub[1] == 0 {
-            if let Some(l) = layouts.each.get_mut(sub[0] as usize) {
+        for index in named {
+            if let Some(l) = layouts.each.get_mut(index as usize) {
                 *l = layout;
-            }
-        } else {
-            for plane in sub[4]..(sub[4] + sub[5]).min(planes) {
-                for slice in sub[2]..(sub[2] + sub[3]).min(slices) {
-                    for mip in sub[0]..(sub[0] + sub[1]).min(mips) {
-                        layouts.each[(mip + slice * mips + plane * mips * slices) as usize] = layout;
-                    }
-                }
             }
         }
         if layouts.each.iter().all(|&l| l == layout) {
@@ -2677,6 +2773,9 @@ impl Drop for Resource {
                 }
             }
         }
+        // The views of it first: their kept views hold its host copy, which
+        // then goes with the lists that hold it alone.
+        crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
         let made = self
             .host
             .made
@@ -2724,7 +2823,6 @@ impl Drop for Resource {
             crate::poolheap::gone(std::ptr::from_ref::<Resource>(self) as usize, at as usize);
         }
         crate::texture::forget(std::ptr::from_ref::<Resource>(self) as usize);
-        crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
         crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
         if self.desc.dimension == BUFFER {
             crate::shadow::unregister(

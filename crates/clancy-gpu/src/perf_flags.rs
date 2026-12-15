@@ -23,6 +23,43 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
 }
 
+/// Owned host copies placed together in 16 MiB heaps (`crate::ownedslab`)
+/// rather than each committed on its own (`CLANCY_COPY_SLAB`, on by default,
+/// `=0` commits each). The heaps keep room for copies to come, so off can
+/// leave more of a small card's memory free; a switch to try where the card
+/// runs short.
+#[inline]
+pub(crate) fn copy_slab() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "CLANCY_COPY_SLAB", "owned host copies placed together in shared heaps")
+}
+
+/// An indirect dispatch the host runs in parts goes in as many parts of
+/// 65,535 groups in x as the output size needs, up to eight (524,280
+/// groups), in place of two (131,070) (`CLANCY_INDIRECT_PARTS`, on by
+/// default, `=0` for two; `crate::indirect` `parts`). The title's final gather of indirect light asks 8 groups
+/// for each 16x16 tile of its render size: 115,200 at 2560x1440, 154,800
+/// at 3440x1440, 259,200 at 3840x2160. Past two parts the clamp ran 65,535
+/// of them, and the tiles past those kept what they showed before.
+#[inline]
+pub(crate) fn indirect_parts() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "CLANCY_INDIRECT_PARTS", "an indirect dispatch in parts: eight parts in place of two")
+}
+
+/// The title's threads that record command lists run at least at the
+/// priority of its highest job threads (`CLANCY_RECORD_PRIORITY`, on by
+/// default, `0` turns it off; `crate::list` `raise_recording_thread`). On the console the
+/// title keeps them on cores of their own; here they share the host's
+/// cores with the job threads, which the title runs a step higher and
+/// which then take the processor from them while a frame's recording
+/// waits. Never lowers a priority.
+#[inline]
+pub(crate) fn record_priority() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "CLANCY_RECORD_PRIORITY", "the title's recording threads run as high as its job threads")
+}
+
 #[inline]
 pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

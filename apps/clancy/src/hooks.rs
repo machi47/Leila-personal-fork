@@ -399,11 +399,14 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
     if blake3_hex != RETAIL_BUILD {
         return;
     }
-    // Non-16:9 ultrawide output (e.g. 3440x1440): apply Hor+ display mode,
-    // aspect ratio, pool-check, UI-root scaling, and pause-map cursor patches.
+    // Another shape than 16:9 (16:10, 4:3; one wider goes through `ultrawide_output`): apply
+    // Hor+ display mode, aspect ratio, pool-check, UI-root scaling, and pause-map cursor
+    // patches, and then the UI pool for the size as for any other. Left at its stock size,
+    // the Series S pool (82 MiB, for 1920x1080) could not hold a taller output's targets:
+    // 1920x1200 and 2560x1600, common on laptops, stopped at the title's assert at
+    // +0x56a2afd while the game started.
     if crate::ultrawide::is_non_16_9(w, h) {
         crate::ultrawide::apply(base, series_s, (w, h));
-        return;
     }
     // Stock Series X @ 3840x2160 (legacy flag 0) and Stock Series S @ 1920x1080 need no patch.
     if (!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {
@@ -466,6 +469,9 @@ mod ui_pool_tests {
         assert_eq!(ui_pool_bytes_for(3840, 2160), 0x0800_0000); // 128 MiB (exact Darner 4K S)
         assert_eq!(ui_pool_bytes_for(1664, 936), 0x04E0_0000); // 78 MiB
         assert_eq!(ui_pool_bytes_for(1280, 720), 0x0480_0000); // 72 MiB
+        // 16:10, common on laptops: past the Series S stock (82 MiB).
+        assert_eq!(ui_pool_bytes_for(1920, 1200), 84 << 20);
+        assert_eq!(ui_pool_bytes_for(2560, 1600), 98 << 20);
         assert_eq!(ui_pool_bytes_for_layout((5160, 2160), (3440, 1440)), 128 << 20);
         assert_eq!(ui_pool_bytes_for_layout((3840, 2160), (3440, 1440)), 106 << 20);
         assert_eq!(ui_pool_bytes_for_layout((7680, 2160), (5120, 1440)), 188 << 20);
@@ -1419,8 +1425,13 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     #[cfg(windows)]
     clancy_hle::antilag::tick_start();
     clancy_hle::reflex::tick_begin();
+    let warp_active = clancy_hle::latewarp::active();
+    let pre = if warp_active { capture_sim_viewport_pre() } else { None };
     let result = original(state);
     clancy_hle::reflex::tick_end();
+    if warp_active || clancy_hle::latewarp::active() {
+        publish_sim_viewport_post(pre);
+    }
     result
 }
 
@@ -2042,6 +2053,101 @@ fn camera() -> Option<clancy_hle::dlssfg::Camera> {
     }
 }
 
+/// Clean simulation-tick camera snapshot captured at `tick_end` inside
+/// `ingame_ticking`, immune to the double-buffered `v.index[0]` slot reverting
+/// to stale frame `N-1` during Reflex sleep.
+static SIM_LATEST_CAMERA: std::sync::Mutex<Option<clancy_hle::dlssfg::Camera>> = std::sync::Mutex::new(None);
+
+fn read_viewport_slot(v: &clancy_game::hooks::Viewports, base: usize, index: i32) -> Option<clancy_hle::dlssfg::Camera> {
+    if !(0..16).contains(&index) {
+        return None;
+    }
+    // SAFETY: `base` is the mapped title image; `index` is bounds-checked to the 16-entry table.
+    unsafe {
+        let record = base + v.table + index as usize * v.record;
+        let matrix = ((record + v.camera) as *const [[f32; 4]; 4]).read_volatile();
+        let [near, far, fov_degrees, aspect] = ((record + v.perspective) as *const [f32; 4]).read_volatile();
+        Some(clancy_hle::dlssfg::Camera { matrix, near, far, fov_degrees, aspect })
+    }
+}
+
+fn camera_matrix_changed(a: &clancy_hle::dlssfg::Camera, b: &clancy_hle::dlssfg::Camera) -> bool {
+    a.matrix
+        .iter()
+        .flatten()
+        .zip(b.matrix.iter().flatten())
+        .any(|(x, y)| (x - y).abs() > 1e-6)
+}
+
+fn capture_sim_viewport_pre() -> Option<(i32, clancy_hle::dlssfg::Camera)> {
+    let (v, base, _) = VIEWPORTS.get()?;
+    // SAFETY: reads the title's global viewport index in its mapped image.
+    let idx0 = unsafe { ((base + v.index[0]) as *const i32).read_volatile() };
+    let cam0 = read_viewport_slot(v, *base, idx0)?;
+    Some((idx0, cam0))
+}
+
+fn publish_sim_viewport_post(pre: Option<(i32, clancy_hle::dlssfg::Camera)>) {
+    let Some((v, base, _)) = VIEWPORTS.get() else {
+        clancy_hle::mousehook::note_tick_camera_published();
+        return;
+    };
+    // SAFETY: reads the title's global viewport indices in its mapped image.
+    let (after_idx0, after_idx1) = unsafe {
+        (
+            ((base + v.index[0]) as *const i32).read_volatile(),
+            ((base + v.index[1]) as *const i32).read_volatile(),
+        )
+    };
+    // Self-detect whether RAGE swapped `v.index[0] <-> v.index[1]` at the end
+    // of `ingame_ticking` (meaning `pre.0` holds the freshly written camera and
+    // `after_idx0` now points to stale `N-1`) or wrote into `after_idx0`.
+    let chosen = if let Some((before_idx0, before_cam0)) = pre {
+        let cam_before_slot = read_viewport_slot(v, *base, before_idx0);
+        let cam_after_slot = read_viewport_slot(v, *base, after_idx0);
+        if before_idx0 != after_idx0
+            && cam_before_slot.as_ref().is_some_and(|c| camera_matrix_changed(c, &before_cam0))
+        {
+            static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                tracing::info!(
+                    before_idx0,
+                    after_idx0,
+                    after_idx1,
+                    "reflex 2 frame warp: detected post-tick viewport swap; snapshotting freshly written slot"
+                );
+            }
+            cam_before_slot
+        } else {
+            cam_after_slot.or(cam_before_slot)
+        }
+    } else {
+        read_viewport_slot(v, *base, after_idx0)
+    };
+
+    if let Some(cam) = chosen
+        && let Ok(mut guard) = SIM_LATEST_CAMERA.lock()
+    {
+        *guard = Some(cam);
+    }
+    clancy_hle::mousehook::note_tick_camera_published();
+}
+
+/// The latest completed simulation-thread camera, captured cleanly at
+/// `tick_end` inside `ingame_ticking` (immune to stale double-buffer swaps).
+/// Falls back to reading `v.index[0]` directly before the first in-game tick.
+fn latest_camera() -> Option<clancy_hle::dlssfg::Camera> {
+    if let Ok(guard) = SIM_LATEST_CAMERA.lock()
+        && let Some(cam) = *guard
+    {
+        return Some(cam);
+    }
+    let (v, base, _tls_index) = VIEWPORTS.get()?;
+    // SAFETY: reads the title's global viewport index and table in its mapped image.
+    let index = unsafe { ((base + v.index[0]) as *const i32).read_volatile() };
+    read_viewport_slot(v, *base, index)
+}
+
 /// Gives frame generation the title's camera, if this build's viewport
 /// records are known; false if not. Call before the title runs.
 pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
@@ -2053,6 +2159,8 @@ pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
     };
     let _ = VIEWPORTS.set((viewports, base, tls_index));
     clancy_hle::dlssfg::set_camera_source(camera);
+    clancy_hle::dlssfg::set_latest_camera_source(latest_camera);
+    clancy_hle::latewarp::set_subframe_input_source(clancy_hle::mousehook::subframe_look_delta);
     true
 }
 
@@ -2326,8 +2434,8 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 
 /// In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
 /// the title's band (`clancy_game::hooks` `Hooks::stream_band` has its
-/// rule), less the levels the texture detail asks for
-/// (`clancy_hle::cardmem::texture_drop`), at least 0.
+/// rule), less the levels the texture detail or the streaming pressure asks
+/// for (`clancy_hle::cardmem::band_drop`), at least 0.
 ///
 /// The title asks for a texture's levels by band, one mip level a band, 3
 /// the finest, from its distance against thresholds four times apart (two
@@ -2352,7 +2460,9 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
     let band = 3u32.saturating_sub(i as u32);
-    band.saturating_sub(clancy_hle::cardmem::texture_drop())
+    // The player's texture detail, or the streaming pressure's thinning by
+    // distance where that asks for more (`clancy_hle::cardmem::band_drop`).
+    band.saturating_sub(clancy_hle::cardmem::band_drop(band))
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -2449,6 +2559,173 @@ extern "system" fn rain_height_range_read() -> usize {
 /// frame's depth into heights with the range that depth was drawn with,
 /// not with what the next tick has made of it (`clancy_hle::rainrange`).
 /// Call before the title runs.
+/// The original of the load workers' pool phase and of the early constants upload.
+static POOL_PHASE: AtomicUsize = AtomicUsize::new(0);
+static EARLY_UPLOAD: AtomicUsize = AtomicUsize::new(0);
+/// One load worker at a time in the pool phase.
+static POOL_PHASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+thread_local! {
+    /// This thread is inside the pool phase already (it called itself): no second lock.
+    static IN_POOL_PHASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+extern "system" fn pool_phase(index: u32) {
+    // SAFETY: the phase as it was, with its one argument.
+    let original: extern "system" fn(u32) = unsafe { std::mem::transmute(POOL_PHASE.load(Ordering::Acquire)) };
+    if IN_POOL_PHASE.with(std::cell::Cell::get) {
+        return original(index);
+    }
+    let _one = POOL_PHASE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    IN_POOL_PHASE.with(|c| c.set(true));
+    original(index);
+    IN_POOL_PHASE.with(|c| c.set(false));
+}
+
+/// Bounds no test passes (each minimum above its maximum), 16-byte aligned as the scan reads
+/// them: an object with no pointer is passed over as one out of view.
+#[repr(C, align(16))]
+struct Bounds([f32; 8]);
+static NO_BOUNDS: Bounds = Bounds([1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0]);
+static NULL_BOUNDS_SAID: std::sync::Once = std::sync::Once::new();
+
+/// In place of the scan's call of the bounds getter (`object + 0x70`).
+extern "system" fn bounds_of(object: usize) -> usize {
+    if object == 0 {
+        NULL_BOUNDS_SAID.call_once(|| tracing::info!("entity scan: an object slot with no pointer passed over (the title would read address 0x70)"));
+        return std::ptr::addr_of!(NO_BOUNDS) as usize;
+    }
+    object + 0x70
+}
+
+/// Where ring pool 1's base and state are (the image's base added), and whether both were seen
+/// set (it stays made).
+static RING_BASE_AT: AtomicUsize = AtomicUsize::new(0);
+static RING_STATE_AT: AtomicUsize = AtomicUsize::new(0);
+static RING_READY: AtomicBool = AtomicBool::new(false);
+static EARLY_SKIP_SAID: std::sync::Once = std::sync::Once::new();
+
+extern "system" fn early_upload(context: usize, table: usize, buffer: usize) -> usize {
+    // SAFETY: the upload as it was, with its three arguments.
+    let original: extern "system" fn(usize, usize, usize) -> usize = unsafe { std::mem::transmute(EARLY_UPLOAD.load(Ordering::Acquire)) };
+    if table != 0 && buffer == 0 && !RING_READY.load(Ordering::Acquire) {
+        // SAFETY: two words of the title's image, read only.
+        let made = unsafe {
+            std::ptr::read_volatile(RING_BASE_AT.load(Ordering::Relaxed) as *const u64) != 0
+                && std::ptr::read_volatile(RING_STATE_AT.load(Ordering::Relaxed) as *const u64) != 0
+        };
+        if !made {
+            EARLY_SKIP_SAID.call_once(|| tracing::info!("constants: an upload before ring pool 1 is made left for the next frame (the title would stop on the empty pool)"));
+            return 0;
+        }
+        RING_READY.store(true, Ordering::Release);
+    }
+    original(context, table, buffer)
+}
+
+/// Places the three guards of `clancy_game::hooks::TitleGuards` in the image at `base`, if it is
+/// a build we have them for: the load workers' pool phase one at a time, the entity scan passing
+/// over a slot with no object, and the early constants upload waiting for its ring pool. Each
+/// is checked against the image's bytes first and placed or not on its own.
+/// `CLANCY_TITLE_GUARDS=0` places none. Call before the title runs.
+pub fn title_guards(blake3_hex: &str, base: usize) {
+    if std::env::var("CLANCY_TITLE_GUARDS").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+        tracing::info!("title guards: off (CLANCY_TITLE_GUARDS=0)");
+        return;
+    }
+    let Some(g) = clancy_game::hooks::hooks(blake3_hex).and_then(|h| h.title_guards.as_ref()) else {
+        tracing::warn!("hook: none for this build (title guards): the load race, the null entity and the early upload stay as the title has them");
+        return;
+    };
+    let mut placed = Vec::new();
+    let f = &g.pool_phase;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code
+    // runs yet; `detour` compares the entry bytes first.
+    match unsafe { clancy_loader::detour(base + f.rva, f.entry, f.rip_relative, pool_phase as *const () as usize, &POOL_PHASE) } {
+        Ok(()) => placed.push("load pool phase one worker at a time"),
+        Err(e) => tracing::warn!("hook: the load pool phase at title+{:#x} not placed: {e}", f.rva),
+    }
+    // SAFETY: five bytes of this exact image's code, read only.
+    let getter = unsafe { std::slice::from_raw_parts((base + g.bounds_getter) as *const u8, 5) };
+    if getter == g.bounds_getter_bytes {
+        // SAFETY: a direct call of this exact image (compared by `call_site`), to a getter whose
+        // bytes were compared above; the hook has its signature; no title code runs yet.
+        match unsafe { clancy_loader::call_site(base + g.bounds_call.rva, &g.bounds_call.bytes, bounds_of as *const () as usize) } {
+            Ok(()) => placed.push("entity scan's null object"),
+            Err(e) => tracing::warn!("hook: the entity scan's bounds call at title+{:#x} not changed: {e}", g.bounds_call.rva),
+        }
+    } else {
+        tracing::warn!("hook: the entity bounds getter at title+{:#x} is not the code the table names", g.bounds_getter);
+    }
+    RING_BASE_AT.store(base + g.ring_base, Ordering::Relaxed);
+    RING_STATE_AT.store(base + g.ring_state, Ordering::Relaxed);
+    let f = &g.early_upload;
+    // SAFETY: as for the pool phase.
+    match unsafe { clancy_loader::detour(base + f.rva, f.entry, f.rip_relative, early_upload as *const () as usize, &EARLY_UPLOAD) } {
+        Ok(()) => placed.push("early constants upload"),
+        Err(e) => tracing::warn!("hook: the early constants upload at title+{:#x} not placed: {e}", f.rva),
+    }
+    tracing::info!("title guards: {}", if placed.is_empty() { "none placed".to_owned() } else { placed.join(", ") });
+}
+
+/// The originals of the title's four density getters (`clancy_game::hooks::Population`).
+static PEDS: AtomicUsize = AtomicUsize::new(0);
+static SCENARIO_PEDS: AtomicUsize = AtomicUsize::new(0);
+static ROAD_VEHICLES: AtomicUsize = AtomicUsize::new(0);
+static PARKED_VEHICLES: AtomicUsize = AtomicUsize::new(0);
+
+/// What the getter whose original is in `original` returns, times `part`.
+fn density_times(original: &AtomicUsize, part: f32) -> f32 {
+    // SAFETY: the getter as it was: a leaf with no argument that returns an f32 in xmm0.
+    let getter: extern "system" fn() -> f32 = unsafe { std::mem::transmute(original.load(Ordering::Acquire)) };
+    getter() * part
+}
+
+extern "system" fn peds_density() -> f32 {
+    density_times(&PEDS, clancy_hle::population::crowd())
+}
+
+extern "system" fn scenario_peds_density() -> f32 {
+    density_times(&SCENARIO_PEDS, clancy_hle::population::crowd())
+}
+
+extern "system" fn road_vehicles_density() -> f32 {
+    density_times(&ROAD_VEHICLES, clancy_hle::population::traffic())
+}
+
+extern "system" fn parked_vehicles_density() -> f32 {
+    density_times(&PARKED_VEHICLES, clancy_hle::population::traffic())
+}
+
+/// Detours the title's pedestrian and vehicle density getters in the image at
+/// `base`, if it is a build we have them for: the crowd and traffic options
+/// (`clancy_hle::population`) scale what they return, live. Call before the
+/// title runs.
+pub fn population(blake3_hex: &str, base: usize) {
+    const WITHOUT: &str = "the crowd and traffic options do nothing";
+    let Some(p) = clancy_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("hook: none for this build (population density): {WITHOUT}");
+        return;
+    };
+    let getters: [(&str, &clancy_game::hooks::Function, usize, &AtomicUsize); 4] = [
+        ("pedestrians", &p.peds, peds_density as *const () as usize, &PEDS),
+        ("scenario pedestrians", &p.scenario_peds, scenario_peds_density as *const () as usize, &SCENARIO_PEDS),
+        ("road vehicles", &p.road_vehicles, road_vehicles_density as *const () as usize, &ROAD_VEHICLES),
+        ("parked vehicles", &p.parked_vehicles, parked_vehicles_density as *const () as usize, &PARKED_VEHICLES),
+    ];
+    for (name, f, hook, original) in getters {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+        // code runs yet; `detour` compares the entry bytes first.
+        match unsafe { clancy_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            Ok(()) => tracing::debug!("hook: the {name} density getter at title+{:#x}", f.rva),
+            Err(e) => tracing::warn!("hook: the {name} density getter at title+{:#x} not placed: {e}; its option does nothing", f.rva),
+        }
+    }
+    tracing::info!(
+        "population: crowd and traffic options on the title's density getters ({} of 4 placed)",
+        [&PEDS, &SCENARIO_PEDS, &ROAD_VEHICLES, &PARKED_VEHICLES].iter().filter(|o| o.load(Ordering::Relaxed) != 0).count()
+    );
+}
+
 pub fn rain_height_range(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "the height map's build reads the range as the tick leaves it (heights off for a frame when it changes)";
     let Some(r) = clancy_game::hooks::hooks(blake3_hex).and_then(|h| h.rain_height_range.as_ref()) else {
@@ -2538,6 +2815,59 @@ pub fn settings(blake3_hex: &str, base: usize) {
         }
     }
     clancy_hle::settings::hooked(m, live);
+}
+
+/// Holds the title's world LOD scale at the value the layer's `lod_scale`
+/// option asked for, in the image at `base`, if it is a build we have them
+/// for (`clancy_game::hooks::LodScale`). The title's LOD start-up stores 1.0
+/// into it (+0x1df504d) and a subsystem init stores 0.0 (+0x5c7c855), and
+/// its per-frame consumer divides by it, so either would leave the setting
+/// ignored (or the distances infinite) for the rest of the session. The
+/// check runs inside the settings manager update's condition, which the
+/// title asks every frame in the world; when that is not hooked, a thread
+/// every half second instead. The metres global beside it (+0x6b520b0) is
+/// only written by the title's own settings apply and never clobbered, so
+/// the hold never writes it. Call before the title runs, after
+/// `settings`.
+pub fn lod_scale(blake3_hex: &str, base: usize) {
+    const WITHOUT: &str = "the title's LOD start-up wins after it runs";
+    let Some(r) = clancy_game::hooks::hooks(blake3_hex).and_then(|h| h.lod_scale.as_ref()) else {
+        tracing::warn!("hook: none for this build (lod scale hold): {WITHOUT}");
+        return;
+    };
+    clancy_hle::settings::lod_scale_at(base + r.scale);
+    if clancy_hle::settings::live() {
+        return;
+    }
+    tracing::info!(
+        "settings: the update's condition is not watched: object detail distance held by a thread"
+    );
+    let started = std::thread::Builder::new().name("clancy-lod".to_owned()).spawn(|| loop {
+        clancy_hle::settings::lod_scale_once();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    });
+    if let Err(error) = started {
+        tracing::warn!(
+            "settings: object detail distance is not held, its thread did not start: {error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod lod_scale_tests {
+    use super::RETAIL_BUILD;
+
+    /// The two globals are where T0's sweep found every write and read of
+    /// them: the scale the LOD start-up resets and the metres the apply
+    /// makes of it.
+    #[test]
+    fn the_globals_are_where_the_title_keeps_them() {
+        let r = clancy_game::hooks::hooks(RETAIL_BUILD)
+            .and_then(|h| h.lod_scale)
+            .expect("the build's entry");
+        assert_eq!(r.scale, 0x0a15_e200);
+        assert_eq!(r.metres, 0x06b5_20b0);
+    }
 }
 
 /// The title's camera selector as it was, the accessor of the object that

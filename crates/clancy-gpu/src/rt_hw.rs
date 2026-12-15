@@ -15,6 +15,7 @@
 use clancy_shader::emit::omm::{self, d3d12 as ommd};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
 use windows::core::Interface;
 
 /// `D3D12_FEATURE_SHADER_MODEL` asks with the highest model the caller
@@ -58,6 +59,51 @@ pub(crate) fn omm_pipelines() -> bool {
         }
         on
     })
+}
+
+/// Whether opacity micromaps are on by default on the card `vendor`:`device` (PCI ids): not on
+/// NVIDIA's before the GeForce RTX 40 (Ada's ids start at 0x2600). The RTX 30 reports ray tracing
+/// tier 1.2 with a recent driver but has no micromap hardware, and with them on its GPU time grew
+/// (#144). `CLANCY_RT_OMM=1` still asks for them there.
+pub(crate) fn omm_by_default(vendor: u32, device: u32) -> bool {
+    !(vendor == 0x10de && device < 0x2600)
+}
+
+/// Whether opacity micromaps are used on `device`, the card `vendor`:`id`, with nothing asked:
+/// ray tracing tier 1.2 and a card they are on by default on. The launcher greys its switch out
+/// where they are not (1.9).
+pub(crate) fn omm_on(device: &ID3D12Device, vendor: u32, id: u32) -> bool {
+    tier_1_2_supported(device) && omm_by_default(vendor, id)
+}
+
+/// The PCI ids of `device`'s adapter.
+fn adapter_ids(device: &ID3D12Device) -> Option<(u32, u32)> {
+    // SAFETY: plain queries of the device's adapter.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(device.GetAdapterLuid()).ok()?;
+        let desc = adapter.GetDesc1().ok()?;
+        Some((desc.VendorId, desc.DeviceId))
+    }
+}
+
+/// Whether the device takes opacity micromaps: ray tracing tier 1.2 and, unless
+/// `CLANCY_RT_OMM` asks for them, a card they are on by default on ([`omm_by_default`]).
+pub(crate) fn omm_device_ok(device: &ID3D12Device) -> bool {
+    if !tier_1_2_supported(device) {
+        return false;
+    }
+    let asked = std::env::var("CLANCY_RT_OMM").is_ok_and(|v| matches!(v.trim(), "1" | "bake" | "experimental"));
+    match adapter_ids(device) {
+        Some((vendor, id)) if !asked && !omm_by_default(vendor, id) => {
+            tracing::info!(
+                device = format_args!("{vendor:04x}:{id:04x}"),
+                "opacity micromaps: off by default on this card (NVIDIA before the GeForce RTX 40: no micromap hardware); CLANCY_RT_OMM=1 turns them on"
+            );
+            false
+        }
+        _ => true,
+    }
 }
 
 /// Returns whether the device supports DXR 1.2 (`D3D12_RAYTRACING_TIER_1_2`).
@@ -237,6 +283,21 @@ pub(crate) fn report(device: &ID3D12Device) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn micromaps_are_off_by_default_on_nvidia_cards_before_the_rtx_40() {
+        // RTX 3060 Ti (GA104), RTX 3090 (GA102), RTX 3050 laptop (GA107): off.
+        assert!(!omm_by_default(0x10de, 0x2489));
+        assert!(!omm_by_default(0x10de, 0x2204));
+        assert!(!omm_by_default(0x10de, 0x25a2));
+        // RTX 4090 (AD102), RTX 4060 (AD107), RTX 5090 (GB202): on.
+        assert!(omm_by_default(0x10de, 0x2684));
+        assert!(omm_by_default(0x10de, 0x2882));
+        assert!(omm_by_default(0x10de, 0x2b85));
+        // Other vendors: as the device says.
+        assert!(omm_by_default(0x1002, 0x744c));
+        assert!(omm_by_default(0x8086, 0xe20b));
+    }
+
     use super::*;
 
     fn fake(tier: i32, runtime_sm: i32, device_sm: i32, options22: Option<bool>) -> impl FnMut(i32, &mut [u8]) -> bool {

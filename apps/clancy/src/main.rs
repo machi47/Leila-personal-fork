@@ -26,6 +26,8 @@ mod run;
 mod shader;
 mod shader_manifest;
 mod subrender;
+#[cfg(windows)]
+mod tdr_cmd;
 mod translate;
 mod ultrawide;
 mod ziplogs;
@@ -330,6 +332,10 @@ enum Command {
     /// <baseline>.<epoch>` with the programs changed at each epoch, or `key sources
     /// <digest>`). For the launcher.
     ShaderKey,
+    /// Print the options of the menu over the game (F10), by tab and section, with the file
+    /// that keeps each one, its values and its name in the display language (`--lang`). For
+    /// the launcher.
+    SettingsCatalog,
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -388,6 +394,19 @@ enum Command {
     /// high-performance one on a PC with two): its name, its own memory in
     /// MiB and its vendor id, separated by tabs. For the launcher.
     Adapter,
+    /// Show or set Windows' GPU timeout (`TdrDelay`, `TdrDdiDelay`) so slow
+    /// frames are not reset as a hung GPU. Setting needs Administrator and a
+    /// restart of Windows.
+    #[cfg(windows)]
+    Tdr {
+        /// Seconds the GPU may take before Windows resets it (5 to 60). Only
+        /// raises: a value already at or above it is kept.
+        #[arg(long, value_name = "SECONDS")]
+        delay: Option<u32>,
+        /// Delete both values, back to Windows' defaults.
+        #[arg(long, conflicts_with = "delay")]
+        reset: bool,
+    },
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
     #[cfg(windows)]
@@ -534,6 +553,10 @@ fn main() -> Result<()> {
             shader_manifest::print_key();
             Ok(())
         }
+        Command::SettingsCatalog => {
+            print!("{}", clancy_hle::settings::catalogue());
+            Ok(())
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -552,6 +575,16 @@ fn main() -> Result<()> {
             // A proxy or mod reads the process' name once, in its
             // `DllMain`, so `CLANCY_HOST_NAME` (see `host_name::apply`) has to
             // be in place by then, or a patch gated on that name stays off.
+            // The cushion below 4 GiB for the game's 32-bit memory, before anything else is
+            // mapped into the process: the driver library the profile is read with, mods and
+            // the libraries they pull in, the game's own. Each takes address space where the
+            // system puts it, often low; on a warm start (the driver's and the system's
+            // caches mapped too) what is left below 4 GiB later may not hold the game's
+            // 32-bit pools, and a 32-bit allocation refused stops the game at its first
+            // frame, out of memory.
+            if execute {
+                clancy_hle::modules::xmem::reserve_low4g_cushion();
+            }
             #[cfg(windows)]
             let own = nvprofile::own_path();
             let host = execute.then(host_name::apply);
@@ -585,7 +618,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Unzip { archive, dir, members } => fetch::unzip(&archive, &dir, &members),
         Command::Adapter => match clancy_hle::host_adapter() {
-            Some((name, bytes, vendor, maps, bar, lacks)) => {
+            Some((name, bytes, vendor, maps, bar, lacks, draws, omm)) => {
                 // rebar: the layer maps the card's memory (Resizable BAR in use); bar: the card's
                 // own BAR is large (on in the BIOS), known or not; none: the card has no
                 // Resizable BAR at all (no BIOS setting gives it one).
@@ -595,11 +628,21 @@ fn main() -> Result<()> {
                     Some(false) => "off",
                     None => "unknown",
                 };
-                println!("{name}\t{}\t{vendor:#06x}\trebar={}\tbar={bar}", bytes >> 20, if maps { "on" } else { "off" });
+                // caps: the card has what the game's pipelines need (mesh shaders, barycentrics).
+                let caps = match draws {
+                    Some(true) => "ok",
+                    Some(false) => "missing",
+                    None => "unknown",
+                };
+                // omm: the layer uses opacity micromaps on this card by itself.
+                let (rebar, omm) = (if maps { "on" } else { "off" }, if omm { "on" } else { "off" });
+                println!("{name}\t{}\t{vendor:#06x}\trebar={rebar}\tbar={bar}\tcaps={caps}\tomm={omm}", bytes >> 20);
                 Ok(())
             }
             None => anyhow::bail!("no graphics card makes a device the layer can use"),
         },
+        #[cfg(windows)]
+        Command::Tdr { delay, reset } => tdr_cmd::command(delay, reset),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {
             if remove {
@@ -742,6 +785,9 @@ fn show_config() -> Result<()> {
     println!("game_dir    : {game}");
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());
+    if !cfg.store.owned.is_empty() {
+        println!("store.owned : {}", cfg.store.owned.join(", "));
+    }
     // The pipeline folder as `clancy run` picks it (`run::pipelines_dir`),
     // shown without making it. Its settings file is the title's, named by
     // the game folder's manifest.

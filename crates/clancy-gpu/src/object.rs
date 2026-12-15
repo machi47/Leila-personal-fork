@@ -76,6 +76,23 @@ pub(crate) extern "system" fn add_ref(this: This) -> u32 {
     unsafe { &*this }.refs.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Atomically increments `(*this).refs` only if currently `> 0` (the object
+/// has not started destruction). Returns `true` if a live reference was acquired.
+///
+/// # Safety
+/// The caller must guarantee `this` points to an allocation that cannot be
+/// freed concurrently (e.g., while holding the `TEXTURES` table lock that
+/// `Resource::drop` must acquire before deallocating `this`).
+pub(crate) unsafe fn add_ref_alive(this: This) -> bool {
+    // SAFETY: caller guarantees `this` points to a valid `Object` header.
+    unsafe { &*this }
+        .refs
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n > 0).then(|| n.checked_add(1)).flatten()
+        })
+        .is_ok()
+}
+
 pub(crate) extern "system" fn release(this: This) -> u32 {
     // SAFETY: `this` is one of our objects.
     let refs = &unsafe { &*this }.refs;

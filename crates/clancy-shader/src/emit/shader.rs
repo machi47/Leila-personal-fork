@@ -177,6 +177,22 @@ pub const SLOT_MEMORY: u8 = 254;
 pub const SLOT_FAULTS: u8 = 253;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
+
+/// Entries of the [`SLOT_MEMORY`] directory in this run: [`MEMORY_PAGES`], or
+/// with `CLANCY_MEMORY_40BIT=1` (off by default) one per 64 KiB of the whole
+/// 40-bit range the title's memory may take (`clancy_hle` xmem
+/// `address_range`: up to 2^40 without an address field), 128 MiB of entries.
+/// Title buffers past 128 GiB read zeros through the directory's last entry
+/// otherwise.
+pub fn memory_pages() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| memory_pages_for(std::env::var_os("CLANCY_MEMORY_40BIT").is_some_and(|v| v == "1")))
+}
+
+/// [`memory_pages`] with the switch `on` or off.
+pub fn memory_pages_for(on: bool) -> u32 {
+    if on { 1 << 24 } else { MEMORY_PAGES }
+}
 /// Dwords of the [`SLOT_FAULTS`] buffer.
 pub const MEMORY_FAULTS: u32 = 4096;
 /// `RootType::Other` code of a user-data dword the host computes: the view
@@ -1619,4 +1635,25 @@ pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     let out = f();
     let all = RECORDED.with(|r| r.borrow_mut().take()).unwrap_or_default();
     (out, all)
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::memory_pages_for;
+
+    /// A title buffer past 128 GiB (`0x28_d0b2_0000`) has a directory entry
+    /// of its own with `CLANCY_MEMORY_40BIT=1`, and every address of the
+    /// title's 40-bit range does; without it, it falls on the last entry,
+    /// which is never filled.
+    #[test]
+    fn the_directory_covers_the_titles_40_bit_range() {
+        let page = 0x28d0b2_0000u64 >> 16;
+        let (old, wide) = (u64::from(memory_pages_for(false)), u64::from(memory_pages_for(true)));
+        assert!(page >= old - 1);
+        assert!(page < wide - 1);
+        assert_eq!(wide << 16, 1 << 40);
+        // The shader's page: address bits 16..40 (`Lower::memory`).
+        let (lo, hi) = (0xd0b2_0000u32, 0x28u32);
+        assert_eq!(u64::from(lo >> 16 | (hi & 0xFF) << 16), page);
+    }
 }

@@ -5,6 +5,14 @@ do jogo. Ele não vem com o jogo: você precisa ter a pasta do jogo.
 
 > 🇺🇸 [Read in English](README.md)
 
+> **Discord:** [discord.gg/CTUvmvEMRu](https://discord.gg/CTUvmvEMRu): ajuda, novidades e a
+> comunidade, em português e inglês. Apoie a Clancy: [livepix.gg/ka1qux](https://livepix.gg/ka1qux).
+
+<p align="center">
+  <img src="docs/images/launcher-pt-1.png" width="49%" alt="O launcher: Início">
+  <img src="docs/images/launcher-pt-2.png" width="49%" alt="O launcher: Gráficos, com os perfis">
+</p>
+
 > [!IMPORTANT]
 > **Placa NVIDIA (GeForce GTX / RTX): um passo obrigatório, uma vez só.** Na pasta
 > do Clancy, clique com o botão direito em **`nvidia-shader-heap.cmd`** >
@@ -53,7 +61,7 @@ arquivo):
 | NVIDIA DLSS (só placas NVIDIA RTX; nas outras é pulado) | NVIDIA (GitHub) | Recomendado em RTX |
 
 Responda **Sim**: o download roda dentro da janela, que avisa quando terminar
-(uns 95 MB, uma vez só). Os botões **Baixar** do painel **Status** baixam de
+(uns 120 MB, 240 MB numa placa NVIDIA, uma vez só). Os botões **Baixar** do painel **Status** baixam de
 novo um arquivo de cada vez.
 
 ### Passo 4 - Só placas NVIDIA: aumente o espaço de shaders do driver
@@ -79,12 +87,13 @@ Placas AMD e Intel pulam este passo.
 Na janela do Clancy Launcher (`Clancy Launcher.exe`; o `Clancy.cmd` também a
 abre):
 
-1. Na página **Jogo**, clique em **Procurar...** e escolha a pasta da sua
+1. Na página **Início**, clique em **Procurar...** e escolha a pasta da sua
    cópia do jogo (a que tem o `game_scarlett_master.exe`).
 2. Olhe o painel **Status**: todas as linhas devem ficar com a **bolinha
    verde**. Se alguma ficar vermelha, o botão **Baixar** ao lado instala o que
-   falta.
-3. O idioma da janela fica no canto superior direito (English / Português).
+   falta. Uma placa de vídeo que não consegue rodar o jogo (sem mesh shaders)
+   também aparece ali.
+3. O idioma da janela fica na página **Suporte**.
 
 ### Passo 6 - Jogue
 
@@ -113,10 +122,22 @@ a ajuda de linha de comando e fecha.
 
 ## Bom saber
 
-- **Configurações recomendadas** (página Jogo): o launcher lê a memória da
-  placa de vídeo, a tela e a RAM e sugere a resolução, o modo do FSR, o
-  limite de FPS e o detalhe das texturas; nada muda se você não aceitar. Uma
-  pasta nova pergunta uma vez, na primeira abertura.
+- **Configurações recomendadas** (página Início): o launcher lê a memória da
+  placa de vídeo, a tela, a RAM e o processador e sugere a resolução, o modo
+  do upscaler, o limite de FPS, o detalhe das texturas e a densidade de
+  pedestres e de tráfego; nada muda se você não aceitar. Uma pasta nova
+  pergunta uma vez, na primeira abertura. Em **Gráficos > Perfil** dá para
+  ajustar a imagem toda de uma vez (*Leve*, *Equilibrado*, *Alto*), vendo
+  antes tudo o que muda.
+- **O launcher** tem cinco páginas: **Início** (pasta do jogo, sugestão,
+  status), **Gráficos** (perfis, janela, upscaler, versões do FSR e do DLSS,
+  geração de quadros, texturas, distância de renderização, da grama e das
+  texturas, densidade de pedestres e de tráfego, e as opções gráficas do
+  próprio jogo, que é melhor deixar no padrão), **Controles** (entrada,
+  mouse, controles e o editor de teclas), **Mods** (o OptiScaler, os
+  controles nativos de teclado e mouse, opcionais, e as pastas de mods) e
+  **Suporte** (idioma, último crash com o que tentar, logs, saves, cache de
+  shaders, atualizações, apoiadores e as opções avançadas).
 - **F10** no jogo abre o menu do Clancy (imagem, controles, limite de FPS,
   SDR/HDR); **F9** mostra o painel de desempenho.
 - **F6** solta e recaptura o mouse; **[** e **]** mudam a sensibilidade;
@@ -133,7 +154,7 @@ a ajuda de linha de comando e fecha.
   uso e o clock da CPU e da placa de vídeo, a temperatura, a ventoinha e o
   consumo da placa (o que o driver informar) e a memória de vídeo.
 - Os seus saves ficam na pasta do Clancy (`data\`). **Atualizações:** o
-  launcher procura uma versão nova ao abrir; em *Ferramentas > Atualizações*
+  launcher procura uma versão nova ao abrir; em *Suporte > Este launcher*
   ele baixa, confere o SHA-256 e instala por cima da pasta (saves,
   configurações, cache e DLLs ficam). As versões são numeradas (`v1.1.0`,
   ...); a sua aparece no topo da janela e no arquivo `VERSION`. (Quem tem a
@@ -172,7 +193,7 @@ resolução menor, ou com um processador mais lento, aparece como mais FPS.
 | Imagem borrada num monitor 1440p ou 1080p | Na página **Tela**, deixe ligado *Imagem no tamanho da tela*; use o FSR nativo. |
 | Pequenos engasgos na primeira vez que vê um lugar | Normal: o Clancy guarda o que foi preparado para as próximas vezes. |
 | Controle de PlayStation não funciona | Feche o Steam e o DS4Windows, que pegam o controle. |
-| Outro problema | Na página **Ferramentas**, em *Logs para relatar um bug*, clique em **Gerar zip** e abra uma [issue](https://github.com/ka1qux/clancy-larp/issues) com ele. |
+| Outro problema | Na página **Suporte**, em *Logs para relatar um bug*, clique em **Gerar zip** e abra uma [issue](https://github.com/ka1qux/clancy-larp/issues) com ele. O Suporte também mostra o último crash do jogo com o que tentar. |
 
 O resto da documentação (opções avançadas, como funciona, compilar a partir
 do código) está no [README em inglês](README.md).

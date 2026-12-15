@@ -366,6 +366,18 @@ fn let_go_released(gone: &[windows::Win32::Graphics::Direct3D12::ID3D12Resource]
     n[0]
 }
 
+/// `f` on every shader heap of the title that has a host heap; none of them is dropped meanwhile.
+pub(crate) fn each_shader_heap(mut f: impl FnMut(&Heap, &host::HostHeap)) {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, heap) in heaps.iter() {
+        // SAFETY: registered heaps are live (removed when dropped, under the write lock this read holds off).
+        let heap = unsafe { &*(heap as *const Heap) };
+        if let Some(Some(host)) = heap.host.get() {
+            f(heap, host);
+        }
+    }
+}
+
 /// Gives back dynamic slots of the host heap behind the title heap at
 /// `heap`, if that heap still exists.
 pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {
@@ -384,9 +396,12 @@ impl Drop for Heap {
         shader_heaps_change(|heaps| heaps.retain(|&(_, _, h)| h != at));
         // Both caches are keyed by the HostHeap's address, which a later
         // Box<Heap> may reuse. Drop them before this heap's fields go.
-        if let Some(Some(host)) = self.host.get() {
-            crate::draw::forget_heap(host);
-            crate::memory::forget_heap(host);
+        if let Some(Some(host)) = self.host.take() {
+            crate::draw::forget_heap(&host);
+            crate::memory::forget_heap(&host);
+            // The host heap and what its slots show go once the submissions running have
+            // finished: one may have it bound.
+            crate::host::retire(host);
         }
     }
 }
@@ -574,6 +589,10 @@ struct Views {
     /// ([`Views::entry`]). A placed view that no longer fits in a record
     /// becomes one of these, and nothing else ever frees it.
     ownerless: std::collections::VecDeque<(u32, u32)>,
+    /// Entries of [`Views::ownerless`] the title asked for again since they
+    /// were last at its front: the next time they reach it they go to its
+    /// back instead of being freed (a view still in use is not the oldest).
+    asked_again: std::collections::BTreeSet<u32>,
     /// How many shapes of views of placed memory there are
     /// ([`SHAPE_PAGES`]; the number of each: [`SHAPE_INDEX`]).
     shapes: usize,
@@ -585,9 +604,36 @@ static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     by_resource: std::collections::BTreeMap::new(),
     free: Vec::new(),
     ownerless: std::collections::VecDeque::new(),
+    asked_again: std::collections::BTreeSet::new(),
     shapes: 0,
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+
+#[test]
+fn an_ownerless_view_asked_for_again_outlives_its_turn_once() {
+    let mut v = Views {
+        list: Vec::new(),
+        index: std::collections::BTreeMap::new(),
+        by_resource: std::collections::BTreeMap::new(),
+        free: Vec::new(),
+        ownerless: std::collections::VecDeque::new(),
+        asked_again: std::collections::BTreeSet::new(),
+        shapes: 0,
+    };
+    let view = |n: u64| View::Constant(n << 8, 256);
+    let kept = |v: &Views, n: u64| v.index.contains_key(&view(n));
+    v.entry_kept(view(1), 2);
+    v.entry_kept(view(2), 2);
+    // 1 asked for again: when 3 comes, 2 goes in its place.
+    v.entry_kept(view(1), 2);
+    v.entry_kept(view(3), 2);
+    assert!(kept(&v, 1) && !kept(&v, 2) && kept(&v, 3));
+    // It went behind 3; not asked again since, it goes at its next turn.
+    v.entry_kept(view(4), 2);
+    assert!(kept(&v, 1) && !kept(&v, 3) && kept(&v, 4));
+    v.entry_kept(view(5), 2);
+    assert!(!kept(&v, 1) && kept(&v, 4) && kept(&v, 5));
+}
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
 /// them as one 64-bit key per slot). The top two bits of `generation` say
@@ -908,10 +954,23 @@ impl Views {
         let ownerless = view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
         let fresh = !self.index.contains_key(&view);
         let words = self.entry_made(view);
+        if ownerless && !fresh && cap != 0 {
+            // Asked for again: kept past its turn once (driving back into a
+            // place seen long ago, its views are asked for again; freed,
+            // they read as no view).
+            self.asked_again.insert(words[0]);
+        }
         if ownerless && fresh {
             self.ownerless.push_back((words[0], words[1]));
+            // Each entry goes back at most once a turn (its mark is taken),
+            // so this ends within one pass over the entries.
             while cap != 0 && self.ownerless.len() > cap {
                 let (i, generation) = self.ownerless.pop_front().expect("longer than cap");
+                let live = self.list.get(i as usize).is_some_and(|e| e.1 == generation);
+                if self.asked_again.remove(&i) && live {
+                    self.ownerless.push_back((i, generation));
+                    continue;
+                }
                 self.free_ownerless(i, generation);
             }
         }
@@ -1459,6 +1518,7 @@ pub(crate) fn forget(resource: usize) {
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
     let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = Vec::new();
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();
         // Entries freed through a view's other resource may hold another
@@ -1479,8 +1539,15 @@ pub(crate) fn forget(resource: usize) {
         ended.push_back((ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
-        stage::forgot(i, generation);
+        if stage::forgot(i, generation) {
+            kept.push((i, generation));
+        }
     }
+    // Their kept views go now, with the locks let go (a making holds an
+    // entry's lock and then takes the views').
+    drop(ended);
+    drop(views);
+    stage::let_go_released(&kept);
 }
 
 /// The view the record words `i` and `generation` name: the one they hold

@@ -499,6 +499,7 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    crate::playtime::checkpoint();
     // The cleanup on a thread of its own, for [`CLEANUP_DEADLINE`] at most: a step that waits
     // for ever (a lock a stuck thread keeps) no longer keeps the process alive; which step it
     // was is said.

@@ -118,21 +118,29 @@ struct Retained {
 
 /// What [`retain`] holds at most when `CLANCY_PIPELINE_BLOBS_MEMORY_MB` is not set.
 const RETAINED_MB_DEFAULT: u64 = 1024;
+/// The same with the low-RAM mode on (`crate::lowram`): on a PC with 16 GB
+/// the gigabyte is committed memory a long session runs short of, and a
+/// blob dropped is only made again if it is asked for.
+const RETAINED_MB_LOW_RAM: u64 = 256;
 
 /// What the blobs retained in process may take, in bytes
-/// (`CLANCY_PIPELINE_BLOBS_MEMORY_MB`, [`RETAINED_MB_DEFAULT`] if unset or
-/// not a number; 0 retains none). Unbounded, a run of 94,000 pipelines
-/// kept 4.9 GB of blobs it would mostly never read again.
-fn retained_cap(value: Option<&str>) -> u64 {
+/// (`CLANCY_PIPELINE_BLOBS_MEMORY_MB`; if unset or not a number,
+/// [`RETAINED_MB_DEFAULT`], or [`RETAINED_MB_LOW_RAM`] with the low-RAM
+/// mode on; 0 retains none). Unbounded, a run of 94,000 pipelines kept
+/// 4.9 GB of blobs it would mostly never read again.
+fn retained_cap(value: Option<&str>, low_ram: bool) -> u64 {
+    let default = if low_ram { RETAINED_MB_LOW_RAM } else { RETAINED_MB_DEFAULT };
     value
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(RETAINED_MB_DEFAULT)
+        .unwrap_or(default)
         .saturating_mul(1 << 20)
 }
 
 fn retained_cap_now() -> u64 {
     static CAP: OnceLock<u64> = OnceLock::new();
-    *CAP.get_or_init(|| retained_cap(std::env::var("CLANCY_PIPELINE_BLOBS_MEMORY_MB").ok().as_deref()))
+    *CAP.get_or_init(|| {
+        retained_cap(std::env::var("CLANCY_PIPELINE_BLOBS_MEMORY_MB").ok().as_deref(), crate::lowram::on())
+    })
 }
 
 /// Retains `blob` under `name` in `map` for this process, the oldest

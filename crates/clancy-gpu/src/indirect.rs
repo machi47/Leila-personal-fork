@@ -69,7 +69,7 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 4;
+static const uint SPLIT = 2;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -347,7 +347,59 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, SOURCE)
+    if parts() == SPLIT {
+        return make_from(device, SOURCE);
+    }
+    let source = SOURCE.replace(SPLIT_LINE, &format!("static const uint SPLIT = {};", parts()));
+    debug_assert_ne!(source, SOURCE);
+    make_from(device, &source)
+}
+
+/// The source's line that sets its parts, [`SPLIT`] of them.
+const SPLIT_LINE: &str = "static const uint SPLIT = 2;";
+
+/// The parts [`bound_split`] makes of a dispatch now: with `CLANCY_INDIRECT_PARTS` as many as
+/// the title's output size needs ([`parts_for`]), else [`SPLIT`]. Fixed for the run (the clamp
+/// is compiled with it). Each part is an execution of its own, even an empty one: 8 at a 2560x1440
+/// output cost 3 ms at the 99th percentile frame against 2 (two runs of each).
+pub(crate) fn parts() -> u32 {
+    if !crate::perf_flags::indirect_parts() {
+        return SPLIT;
+    }
+    static PARTS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PARTS.get_or_init(|| {
+        let output = clancy_core::OUTPUT_SIZE.get().copied();
+        let parts = parts_for(output);
+        tracing::info!(parts, ?output, "indirect dispatches in parts: as many as the output size needs (CLANCY_INDIRECT_PARTS)");
+        parts
+    })
+}
+
+/// The parts the title's final gather of indirect light needs over an output of `size`: it asks
+/// 8 groups for each 16x16 tile, [`PART`] groups a part; at least [`SPLIT`], at most
+/// [`PARTS_MOST`], and that where the size is not known.
+fn parts_for(size: Option<(u32, u32)>) -> u32 {
+    let Some((width, height)) = size else {
+        return PARTS_MOST;
+    };
+    let groups = 8 * u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16));
+    u32::try_from(groups.div_ceil(u64::from(PART))).map_or(PARTS_MOST, |n| n.clamp(SPLIT, PARTS_MOST))
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_follow_the_output_size() {
+        assert_eq!(parts_for(Some((1920, 1080))), 2);
+        assert_eq!(parts_for(Some((2560, 1440))), 2);
+        assert_eq!(parts_for(Some((3440, 1440))), 3);
+        assert_eq!(parts_for(Some((3840, 2160))), 4);
+        assert_eq!(parts_for(Some((5120, 2880))), 8);
+        assert_eq!(parts_for(Some((7680, 4320))), 8);
+        assert_eq!(parts_for(None), 8);
+    }
 }
 
 /// The clamp compiled from `source`.
@@ -444,7 +496,10 @@ fn validate_layout(
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
-pub(crate) const SPLIT: u32 = 4;
+pub(crate) const SPLIT: u32 = 2;
+/// The parts with `CLANCY_INDIRECT_PARTS` ([`parts`]): 524,280 groups, a
+/// final gather up to 5120x2880; under the clamp's 2^20 groups.
+pub(crate) const PARTS_MOST: u32 = 8;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
@@ -466,7 +521,7 @@ pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Optio
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
-    let bytes = u64::from(SPLIT) * PART_BYTES;
+    let bytes = u64::from(parts()) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
     clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
 }
@@ -829,10 +884,11 @@ mod clamp_shader_tests {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::{Interface, PCSTR, s};
 
-    use super::{IN_PARTS, SOURCE, make_for, record_clamp_at};
+    use super::{IN_PARTS, SOURCE, SPLIT_LINE, make_for, record_clamp_at};
 
     #[test]
     fn clamp_shader_compiles_and_uses_group_aggregated_atomics() {
+        assert!(SOURCE.contains(SPLIT_LINE), "the parts line CLANCY_INDIRECT_PARTS replaces");
         assert!(SOURCE.contains("InterlockedAdd(budget[6], n, was)"));
         assert!(SOURCE.contains("InterlockedAdd(budget[5], changed_count, was)"));
         assert!(!SOURCE.contains("InterlockedAdd(budget[6], 1u"));

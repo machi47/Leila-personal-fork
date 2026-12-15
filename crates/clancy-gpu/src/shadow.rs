@@ -1594,7 +1594,7 @@ pub(crate) fn owned_in(from: u64, to: u64) -> Vec<(u64, u64, bool)> {
             add(s);
         }
     }
-    for s in LOOSE.lock().unwrap_or_else(|e| e.into_inner()).range((from, 0)..(to, 0)) {
+    for s in LOOSE.read().unwrap_or_else(|e| e.into_inner()).range((from, 0)..(to, 0)) {
         add(s.1);
     }
     out
@@ -1691,7 +1691,7 @@ static LET_GO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 #[cfg(feature = "diagnostics")]
 pub(crate) fn windows() -> [u64; 3] {
     let asked: u64 = {
-        let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         loose
             .values()
             .map(|s| {
@@ -1714,7 +1714,7 @@ pub(crate) fn windows() -> [u64; 3] {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_use() -> [u64; 7] {
     let mut out = [0u64; 7];
-    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
     for s in loose.values() {
         let copied = s.copied.lock().unwrap_or_else(|e| e.into_inner());
         let pages = copied.iter().filter(|&&at| at != 0).count() as u64;
@@ -1754,7 +1754,7 @@ pub(crate) fn let_go_idle() {
     let gone: Vec<Arc<Shadow>> = {
         // Held from the look to the removal: `loose` hands a copy out
         // under the same lock, so none is handed out in between.
-        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
         if map.is_empty() {
             return;
         }
@@ -1763,12 +1763,23 @@ pub(crate) fn let_go_idle() {
         // it goes after the shortest wait, whatever the PC's memory says.
         let vram_tight = crate::cardmem::figures().is_some_and(|f| f.used + f.reserve() >= f.target());
         let vram_idle_ms = if vram_tight { idle_ms.min(2_000) } else { idle_ms };
+        // A copy with a side in the PC's memory (all but those mapped in the
+        // card's: a copy in the card's memory has its staging there) goes
+        // sooner with the low-RAM mode on (`crate::lowram`); off, this is
+        // `idle_ms`.
+        let pc_idle_ms = crate::lowram::idle_ms(idle_ms);
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
                 // A window of memory the GPU owns holds its bytes alone:
                 // kept.
-                let limit_ms = if s.mapped || s.card.is_some() { vram_idle_ms } else { idle_ms };
+                let limit_ms = if s.mapped {
+                    vram_idle_ms
+                } else if s.card.is_some() {
+                    vram_idle_ms.min(pc_idle_ms)
+                } else {
+                    pc_idle_ms
+                };
                 !s.owned
                     && Arc::strong_count(s) == 1
                     && crate::host::long_ago(s.used.load(Ordering::Relaxed), limit_ms, IDLE_FRAMES)
@@ -1834,7 +1845,7 @@ pub(crate) fn memory_line() {
         return;
     }
     let windows = {
-        let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         windows_held(loose.values().map(|s| {
             (Arc::as_ptr(s) as usize, s.len, Arc::strong_count(s), crate::host::references(&s.buffer))
         }))
@@ -1894,7 +1905,7 @@ pub(crate) fn memory_line() {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn memory() -> [u64; 6] {
     let (windows, window_bytes) = {
-        let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         // Each copy once: a window may stand under several keys.
         let mut seen = std::collections::HashSet::new();
         let bytes: u64 = loose
@@ -2227,6 +2238,9 @@ impl Shadow {
             // Else placed with other copies (`crate::ownedslab`), zeroed as a
             // committed buffer is.
             let pooled = pooled.or_else(|| {
+                if !crate::perf_flags::copy_slab() {
+                    return None;
+                }
                 let (heap, offset, placed) = crate::ownedslab::place(size)?;
                 let buffer = host()?
                     .owned_title_buffer(size, Some((&heap, offset)))
@@ -3903,7 +3917,7 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
     }
     if take.is_some() {
         let windows = {
-            let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+            let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
             loose.range((start.saturating_sub(WINDOW), 0)..(end, 0)).filter(|(k, _)| k.0 + k.1 > start).count()
         };
         for _ in 0..windows {
@@ -4376,8 +4390,12 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
 #[track_caller]
 pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
-    // A piece's address (`crate::pieces`): its buffer's host copy object.
-    if crate::pieces::holds(address, len) {
+    // A piece's address (`crate::pieces`): its buffer's host copy object. An
+    // ask that starts below the pieces' range and runs into it has no answer:
+    // the range is only reserved, and a window of title memory made over it
+    // would read pages that are not there. (An ask longer than its piece is
+    // answered; its askers cut views to `Shadow::left`.)
+    if crate::pieces::meets(address, end) {
         return crate::pieces::answer(address).map(Found::Shared);
     }
     // An address of the streaming allocator's arena reaching the card with
@@ -4434,22 +4452,99 @@ pub(crate) fn in_null_page(address: u64) -> bool {
     address < NULL_PAGE
 }
 
-/// A buffer of zeros of 64 KiB, made once, that nothing writes: what a
-/// root view at a null address reads ([`NULL_PAGE`]). Its GPU address,
-/// or `None` if it could not be made.
+/// A host buffer of zeros that nothing writes, made at the first ask that
+/// can make it. A make that fails (the card's memory full) is not kept for
+/// the process: the next frame asks again. Every draw of a frame may ask,
+/// so a failed frame is not asked again.
+struct ZeroBuffer {
+    made: std::sync::OnceLock<(ID3D12Resource, u64)>,
+    /// The frame a make last failed in, plus one (0: none failed).
+    failed_in: AtomicU64,
+}
+
+impl ZeroBuffer {
+    const fn new() -> Self {
+        Self { made: std::sync::OnceLock::new(), failed_in: AtomicU64::new(0) }
+    }
+
+    /// The buffer's GPU address, `make` called where there is none yet and
+    /// none failed this `frame`.
+    fn address(&self, frame: u64, make: impl FnOnce() -> Option<(ID3D12Resource, u64)>) -> Option<u64> {
+        self.buffer(frame, make).map(|(_, address)| address)
+    }
+
+    /// The buffer and its GPU address, as [`ZeroBuffer::address`].
+    fn buffer(&self, frame: u64, make: impl FnOnce() -> Option<(ID3D12Resource, u64)>) -> Option<(&ID3D12Resource, u64)> {
+        if let Some(made) = self.made.get() {
+            return Some((&made.0, made.1));
+        }
+        if self.failed_in.load(Ordering::Relaxed) == frame.wrapping_add(1) {
+            return None;
+        }
+        match make() {
+            // Two asks that race may both make one; the second is dropped.
+            Some(made) => {
+                let made = self.made.get_or_init(|| made);
+                Some((&made.0, made.1))
+            }
+            None => {
+                self.failed_in.store(frame.wrapping_add(1), Ordering::Relaxed);
+                None
+            }
+        }
+    }
+}
+
+/// A committed buffer of `bytes` in `pool` (committed memory starts
+/// zeroed), named `name`, and its GPU address.
+fn zeroed_buffer(bytes: u64, pool: crate::hostmem::Pool, name: &'static str) -> Option<(ID3D12Resource, u64)> {
+    let (buffer, _) = host()?.shared_buffer(pool, bytes)?;
+    crate::host::name(&buffer, || name.into());
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    Some((buffer, gpu))
+}
+
+/// A buffer of zeros of 64 KiB ([`ZeroBuffer`]): what a root view at a
+/// null address reads ([`NULL_PAGE`]), and what a root view the title did
+/// not set or that no host copy backs reads in its place (64 KiB is the
+/// most a constant buffer view reaches). Its GPU address, or `None` if it
+/// could not be made.
 pub(crate) fn zeros() -> Option<u64> {
-    static ZEROS: std::sync::OnceLock<Option<(ID3D12Resource, u64)>> = std::sync::OnceLock::new();
+    static ZEROS: ZeroBuffer = ZeroBuffer::new();
+    ZEROS.address(crate::frame::current(), || {
+        zeroed_buffer(NULL_PAGE, crate::hostmem::Pool::Copies, "zeros for views at a null address")
+    })
+}
+
+/// The bytes of [`copy_zeros`].
+pub(crate) const COPY_ZEROS_BYTES: u64 = 4 << 20;
+
+/// A buffer of [`COPY_ZEROS_BYTES`] zeros ([`ZeroBuffer`]) that textures
+/// are given zeros from by copies (`crate::barriers`), a band of rows at a
+/// time; `None` if it could not be made.
+pub(crate) fn copy_zeros() -> Option<&'static ID3D12Resource> {
+    static ZEROS: ZeroBuffer = ZeroBuffer::new();
     ZEROS
-        .get_or_init(|| {
-            // A committed resource starts zeroed.
-            let (buffer, _) = host()?.shared_buffer(crate::hostmem::Pool::Copies, NULL_PAGE)?;
-            crate::host::name(&buffer, || "zeros for views at a null address".into());
-            // SAFETY: a live buffer.
-            let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-            Some((buffer, gpu))
-        })
-        .as_ref()
-        .map(|z| z.1)
+        .buffer(crate::frame::current(), || zeroed_buffer(COPY_ZEROS_BYTES, crate::hostmem::Pool::Bind, "zeros copied into textures"))
+        .map(|(buffer, _)| buffer)
+}
+
+/// The bytes of a table a shader indexes by view heap slot
+/// (`clancy_shader::emit::SLOT_STRIDES`, `SLOT_SHIFTS`): a dword for each
+/// slot it can name.
+const HEAP_TABLE_BYTES: u64 = clancy_shader::emit::SLOT_STRIDES_COUNT as u64 * 4;
+
+/// A buffer of [`HEAP_TABLE_BYTES`] zeros ([`ZeroBuffer`]): the stride and
+/// shift tables a shader that picks buffers by view heap slot reads when
+/// no view heap is bound. A root view has no size, so the 64 KiB of
+/// [`zeros`] would be read past its end. Its GPU address, or `None` if it
+/// could not be made.
+pub(crate) fn heap_table_zeros() -> Option<u64> {
+    static ZEROS: ZeroBuffer = ZeroBuffer::new();
+    ZEROS.address(crate::frame::current(), || {
+        zeroed_buffer(HEAP_TABLE_BYTES, crate::hostmem::Pool::Bind, "zeros for the tables of an unset view heap")
+    })
 }
 
 /// Diagnostics: asks in the first 64 KiB outside any buffer, by where in
@@ -4714,7 +4809,7 @@ pub(crate) fn padded_report(frames: f64) {
 /// the two heaps, and their bytes.
 #[cfg(feature = "diagnostics")]
 fn windows_in_heaps() -> (u64, u64) {
-    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
     loose
         .values()
         .filter(|s| crate::bufobj::counts_miss(s.asked[0].load(Ordering::Relaxed) as usize))
@@ -4945,6 +5040,15 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             if old.is_some() {
                 crate::descriptor::stage::changed(key.0, entry.end);
             }
+            // A copy with a card side is in the list of those the sends
+            // bring up to date (`card_dirty`) before any other thread can
+            // find it: a write between its publishing and its listing was
+            // seen a send late (the card side used stale meanwhile). The
+            // list's lock is taken under the table's and never the other
+            // way round.
+            if copy.card.is_some() {
+                CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
+            }
             entry.shadow = Some(copy.clone());
             drop(map);
             match (sends, mapped_first) {
@@ -4955,9 +5059,6 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             }
             if let Some(old) = old {
                 crate::host::retire(old);
-            }
-            if copy.card.is_some() {
-                CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
             }
             note_small(&copy);
             return Some(copy);
@@ -5115,7 +5216,7 @@ fn window_of(address: u64, end: u64, grid: u64) -> (u64, u64) {
 /// which is copied once for each.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_cover() -> u64 {
-    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
     cover(loose.keys().copied())
 }
 
@@ -5135,7 +5236,10 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
 }
 
 /// Copies of title memory outside buffers, by (start, length).
-static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
+static LOOSE: std::sync::RwLock<BTreeMap<(u64, u64), Arc<Shadow>>> = std::sync::RwLock::new(BTreeMap::new());
+
+/// Held while [`loose`] makes a window: one made at a time, outside [`LOOSE`]'s lock.
+static MAKING: Mutex<()> = Mutex::new(());
 
 /// The title memory an ask through a window reads, as (address, bytes):
 /// its own range `[address, end)`, or, for an ask without a length (a root
@@ -5148,7 +5252,6 @@ fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (
 
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
-    let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
     let (start, len) = window_of(address, end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
     // ([`NULL_PAGE`]): none either. One run refused every ask below
@@ -5161,7 +5264,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
     // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
     if start < NULL_PAGE {
-        drop(map);
         #[cfg(feature = "diagnostics")]
         say_null_ask(address, end - address, std::panic::Location::caller());
         NULL_ASKS.fetch_add(1, Ordering::Relaxed);
@@ -5176,7 +5278,8 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
             shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
         }
     };
-    if let Some(shadow) = map.get(&(start, len)) {
+    let caller = std::panic::Location::caller();
+    let on_hit = |shadow: &Arc<Shadow>| -> Arc<Shadow> {
         // Every ask is checked here as when a window is made: a buffer
         // taken since the window was made may lie in its reach (an ask
         // without a length reads on to the window's end; a sized ask may
@@ -5188,23 +5291,55 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
                 bytes as usize,
                 start as usize,
                 len as usize,
-                std::panic::Location::caller(),
+                caller,
             );
         }
         note(shadow);
-        return Some(shadow.clone());
+        shadow.clone()
+    };
+    // The window is there already (nearly always): readers share the lock.
+    {
+        let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(shadow) = map.get(&(start, len)) {
+            return Some(on_hit(shadow));
+        }
     }
+    // A new window is made one at a time ([`MAKING`]) but outside the
+    // table's lock: asks for windows that are there go on meanwhile.
+    let _making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(shadow) = map.get(&(start, len)) {
+            return Some(on_hit(shadow));
+        }
+    }
+    let shadow = made_window(start, len, address, end, unsized_ask, caller)?;
+    // Under the lock, with the handing out: see `let_go_idle`.
+    {
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+        note(&shadow);
+        map.insert((start, len), shadow.clone());
+    }
+    crate::descriptor::stage::changed(start, start + len);
+    Some(shadow)
+}
+
+/// Allocates a new loose window copy for `[start, start + len)` outside [`LOOSE`]'s lock.
+fn made_window(
+    start: u64,
+    len: u64,
+    address: u64,
+    end: u64,
+    unsized_ask: bool,
+    caller: &'static std::panic::Location<'static>,
+) -> Option<Arc<Shadow>> {
     // Memory the GPU owns: a window of its own in the card's memory, kept
     // for the run. Outside buffers there it shows bytes no buffer's copy
     // shares (said once: no such ask is expected, the title's pool holds
     // buffer and texture objects only).
     if crate::regions::owned(start as usize, len as usize) {
         crate::regions::refused(crate::regions::Refused::Window, address as usize, (end - address) as usize);
-        let shadow = Arc::new(Shadow::owned_copy(start, len, true)?);
-        note(&shadow);
-        map.insert((start, len), shadow.clone());
-        crate::descriptor::stage::changed(start, start + len);
-        return Some(shadow);
+        return Shadow::owned_copy(start, len, true).map(Arc::new);
     }
     // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
     // its bytes there title memory's (counted). That is wrong only for an
@@ -5217,7 +5352,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
             (end - address) as usize,
             start as usize,
             len as usize,
-            std::panic::Location::caller(),
+            caller,
         );
         let (at, bytes) = window_reach(address, end, start + len, unsized_ask);
         if crate::regions::touches_taken(at as usize, bytes as usize) {
@@ -5226,7 +5361,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
                 bytes as usize,
                 start as usize,
                 len as usize,
-                std::panic::Location::caller(),
+                caller,
             );
         }
     }
@@ -5252,11 +5387,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.mapped = is_mapped;
-    let shadow = Arc::new(shadow);
-    note(&shadow);
-    map.insert((start, len), shadow.clone());
-    crate::descriptor::stage::changed(start, start + len);
-    Some(shadow)
+    Some(Arc::new(shadow))
 }
 
 /// For device-removed reports: the copy of title memory whose host range
@@ -5268,7 +5399,7 @@ pub(crate) fn near(va: u64) -> String {
         .collect();
     all.extend(
         LOOSE
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|s| (s.gpu, s.start, s.len)),
@@ -5294,6 +5425,19 @@ pub(crate) fn near(va: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A failed make is not asked again in its frame, and is asked again
+    /// in the next.
+    #[test]
+    fn a_buffer_of_zeros_that_failed_is_made_again_the_next_frame() {
+        let zeros = ZeroBuffer::new();
+        let mut makes = 0;
+        assert_eq!(zeros.address(7, || { makes += 1; None }), None);
+        assert_eq!(zeros.address(7, || { makes += 1; None }), None);
+        assert_eq!(makes, 1);
+        assert_eq!(zeros.address(8, || { makes += 1; None }), None);
+        assert_eq!(makes, 2);
+        assert_eq!(HEAP_TABLE_BYTES, 8 << 20);
+    }
 
     #[test]
     fn snapshot_pool_caps_at_kept_and_rejects_oversized_single_buffers() {

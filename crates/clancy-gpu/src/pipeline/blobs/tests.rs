@@ -476,11 +476,20 @@ fn a_process_store_keeps_to_the_cap_it_is_given() {
 
 #[test]
 fn retained_cap_reads_megabytes_with_a_default() {
-    assert_eq!(retained_cap(None), RETAINED_MB_DEFAULT << 20);
-    assert_eq!(retained_cap(Some("not a number")), RETAINED_MB_DEFAULT << 20);
-    assert_eq!(retained_cap(Some(" 16 ")), 16 << 20);
-    assert_eq!(retained_cap(Some("0")), 0);
-    assert_eq!(retained_cap(Some(&u64::MAX.to_string())), u64::MAX);
+    assert_eq!(retained_cap(None, false), RETAINED_MB_DEFAULT << 20);
+    assert_eq!(retained_cap(Some("not a number"), false), RETAINED_MB_DEFAULT << 20);
+    assert_eq!(retained_cap(Some(" 16 "), false), 16 << 20);
+    assert_eq!(retained_cap(Some("0"), false), 0);
+    assert_eq!(retained_cap(Some(&u64::MAX.to_string()), false), u64::MAX);
+}
+
+#[test]
+fn retained_cap_is_smaller_by_default_with_the_low_ram_mode_and_as_asked_otherwise() {
+    assert_eq!(retained_cap(None, true), RETAINED_MB_LOW_RAM << 20);
+    assert_eq!(retained_cap(Some("not a number"), true), RETAINED_MB_LOW_RAM << 20);
+    // An asked cap wins whatever the mode.
+    assert_eq!(retained_cap(Some("2048"), true), 2048 << 20);
+    assert_eq!(retained_cap(Some("0"), true), 0);
 }
 
 #[test]

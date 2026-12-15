@@ -332,6 +332,43 @@ fn note_fg_tools() {
     if let Some(note) = plan.note {
         clancy_hle::mfg::set_optiscaler(note);
     }
+    let other_generates = unlocker
+        || found
+            .optiscaler
+            .as_ref()
+            .and_then(|(_, ini)| ini.as_ref())
+            .is_some_and(|ini| ini.route() != crate::fgtools::Route::Off);
+    if other_generates {
+        watch_rtss();
+    }
+}
+
+/// RivaTuner's overlay hooks (`RTSSHooks64.dll`, injected by RivaTuner Statistics Server, which
+/// MSI Afterburner starts) in a process where another tool's frame generation presents: a player's
+/// run (RTX 4060, OptiScaler with XeSS frame generation, MFG Unlocker) faulted inside them at
+/// every present of the generated frames' swap chain, the present failed and each fault left a
+/// dump: the shader preparation and the game stopped there. They are injected some time after
+/// the start, so they are looked for every few seconds for the first two minutes; said once.
+fn watch_rtss() {
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("clancy-rtss-watch".into()).spawn(|| {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let names = [wide("RTSSHooks64.dll"), wide("RTSSHooks.dll")];
+        for _ in 0..40 {
+            // SAFETY: a lookup of a loaded module by a null-terminated name; nothing is loaded.
+            if names.iter().any(|n| !unsafe { GetModuleHandleW(n.as_ptr()) }.is_null()) {
+                tracing::warn!(
+                    "RivaTuner's overlay (RTSSHooks64.dll, RivaTuner Statistics Server / MSI Afterburner) is in the game \
+                     together with another tool's frame generation (OptiScaler or MFG Unlocker): it has been seen to make \
+                     every present of the generated frames fail and the game stop. Close RivaTuner, or set clancy.exe's \
+                     Application detection level to None in it"
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+    });
 }
 
 /// External MFG Unlocker detours NGX; on Ampere/Turing that often breaks clancy's

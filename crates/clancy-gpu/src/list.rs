@@ -966,11 +966,33 @@ extern "system" fn close(this: This) -> HRESULT {
     }
     S_OK
 }
+/// `CLANCY_RECORD_PRIORITY` (`crate::perf_flags::record_priority`): a thread
+/// that resets a list records the title's frame; below `HIGHEST` (the title's
+/// job threads') it is raised to it. Asked at every reset, so a priority the
+/// title sets again later is raised again; never lowered.
+pub(crate) fn raise_recording_thread() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
+    if !crate::perf_flags::record_priority() {
+        return;
+    }
+    // SAFETY: the pseudo handle of the calling thread.
+    unsafe {
+        let me = GetCurrentThread();
+        let now = GetThreadPriority(me);
+        // `THREAD_PRIORITY_ERROR_RETURN` is `MAXLONG`.
+        if now != i32::MAX && now < THREAD_PRIORITY_HIGHEST {
+            SetThreadPriority(me, THREAD_PRIORITY_HIGHEST);
+        }
+    }
+}
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
     if allocator.is_null() {
         return E_INVALIDARG;
     }
     clancy_tracy::title_thread_name("title: records lists");
+    raise_recording_thread();
     let _zone = clancy_tracy::zone!("list: reset");
     crate::dlssfg::discard_recording(this);
     // Every submission of the list has run (submissions are waited for).
@@ -1024,10 +1046,18 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
     // A title texture's host texture is named by enhanced barriers alone
     // (`crate::barriers`): a legacy barrier that names one names no
     // resource on the host, which is every resource. A texture of the
-    // layer's own (an object at a loaded handle) is named as it is.
+    // layer's own (an object at a loaded handle) is named as it is, and
+    // the list keeps it until its reset: the barrier names it by its
+    // address only, and the title may release the object before the list
+    // runs (an aliasing barrier's resources most of all), which would
+    // leave the card a barrier on a resource that is gone.
     let host = |r: This| -> Option<This> {
         let (copy, _) = crate::resource::host_side(r)?;
-        Some(if copy.rest().is_some() { copy.texture.as_raw().cast_const().cast() } else { std::ptr::null() })
+        if copy.rest().is_none() {
+            return Some(std::ptr::null());
+        }
+        list.keep(&copy.texture);
+        Some(copy.texture.as_raw().cast_const().cast())
     };
     match b.kind {
         0 => {
@@ -1063,7 +1093,11 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
                 // (the host gives the depth texture none): the barrier is
                 // on the texture shaders write, one of the layer's own.
                 match crate::resource::twin_resource(b.first) {
-                    Some(twin) => twin.as_raw().cast_const().cast(),
+                    Some(twin) => {
+                        // Kept as the texture is, above.
+                        list.keep(twin);
+                        twin.as_raw().cast_const().cast()
+                    }
                     None => host(b.first)?,
                 }
             },

@@ -9,6 +9,19 @@ pub mod settings;
 pub mod sgd5;
 pub mod subrender;
 
+/// An in-place checked byte patch inside the title's mapped image.
+#[derive(Debug, Clone, Copy)]
+pub struct CodePatch {
+    /// Human-readable label for logs.
+    pub name: &'static str,
+    /// Relative virtual address from the title image base.
+    pub rva: usize,
+    /// Original bytes verified before writing.
+    pub expect: &'static [u8],
+    /// Replacement bytes of the same length as `expect`.
+    pub write: &'static [u8],
+}
+
 /// A specific build of the title executable we know how to run.
 #[derive(Debug, Clone, Copy)]
 pub struct KnownBuild {
@@ -18,6 +31,12 @@ pub struct KnownBuild {
     pub blake3: &'static str,
     /// Checked offsets for the button prompt hook.
     pub key_prompts: prompts::HookOffsets,
+    /// Tier 2 opt-in patches disabling the title's spatial reflection denoiser filters.
+    pub denoiser_filters: &'static [CodePatch],
+    /// Tier 2 opt-in patches disabling the title's reflection temporal denoiser history.
+    pub denoiser_reflection_histories: &'static [CodePatch],
+    /// Tier 2 opt-in patches disabling the title's GI temporal denoiser history.
+    pub denoiser_gi_histories: &'static [CodePatch],
 }
 
 /// Builds we support.
@@ -31,6 +50,47 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         // push rsi; push rdi; push rbx; sub rsp, 0x60
         class_lookup_entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60],
     },
+    denoiser_filters: &[
+        CodePatch {
+            name: "reflections: spatial filter off",
+            rva: 0x15e_b674,
+            expect: &[0x0f, 0x97, 0x05, 0xdd, 0x28, 0x56, 0x05],
+            write: &[0xc6, 0x05, 0xdd, 0x28, 0x56, 0x05, 0x00],
+        },
+        CodePatch {
+            name: "reflections: blur count 0",
+            rva: 0x1ee_d726,
+            expect: &[0x8b, 0x8d, 0x38, 0x01, 0x00, 0x00],
+            // `mov ecx, 0; nop` — must NOT use `xor ecx, ecx`, which clobbers ZF before `jne @0x1eed744`.
+            write: &[0xb9, 0x00, 0x00, 0x00, 0x00, 0x90],
+        },
+    ],
+    denoiser_reflection_histories: &[
+        CodePatch {
+            name: "reflections: history length 1",
+            rva: 0x358_e470,
+            expect: &[0x8b, 0x0d, 0xd6, 0xfa, 0x5b, 0x03],
+            write: &[0xb9, 0x01, 0x00, 0x00, 0x00, 0x90],
+        },
+        CodePatch {
+            name: "reflections: history length 1 (second)",
+            rva: 0x358_e486,
+            expect: &[0x8b, 0x35, 0xc4, 0xfa, 0x5b, 0x03],
+            write: &[0xbe, 0x01, 0x00, 0x00, 0x00, 0x90],
+        },
+        CodePatch {
+            name: "reflections: camera cut each frame",
+            rva: 0x22_af09,
+            expect: &[0x0f, 0x84, 0x03, 0x01, 0x00, 0x00],
+            write: &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        },
+    ],
+    denoiser_gi_histories: &[CodePatch {
+        name: "GI: camera cut each frame",
+        rva: 0x22_a3e9,
+        expect: &[0x0f, 0x44, 0xd1],
+        write: &[0x0f, 0x1f, 0x00],
+    }],
 }];
 
 /// Looks up a build by the BLAKE3 hash of its executable.
@@ -38,4 +98,30 @@ pub fn identify(blake3_hex: &str) -> Option<&'static KnownBuild> {
     KNOWN_BUILDS
         .iter()
         .find(|b| b.blake3.eq_ignore_ascii_case(blake3_hex))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KNOWN_BUILDS;
+
+    #[test]
+    fn denoiser_patches_match_lengths() {
+        assert!(!KNOWN_BUILDS.is_empty());
+        for build in KNOWN_BUILDS {
+            for patch in build
+                .denoiser_filters
+                .iter()
+                .chain(build.denoiser_reflection_histories)
+                .chain(build.denoiser_gi_histories)
+            {
+                assert!(!patch.write.is_empty(), "{}: empty patch", patch.name);
+                assert_eq!(
+                    patch.expect.len(),
+                    patch.write.len(),
+                    "{}: expect/write length mismatch",
+                    patch.name
+                );
+            }
+        }
+    }
 }

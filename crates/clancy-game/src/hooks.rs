@@ -701,6 +701,25 @@ pub struct SettingsManager {
     pub set_slot: usize,
 }
 
+/// The title's own globals for the world LOD scale and the distance made of
+/// it (`clancy_hle::settings` `lod_scale_once`): the scale is a f32 at
+/// +0xa15e200, reset to 1.0 by the LOD start-up (+0x1df5040, `vmovups
+/// [0xa15e200], xmm0` at +0x1df504d) and to 0.0 by a subsystem init
+/// (+0x5c7c855), while the layer's `lod_scale` option wanted another value
+/// for the whole session. The hold puts that value back where the title's
+/// per-frame consumer divides by it. The metres global at +0x6b520b0 is
+/// written only by the title's settings apply and never clobbered, so the
+/// hold never writes it.
+///
+/// The places and globals are ToLIManl/VIctory-Hydra's (ecbd78be7, "Stage 14"); the code here is ours.
+#[derive(Debug, Clone, Copy)]
+pub struct LodScale {
+    /// Offset in the image of the world LOD scale (a f32).
+    pub scale: usize,
+    /// Offset in the image of the distance made of it (a f32).
+    pub metres: usize,
+}
+
 /// The streaming pager's entry points, which the layer's allocator
 /// (`clancy_gpu::pager`) replaces whole: every call the rest of the title
 /// makes into the pager for memory, and the readback's destination, which
@@ -1349,6 +1368,10 @@ pub struct Hooks {
     /// `stream_band`).
     pub stream_band: Option<Function>,
     pub settings: Option<SettingsManager>,
+    /// The title's world LOD scale and the metres global beside it, which
+    /// the layer's `lod_scale` option holds (`apps/clancy` `hooks.rs`
+    /// `lod_scale`).
+    pub lod_scale: Option<LodScale>,
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
     pub video_planes: Option<VideoPlanes>,
@@ -1371,6 +1394,50 @@ pub struct Hooks {
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
+    pub population: Option<Population>,
+    pub title_guards: Option<TitleGuards>,
+}
+
+/// Three places in the title's own code (`apps/clancy` `hooks::title_guards`)
+/// where a race or a missing check stops it.
+#[derive(Debug, Clone, Copy)]
+pub struct TitleGuards {
+    /// A pool phase the eight load workers run at once (`fn(index: u32)`,
+    /// no return): its bitset updates, table reads and zeroes are not
+    /// atomic, and a worker can free what another still reads. Run one
+    /// worker at a time.
+    pub pool_phase: Function,
+    /// The pool scan's call of the entity bounds getter (`lea rax,
+    /// [rcx+0x70]; ret`, at [`TitleGuards::bounds_getter`]), with the
+    /// object's pointer read from the slot unchecked: a slot whose pointer is
+    /// null while streaming out read address 0x70. The getter's own bytes are
+    /// checked before the call is changed.
+    pub bounds_call: CallSite,
+    pub bounds_getter: usize,
+    pub bounds_getter_bytes: [u8; 5],
+    /// The global constants upload (`fn(_, table, buffer)`), which the
+    /// loading screen can reach before ring pool 1 is made: with a table and
+    /// no buffer it takes ring space and stops (int3) on an empty pool.
+    pub early_upload: Function,
+    /// Ring pool 1's base and state, each 0 until the pool is made.
+    pub ring_base: usize,
+    pub ring_state: usize,
+}
+
+/// The title's population density getters (`clancy_hle::population`): four leaf
+/// functions that read one global multiplier and multiply it by the others the
+/// scripts set (`vmovss xmm0, [rip+a]; vmulss xmm0, [rip+b]...; ret`), returned in
+/// `xmm0`. Each is detoured and its result scaled by the crowd or traffic option.
+#[derive(Debug, Clone, Copy)]
+pub struct Population {
+    /// Ambient pedestrians.
+    pub peds: Function,
+    /// Pedestrians of scenarios (people standing, sitting, working at places).
+    pub scenario_peds: Function,
+    /// Vehicles on the roads.
+    pub road_vehicles: Function,
+    /// Parked vehicles.
+    pub parked_vehicles: Function,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1831,6 +1898,10 @@ const HOOKS: &[Hooks] = &[Hooks {
         restart_flag_at: 0x248B,
         set_slot: 0x40,
     }),
+    // The world LOD scale (a f32, reset to 1.0 at +0x1df504d and zeroed at
+    // +0x5c7c855) and the metres global it is made into. The latter is
+    // never clobbered: the hold does not write it.
+    lod_scale: Some(LodScale { scale: 0x0A15_E200, metres: 0x06B5_20B0 }),
     copy_back: Some(CopyBack {
         // push rsi, rdi, rbx; sub rsp, 20h.
         view_init: Function { rva: 0x1FE_2E30, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
@@ -2105,6 +2176,24 @@ const HOOKS: &[Hooks] = &[Hooks {
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+    }),
+    title_guards: Some(TitleGuards {
+        // push r15, r14, r13, r12, rsi, rdi, rbp, rbx; sub rsp, 48h.
+        pool_phase: Function { rva: 0x524_7960, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48], rip_relative: &[] },
+        bounds_call: CallSite { rva: 0x50E_7329, bytes: [0xE8, 0xE2, 0x02, 0x00, 0x00] },
+        bounds_getter: 0x50E_7610,
+        bounds_getter_bytes: [0x48, 0x8D, 0x41, 0x70, 0xC3],
+        // push r14, rsi, rdi, rbp, rbx; sub rsp, 70h.
+        early_upload: Function { rva: 0x4E3_10F0, entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x70], rip_relative: &[] },
+        ring_base: 0x77A_E318,
+        ring_state: 0x77A_E348,
+    }),
+    // vmovss xmm0, [rip+disp32]: the first eight bytes of each; the disp32 at 4.
+    population: Some(Population {
+        peds: Function { rva: 0x4ED_4F00, entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x09, 0xF0, 0x01], rip_relative: &[4] },
+        scenario_peds: Function { rva: 0xE_9F40, entry: &[0xC5, 0xFA, 0x10, 0x05, 0x3C, 0xB9, 0xCE, 0x06], rip_relative: &[4] },
+        road_vehicles: Function { rva: 0x513_F300, entry: &[0xC5, 0xFA, 0x10, 0x05, 0x0C, 0x8A, 0x36, 0x05], rip_relative: &[4] },
+        parked_vehicles: Function { rva: 0x4F5_66A0, entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05], rip_relative: &[4] },
     }),
 }];
 

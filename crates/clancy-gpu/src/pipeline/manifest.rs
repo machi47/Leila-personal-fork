@@ -51,7 +51,11 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 22] = [
+const RUNTIME_ONLY: [&str; 49] = [
+    "CLANCY_OPTION_SCRIPT",
+    "CLANCY_RT_NO_HITS",
+    "CLANCY_SLFG_CAMERA",
+    "CLANCY_HEAP_AHEAD",
     "CLANCY_PRELOAD",
     "CLANCY_KEEP_GRAPHICS_PIPELINES",
     "CLANCY_KEEP_DRAWN_PIPELINES",
@@ -71,6 +75,38 @@ const RUNTIME_ONLY: [&str; 22] = [
     // The title's recording-thread count (`apps/clancy` `subrender`): it does
     // not reach a pipeline's description, so a live A/B of it keeps the manifest.
     "CLANCY_SUBRENDER_WORKERS",
+    // How many mip levels' bytes are kept (`crate::mips`), and the folder the
+    // translated shaders are written to for a look: neither reaches a
+    // pipeline's description, and a run with either set threw the manifest away.
+    "CLANCY_KEPT_MIPS_MB",
+    "CLANCY_SHADER_SAVE",
+    // The DLSS preset NGX is asked for (the launcher asks its default for an
+    // older DLSS picked on the Graphics page): NGX's own work, not the title's
+    // pipelines.
+    "CLANCY_DLSS_PRESET",
+    // The crowd and traffic parts (`clancy_hle::population`): the title's
+    // density getters, no pipeline.
+    "CLANCY_CROWD_DENSITY",
+    "CLANCY_TRAFFIC_DENSITY",
+    // The title's watchdog, the frame pacing, which FSR library loads, where
+    // card memory is placed (alias sharing), the low-latency mode, the frame
+    // generation backend (Streamline or the layer's), the process's priority,
+    // its Games task and the audio lock: none reaches a pipeline's description,
+    // and the launcher's frame generation and pacing choices set some of them,
+    // so a change there threw the warm manifest away and compiled everything
+    // again.
+    "CLANCY_TITLE_WATCHDOG",
+    "CLANCY_EVEN_PACING",
+    "CLANCY_FSR_VERSION",
+    "CLANCY_ALIAS_SHARE",
+    "CLANCY_ALIAS_BYTES",
+    "CLANCY_ANTILAG2",
+    "CLANCY_FG_BACKEND",
+    "CLANCY_PRIORITY",
+    "CLANCY_MMCSS",
+    "CLANCY_AUDIO_LOCK",
+    "CLANCY_KEEP_DISPLAY_ON",
+    "CLANCY_TITLE_GUARDS",
     // The input mapping and button prompts, and the mouse and driving knobs
     // with them: the play launchers set different values of the first four
     // (mnk/pad, keys/xbox/playstation) and of the last two between them, and
@@ -86,6 +122,18 @@ const RUNTIME_ONLY: [&str; 22] = [
     "CLANCY_MOUSE_CAMERA",
     "CLANCY_KEYBOARD_DRIVING",
     "CLANCY_VEHICLE_AUTO_CENTER",
+    // Whether prebuilt ray tracing structures are compacted (`crate::rt`): no pipeline changes.
+    "CLANCY_RT_COMPACT_PREBUILT",
+    "CLANCY_HITCH_MS",
+    // Whether sparse texture heaps are compacted (`crate::mips`): no pipeline changes.
+    "CLANCY_TEXHEAP_COMPACT",
+    "CLANCY_STREAM_PRESSURE",
+    // How long idle host copies and spare heaps are kept on a PC with little
+    // memory (`crate::lowram`): what is kept, not how a pipeline is made.
+    "CLANCY_LOW_RAM",
+    // How the medium performance panel is drawn (`crate::overlay::perf`): the
+    // panel only.
+    "CLANCY_PERF_OVERLAY_STYLE",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CLANCY_PRELOAD_", "CLANCY_LOG_"];
@@ -544,6 +592,16 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
             }
         }
     }
+    // The later switches only when set, as the shader cache keys on them.
+    for name in clancy_shader::LATER_SWITCHES {
+        if let Some(value) = std::env::var_os(name) {
+            let value = value.as_encoded_bytes();
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+            hash.update(&(value.len() as u64).to_le_bytes());
+            hash.update(value);
+        }
+    }
     if clancy_shader::emit::rt_omm() {
         hash.update(b"CLANCY_RT_OMM=1\0");
     }
@@ -681,7 +739,7 @@ mod tests {
             "CLANCY_KEEP_WORLD_LOAD", "CLANCY_QUAD_PREWARM", "CLANCY_QUAD_VARIANT_WAIT", "CLANCY_PIPELINE_BLOBS_MEMORY_MB",
             "CLANCY_PIPELINE_WAIT_MS", "CLANCY_PIPELINE_HOLD_PRIORITY", "CLANCY_WORKER_STACK_MB", "CLANCY_LOG",
             "CLANCY_LOG_FILE", "CLANCY_CARD_TIMES", "CLANCY_INPUT_SCRIPT", "CLANCY_WARM_MANIFEST",
-            "CLANCY_SUBRENDER_WORKERS", "clancy_log", "PATH", "CLANCYX",
+            "CLANCY_SUBRENDER_WORKERS", "CLANCY_LOW_RAM", "clancy_log", "PATH", "CLANCYX",
             "CLANCY_SHADER_REPLACE", "VKD3D_CONFIG", "CLANCY_PRELOADX", "Clancy_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
@@ -767,7 +825,11 @@ mod tests {
     /// shader replacements, or the blobs' own switch.
     #[test]
     fn runtime_knobs_never_name_a_description_input() {
-        let inputs = clancy_shader::SWITCHES.iter().copied().chain(["CLANCY_SHADER_REPLACE", "CLANCY_PIPELINE_BLOBS"]);
+        let inputs = clancy_shader::SWITCHES
+            .iter()
+            .chain(clancy_shader::LATER_SWITCHES)
+            .copied()
+            .chain(["CLANCY_SHADER_REPLACE", "CLANCY_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");

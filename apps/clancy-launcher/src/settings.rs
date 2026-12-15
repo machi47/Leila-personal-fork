@@ -9,6 +9,11 @@ use std::path::Path;
 /// out whether chosen or not; it is read as `auto` once.
 pub const PROMPTS_VERSION: &str = "2";
 
+/// The processor priority switches (`priority`, `mmcss`) are on by default since 1.9; settings
+/// saved before (with no `priority_version`, or an older one) are turned on once, and a choice
+/// made after that stays.
+pub const PRIORITY_VERSION: &str = "1";
+
 /// Every key with its default, in the order they are written.
 pub const DEFAULTS: &[(&str, &str)] = &[
     ("ui_language", ""),
@@ -27,6 +32,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("exposure", "0"),
     ("upscaler", "fsr native"),
     ("fsr_version", "newest"),
+    ("dlss_version", "newest"),
     ("sharpening", "default"),
     ("frame_generation", "off"),
     ("fg_backend", "ngx"),
@@ -40,17 +46,26 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("prompts_version", PROMPTS_VERSION),
     ("ds_triggers", "off"),
     ("sdl_pads", "off"),
+    ("native_keys", "off"),
+    ("native_keys_version", ""),
     ("first_person", "off"),
     ("perf_panel", "off"),
     ("audio_lock", "auto"),
     ("weather_fix", "off"),
     ("cache_dir", ""),
+    ("cache_old_seen", "0"),
     ("rt_omm", "on"),
     ("quality_ultra", "off"),
     ("metrics", "off"),
     ("pipelines_all", "off"),
     ("pipeline_wait", "off"),
+    ("priority", "on"),
+    ("mmcss", "on"),
+    ("priority_version", PRIORITY_VERSION),
     ("mods", "on"),
+    ("store_ultimate", "off"),
+    ("store_vice_city", "off"),
+    ("store_owned", ""),
     ("extra", ""),
     ("reco_version", ""),
     ("driver_dismissed", ""),
@@ -71,7 +86,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
 /// kept by the caller); the language of the launcher and the hidden keys are not touched.
 pub const RESET_KEEPS: &[&str] =
-    &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "prompts_version"];
+    &["ui_language", "game_dir", "last_tab", "nv_heap", "nv_heap_crash", "update_check", "saves_import", "crash_seen", "prompts_version", "priority_version"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -103,6 +118,7 @@ impl Settings {
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
         let mut prompts_version = None;
+        let mut priority_version = None;
         for line in text.lines() {
             let line = line.trim_start_matches('\u{feff}');
             let Some((key, value)) = line.split_once('=') else { continue };
@@ -113,6 +129,9 @@ impl Settings {
             if key == "prompts_version" {
                 prompts_version = Some(value.trim());
             }
+            if key == "priority_version" {
+                priority_version = Some(value.trim());
+            }
             s.set(key, value.trim());
         }
         // Written before 1.7.4 (see [`PROMPTS_VERSION`]): `xbox`, the old default, becomes `auto`.
@@ -121,6 +140,12 @@ impl Settings {
                 s.set("prompts", "auto");
             }
             s.set("prompts_version", PROMPTS_VERSION);
+        }
+        // Saved before 1.9: the priority switches, off then by default, are turned on once.
+        if priority_version != Some(PRIORITY_VERSION) {
+            s.set("priority", "on");
+            s.set("mmcss", "on");
+            s.set("priority_version", PRIORITY_VERSION);
         }
         s
     }
@@ -184,6 +209,19 @@ mod tests {
         assert_eq!(s.get("prompts"), "auto");
         s.set("prompts", "xbox");
         assert_eq!(Settings::parse(&s.text()).get("prompts"), "xbox");
+    }
+
+    #[test]
+    fn the_priority_switches_are_turned_on_once_for_a_file_from_before() {
+        // Before 1.9 both were off by default and always written.
+        let old = Settings::parse("priority = off\r\nmmcss = off\r\n");
+        assert!(old.on("priority") && old.on("mmcss"));
+        assert_eq!(old.get("priority_version"), PRIORITY_VERSION);
+        // Turned off since: kept.
+        let mut s = Settings::default();
+        assert!(s.on("priority") && s.on("mmcss"));
+        s.set("priority", "off");
+        assert!(!Settings::parse(&s.text()).on("priority"));
     }
 
     #[test]

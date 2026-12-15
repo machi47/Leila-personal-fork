@@ -1,11 +1,14 @@
 //! XStore as an offline console answers it: the game's own licence is
-//! local and active (a full, owned game); the user owns no add-ons; what
+//! local and active (a full, owned game); durables are owned only when
+//! listed in `store.owned` (`clancy.toml` / `CLANCY_OWNED`); what
 //! needs the store service (catalog, consumables, purchase and update
 //! pages, collection ids, update checks) fails with the documented store
 //! network error.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::collections::HashSet;
 use std::ffi::{c_char, c_void};
+use std::sync::{LazyLock, Mutex};
 
 use super::xasync::{self, AsyncBlock, E_ILLEGAL_METHOD_CALL};
 use super::xgameruntime::{
@@ -141,18 +144,52 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+/// Configured durable store IDs treated as owned offline.
+static OWNED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// Store IDs already logged during this execution (each logged once at info).
+static LOGGED_STORE_IDS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Sets the durable store IDs treated as owned offline.
+pub fn set_owned(owned: Vec<String>) {
+    *OWNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(owned);
+}
+
+fn is_durable_owned(store_id: &String) -> bool {
+    if store_id.is_empty() {
+        return false;
+    }
+    let mut guard = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+    let owned = guard.get_or_insert_with(|| {
+        clancy_core::Config::load()
+            .map(|c| c.store.owned)
+            .unwrap_or_default()
+    });
+    owned.contains(store_id)
+}
+
+/// Durables are owned only when their store ID is in the configured
+/// `store.owned` list (empty by default, so not owned).
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        store_id = text(store_id).unwrap_or_default(),
-        "store: durable not owned"
-    );
-    license_for(false, block)
+    let store_id = text(store_id).unwrap_or_default();
+    let owned = is_durable_owned(&store_id);
+    let first = LOGGED_STORE_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(store_id.clone());
+    if first {
+        tracing::info!(
+            store_id = %store_id,
+            owned,
+            "store: durable license queried"
+        );
+    }
+    license_for(owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
@@ -410,3 +447,86 @@ static VTABLE: Methods<76> = Methods([
     missing::<74> as *const (),              // 0x250
     product_page_ui_async as *const (),      // 0x258
 ]);
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+
+    use super::*;
+
+    /// Serializes tests that mutate process-wide `OWNED` / `LOGGED_STORE_IDS`.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn query_durable_license(store_id: &str) -> Handle {
+        let mut queue = std::ptr::null();
+        assert_eq!(xasync::XTaskQueueCreate(0, 0, &mut queue), S_OK);
+        let mut block = Box::new(AsyncBlock {
+            queue,
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        });
+        let id = CString::new(store_id).expect("store id without NUL");
+        assert_eq!(
+            license_for_durables_async(&OBJECT, handle(&CONTEXT), id.as_ptr(), &mut *block),
+            S_OK
+        );
+        assert_eq!(xasync::XAsyncGetStatus(&mut *block, true), S_OK);
+        let mut license = std::ptr::null();
+        assert_eq!(license_result(&OBJECT, &mut *block, &mut license), S_OK);
+        xasync::XTaskQueueCloseHandle(queue);
+        license
+    }
+
+    #[test]
+    fn durable_license_is_invalid_when_owned_list_is_empty() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_owned(Vec::new());
+        let license = query_durable_license("9NBLGGH4R2V6");
+        assert_eq!(license, handle(&INVALID));
+        assert!(!is_license_valid(&OBJECT, license));
+    }
+
+    #[test]
+    fn durable_license_is_valid_when_store_id_is_in_owned_list() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_owned(vec!["9NBLGGH4R2V6".to_owned(), "9P1234567890".to_owned()]);
+        let license = query_durable_license("9NBLGGH4R2V6");
+        assert_eq!(license, handle(&VALID));
+        assert!(is_license_valid(&OBJECT, license));
+    }
+
+    #[test]
+    fn durable_license_is_invalid_when_store_id_is_not_in_owned_list() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_owned(vec!["9NBLGGH4R2V6".to_owned()]);
+        let license = query_durable_license("9OTHER000000");
+        assert_eq!(license, handle(&INVALID));
+        assert!(!is_license_valid(&OBJECT, license));
+    }
+
+    #[test]
+    fn is_license_valid_accepts_only_valid_handle() {
+        assert!(is_license_valid(&OBJECT, handle(&VALID)));
+        assert!(!is_license_valid(&OBJECT, handle(&INVALID)));
+        assert!(!is_license_valid(&OBJECT, std::ptr::null()));
+        assert!(!is_license_valid(&OBJECT, handle(&CONTEXT)));
+    }
+
+    #[test]
+    fn queried_store_ids_are_tracked_once_in_dedup_set() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        LOGGED_STORE_IDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        set_owned(vec!["9DEDUP000001".to_owned()]);
+        let _ = query_durable_license("9DEDUP000001");
+        let _ = query_durable_license("9DEDUP000001");
+        let _ = query_durable_license("9DEDUP000002");
+        let logged = LOGGED_STORE_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(logged.len(), 2);
+        assert!(logged.contains("9DEDUP000001"));
+        assert!(logged.contains("9DEDUP000002"));
+    }
+}

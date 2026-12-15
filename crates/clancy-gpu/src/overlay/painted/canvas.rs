@@ -6,27 +6,24 @@
 
 use std::cell::RefCell;
 
-/// How much larger the figures (Bahnschrift) are drawn than the size asked.
-pub(crate) const FIGURES: f32 = 1.18;
-
 /// A premultiplied RGBA picture (bytes R, G, B, A).
 pub(crate) struct Canvas {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u8>,
-    /// The face of the texts from here on.
-    pub face: Face,
-    /// The layout's scale (pixels a reference unit): figures up to 21 units are drawn larger.
-    pub k: f32,
 }
 
-/// A text's face: Segoe UI, or Windows' own Bahnschrift, semibold and a little narrow (Segoe UI
-/// where Windows has not got it).
+/// A text's face: Verdana, or one of Windows' own: Bahnschrift semibold and a little narrow
+/// (names and headings), Segoe UI (labels), Bahnschrift at its usual width (figures) and semibold
+/// (a large figure). One Windows has not got gives way to the next ([`Face::instead`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Face {
     #[default]
     Plain,
     Names,
+    Ui,
+    Figures,
+    Large,
 }
 
 impl Face {
@@ -35,14 +32,90 @@ impl Face {
         match self {
             Face::Plain => "Verdana",
             Face::Names => "Bahnschrift SemiBold Condensed",
+            Face::Ui => "Segoe UI",
+            Face::Figures => "Bahnschrift",
+            Face::Large => "Bahnschrift SemiBold",
         }
+    }
+
+    /// The face drawn where Windows has not got this one.
+    fn instead(self) -> Face {
+        match self {
+            Face::Plain | Face::Names | Face::Ui => Face::Plain,
+            Face::Figures | Face::Large => Face::Ui,
+        }
+    }
+
+    /// Whether it is one of Bahnschrift's, which has no letters of some scripts (and which
+    /// Windows does not fill in from another font, as it does for Segoe UI).
+    fn bahnschrift(self) -> bool {
+        matches!(self, Face::Names | Face::Figures | Face::Large)
     }
 }
 
-/// Horizontal placement of a text.
+/// Horizontal placement of a text: from `x`, or ending at it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Align {
     Left,
+    Right,
+}
+
+/// How a text is set by [`Canvas::write`]: its face, its size in pixels (the em), its weight, the
+/// room added after each letter (a share of the size) and whether each figure takes one width (a
+/// live figure keeps its size and place as it changes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Type {
+    pub face: Face,
+    pub size: f32,
+    pub weight: i32,
+    pub tracking: f32,
+    pub tabular: bool,
+}
+
+impl Type {
+    /// This type at `k` times its size.
+    pub fn at(self, k: f32) -> Type {
+        Type { size: self.size * k, ..self }
+    }
+}
+
+/// A text drawn into coverage: its picture's size, how far the pen moved, how far its baseline is
+/// below the picture's top, and one byte a pixel.
+struct Drawn {
+    w: u32,
+    h: u32,
+    advance: f32,
+    ascent: f32,
+    mask: Vec<u8>,
+}
+
+/// How much of the pixel whose middle is at `(px, py)` a rectangle `(x, y, w, h)` with corners
+/// rounded by `r` covers (0 to 1): from the distance to its edge, so edges are smooth.
+pub(crate) fn rounded_cover(px: f32, py: f32, (x, y, w, h): (f32, f32, f32, f32), r: f32) -> f32 {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let qx = (px - (x + w / 2.0)).abs() - (w / 2.0 - r);
+    let qy = (py - (y + h / 2.0)).abs() - (h / 2.0 - r);
+    // (Off the corners' squares, as most of a box is, the distance is straight to a side.)
+    let d = if qx <= 0.0 || qy <= 0.0 { qx.max(qy) - r } else { qx.hypot(qy) - r };
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// How wide `text` set as `t` is, in pixels (the pen's move).
+pub(crate) fn measure(t: Type, text: &str) -> f32 {
+    drawn(t, text).map_or(0.0, |d| d.advance)
+}
+
+/// `text` set as `t`, drawn by this thread's GDI (kept).
+fn drawn(t: Type, text: &str) -> Option<std::rc::Rc<Drawn>> {
+    GDI.with(|g| {
+        let mut g = g.borrow_mut();
+        let g = g.get_or_insert_with(Gdi::new);
+        g.choose(t.face);
+        if g.face.bahnschrift() && !g.covers(text) {
+            g.choose(Face::Ui);
+        }
+        g.cached(t.size, t.weight, t.tracking * t.size, t.tabular, text)
+    })
 }
 
 impl Canvas {
@@ -51,13 +124,11 @@ impl Canvas {
             w,
             h,
             px: vec![0; (w * h * 4) as usize],
-            face: Face::Plain,
-            k: 1.0,
         }
     }
 
     /// `color` at `alpha` over what is there, at one pixel.
-    fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
+    pub fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || alpha <= 0.0 {
             return;
         }
@@ -65,98 +136,118 @@ impl Canvas {
         let i = ((y as u32 * self.w + x as u32) * 4) as usize;
         let keep = 1.0 - a;
         let p = &mut self.px[i..i + 4];
-        p[0] = (f32::from(r) * a + f32::from(p[0]) * keep).round() as u8;
-        p[1] = (f32::from(g) * a + f32::from(p[1]) * keep).round() as u8;
-        p[2] = (f32::from(b) * a + f32::from(p[2]) * keep).round() as u8;
-        p[3] = (255.0 * a + f32::from(p[3]) * keep).round() as u8;
+        // (Rounded by adding a half: `round` is a call where the processor has no instruction
+        // for it.)
+        p[0] = (f32::from(r) * a + f32::from(p[0]) * keep + 0.5) as u8;
+        p[1] = (f32::from(g) * a + f32::from(p[1]) * keep + 0.5) as u8;
+        p[2] = (f32::from(b) * a + f32::from(p[2]) * keep + 0.5) as u8;
+        p[3] = (255.0 * a + f32::from(p[3]) * keep + 0.5) as u8;
     }
 
-    /// `text` in Segoe UI of `size` pixels and `weight` (400 normal, 600 semibold, 700 bold),
-    /// its cell's top at `y`; returns its width.
+    /// `text` set as `t` with its baseline at `baseline`, placed from `x` as `align` says, in
+    /// `color` at `alpha`; returns its width. No halo: for text on a panel's own ground.
     #[allow(clippy::too_many_arguments)]
-    pub fn text(
-        &mut self,
-        x: f32,
-        y: f32,
-        size: f32,
-        weight: i32,
-        color: [u8; 3],
-        alpha: f32,
-        align: Align,
-        text: &str,
-    ) -> f32 {
-        // (Bahnschrift's condensed figures look smaller than Verdana's labels at one size.)
-        let size = if weight >= 600 && size <= 18.0 * self.k {
-            size * FIGURES
-        } else {
-            size
-        };
-        let Some(found) = GDI.with(|g| {
-            let mut g = g.borrow_mut();
-            let g = g.get_or_insert_with(Gdi::new);
-            // (As the settings menu: figures and headings in Bahnschrift, the rest in Verdana.)
-            g.choose(if weight >= 600 {
-                Face::Names
-            } else {
-                self.face
-            });
-            g.cached(size, weight, text)
-        }) else {
+    pub fn write(&mut self, x: f32, baseline: f32, t: Type, color: [u8; 3], alpha: f32, align: Align, text: &str) -> f32 {
+        let Some(d) = drawn(t, text) else {
             return 0.0;
         };
-        let (w, h, mask) = (found.0, found.1, &found.2);
         let x0 = match align {
             Align::Left => x,
+            Align::Right => x - d.advance,
         }
         .round() as i32;
-        // (Bahnschrift's letters sit higher in their cell: the same middle as Segoe UI's.)
-        let lower = if narrow_here(if weight >= 600 {
-            Face::Names
-        } else {
-            self.face
-        }) {
-            size * 0.08
-        } else {
-            0.0
-        };
-        let y0 = (y + lower).round() as i32;
-        // A dark halo first (below and to the right, and a lighter one on the other sides), so that
-        // small text reads over a bright picture and over a grey one (no backdrop).
-        let off = (size / 14.0).round().max(1.0) as i32;
-        for (dx, dy, c, a) in [
-            (off, off, [0u8, 0, 0], 0.80 * alpha),
-            (off, 0, [0u8, 0, 0], 0.55 * alpha),
-            (0, off, [0u8, 0, 0], 0.55 * alpha),
-            (-off, 0, [0u8, 0, 0], 0.30 * alpha),
-            (0, -off, [0u8, 0, 0], 0.30 * alpha),
-            (0, 0, color, alpha),
-        ] {
-            for yy in 0..h {
-                for xx in 0..w {
-                    let m = mask[(yy * w + xx) as usize];
-                    if m > 0 {
-                        self.put(
-                            x0 + xx as i32 + dx,
-                            y0 + yy as i32 + dy,
-                            c,
-                            a * f32::from(m) / 255.0,
-                        );
+        let y0 = (baseline - d.ascent).round() as i32;
+        for yy in 0..d.h {
+            for xx in 0..d.w {
+                let m = d.mask[(yy * d.w + xx) as usize];
+                if m > 0 {
+                    self.put(x0 + xx as i32, y0 + yy as i32, color, alpha * f32::from(m) / 255.0);
+                }
+            }
+        }
+        d.advance
+    }
+
+    /// A rectangle `(x, y, w, h)` with corners rounded by `r`, in `color` at `alpha`, its edges
+    /// smoothed.
+    pub fn round_rect(&mut self, rect: (f32, f32, f32, f32), r: f32, color: [u8; 3], alpha: f32) {
+        let (x, y, w, h) = rect;
+        for py in (y.floor() as i32)..((y + h).ceil() as i32) {
+            for px in (x.floor() as i32)..((x + w).ceil() as i32) {
+                let c = rounded_cover(px as f32 + 0.5, py as f32 + 0.5, rect, r);
+                if c > 0.0 {
+                    self.put(px, py, color, alpha * c);
+                }
+            }
+        }
+    }
+
+    /// The edge of [`Canvas::round_rect`]'s rectangle, `width` pixels inside it.
+    pub fn round_ring(&mut self, rect: (f32, f32, f32, f32), r: f32, width: f32, color: [u8; 3], alpha: f32) {
+        let (x, y, w, h) = rect;
+        let inner = (x + width, y + width, w - 2.0 * width, h - 2.0 * width);
+        // Only the band along the edges: inside it nothing is drawn.
+        let band = r.max(width) + 2.0;
+        for py in (y.floor() as i32)..((y + h).ceil() as i32) {
+            let cy = py as f32 + 0.5;
+            let edge_row = cy < y + band || cy > y + h - band;
+            for px in (x.floor() as i32)..((x + w).ceil() as i32) {
+                let cx = px as f32 + 0.5;
+                if !edge_row && cx > x + band && cx < x + w - band {
+                    continue;
+                }
+                let c = rounded_cover(cx, cy, rect, r) - rounded_cover(cx, cy, inner, (r - width).max(0.0));
+                if c > 0.0 {
+                    self.put(px, py, color, alpha * c);
+                }
+            }
+        }
+    }
+
+    /// A line through `points`, `width` pixels thick with round ends, each piece in its own
+    /// colour (`colours[i]` from `points[i]` to the next) at `alpha`. Where pieces meet, a pixel
+    /// takes the piece that covers it most, so the joins are not drawn twice.
+    pub fn polyline(&mut self, points: &[(f32, f32)], colours: &[[u8; 3]], width: f32, alpha: f32) {
+        if points.len() < 2 {
+            return;
+        }
+        let reach = width / 2.0 + 1.0;
+        let x0 = points.iter().map(|p| p.0).fold(f32::MAX, f32::min) - reach;
+        let y0 = points.iter().map(|p| p.1).fold(f32::MAX, f32::min) - reach;
+        let x1 = points.iter().map(|p| p.0).fold(f32::MIN, f32::max) + reach;
+        let y1 = points.iter().map(|p| p.1).fold(f32::MIN, f32::max) + reach;
+        let (ox, oy) = (x0.floor().max(0.0) as i32, y0.floor().max(0.0) as i32);
+        let (bw, bh) = (
+            ((x1.ceil() as i32).min(self.w as i32) - ox).max(0) as usize,
+            ((y1.ceil() as i32).min(self.h as i32) - oy).max(0) as usize,
+        );
+        let mut best = vec![(0.0f32, [0u8; 3]); bw * bh];
+        for (i, pair) in points.windows(2).enumerate() {
+            let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
+            let colour = colours.get(i).copied().unwrap_or([255, 255, 255]);
+            let (sx0, sx1) = ((ax.min(bx) - reach).floor() as i32, (ax.max(bx) + reach).ceil() as i32);
+            let (sy0, sy1) = ((ay.min(by) - reach).floor() as i32, (ay.max(by) + reach).ceil() as i32);
+            let (dx, dy) = (bx - ax, by - ay);
+            let long = (dx * dx + dy * dy).max(1e-6);
+            for py in sy0.max(oy)..sy1.min(oy + bh as i32) {
+                for px in sx0.max(ox)..sx1.min(ox + bw as i32) {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let t = (((cx - ax) * dx + (cy - ay) * dy) / long).clamp(0.0, 1.0);
+                    let d = (cx - ax - t * dx).hypot(cy - ay - t * dy);
+                    let c = (width / 2.0 + 0.5 - d).clamp(0.0, 1.0);
+                    let at = &mut best[(py - oy) as usize * bw + (px - ox) as usize];
+                    if c > at.0 {
+                        *at = (c, colour);
                     }
                 }
             }
         }
-        w as f32
+        for (i, &(c, colour)) in best.iter().enumerate() {
+            if c > 0.0 {
+                self.put(ox + (i % bw) as i32, oy + (i / bw) as i32, colour, alpha * c);
+            }
+        }
     }
-}
-
-/// Whether this thread's GDI draws `face` in one of Bahnschrift's.
-fn narrow_here(face: Face) -> bool {
-    face != Face::Plain
-        && GDI.with(|g| {
-            g.borrow()
-                .as_ref()
-                .is_some_and(|g| g.found.get(&face) == Some(&true))
-        })
 }
 
 fn is_digit(unit: u16) -> bool {
@@ -186,8 +277,9 @@ struct Gdi {
     /// The face of the texts now, and which of the narrow ones Windows has (each asked once).
     face: Face,
     found: std::collections::HashMap<Face, bool>,
-    /// Texts drawn before (labels repeat every picture; numbers often do).
-    cache: std::collections::HashMap<(Face, u32, i32, String), std::rc::Rc<(u32, u32, Vec<u8>)>>,
+    /// Texts drawn before (labels repeat every picture; numbers often do), by face, size, weight,
+    /// room after each letter (quarter pixels), whether figures are tabular, and text.
+    cache: std::collections::HashMap<(Face, u32, i32, u32, bool, String), std::rc::Rc<Drawn>>,
 }
 
 impl Drop for Gdi {
@@ -240,21 +332,43 @@ impl Gdi {
     }
 
     /// The face for the texts from here on: `face` if Windows gives it (it gives another for a
-    /// name it has not got, which is asked back), else Segoe UI.
+    /// name it has not got, which is asked back), else the one it gives way to.
     fn choose(&mut self, face: Face) {
         use windows_sys::Win32::Graphics::Gdi::GetTextFaceW;
-        if face != Face::Plain && !self.found.contains_key(&face) {
-            self.face = face;
-            self.font(20.0, 400);
-            let mut name = [0u16; 64];
-            // SAFETY: our DC, with the font just selected; the buffer and its length.
-            let n = unsafe { GetTextFaceW(self.dc, name.len() as i32, name.as_mut_ptr()) };
-            let got = String::from_utf16_lossy(&name[..(n.max(0) as usize).min(name.len())]);
-            self.found
-                .insert(face, got.trim_end_matches('\0') == face.name());
+        let mut face = face;
+        while face != Face::Plain {
+            if !self.found.contains_key(&face) {
+                self.face = face;
+                self.font(20.0, 400);
+                let mut name = [0u16; 64];
+                // SAFETY: our DC, with the font just selected; the buffer and its length.
+                let n = unsafe { GetTextFaceW(self.dc, name.len() as i32, name.as_mut_ptr()) };
+                let got = String::from_utf16_lossy(&name[..(n.max(0) as usize).min(name.len())]);
+                self.found
+                    .insert(face, got.trim_end_matches('\0') == face.name());
+            }
+            if self.found.get(&face) == Some(&true) {
+                break;
+            }
+            face = face.instead();
         }
-        let here = self.found.get(&face) == Some(&true);
-        self.face = if here { face } else { Face::Plain };
+        self.face = face;
+    }
+
+    /// Whether the face chosen has a letter for each of `text`'s.
+    fn covers(&mut self, text: &str) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{GGI_MARK_NONEXISTING_GLYPHS, GetGlyphIndicesW};
+        if text.is_ascii() {
+            return true;
+        }
+        self.font(20.0, 400);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut glyphs = vec![0u16; wide.len()];
+        // SAFETY: our DC with a font of ours; the string, its length and room for as many glyphs.
+        let n = unsafe {
+            GetGlyphIndicesW(self.dc, wide.as_ptr(), wide.len() as i32, glyphs.as_mut_ptr(), GGI_MARK_NONEXISTING_GLYPHS)
+        };
+        n as usize == wide.len() && !glyphs.contains(&0xFFFF)
     }
 
     fn font(&mut self, size: f32, weight: i32) {
@@ -332,12 +446,16 @@ impl Gdi {
         &mut self,
         size: f32,
         weight: i32,
+        extra: f32,
+        tabular: bool,
         text: &str,
-    ) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
+    ) -> Option<std::rc::Rc<Drawn>> {
         let key = (
             self.face,
             (size * 4.0).round() as u32,
             weight,
+            (extra.max(0.0) * 4.0).round() as u32,
+            tabular,
             text.to_owned(),
         );
         if let Some(found) = self.cache.get(&key) {
@@ -346,13 +464,14 @@ impl Gdi {
         if self.cache.len() > 2000 {
             self.cache.clear();
         }
-        let made = std::rc::Rc::new(self.draw(size, weight, text)?);
+        let made = std::rc::Rc::new(self.draw(size, weight, extra, tabular, text)?);
         self.cache.insert(key, made.clone());
         Some(made)
     }
 
-    /// The text's coverage, one byte a pixel: (width, height, mask).
-    fn draw(&mut self, size: f32, weight: i32, text: &str) -> Option<(u32, u32, Vec<u8>)> {
+    /// The text's coverage, one byte a pixel, `extra` pixels added after each letter, its figures
+    /// one width each if `tabular` (Verdana's semibold ones always).
+    fn draw(&mut self, size: f32, weight: i32, extra: f32, tabular_asked: bool, text: &str) -> Option<Drawn> {
         use windows_sys::Win32::Graphics::Gdi::*;
         if self.dc.is_null() || self.bits.is_null() || text.is_empty() {
             return None;
@@ -361,11 +480,19 @@ impl Gdi {
         self.font(size.round() * times as f32, weight);
         let wide: Vec<u16> = text.encode_utf16().collect();
         let mut sz = windows_sys::Win32::Foundation::SIZE::default();
+        let extra_large = (extra * times as f32).round() as i32;
         // SAFETY: our DC, its DIB's memory (bw x bh x 4 bytes), the string and its length.
         unsafe {
+            SetTextCharacterExtra(self.dc, extra_large);
+            let mut metrics: TEXTMETRICW = std::mem::zeroed();
+            GetTextMetricsW(self.dc, &mut metrics);
             GetTextExtentPoint32W(self.dc, wide.as_ptr(), wide.len() as i32, &mut sz);
-            let places =
-                (self.face == Face::Plain && tabular(weight, &wide)).then(|| self.places(&wide));
+            let even = if tabular_asked {
+                wide.iter().any(|&u| is_digit(u)) && !wide.iter().any(|u| (0xD800..0xE000).contains(u))
+            } else {
+                self.face == Face::Plain && tabular(weight, &wide)
+            };
+            let places = even.then(|| self.places(&wide));
             if let Some((_, total)) = &places {
                 sz.cx = *total as i32;
             }
@@ -391,6 +518,10 @@ impl Gdi {
                 TextOutW(self.dc, 0, 0, wide.as_ptr(), wide.len() as i32);
             }
             GdiFlush();
+            SetTextCharacterExtra(self.dc, 0);
+            // (The room after the last letter is not the text's.)
+            let advance = (sz.cx - extra_large).max(0) as f32 / times as f32;
+            let ascent = metrics.tmAscent as f32 / times as f32;
             let mut sum = vec![0u32; (w * h) as usize];
             for row in 0..lh {
                 for col in 0..lw {
@@ -405,7 +536,7 @@ impl Gdi {
                 .iter()
                 .map(|&v| ((v as f32 / whole).powf(0.8) * 255.0).round() as u8)
                 .collect();
-            Some((w, h, mask))
+            Some(Drawn { w, h, advance, ascent, mask })
         }
     }
 }

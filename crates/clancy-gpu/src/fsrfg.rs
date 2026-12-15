@@ -368,10 +368,21 @@ pub(crate) fn wrap(
 /// context, whose handle is the user context.
 unsafe extern "C" fn generation_callback(params: *mut Header, context: *mut c_void) -> u32 {
     let Some(api) = ffx::api(ffx::Library::Amd) else { return ffx::ERROR };
+    if device_lost().is_some() {
+        return ffx::ERROR;
+    }
     let mut handle: ffx::Context = context;
     // SAFETY: the runtime's description and a live context of ours (the
     // swap chain is told to stop calling before it is destroyed).
     unsafe { (api.dispatch)(&mut handle, params) }
+}
+
+/// Why the host device is gone, if it is. The runtime is not called then:
+/// it makes its objects of the device, gets none back, and calls through
+/// them (an access violation reading 0 in AMD's frame generation, which
+/// then stood in the crash report in place of the device's removal).
+fn device_lost() -> Option<String> {
+    crate::descriptor::host::device_removed()
 }
 
 /// The planes the layer draws over the title's picture (its interface),
@@ -644,6 +655,12 @@ impl Context {
         flags: u32,
     ) -> Result<Context, String> {
         let api = ffx::api(library).ok_or("no FidelityFX runtime")?;
+        if let Some(why) = device_lost() {
+            return Err(format!("the host device is gone ({why})"));
+        }
+        if size.contains(&0) || render.contains(&0) {
+            return Err(format!("no context for an empty picture ({size:?}, inputs of at most {render:?})"));
+        }
         // One creation, with the chain made anew for it: the version of the headers, the
         // pinned version if any (`CLANCY_FSR_FG_VERSION`), the backend.
         let create = |pin: Option<u64>| -> Result<(u32, ffx::Context), String> {
@@ -691,6 +708,9 @@ impl Context {
     /// Err: the call that failed and its code.
     pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
         let api = ffx::api(self.library).ok_or("no FidelityFX runtime")?;
+        if let Some(why) = device_lost() {
+            return Err(format!("the host device is gone ({why})"));
+        }
         let frame = self.next.fetch_add(1, Relaxed);
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
         let mut handle = self.handle;

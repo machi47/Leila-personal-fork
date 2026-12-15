@@ -625,6 +625,9 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             line(l);
         }
     }
+    if to_file && let Some(read) = READ_FAILED.get() {
+        line(format!("  the read that failed: {read}"));
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -1010,6 +1013,15 @@ fn module_and_offset(address: usize) -> Option<(String, usize)> {
     let path = String::from_utf16_lossy(path_name(&path, len as usize));
     let name = path.rsplit('\\').next().unwrap_or(&path);
     Some((name.to_owned(), address - module as usize))
+}
+
+/// The first read of the title's files that failed for good in this run ([`read_failed`]).
+static READ_FAILED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// A read of the title's files failed for good: `what` says the file, the place and why. The
+/// title ends itself soon after, and its crash report then says it.
+pub fn read_failed(what: String) {
+    let _ = READ_FAILED.set(what);
 }
 
 /// For an end of the title whose cause is known (`hooks::known_end`), the

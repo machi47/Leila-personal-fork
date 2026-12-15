@@ -36,12 +36,19 @@ code came from:
 - Pull requests to larp (https://github.com/larpcity/larp) not merged there,
   carried here: #3531 (idle LDS reads of the water patch culling and the plane
   shot, by BeegSchmooze, carrying vanya890's #2404 and #2410), #3828 (the XMA
-  frame cursor, by ZerefDragnee1l) and #2458 (XMA decoding on two threads,
-  CLANCY_XMA_WORKERS, by larping-clanker). GPL-3.0-or-later.
-- VODKA (https://github.com/skuza-oss/vodka), by skuza, GPL-3.0-or-later: the
-  background CPU-speed opt-out (EcoQoS), the streamed textures' heaps kept
-  apart by size (CLANCY_TEXHEAP_SIZED) and the idle spare card heap released
-  (CLANCY_SPARE_TRIM).
+  frame cursor, by ZerefDragnee1l), #2458 (XMA decoding on two threads,
+  CLANCY_XMA_WORKERS, by larping-clanker) and #5691 (the streamed textures'
+  heaps compacted, CLANCY_TEXHEAP_COMPACT, and the streaming pool's elastic
+  budget, by MrHumanRebel, with IdoSoIam's fix of the pressure that stayed up
+  and Gevroska's fix of a piece's last release). GPL-3.0-or-later.
+- Changes from larp's main (https://github.com/larpcity/larp, v1.4-rc.1),
+  carried here: #6282 (an integrated GPU's pool budget by its memory budget,
+  by ExzoTikStyle), #6164 (the sun shadow tile count replacement, by
+  lysergia25), #6475 (no replacement shader keeps a function out of line, by
+  Yahia Kemari), and #6611, #6458, #6453 and #6457 (DLSS preset K on RTX 20
+  and 30 cards, the world's load pipelines kept by commit headroom, draws
+  counted per list, mip handles' textures made ahead of the drain, by
+  Dr.Jumbled). GPL-3.0-or-later.
 - The weather fix (crates/clancy-hle/src/weather.rs, the `weather_fix`
   option), carried from larp: after lowbit's ps5-gta6-weather (GPL-3.0,
   ported by boludoz), FIocker's single-hook form, and sov87's larp-weather-fix
@@ -56,6 +63,13 @@ code of it is here.
 Third-party code with its own notices: D3D12 Memory Allocator
 (crates/clancy-gpu/d3d12ma, MIT, AMD) and NVIDIA Image Scaling
 (crates/clancy-gpu/src/nis, MIT, NVIDIA); their license files are beside them.
+The launcher's font is Barlow (apps/clancy-launcher/assets/fonts, SIL Open
+Font License 1.1, by The Barlow Project Authors; OFL.txt is beside it).
+
+Fetched by the launcher on the player's computer, not in Clancy's zip:
+truekeys (https://github.com/FiveNine/truekeys), by FiveNine, GPL-3.0, for the
+native keyboard and mouse controls (its release's files and licences are kept
+in bin\truekeys; apps/clancy-launcher/src/nativekeys.rs runs its installer).
 
 Changes in this tree were made with Claude Code (https://claude.com/claude-code).
 

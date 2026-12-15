@@ -2080,18 +2080,57 @@ impl Mine {
     }
 }
 
+/// Entry `e` answers records of `generation` no more, if it did.
+fn stop_answering(e: &Entry, generation: u32) {
+    let key = e.key.load(Acquire);
+    if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
+        moved_now();
+        count(N::Cleared);
+    }
+}
+
 /// The title released a resource whose views were table entries
 /// (`super::forget`): entry `i`'s view of `generation` answers no more.
-/// Called with the view table locked.
-pub(crate) fn forgot(i: u32, generation: u32) {
+/// Called with the view table locked; true when the entry is made, its kept
+/// view then to be let go by [`let_go_released`] once that lock is let go.
+pub(crate) fn forgot(i: u32, generation: u32) -> bool {
     count(N::Releases);
-    if let Some(e) = entry_made(i) {
-        let key = e.key.load(Acquire);
-        if answers(key, generation) && e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_ok() {
-            moved_now();
-            count(N::Cleared);
+    let Some(e) = entry_made(i) else {
+        return false;
+    };
+    stop_answering(e, generation);
+    true
+}
+
+/// The kept views of the entries a release ended ([`forgot`]), let go now
+/// rather than at a sweep [`IDLE_FRAMES`] later: each held its host copy (a
+/// texture's, on the card) all that time. Called with the view table's lock
+/// let go: a making ([`take_kept`]) locks it while it holds an entry's. An
+/// entry made again since, for a later generation, is left alone.
+pub(crate) fn let_go_released(entries: &[(u32, u32)]) {
+    let mut ended = Vec::new();
+    for &(i, generation) in entries {
+        let Some(e) = entry_made(i) else { continue };
+        let mut held = e.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if held.as_ref().is_none_or(|kept| (kept.key >> 32) as u32 & !TEXTURE != generation) {
+            continue;
         }
+        // A key given since the table's lock was let go: cleared too.
+        stop_answering(e, generation);
+        e.used.store(0, Relaxed);
+        // Its key cleared, then its place: it answers no more, and ends.
+        e.view.store(std::ptr::null_mut(), Release);
+        let Some(kept) = held.take() else { continue };
+        // Under the entry's lock, as a making inserts its range.
+        if kept.range.is_some()
+            && let Some(ranged) = RANGED.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            ranged.remove(i);
+        }
+        count(N::LetGo);
+        ended.push(Ended::Kept(kept));
     }
+    retire_all(ended);
 }
 
 /// Whether `view` is one the title made of no resource: a null view of its

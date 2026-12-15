@@ -1,0 +1,80 @@
+# Every 15 minutes: the supporters list the launcher shows (donors.txt on the
+# `donors` branch), from the donation page's messages (tools/donors.py).
+# Needs the repository secrets LIVEPIX_CLIENT_ID and LIVEPIX_CLIENT_SECRET.
+# GitHub may hold back or skip a scheduled run, so an issue opened or commented
+# on makes the list too, at most once in 10 minutes (the job runs main's code
+# alone: what a comment says is never read). Actions > donors > Run workflow
+# makes it at once.
+name: donors
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: donors
+  cancel-in-progress: false
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Skip when the list was made in the last 10 minutes
+        id: gate
+        if: github.event_name == 'issues' || github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only runs that made the list count (a skipped one ends in success too).
+          ids=$(gh run list -R "$GITHUB_REPOSITORY" --workflow donors.yml --status success --limit 10 \
+            --json databaseId,createdAt --jq '.[] | select((now - (.createdAt | fromdateiso8601)) < 600) | .databaseId')
+          for id in $ids; do
+            made=$(gh run view "$id" -R "$GITHUB_REPOSITORY" --json jobs \
+              --jq '[.jobs[].steps[] | select(.name == "Make the list" and .conclusion == "success")] | length')
+            if [ "${made:-0}" -gt 0 ]; then
+              echo "skip=1" >> "$GITHUB_OUTPUT"
+              echo "the list was made by run $id in the last 10 minutes: skipped"
+              exit 0
+            fi
+          done
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != '1'
+        with:
+          sparse-checkout: tools
+      - name: Make the list
+        if: steps.gate.outputs.skip != '1'
+        env:
+          LIVEPIX_CLIENT_ID: ${{ secrets.LIVEPIX_CLIENT_ID }}
+          LIVEPIX_CLIENT_SECRET: ${{ secrets.LIVEPIX_CLIENT_SECRET }}
+        run: python3 tools/donors.py "$RUNNER_TEMP/donors.txt"
+      - name: Publish it when it changed
+        if: steps.gate.outputs.skip != '1'
+        run: |
+          set -e
+          cd "$RUNNER_TEMP"
+          git init -q site && cd site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          url="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          if git fetch -q --depth 1 "$url" donors 2>/dev/null; then
+            git checkout -q FETCH_HEAD
+            if diff -q <(grep -v '^#' donors.txt) <(grep -v '^#' ../donors.txt) >/dev/null; then
+              echo "no change"; exit 0
+            fi
+          else
+            git checkout -q --orphan donors
+          fi
+          cp ../donors.txt donors.txt
+          git add donors.txt
+          git commit -q -m "Supporters list"
+          git push -q "$url" HEAD:refs/heads/donors

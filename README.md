@@ -8,6 +8,9 @@ card. Where the code came from is in [NOTICE](NOTICE).
 
 > 🇧🇷 **[Guia em português (instalar e jogar)](README.pt-BR.md)**
 
+> **Discord:** [discord.gg/CTUvmvEMRu](https://discord.gg/CTUvmvEMRu): help, news and the
+> community, in English and Portuguese. Support Clancy: [livepix.gg/ka1qux](https://livepix.gg/ka1qux).
+
 > **This repository contains no game files, code or assets.** You need your
 > own copy of the game. The project is not affiliated with or endorsed by the
 > game's developer or publisher.
@@ -21,8 +24,8 @@ card. Where the code came from is in [NOTICE](NOTICE).
 > [Step 4](#step-4---nvidia-cards-only-raise-the-drivers-shader-heap).
 
 <p align="center">
-  <img src="docs/images/launcher-en-1.png" width="49%" alt="The launcher: game folder and status">
-  <img src="docs/images/launcher-en-3.png" width="49%" alt="The launcher: quality options">
+  <img src="docs/images/launcher-en-1.png" width="49%" alt="The launcher: Home">
+  <img src="docs/images/launcher-en-2.png" width="49%" alt="The launcher: Graphics, with the profiles">
 </p>
 
 ## Contents
@@ -76,7 +79,7 @@ NVIDIA cards) NVIDIA for you at its first open
 |---|---|---|
 | `bin\D3D12\` | `D3D12Core.dll`, `d3d12SDKLayers.dll` (Agility SDK 1.620.2), **required** | [`Microsoft.Direct3D.D3D12` on nuget.org](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2), `build/native/bin/x64` |
 | `bin\fsr\` | AMD FidelityFX DLLs (`amd_fidelityfx_loader_dx12.dll` and the others), optional | [FidelityFX SDK, `signedbin`](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/main/Kits/FidelityFX/signedbin) |
-| `bin\dlss\` | NVIDIA DLSS 310.9.16 (`nvngx_dlss.dll`, `nvngx_dlssg.dll`), optional, NVIDIA RTX cards only | [NVIDIA/DLSS on GitHub](https://github.com/NVIDIA/DLSS/tree/v310.9.16/lib/Windows_x86_64/rel) |
+| `bin\dlss\` | NVIDIA DLSS 310.9.16 (`nvngx_dlss.dll`, `nvngx_dlssg.dll`, `nvngx_dlssd.dll`), optional, NVIDIA RTX cards only | [NVIDIA/DLSS on GitHub](https://github.com/NVIDIA/DLSS/tree/v310.9.16/lib/Windows_x86_64/rel) |
 
 Without the FSR DLLs the game's own anti-aliasing is used; without the DLSS
 DLLs a DLSS choice falls back to the same FSR mode.
@@ -87,7 +90,9 @@ No programming, no building: about 10 minutes of your time, plus one longer
 wait the first time the game starts.
 
 **Before you start, you need:**
-- Windows 10 or 11 (64-bit) and a graphics card with DirectX 12 (8 GB or more).
+- Windows 10 or 11 (64-bit) and a **DirectX 12 Ultimate** graphics card with 8 GB or more:
+  AMD RX 6000 or newer, NVIDIA GTX 16 or RTX 20 or newer, or Intel Arc. Older cards (RX
+  400/500/5000, GTX 10 and before) cannot run the game: it uses mesh shaders.
 - **Your own copy of the game**: the folder that has `game_scarlett_master.exe`
   in it. Clancy does not include the game.
 - About 3 GB free on the disk where you put Clancy (it keeps a shader cache
@@ -119,7 +124,7 @@ file is the genuine one (its digital signature and its fingerprint):
 | NVIDIA DLSS (NVIDIA RTX cards only; skipped on other cards) | NVIDIA (GitHub) | Recommended on RTX |
 
 Answer **Yes**: the download runs inside the window and it tells you when it
-is done (about 95 MB, only once). The *Get it* buttons on the **Status** panel
+is done (about 120 MB, 240 MB on an NVIDIA card, only once). The *Get it* buttons on the **Status** panel
 fetch a file again one at a time.
 
 ### Step 4 - NVIDIA cards only: raise the driver's shader heap
@@ -146,11 +151,12 @@ AMD and Intel cards skip this step.
 In the Clancy Launcher window (`Clancy Launcher.exe`; `Clancy.cmd` opens it
 too):
 
-1. On the **Game** page, press **Browse...** and select the folder of your
+1. On the **Home** page, press **Browse...** and select the folder of your
    copy of the game (the one with `game_scarlett_master.exe`).
 2. Look at the **Status** panel: every line should have a **green dot**. A
-   *Get it* button next to a red line installs what is missing.
-3. Pick the language at the top right if you like (English / Portugues).
+   *Get it* button next to a red line installs what is missing. A graphics
+   card that cannot run the game (no mesh shaders) is said there too.
+3. Pick the launcher's language on the **Support** page if you like.
 
 ### Step 6 - Play
 
@@ -171,10 +177,12 @@ repository.
 
 ### Good to know
 
-- **Recommended settings** (Game page): the launcher reads the graphics card's
-  memory, the screen and the RAM and suggests the output resolution, the FSR
-  mode, the frame-rate cap and the texture detail; nothing changes unless you
-  accept. A new folder asks once, at its first open.
+- **Recommended settings** (Home page): the launcher reads the graphics card's
+  memory, the screen, the RAM and the processor and suggests the output
+  resolution, the upscaler mode, the frame-rate cap, the texture detail and
+  the pedestrian and traffic density; nothing changes unless you accept. A new
+  folder asks once, at its first open. **Graphics > Profile** sets the whole
+  picture at once (*Light*, *Balanced*, *High*), listing every change first.
 - **F10** in the game opens Clancy's menu (picture, controls, frame rate);
   **F9** shows the performance panel: the frame rate, the size the game
   renders at and the output's, the upscaler and the game's and the PC's RAM;
@@ -187,13 +195,14 @@ repository.
   reflections, mirrors...) are still untested: changing them while playing
   can spoil the picture or the frame rate; restart the game after one.
 - Your saves stay in the Clancy folder (`data\`). **Updates:** the launcher
-  looks for a newer release when it opens; *Tools > Updates* downloads it,
+  looks for a newer release when it opens; *Support > This launcher* downloads it,
   checks its SHA-256 and installs it over the folder (saves, settings, cache
   and the DLLs stay). Releases are numbered (`v1.1.0`, ...); the version is in
   the window's header and in `VERSION`. (From v1.0.0, the first release,
   extract the new zip over the old folder once.)
-- Something wrong? On the **Tools** page, *Logs for a bug report* > **Make zip**, and attach
-  it to an [issue](https://github.com/ka1qux/clancy-larp/issues).
+- Something wrong? On the **Support** page, *Logs for a bug report* > **Make zip**, and attach
+  it to an [issue](https://github.com/ka1qux/clancy-larp/issues). The same page shows the
+  game's last crash with what to try for its kind.
 
 ## What is clancy.exe?
 
@@ -209,39 +218,35 @@ game without the launcher ([Running without the launcher](#running-without-the-l
 
 ## The launcher
 
-`Clancy Launcher.exe` (a native Windows program, no script) opens a dark window in English or Portuguese (the picker is at
-the top right) with six pages in a side list (`Ctrl+1` to `Ctrl+6`). Each
-option is a card with a line of help, the lists show plain names (the values
-saved are the layer's own), and the window scales sharply at 125-200 %
-Windows scaling. The Quality page has presets (*Best picture*, *Balanced*,
-*Most FPS*), the Tools page a *Default options* reset, and the launcher opens
-on the page used last. Its choices are kept in `launcher.ini` beside it.
-Those the in-game F10 menu also has (upscaler and its mode, sharpening, frame
-generation, resolution, exposure, texture detail, window, button icons, input)
-are written into the game's own settings files at each start, so F10 can still
-change them while playing; the rest are passed as `CLANCY_*` variables.
+`Clancy Launcher.exe` (a native Windows program, no script) opens a dark window in eleven
+languages with five pages in the side bar (`Ctrl+1` to `Ctrl+5`) and **PLAY** at the bottom of
+every page. Settings are rows with a line of help; numbers (field of view, scales, distances,
+density) are sliders, two or three choices a segmented control. The window scales sharply at
+125-200 % Windows scaling and opens on the page used last; its choices are kept in
+`launcher.ini` beside it. Those the in-game F10 menu also has are written into the game's own
+settings files, so F10 can still change them while playing; the rest are passed as `CLANCY_*`
+variables.
 
-| Tab | What is in it |
+| Page | What is in it |
 |---|---|
-| **Game** | The game folder, Series X or S, the language of the layer's menus, skipping the intro. A status panel checks the layer, the Agility SDK, FSR, the game folder and the shader cache, with a link to whatever is missing. |
-| **Display** | Borderless / windowed, the render resolution, the picture at the size of the screen, the frame-rate cap, the output (SDR, gamma 2.4, or HDR10, Rec.2100 PQ), exposure. |
-| **Quality** | Presets; FSR native (anti-aliasing only), quality, balanced or performance, or the game's own TAA; FSR version; sharpening; frame generation (FSR 2x, MVFG 2x-4x); texture detail; streaming budget. |
-| **Controls** | Input (auto / mouse and keyboard / pad), sensitivity, inverted Y, button prompts (Xbox / PlayStation / keys), DualSense triggers, first-person view. |
-| **Advanced** | The performance panel from the start, a metrics CSV per run, building every pipeline at the start, the pipeline wait, extra `CLANCY_*` variables. |
-| **Tools** | The logs, saves and settings folders, a zip of the logs for a bug report, clearing the shader cache (asked first), the project page. |
+| **Home** | The game folder, the recommended settings for this PC (graphics card, screen, RAM and processor), Series X or S, the language of the layer's menus, button icons, skipping the intro, and a status panel that checks the layer, the Agility SDK, FSR, DLSS, the graphics card and the shader cache, with a *Get it* next to whatever is missing. *Prepare shaders* compiles ahead the shaders earlier games used. |
+| **Graphics** | Profiles (*Light*, *Balanced*, *High*, *For this PC*); window and monitor, render resolution, frame-rate cap, V-Sync, HDR10, exposure; the upscaler (FSR or DLSS, native to performance), the FSR and DLSS versions (DLSS 310.9.16, 310.5.3 or the lighter 3.7.20), sharpening, frame generation; texture detail and streaming budget; render, grass and texture distance; pedestrian and traffic density; and the game's own F10 options in tabs (best left at the game's values). |
+| **Controls** | Input (auto / mouse and keyboard / pad), first-person view, mouse sensitivity and inverted Y, DualSense triggers, other pads through SDL3. The game's own control options of F10. With the native keyboard and mouse mod on, a key editor: click a key and press the new one. |
+| **Mods** | OptiScaler for frame generation on RTX 20 and 30 cards, the optional native keyboard and mouse controls (truekeys; with it the game does not switch to a controller), and the `mods` folders with each mod's switch. |
+| **Support** | The launcher's language, the last crash with what to try, the logs and saves folders, a logs zip for a bug report, the shader cache (this version and old drivers or cards, the driver's own cache, cleaning), the GPU timeout, updates, the supporters, and the advanced options (diagnostics, audio, ray tracing, pipelines, processor priority, extra `CLANCY_*` variables). |
 
 <details>
-<summary>The other tabs</summary>
+<summary>The other pages</summary>
 
 <p align="center">
-  <img src="docs/images/launcher-en-2.png" width="49%" alt="Display">
+  <img src="docs/images/launcher-en-3.png" width="49%" alt="Graphics: upscaling and card memory">
   <img src="docs/images/launcher-en-4.png" width="49%" alt="Controls">
-  <img src="docs/images/launcher-en-5.png" width="49%" alt="Advanced">
-  <img src="docs/images/launcher-en-6.png" width="49%" alt="Tools">
+  <img src="docs/images/launcher-en-5.png" width="49%" alt="Mods">
+  <img src="docs/images/launcher-en-6.png" width="49%" alt="Support: updates and the advanced options">
 </p>
 <p align="center">
-  <img src="docs/images/launcher-pt-1.png" width="49%" alt="Em português">
-  <img src="docs/images/launcher-pt-3.png" width="49%" alt="Em português: qualidade">
+  <img src="docs/images/launcher-pt-1.png" width="49%" alt="Em português: início">
+  <img src="docs/images/launcher-pt-2.png" width="49%" alt="Em português: gráficos">
 </p>
 </details>
 
@@ -281,8 +286,8 @@ reflection or post-processing passes.
   TAA in motion, at some cost in frame time. FSR 4 is used where the card
   supports it, FSR 3.1 elsewhere.
 - **One anti-aliasing at a time.** While FSR, DLSS or DittoSR runs, the
-  title's own TAA pass is left out, so the picture is not smoothed twice
-  (`CLANCY_KEEP_GAME_TAA=1` keeps it).
+  title takes its FidelityFX path, where its own TAA pass does not run, so
+  the picture is not smoothed twice.
 - **Upscaling** (FSR quality / balanced / performance) renders below the
   output size for more frames per second.
 - **SDR or HDR10.** The F10 menu's *Output* row picks SDR (gamma 2.4) or HDR10
@@ -336,7 +341,7 @@ a lower resolution, or with a slower processor, as more frames a second.
 ## Measuring performance
 
 `CLANCY_METRICS=<file.csv>` (the *Record frame times and memory* box on the
-Advanced tab) writes one line per frame:
+Support page, under Advanced) writes one line per frame:
 
 | Columns | What they hold |
 |---|---|
@@ -430,7 +435,7 @@ files in [docs/launchers](docs/launchers) are ready-made examples.
 | Hitches the first time a place is seen | New pipelines are being made; they are cached for the next time, and those drawn in earlier sessions are kept in memory once made (`CLANCY_KEEP_DRAWN_PIPELINES`, on). *Make every known pipeline at the start* trades a longer start and more memory for fewer hitches. |
 | A PlayStation pad does nothing | Close Steam and DS4Windows, which take the pad. |
 | Out of card memory on an 8-10 GB card | Texture detail one level down and a lower streaming budget. |
-| Something broke | Tools tab > *Make a zip of the logs* (your Windows user name is taken out) and open an issue with it. |
+| Something broke | Support page > *Logs for a bug report* > **Make zip** (your Windows user name is taken out) and open an issue with it. |
 
 ## Documentation
 

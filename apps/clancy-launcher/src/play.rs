@@ -7,12 +7,37 @@ use crate::paths::{GAME_EXE, Layer};
 use crate::settings::Settings;
 use crate::system::{self, RES_SIZES};
 
+/// Known offline store durable IDs offered as direct toggles in the launcher.
+pub const STORE_ID_ULTIMATE_EDITION: &str = "9PN4LLBR8RCH";
+pub const STORE_ID_VICE_CITY_PACK: &str = "9PLVSSH8849X";
+
 pub fn has_fsr(layer: Option<&Layer>) -> bool {
     layer.is_some_and(|l| l.bin.join("fsr").join("amd_fidelityfx_loader_dx12.dll").is_file())
 }
 
+/// The folder of the older DLSS `version` (`deps::DLSS_OLDER`), if its upscaler is there.
+pub fn dlss_older_dir(layer: Option<&Layer>, version: &str) -> Option<PathBuf> {
+    let dir = layer?.bin.join(format!("dlss-{version}"));
+    dir.join("nvngx_dlss.dll").is_file().then_some(dir)
+}
+
 pub fn has_dlss(layer: Option<&Layer>) -> bool {
     layer.is_some_and(|l| l.bin.join("dlss").join("nvngx_dlss.dll").is_file())
+}
+
+/// Whether DLSS answers here: its file, and a card it runs on (`nvidia`) or OptiScaler, which
+/// answers for it on others (its `dxgi.dll` beside `clancy.exe`). Without either the layer has no
+/// upscaler at all where DLSS is asked for, and the game draws at its whole output size: an AMD
+/// card of 8 GB, its settings from a folder with OptiScaler, ran out of memory so.
+pub fn dlss_answers(layer: Option<&Layer>, nvidia: bool) -> bool {
+    has_dlss(layer) && (nvidia || layer.is_some_and(|l| l.bin.join("dxgi.dll").is_file()))
+}
+
+/// Whether every DLSS file is here, Ray Reconstruction's too (fetched with the others since
+/// 1.9): a folder from before shows DLSS as incomplete on the Game page, whose button fetches
+/// what is not there. The upscaler itself needs only [`has_dlss`].
+pub fn has_dlss_all(layer: Option<&Layer>) -> bool {
+    layer.is_some_and(|l| ["nvngx_dlss.dll", "nvngx_dlssd.dll"].iter().all(|n| l.bin.join("dlss").join(n).is_file()))
 }
 
 /// Whether the Streamline backend can be picked: its files here, and DLSS's frame generation
@@ -21,12 +46,19 @@ pub fn streamline_usable(s: &Settings, layer: Option<&Layer>) -> bool {
     has_streamline(layer) && s.get("frame_generation").starts_with("dlss ")
 }
 
-/// A native-size upscaler choice as Series S made quality (+0x2219650: no room at boot).
-pub fn upscaler_for_console(upscaler: &str, series_s: bool) -> String {
+/// A native-size upscaler choice as Series S made quality only after the game stopped at boot
+/// that way (`stopped`: the last crash was +0x2219650, the title finding no room for it). Since
+/// 1.9 native runs as Series S otherwise: it ran at 1080p and 1440p, on 8 and 16 GB.
+pub fn upscaler_for_console(upscaler: &str, series_s: bool, stopped: bool) -> String {
     match upscaler.strip_suffix(" native") {
-        Some(by) if series_s => format!("{by} quality"),
+        Some(by) if series_s && stopped => format!("{by} quality"),
         _ => upscaler.to_owned(),
     }
+}
+
+/// Whether the last crash was the title finding no room for native size as Series S.
+pub fn native_stopped_as_series_s(layer: Option<&Layer>) -> bool {
+    crate::services::last_crash(layer).is_some_and(|c| c.what.contains("+0x2219650"))
 }
 
 /// NVIDIA Streamline in `bin\streamline` ([`crate::deps::Set::Streamline`]).
@@ -122,6 +154,11 @@ fn exposure(value: &str) -> String {
 
 /// What `settings.ini` (`file`) and `menu_style.ini` (`menu`) of the title's data take.
 pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
+    menu_choices_on(s, layer, crate::system::has_nvidia())
+}
+
+/// [`menu_choices`] on a PC with an NVIDIA card or without one.
+fn menu_choices_on(s: &Settings, layer: Option<&Layer>, nvidia: bool) -> (Values, Values) {
     let mut file: Values = Vec::new();
     let mut menu: Values = Vec::new();
     file.push(("language", if s.get("language") == "auto" { "default".into() } else { s.get("language").into() }));
@@ -133,9 +170,10 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     let rate = frame_rate(s.get("frame_rate"));
     file.push(("frame_rate", if RATE_STEPS.contains(&rate) { rate.to_string() } else { "default".into() }));
     // A DLSS choice with no DLSS here (the DLL not fetched, or another card now): the same mode by FSR.
-    let mut up = upscaler_for_console(s.get("upscaler"), s.get("console") == "series-s");
+    let series_s = s.get("console") == "series-s";
+    let mut up = upscaler_for_console(s.get("upscaler"), series_s, series_s && native_stopped_as_series_s(layer));
     if let Some(mode) = mode_of(&up, "dlss ")
-        && !has_dlss(layer)
+        && !dlss_answers(layer, nvidia)
     {
         up = format!("fsr {mode}");
     }
@@ -176,7 +214,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
 
 /// The title's quality options that have an `ultra` level (settings.ini's [untested] page), as
 /// the launcher's experimental ultra quality sets them.
-const ULTRA_KEYS: &[&str] = &[
+pub const ULTRA_KEYS: &[&str] = &[
     "directional_shadow_quality", "global_illumination_quality", "lighting_quality", "local_shadow_quality",
     "mirror_quality", "particle_quality", "reflection_quality", "subsurface_scatter_quality", "tessellation",
     "volumetrics_quality", "water_quality", "alpha_transmission", "bvh_quality", "decal_quality",
@@ -203,6 +241,153 @@ fn ultra_values(on: bool, current: &str) -> Values {
         .filter(|k| on || at_ultra(k))
         .map(|&k| (k, if on { "ultra" } else { "default" }.to_owned()))
         .collect()
+}
+
+/// The launcher's record, in the title's data folder, of the values it last wrote to
+/// `settings.ini` and `menu_style.ini` at a Play ([`to_write`]).
+const WRITTEN: &str = "launcher_written.ini";
+
+/// Of `values` (for the file `name`, `settings` or `menu`), those to write at a Play: each that
+/// differs from what the launcher wrote at the last one (`before`, [`WRITTEN`]'s text), or that
+/// the file (`now`, its text) has no line for. A value the launcher's pages did not change is
+/// left as the file has it, so that a change made in F10 since stays.
+fn to_write(name: &str, values: &Values, before: &str, now: &str) -> Values {
+    values
+        .iter()
+        .filter(|(k, v)| {
+            crate::options::value_in(before, &format!("{name}.{k}")).as_deref() != Some(v.as_str())
+                || crate::options::value_in(now, k).is_none()
+        })
+        .cloned()
+        .collect()
+}
+
+/// What `controls.ini` takes of the launcher's choices: the mouse's sensitivity and its Y axis,
+/// as F10's values have them (`1`, not `1.0`).
+pub fn controls_choices(s: &Settings) -> Values {
+    let sens = match s.get("mouse_sens") {
+        "1.0" => "1",
+        "2.0" => "2",
+        v => v,
+    };
+    vec![("sensitivity", sens.to_owned()), ("invert_y", if s.on("invert_y") { "1" } else { "0" }.to_owned())]
+}
+
+/// [`WRITTEN`]'s text for the values of a Play.
+fn written_text(file: &Values, menu: &Values, controls: &Values) -> String {
+    let mut out = String::from("; What the Clancy launcher last wrote to settings.ini, menu_style.ini and controls.ini (it writes a\r\n; value again only when its pages change it, so that a change made in F10 stays).\r\n");
+    for (name, values) in [("settings", file), ("menu", menu), ("controls", controls)] {
+        for (k, v) in values {
+            out.push_str(&format!("{name}.{k} = {v}\r\n"));
+        }
+    }
+    out
+}
+
+/// `key`'s value in the file (`now`) where F10 changed it since the launcher wrote it at the last
+/// Play (as [`WRITTEN`]'s text, `before`, has it).
+fn changed_in_f10(name: &str, key: &str, before: &str, now: &str) -> Option<String> {
+    let was = crate::options::value_in(before, &format!("{name}.{key}"))?;
+    let is = crate::options::value_in(now, key)?;
+    (!is.eq_ignore_ascii_case(&was)).then_some(is)
+}
+
+/// The launcher's choices F10 changed since the last Play, as the launcher keeps them: from
+/// [`WRITTEN`]'s text (`before`), `settings.ini`'s and `menu_style.ini`'s (`settings`, `menu`);
+/// `dlss`, whether a DLSS choice can be kept. Nothing before a Play of a launcher that keeps the
+/// record (who changed what is not known then).
+pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dlss: bool) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    match changed_in_f10("controls", "sensitivity", before, controls).as_deref() {
+        Some("1") => out.push(("mouse_sens", "1.0".into())),
+        Some("2") => out.push(("mouse_sens", "2.0".into())),
+        Some(v) => out.push(("mouse_sens", v.to_owned())),
+        None => {}
+    }
+    match changed_in_f10("controls", "invert_y", before, controls).as_deref() {
+        Some("1") => out.push(("invert_y", "on".into())),
+        Some("0") => out.push(("invert_y", "off".into())),
+        _ => {}
+    }
+    let st = |k: &str| changed_in_f10("settings", k, before, settings);
+    let mn = |k: &str| changed_in_f10("menu", k, before, menu);
+    let now = |k: &str| crate::options::value_in(settings, k);
+    for (file_key, key) in [
+        ("vsync", "vsync"),
+        ("first_person", "first_person"),
+        ("texture_detail", "texture_detail"),
+        ("texture_upgrades_a_frame", "texture_upgrades"),
+        ("upscaler_sharpening", "sharpening"),
+    ] {
+        if let Some(v) = st(file_key) {
+            out.push((key, v));
+        }
+    }
+    if let Some(v) = st("language") {
+        out.push(("language", if v == "default" { "auto".into() } else { v }));
+    }
+    // Only the launcher's own caps: its picker would make any other its first.
+    if let Some(v) = st("frame_rate").filter(|v| ["30", "40", "60"].contains(&v.as_str())) {
+        out.push(("frame_rate", v));
+    }
+    const MODES: [&str; 6] = ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"];
+    if st("upscaler").is_some() || st("upscaler_mode").is_some() {
+        match (now("upscaler").as_deref(), now("upscaler_mode")) {
+            (Some("off"), _) => out.push(("upscaler", "game taa".into())),
+            (Some(by @ ("fsr" | "dlss")), Some(mode)) if (by == "fsr" || dlss) && MODES.contains(&mode.as_str()) => {
+                out.push(("upscaler", format!("{by} {mode}")));
+            }
+            _ => {}
+        }
+    }
+    if st("frame_generation").is_some() || st("frame_generator").is_some() {
+        match (now("frame_generation").as_deref(), now("frame_generator")) {
+            (Some("off"), _) => out.push(("frame_generation", "off".into())),
+            (Some(factor), Some(by)) => {
+                let choice = format!("{by} {factor}");
+                if ["dlss 2x", "dlss 3x", "dlss 4x", "fsr 2x", "mvfg 2x", "mvfg 3x", "mvfg 4x"].contains(&choice.as_str()) && (by != "dlss" || dlss) {
+                    out.push(("frame_generation", choice));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (file_key, key) in [("prompts", "prompts"), ("controls", "input"), ("fg_backend", "fg_backend")] {
+        if let Some(v) = mn(file_key) {
+            out.push((key, v));
+        }
+    }
+    for (file_key, key) in [("ds_triggers", "ds_triggers"), ("perf_overlay", "perf_panel"), ("output", "hdr")] {
+        match mn(file_key).as_deref() {
+            Some("1") => out.push((key, "on".into())),
+            Some("0") => out.push((key, "off".into())),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// [`f10_changes`] for `game_dir`'s title in `layer`'s data folder.
+pub fn f10_changes_of(layer: &Layer, game_dir: &str, dlss: bool) -> Vec<(&'static str, String)> {
+    let Some(id) = crate::paths::title_id(game_dir) else { return Vec::new() };
+    let data = layer.home.join("data").join(id);
+    let read = |name: &str| std::fs::read_to_string(data.join(name)).unwrap_or_default();
+    let controls = crate::options::read_text(&crate::options::controls_path(layer));
+    f10_changes(&read(WRITTEN), &read("settings.ini"), &read("menu_style.ini"), &controls, dlss)
+}
+
+/// The ultra quality switch turned off: the options it put at `ultra` back to the title's own,
+/// in the `settings.ini` of `game_dir`'s title (nothing where its id is not known).
+pub fn ultra_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
+    let Some(id) = crate::paths::title_id(game_dir) else { return Ok(()) };
+    let ini = layer.home.join("data").join(id).join("settings.ini");
+    let now = match std::fs::read_to_string(&ini) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let back = ultra_values(false, &now);
+    if back.is_empty() { Ok(()) } else { set_ini_values(&ini, &back) }
 }
 
 /// The translator's version the shader cache keys on, as `clancy.exe shader-key` says it.
@@ -277,7 +462,17 @@ const SAVE_BACKUPS: usize = 5;
 /// `backups\saves-<stamp>` before a start; the oldest beyond [`SAVE_BACKUPS`] removed.
 /// Nothing when there are no saves yet. The saves are small (a few MB).
 pub fn backup_saves(data: &Path, backups: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
-    let parts: Vec<&str> = ["saves", "storage"].into_iter().filter(|p| data.join(p).is_dir()).collect();
+    let to = copy_saves(data, backups, stamp)?;
+    if to.is_some() {
+        prune_backups(backups)?;
+    }
+    Ok(to)
+}
+
+/// The title's saves (`saves` and `storage` of `data`) copied into `backups\saves-<stamp>`;
+/// nothing when there are none.
+fn copy_saves(data: &Path, backups: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
+    let parts: Vec<&str> = SAVE_PARTS.into_iter().filter(|p| data.join(p).is_dir()).collect();
     if parts.is_empty() {
         return Ok(None);
     }
@@ -285,6 +480,11 @@ pub fn backup_saves(data: &Path, backups: &Path, stamp: &str) -> std::io::Result
     for p in &parts {
         copy_tree(&data.join(p), &to.join(p))?;
     }
+    Ok(Some(to))
+}
+
+/// The backups of the saves beyond [`SAVE_BACKUPS`], the oldest, removed.
+fn prune_backups(backups: &Path) -> std::io::Result<()> {
     let mut kept: Vec<PathBuf> = std::fs::read_dir(backups)?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -294,7 +494,52 @@ pub fn backup_saves(data: &Path, backups: &Path, stamp: &str) -> std::io::Result
     while kept.len() > SAVE_BACKUPS {
         let _ = std::fs::remove_dir_all(kept.remove(0));
     }
-    Ok(Some(to))
+    Ok(())
+}
+
+/// What of a title's data folder is its saves: the saves themselves and its persistent local
+/// storage.
+const SAVE_PARTS: [&str; 2] = ["saves", "storage"];
+
+/// The folder holding the title's saves (its `saves` folder in it) that a folder picked to
+/// import from stands for: a backup (`backups\saves-<stamp>`), a title's data folder, another
+/// install (Clancy or a fork: `data\<title>`), its `data` folder, or the `saves` folder itself.
+pub fn saves_source(picked: &Path, title: &str) -> Option<PathBuf> {
+    let base = match picked.file_name() {
+        Some(n) if n.eq_ignore_ascii_case("saves") => picked.parent()?,
+        _ => picked,
+    };
+    [base.to_path_buf(), base.join(title), base.join("data").join(title)].into_iter().find(|c| c.join("saves").is_dir())
+}
+
+/// The saves of `from` (a [`saves_source`]) put in place of the title's in `data`, after those
+/// are copied into `backups\saves-<stamp>`. Each part goes in whole, copied beside and then
+/// renamed over: a merge could keep a container's newer version (the highest wins,
+/// `xgamesave`) over the one imported. A part `from` lacks stays as it is. The backups beyond
+/// [`SAVE_BACKUPS`] are pruned after the import, since `from` may be one of them. The backup
+/// made, if there were saves to keep.
+pub fn replace_saves(from: &Path, data: &Path, backups: &Path, stamp: &str) -> std::io::Result<Option<PathBuf>> {
+    let kept = copy_saves(data, backups, stamp)?;
+    for p in SAVE_PARTS {
+        let source = from.join(p);
+        if !source.is_dir() {
+            continue;
+        }
+        let new = data.join(format!("{p}.import"));
+        if new.exists() {
+            std::fs::remove_dir_all(&new)?;
+        }
+        copy_tree(&source, &new)?;
+        let to = data.join(p);
+        if to.exists() {
+            std::fs::remove_dir_all(&to)?;
+        }
+        std::fs::rename(&new, &to)?;
+    }
+    if kept.is_some() {
+        prune_backups(backups)?;
+    }
+    Ok(kept)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -322,9 +567,14 @@ pub fn frame_rate(value: &str) -> u32 {
 }
 
 /// `values` set in the ini file at `path`, every other line kept: the last line of a key
-/// replaced (case ignored), a key with none appended. UTF-8 with no byte-order mark.
+/// replaced (case ignored), a key with none appended. UTF-8 with no byte-order mark. A file
+/// that would not change is not written (one made read-only by hand stays as it is).
 pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
-    let mut lines: Vec<String> = std::fs::read_to_string(path).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
+    if values.is_empty() {
+        return Ok(());
+    }
+    let old = std::fs::read_to_string(path).ok();
+    let mut lines: Vec<String> = old.as_deref().map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
     for (k, v) in values {
         let line = format!("{k} = {v}");
         let at = lines.iter().rposition(|l| {
@@ -336,11 +586,14 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
             None => lines.push(line),
         }
     }
+    let mut text = lines.join("\r\n");
+    text.push_str("\r\n");
+    if old.as_deref() == Some(text.as_str()) {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut text = lines.join("\r\n");
-    text.push_str("\r\n");
     std::fs::write(path, text)
 }
 
@@ -434,10 +687,11 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
             }
         }
     }
-    if s.get("mouse_sens") != "1.0" {
+    // With the game's files written, the mouse is in controls.ini ([`controls_choices`]).
+    if !files_written && s.get("mouse_sens") != "1.0" {
         set(&mut e, "CLANCY_MOUSE_SENS", s.get("mouse_sens").into());
     }
-    if s.on("invert_y") {
+    if !files_written && s.on("invert_y") {
         set(&mut e, "CLANCY_MOUSE_INVERT_Y", "1".into());
     }
     match s.get("audio_lock") {
@@ -464,6 +718,23 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("sdl_pads") && has_sdl(Some(layer)) {
         set(&mut e, "CLANCY_SDL_PATH", bin.join("sdl").display().to_string());
     }
+    // An older DLSS upscaler, picked on the Graphics page and fetched: NGX's folder is its own
+    // (the newest frame generation is beside it). The convolutional model (3.x) has no preset M:
+    // its own default is asked.
+    let version = s.get("dlss_version");
+    if version != "newest"
+        && let Some(dir) = dlss_older_dir(Some(layer), version)
+    {
+        set(&mut e, "CLANCY_DLSS_PATH", dir.display().to_string());
+        if version.starts_with("3.") {
+            set(&mut e, "CLANCY_DLSS_PRESET", "0".into());
+        }
+    }
+    // Native keyboard and mouse controls in the game's folder: they answer the keys, so the
+    // layer's own keyboard and mouse to controller mapping is off (the pads stay).
+    if native_keys_active(s) {
+        set(&mut e, "CLANCY_CONTROLS", "pad".into());
+    }
     if s.on("even_pacing") {
         set(&mut e, "CLANCY_EVEN_PACING", "1".into());
     }
@@ -473,12 +744,35 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("pipelines_all") {
         set(&mut e, "CLANCY_PIPELINES_ALL", "1".into());
     }
+    // The process above the desktop's other programs, and its presenting thread in Windows'
+    // Games task (Advanced; off until measured).
+    if s.on("priority") {
+        set(&mut e, "CLANCY_PRIORITY", "above_normal".into());
+    }
+    if s.on("mmcss") {
+        set(&mut e, "CLANCY_MMCSS", "1".into());
+    }
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "CLANCY_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
     }
     // The Mods page's switch: no mod of the mods folders loaded (`clancy.exe`'s `load_mods`).
     if !s.on("mods") {
         set(&mut e, "CLANCY_NO_MODS", "1".into());
+    }
+    let mut store_owned: Vec<String> = Vec::new();
+    if s.on("store_ultimate") {
+        store_owned.push(STORE_ID_ULTIMATE_EDITION.to_owned());
+    }
+    if s.on("store_vice_city") {
+        store_owned.push(STORE_ID_VICE_CITY_PACK.to_owned());
+    }
+    for id in s.get("store_owned").split(',').map(str::trim).filter(|id| !id.is_empty()) {
+        if !store_owned.iter().any(|existing| existing == id) {
+            store_owned.push(id.to_owned());
+        }
+    }
+    if !store_owned.is_empty() {
+        set(&mut e, "CLANCY_OWNED", store_owned.join(","));
     }
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
@@ -520,9 +814,36 @@ fn stream_budget(value: &str) -> Option<u32> {
 
 /// Writes the game's files (where the title id is known) and starts `clancy.exe` with the
 /// environment, its output into `logs\play.log` and `logs\play-out.log`, no console window.
-pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
+/// Starts the game with the choices `s`. Ok: the game's settings files that could not be
+/// written, each with why (none: all were); the game starts with those as they were.
+pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<Vec<String>> {
+    launch(s, layer, false).map(|(unwritten, _)| unwritten)
+}
+
+/// Starts the game only to make its shaders (`CLANCY_PRELOAD=1`): it makes every pipeline the
+/// list of earlier games names, writes them to the shader cache and leaves before any input, so
+/// that the next game is not held compiling them (after a driver update, say). Its output goes
+/// to `logs\prepare.log` and `logs\prepare-out.log`, the last game's logs kept.
+pub fn prepare(s: &Settings, layer: &Layer) -> anyhow::Result<std::process::Child> {
+    launch(s, layer, true).map(|(_, child)| child)
+}
+
+/// Whether earlier games left a list of pipelines for [`prepare`] to make.
+pub fn has_pipeline_list(s: &Settings, layer: &Layer) -> bool {
+    let list = crate::paths::cache_dir(&layer.home, s.get("cache_dir")).join("pipelines").join("created-pipelines.bin");
+    std::fs::metadata(list).is_ok_and(|m| m.len() > 0)
+}
+
+/// Whether the native keyboard and mouse controls are asked for and set up in the game's folder.
+pub fn native_keys_active(s: &Settings) -> bool {
+    let game = s.get("game_dir").trim();
+    s.on("native_keys") && !game.is_empty() && crate::nativekeys::installed(Path::new(game))
+}
+
+fn launch(s: &Settings, layer: &Layer, preload: bool) -> anyhow::Result<(Vec<String>, std::process::Child)> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut unwritten = Vec::new();
     for d in ["data", "cache", "logs"] {
         std::fs::create_dir_all(layer.home.join(d))?;
     }
@@ -538,14 +859,49 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
         }
         let ini = data.join("settings.ini");
         let mut file = file;
-        file.extend(ultra_values(s.on("quality_ultra"), &std::fs::read_to_string(&ini).unwrap_or_default()));
-        set_ini_values(&ini, &file)?;
-        set_ini_values(&data.join("menu_style.ini"), &menu)?;
+        // Ultra only while the switch is on: turned off, [`ultra_off`] put the options back once,
+        // so that a level chosen on the Game options page (or in F10) stays.
+        if s.on("quality_ultra") {
+            file.extend(ultra_values(true, ""));
+        }
+        // Only what the launcher's pages changed since the last Play (or what the file lacks):
+        // a change made in F10 since then stays.
+        let menu_ini = data.join("menu_style.ini");
+        let kept = data.join(WRITTEN);
+        let before = std::fs::read_to_string(&kept).unwrap_or_default();
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        // The mouse as F10 keeps it, in controls.ini (a variable would fix F10's rows).
+        let controls_ini = crate::options::controls_path(layer);
+        let controls = controls_choices(s);
+        // A file that cannot be written (made read-only by hand, #569) does not stop the Play: the
+        // game takes it as it is, and the record is left as it was, so the next Play tries again.
+        let wrote = [
+            ("settings.ini", set_ini_values(&ini, &to_write("settings", &file, &before, &read(&ini)))),
+            ("menu_style.ini", set_ini_values(&menu_ini, &to_write("menu", &menu, &before, &read(&menu_ini)))),
+            (
+                "controls.ini",
+                crate::options::set_values(&controls_ini, &to_write("controls", &controls, &before, &crate::options::read_text(&controls_ini))),
+            ),
+        ];
+        for (name, r) in wrote {
+            if let Err(e) = r {
+                eprintln!("{name} not written, the game takes it as it is: {e}");
+                unwritten.push(format!("{name} ({e})"));
+            }
+        }
+        if unwritten.is_empty() {
+            std::fs::write(&kept, written_text(&file, &menu, &controls))?;
+        }
     }
-    let env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
+    let mut env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
+    if preload {
+        env.retain(|(k, _)| k != "CLANCY_PRELOAD");
+        env.push(("CLANCY_PRELOAD".to_owned(), "1".to_owned()));
+    }
     let logs = layer.home.join("logs");
-    let err = std::fs::File::create(logs.join("play.log"))?;
-    let out = std::fs::File::create(logs.join("play-out.log"))?;
+    let name = if preload { "prepare" } else { "play" };
+    let err = std::fs::File::create(logs.join(format!("{name}.log")))?;
+    let out = std::fs::File::create(logs.join(format!("{name}-out.log")))?;
     let mut cmd = std::process::Command::new(&layer.exe);
     cmd.args(arguments(s)).current_dir(&layer.home).stdout(out).stderr(err).creation_flags(CREATE_NO_WINDOW);
     // The launcher's own CLANCY_* variables are not passed on: only what it sets.
@@ -557,8 +913,8 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
     for (k, v) in &env {
         cmd.env(k, v);
     }
-    cmd.spawn()?;
-    Ok(())
+    let child = cmd.spawn()?;
+    Ok((unwritten, child))
 }
 
 #[cfg(test)]
@@ -589,6 +945,69 @@ mod tests {
         assert!(!shaders_notice("sources 290cb6fb8c87a80d", &sources));
         // No key line: nothing known.
         assert_eq!(parse_shader_key("D3D12 runtime\n"), None);
+    }
+
+    #[test]
+    fn a_play_writes_only_what_the_launcher_changed_or_the_file_lacks() {
+        let file: Values = vec![("upscaler", "fsr".into()), ("vsync", "off".into()), ("exposure", "default".into())];
+        let menu: Values = vec![("prompts", "auto".into())];
+        // The first Play: everything.
+        assert_eq!(to_write("settings", &file, "", ""), file);
+        let before = written_text(&file, &menu, &Vec::new());
+        // F10 changed vsync since: kept; the launcher changed the upscaler: written.
+        let now = "[picture]\r\nupscaler = fsr\r\nvsync = on\r\nexposure = default\r\n";
+        let mut next = file.clone();
+        next[0].1 = "dlss".into();
+        assert_eq!(to_write("settings", &next, &before, now), vec![("upscaler", "dlss".to_owned())]);
+        // A line gone from the file: written again.
+        assert_eq!(to_write("settings", &file, &before, "vsync = on\r\n"), vec![("upscaler", "fsr".to_owned()), ("exposure", "default".to_owned())]);
+        // The menu's file apart from the settings file.
+        assert!(to_write("menu", &menu, &before, "prompts = xbox\r\n").is_empty());
+        assert_eq!(to_write("menu", &menu, "", "prompts = xbox\r\n"), menu);
+    }
+
+    #[test]
+    fn what_f10_changed_since_the_last_play_comes_back_to_the_launcher() {
+        let file: Values = vec![
+            ("upscaler", "fsr".into()),
+            ("upscaler_mode", "native".into()),
+            ("frame_generation", "off".into()),
+            ("vsync", "off".into()),
+            ("language", "default".into()),
+        ];
+        let menu: Values = vec![("prompts", "auto".into()), ("output", "0".into())];
+        let before = written_text(&file, &menu, &Vec::new());
+        let same = "upscaler = fsr\nupscaler_mode = native\nframe_generation = off\nvsync = off\nlanguage = default\n";
+        // Nothing changed; and no record: nothing known.
+        assert!(f10_changes(&before, same, "prompts = auto\noutput = 0\n", "", true).is_empty());
+        assert!(f10_changes("", "vsync = on\n", "", "", true).is_empty());
+        // F10 changed these since.
+        let settings = "upscaler = dlss\nupscaler_mode = quality\nframe_generation = 2x\nframe_generator = dlss\nvsync = on\nlanguage = pt-BR\n";
+        let got = f10_changes(&before, settings, "prompts = playstation\noutput = 1\n", "", true);
+        for want in [
+            ("vsync", "on"),
+            ("language", "pt-BR"),
+            ("upscaler", "dlss quality"),
+            ("frame_generation", "dlss 2x"),
+            ("prompts", "playstation"),
+            ("hdr", "on"),
+        ] {
+            assert!(got.contains(&(want.0, want.1.to_owned())), "{want:?} in {got:?}");
+        }
+        // No DLSS here: a DLSS choice is not taken.
+        let got = f10_changes(&before, settings, "", "", false);
+        assert!(!got.iter().any(|(k, _)| *k == "upscaler" || *k == "frame_generation"), "{got:?}");
+        // The upscaler off: the game's TAA.
+        let got = f10_changes(&before, &same.replace("upscaler = fsr", "upscaler = off"), "", "", true);
+        assert_eq!(got, vec![("upscaler", "game taa".to_owned())]);
+        // The mouse, from controls.ini.
+        let mut s = Settings::default();
+        s.set("mouse_sens", "2.0");
+        let controls = controls_choices(&s);
+        assert_eq!(controls, vec![("sensitivity", "2".to_owned()), ("invert_y", "0".to_owned())]);
+        let before = written_text(&file, &menu, &controls);
+        let got = f10_changes(&before, "", "", "; keys\r\nsensitivity = 0.75\r\ninvert_y = 1\r\n", true);
+        assert_eq!(got, vec![("mouse_sens", "0.75".to_owned()), ("invert_y", "on".to_owned())]);
     }
 
     #[test]
@@ -623,6 +1042,37 @@ mod tests {
     }
 
     #[test]
+    fn an_older_dlss_is_asked_only_once_it_is_here() {
+        let d = scratch("dlss-older");
+        let layer = layer_in(&d, false, true);
+        let mut s = Settings::default();
+        let get = |e: &[(String, String)], k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        // The newest: `bin\dlss`.
+        let newest = Some(layer.bin.join("dlss").display().to_string());
+        let e = environment(&s, &layer, true, "20260101-000000");
+        assert_eq!(get(&e, "CLANCY_DLSS_PATH"), newest);
+        // An older one picked but not fetched: still the newest.
+        s.set("dlss_version", "3.7.20");
+        assert_eq!(get(&environment(&s, &layer, true, "20260101-000000"), "CLANCY_DLSS_PATH"), newest);
+        // Fetched: its folder, and NGX's default preset for the convolutional model.
+        let dir = layer.bin.join("dlss-3.7.20");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("nvngx_dlss.dll"), b"x").unwrap();
+        let e = environment(&s, &layer, true, "20260101-000000");
+        assert_eq!(get(&e, "CLANCY_DLSS_PATH"), Some(dir.display().to_string()));
+        assert_eq!(get(&e, "CLANCY_DLSS_PRESET").as_deref(), Some("0"));
+        // 310.5.3 has preset M: only the folder.
+        let dir = layer.bin.join("dlss-310.5.3");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("nvngx_dlss.dll"), b"x").unwrap();
+        s.set("dlss_version", "310.5.3");
+        let e = environment(&s, &layer, true, "20260101-000000");
+        assert_eq!(get(&e, "CLANCY_DLSS_PATH"), Some(dir.display().to_string()));
+        assert_eq!(get(&e, "CLANCY_DLSS_PRESET"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_size_off_the_games_list_goes_by_variable_only() {
         assert_eq!(resolution_of("default", "primary"), None);
         assert_eq!(resolution_variable("2560x1440", "primary"), None);
@@ -651,6 +1101,45 @@ mod tests {
     }
 
     #[test]
+    fn saves_are_imported_whole_after_the_ones_here_are_backed_up() {
+        let d = std::env::temp_dir().join(format!("clancy-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let write = |p: PathBuf, text: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        // Another install, and the saves here (a container's newer version than the import's).
+        let other = d.join("other");
+        write(other.join("data").join("7952987A").join("saves").join("c").join("v1").join("0"), "theirs");
+        write(other.join("data").join("7952987A").join("storage").join("s"), "their storage");
+        let data = d.join("home").join("data").join("7952987A");
+        write(data.join("saves").join("c").join("v2").join("0"), "ours");
+        write(data.join("storage").join("s"), "our storage");
+        write(data.join("settings.ini"), "kept");
+        // Found from the install, its data folder, the title's folder and its saves folder.
+        let from = other.join("data").join("7952987A");
+        for picked in [other.clone(), other.join("data"), from.clone(), from.join("saves")] {
+            assert_eq!(saves_source(&picked, "7952987A").as_deref(), Some(from.as_path()), "{picked:?}");
+        }
+        assert_eq!(saves_source(&d, "7952987A"), None);
+        let backups = d.join("home").join("backups");
+        let kept = replace_saves(&from, &data, &backups, "1").unwrap().unwrap();
+        // The import whole: our newer version gone, theirs alone; the settings untouched.
+        assert!(!data.join("saves").join("c").join("v2").exists());
+        assert_eq!(std::fs::read_to_string(data.join("saves").join("c").join("v1").join("0")).unwrap(), "theirs");
+        assert_eq!(std::fs::read_to_string(data.join("storage").join("s")).unwrap(), "their storage");
+        assert_eq!(std::fs::read_to_string(data.join("settings.ini")).unwrap(), "kept");
+        assert!(!data.join("saves.import").exists());
+        // Ours backed up, and found again there to go back to.
+        assert_eq!(std::fs::read_to_string(kept.join("saves").join("c").join("v2").join("0")).unwrap(), "ours");
+        assert_eq!(saves_source(&kept, "7952987A").as_deref(), Some(kept.as_path()));
+        replace_saves(&kept, &data, &backups, "2").unwrap();
+        assert_eq!(std::fs::read_to_string(data.join("saves").join("c").join("v2").join("0")).unwrap(), "ours");
+        assert!(!data.join("saves").join("c").join("v1").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn saves_are_backed_up_and_only_the_newest_five_kept() {
         let d = scratch("backup");
         let data = d.join("data");
@@ -669,11 +1158,13 @@ mod tests {
 
     #[test]
     fn native_upscaling_as_series_s_is_quality() {
-        assert_eq!(upscaler_for_console("fsr native", true), "fsr quality");
-        assert_eq!(upscaler_for_console("dlss native", true), "dlss quality");
-        assert_eq!(upscaler_for_console("fsr native", false), "fsr native");
-        assert_eq!(upscaler_for_console("dlss balanced", true), "dlss balanced");
-        assert_eq!(upscaler_for_console("game taa", true), "game taa");
+        // 1.9: native as Series S, made quality only after it stopped the game at boot.
+        assert_eq!(upscaler_for_console("dlss native", true, false), "dlss native");
+        assert_eq!(upscaler_for_console("fsr native", true, true), "fsr quality");
+        assert_eq!(upscaler_for_console("dlss native", true, true), "dlss quality");
+        assert_eq!(upscaler_for_console("fsr native", false, true), "fsr native");
+        assert_eq!(upscaler_for_console("dlss balanced", true, true), "dlss balanced");
+        assert_eq!(upscaler_for_console("game taa", true, true), "game taa");
     }
 
     #[test]
@@ -702,19 +1193,37 @@ mod tests {
     }
 
     #[test]
+    fn dlss_on_another_card_is_the_same_fsr_mode_unless_optiscaler_answers() {
+        let d = scratch("dlss-amd");
+        let layer = layer_in(&d, true, true);
+        let mut s = Settings::default();
+        s.set("upscaler", "dlss performance");
+        let chosen = |nvidia: bool| {
+            let (file, _) = menu_choices_on(&s, Some(&layer), nvidia);
+            let get = |k: &str| file.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+            (get("upscaler"), get("upscaler_mode"))
+        };
+        assert_eq!(chosen(true), ("dlss".to_owned(), "performance".to_owned()));
+        assert_eq!(chosen(false), ("fsr".to_owned(), "performance".to_owned()));
+        std::fs::write(layer.bin.join("dxgi.dll"), b"optiscaler").unwrap();
+        assert_eq!(chosen(false), ("dlss".to_owned(), "performance".to_owned()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn dlss_without_its_dll_is_the_same_fsr_mode_and_no_fsr_is_off() {
         let d = scratch("dlss");
         let mut s = Settings::default();
         s.set("upscaler", "dlss quality");
         s.set("frame_generation", "mvfg 3x");
-        let (file, _) = menu_choices(&s, Some(&layer_in(&d, true, false)));
+        let (file, _) = menu_choices_on(&s, Some(&layer_in(&d, true, false)), true);
         let get = |k: &str| file.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("upscaler"), Some("fsr"));
         assert_eq!(get("upscaler_mode"), Some("quality"));
         assert_eq!(get("frame_generator"), Some("mvfg"));
         assert_eq!(get("frame_generation"), Some("3x"));
         let d2 = scratch("nofsr");
-        let (file, menu) = menu_choices(&s, Some(&layer_in(&d2, false, false)));
+        let (file, menu) = menu_choices_on(&s, Some(&layer_in(&d2, false, false)), true);
         assert!(file.contains(&("upscaler", "off".into())));
         assert!(file.contains(&("frame_generation", "off".into())));
         assert!(menu.contains(&("display_mode", "borderless".into())));
@@ -731,6 +1240,27 @@ mod tests {
         set_ini_values(&p, &vec![("resolution", "2560x1440".into()), ("hdr", "1".into())]).unwrap();
         let t = std::fs::read_to_string(&p).unwrap();
         assert_eq!(t, "keep = 1\r\nResolution = a\r\nresolution = 2560x1440\r\nhdr = 1\r\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_read_only_ini_that_would_not_change_is_not_written() {
+        let d = scratch("readonly");
+        let p = d.join("settings.ini");
+        std::fs::write(&p, "pom_quality = ultra\r\nvsync = 1\r\n").unwrap();
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm.clone()).unwrap();
+        // Nothing to write, or the same values: no write, so no error.
+        assert!(set_ini_values(&p, &Vec::new()).is_ok());
+        assert!(set_ini_values(&p, &vec![("vsync", "1".into())]).is_ok());
+        assert!(crate::options::set_values(&p, &[("vsync", "1".into())]).is_ok());
+        // A change: the write is refused, and the file is as it was.
+        assert!(set_ini_values(&p, &vec![("vsync", "0".into())]).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "pom_quality = ultra\r\nvsync = 1\r\n");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&p, perm).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -770,6 +1300,22 @@ mod tests {
     }
 
     #[test]
+    fn priority_and_the_games_task_are_asked_for_only_when_turned_on() {
+        let d = scratch("priority");
+        let mut s = Settings::default();
+        s.set("priority", "off");
+        s.set("mmcss", "off");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert!(!e.iter().any(|(n, _)| n == "CLANCY_PRIORITY" || n == "CLANCY_MMCSS"));
+        s.set("priority", "on");
+        s.set("mmcss", "on");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert!(e.iter().any(|(n, v)| n == "CLANCY_PRIORITY" && v == "above_normal"));
+        assert!(e.iter().any(|(n, v)| n == "CLANCY_MMCSS" && v == "1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn mods_are_kept_out_only_when_the_switch_is_off() {
         let d = scratch("mods");
         let mut s = Settings::default();
@@ -798,6 +1344,59 @@ mod tests {
         let a = arguments(&s);
         assert_eq!(a[0], "run");
         assert_eq!(a[3..5], ["--console".to_owned(), "series-x".to_owned()]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn store_owned_combines_toggles_and_extra_ids_without_duplicates() {
+        let d = scratch("owned");
+        let layer = layer_in(&d, false, false);
+        let owned_env = |s: &Settings| {
+            environment(s, &layer, true, "20260101-000000")
+                .into_iter()
+                .find(|(n, _)| n == "CLANCY_OWNED")
+                .map(|(_, v)| v)
+        };
+
+        // Unchecked toggles + empty text field: CLANCY_OWNED is not set.
+        let mut s = Settings::default();
+        assert_eq!(owned_env(&s), None);
+
+        // Ultimate Edition toggle alone.
+        s.set("store_ultimate", "on");
+        assert_eq!(owned_env(&s).as_deref(), Some(STORE_ID_ULTIMATE_EDITION));
+
+        // Vice City Pack toggle alone.
+        s.set("store_ultimate", "off");
+        s.set("store_vice_city", "on");
+        assert_eq!(owned_env(&s).as_deref(), Some(STORE_ID_VICE_CITY_PACK));
+
+        // Both toggles enabled.
+        s.set("store_ultimate", "on");
+        assert_eq!(
+            owned_env(&s).as_deref(),
+            Some("9PN4LLBR8RCH,9PLVSSH8849X")
+        );
+
+        // Combined with extra IDs (including duplicates of toggle IDs and custom IDs).
+        s.set(
+            "store_owned",
+            " 9PN4LLBR8RCH , 9NBLGGH4R2V6 , 9PLVSSH8849X , 9NBLGGH4R2V6 , 9P1234567890 , ",
+        );
+        assert_eq!(
+            owned_env(&s).as_deref(),
+            Some("9PN4LLBR8RCH,9PLVSSH8849X,9NBLGGH4R2V6,9P1234567890")
+        );
+
+        // Toggles unchecked with only extra IDs.
+        s.set("store_ultimate", "off");
+        s.set("store_vice_city", "off");
+        s.set("store_owned", " 9NBLGGH4R2V6 , 9P1234567890 , ");
+        assert_eq!(
+            owned_env(&s).as_deref(),
+            Some("9NBLGGH4R2V6,9P1234567890")
+        );
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }
