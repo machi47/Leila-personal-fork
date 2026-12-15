@@ -10988,8 +10988,15 @@ impl<'a> Lower<'a> {
         };
         let c = self.cur;
         let zero = self.s.m.i32(0);
-        let (in_heap, slot, offset) = self.in_heap(entry);
-        let at = self.s.m.select(c, in_heap, offset, zero);
+        let (slot, at) = if super::shader::slot_constants() {
+            // The dword is the heap slot of a raw view that begins at the constants: reads at
+            // offsets fixed in the code stay fixed (immediate offsets the host's compiler can
+            // merge), with no base to add per read.
+            (entry, zero)
+        } else {
+            let (in_heap, slot, offset) = self.in_heap(entry);
+            (slot, self.s.m.select(c, in_heap, offset, zero))
+        };
         // A table at a fixed place: its constant view's slot is the same in every lane, helper
         // lanes too, so no first-lane read ([`fixed_heap_indices`]).
         let fixed = !per_lane && matches!(src, Source::Loaded { load, .. } if self.fixed_descriptor_address(*load));

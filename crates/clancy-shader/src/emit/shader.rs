@@ -120,6 +120,17 @@ pub const CONSTANTS_REACH: u64 = 0x7fff_0000;
 /// null slot that ends the title's slots ([`view_title_limit`]), the same
 /// in every shader translated under one limit. The host makes the view
 /// there once and never again.
+/// `CLANCY_SLOT_CONSTANTS=1`: a table's constant views are read at the start of a raw view of
+/// their own (the list's dword is its heap slot), never at an offset in the heap view
+/// ([`CONSTANTS_IN_HEAP`]). Reads at offsets fixed in the code then stay fixed: the host's
+/// compiler (AMD's, gfx1100) gives them immediate offsets and merges neighbours into wide
+/// loads, where a base from the dword costs an add, a scalar register and a load of its own
+/// for each read. The host makes a view per bind for them.
+pub fn slot_constants() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_SLOT_CONSTANTS").is_ok_and(|v| v == "1"))
+}
+
 pub fn heap_view_slot() -> u32 {
     view_title_limit() + 1
 }

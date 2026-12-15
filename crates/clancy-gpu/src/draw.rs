@@ -1493,7 +1493,18 @@ fn table_constants(
         && let Some(shadow) = memo.find(address, u64::from(size), Asker::Constants)
         && shadow.fed()
     {
-        if let Some(units) = host.heap_view(address, size) {
+        // Read through a view of their own that begins at them (`CLANCY_SLOT_CONSTANTS`,
+        // `clancy_shader::emit::slot_constants`): the shaders take the dword as its slot.
+        // A raw view's start needs 16 bytes, which the console's descriptors keep.
+        if clancy_shader::emit::slot_constants() {
+            if shadow.room(address) >= u64::from(size).next_multiple_of(16)
+                && let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(16))
+            {
+                shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
+                crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
+                return Some(Constants::At(shadow.buffer.clone(), offset));
+            }
+        } else if let Some(units) = host.heap_view(address, size) {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
             crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
@@ -6829,8 +6840,11 @@ impl State {
                 Some(Constants::At(buffer, offset)) => {
                     let index = self.single(heap_key, host)?;
                     // (With the room a constant buffer view of them had:
-                    // each source holds them on 256 bytes.)
-                    host.raw_at(index, &buffer, offset, u64::from(size).next_multiple_of(256));
+                    // each source holds them on 256 bytes. In the slot form a view may begin
+                    // on any 16 bytes, so only its own bytes: past them it reads zeros, as
+                    // the console's range check gives.)
+                    let room = if clancy_shader::emit::slot_constants() { 16 } else { 256 };
+                    host.raw_at(index, &buffer, offset, u64::from(size).next_multiple_of(room));
                     count(constant_kind);
                     count(constant_made_kind);
                     constants(index)
