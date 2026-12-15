@@ -1707,12 +1707,20 @@
     "what": "clancy dstorage-prefill (clancy a2f45a0 + 1026e34): decodes every BCPack texture named by the .ttpf packs RDS5 tables into the decoded-result store ahead of play",
     "table": "8-byte entries: bytes 0-2 offset/256, bytes 3-5 bits 2-4 BCPack format, bit 5 zlib alone, bits 6-23 running decoded total in 4 KiB mod 2^18, bytes 6-7 >>4 unused tail. Matches all 19,267 requests the title made",
     "packs": "57 packs, 1,026,829 entries: 108,606 BCPack (16.8 GB decoded), 918,223 zlib alone (134.8 GB decoded; not kept: inflating is cheaper than reading 4x the bytes), 5 raw",
-    "run": "88,931 decoded (14.3 GB) in 27 s, 1 failed (shared_minigame000 maps: a table row past the file end); store now 108,605 entries, 16.8 GB"
+    "run": "88,931 decoded (14.3 GB) in 27 s, 1 failed (shared_minigame000 maps: a table row past the file end); store now 108,605 entries, 16.8 GB",
+    "in_game": "clancy 2815fdc counters (always on, F9 panel + log): gameplay runs gn11/gn31 served 19,494 / 19,596 BCPack textures from the store and decoded 0 live; zlib alone 331k inflated, plain 14k"
   },
   "inf_guarded_plain_20261214": {
     "what": "clancy ec2cdfd: AMD float bit 7 with bit 6 (CLANCY_AMD_FLOAT=205) keeps the exact DX9 product where a factor can be an infinity of finite values (rcp/rsq/log/exp/div_fixup results and their moves, selects, maxima, phis); plain elsewhere. Card + WARP test: rcp(0) x 0 is 0 with 205, NaN with 77",
     "census": "RGA gfx1100 static instructions of the 29 hot compute programs (c44), time-weighted against the default (13): 77 plain -12.8 %, 205 guarded -9.5 % (keeps ~3/4 of the saving). Lane transfers (SGPR spills) unchanged by either. Hand-ported replacements (2dc364df, 34fb51b8, 940c2635, f22a76fc, 6d7fe774, 191ecaed) unchanged: they multiply plainly already",
     "static_bloat_caveat": "translated/console static ratios (fd465200 45x) are mostly the driver unrolling loops (fd465200: 924 DXIL instructions, 3 loops -> 21,032 ISA); not executed work, not a target by itself",
-    "next": "runtime A/B 205 against 13 on ec2cdfd (warm-up each, then alternating, gameplay window world+277..289, runs stop at world+292); then a CARD_TIMES=1 gameplay profile to pick the next program"
-  }
+    "next": "runtime A/B 205 against 13 on ec2cdfd (warm-up each, then alternating, gameplay window world+277..289, runs stop at world+292); then a CARD_TIMES=1 gameplay profile to pick the next program",
+    "runtime_ab": {
+      "runs": "gn11-g205 31.24, gn21-g13 29.21, gn31-g205 31.37, gn41-g13 29.81 FPS (window world+277..289, CARD_TIMES=0, boat route; 205 on clancy 2815fdc = ec2cdfd + texture counters, same shader keys; 13 on 3c7eaa2, identical runtime but the bit-7 path, warm cache). Warm-up gd1 ended 30 s after the world: the hold builds the 4,288 pipelines the route draws",
+      "result": "205 31.30 against 13 29.51 FPS: +6.1 %, -1.94 ms a frame. Plain everywhere (77) gave +6.5 % on the same window: the guard keeps nearly all of it at runtime although the static census kept ~3/4",
+      "shots": "no stray (NaN) pixels in either arm",
+      "decision": "CLANCY_AMD_FLOAT=205 is the candidate for the play build (play build 4009ed4 is 21 commits behind; upgrade on the owner's word)"
+    }
+  },
+  "bench_cold_compile_20261214": "A translator edit gives ~83.6k new pipeline keys; the bench guard (no world after 240 s) killed the cold start (gw1). The hold builds only what earlier runs drew (4,288, 106 s cold at 8 workers); the background rest runs ~16-48 a second (an hour+). abs.ps1 now takes -NoWorldS; warm-ups end 30 s after the world (gg3_series.ps1). Shader keys hash clancy-shader sources only: an arm may run on an older binary with a warm cache when the runtimes differ only in the tested path"
 }
