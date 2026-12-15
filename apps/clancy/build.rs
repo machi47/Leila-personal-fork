@@ -290,9 +290,7 @@ fn replacements() {
             continue;
         }
         let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let uses_layout = source.lines().any(|line| {
-            line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
-        });
+        let uses_layout = includes_layout(&source, path.parent().unwrap_or(path), 0);
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
         let variants: Vec<(PathBuf, Option<u32>, &str)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
@@ -340,4 +338,17 @@ fn replacements() {
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+}
+
+/// Whether `source` includes `view_heap_layout.hlsli`, itself or through the
+/// headers it includes from `dir` (6697dff1's march header does): such a
+/// replacement gets its build for each view heap size.
+fn includes_layout(source: &str, dir: &std::path::Path, depth: u32) -> bool {
+    source.lines().filter(|line| line.trim_start().starts_with("#include")).any(|line| {
+        let Some(name) = line.split('"').nth(1) else { return false };
+        name.ends_with("view_heap_layout.hlsli")
+            || (depth < 8
+                && std::fs::read_to_string(dir.join(name))
+                    .is_ok_and(|header| includes_layout(&header, dir, depth + 1)))
+    })
 }
