@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-12",
+  "updated": "2026-12-15",
   "spec": "engineering/R6-HARDWARE-RECONSTRUCTION.md",
   "development_source": {
     "repo": "D:/Dev/leila-engine (git, patch series applied as commits)",
@@ -1722,5 +1722,22 @@
       "decision": "CLANCY_AMD_FLOAT=205 is the candidate for the play build (play build 4009ed4 is 21 commits behind; upgrade on the owner's word)"
     }
   },
-  "bench_cold_compile_20261214": "A translator edit gives ~83.6k new pipeline keys; the bench guard (no world after 240 s) killed the cold start (gw1). The hold builds only what earlier runs drew (4,288, 106 s cold at 8 workers); the background rest runs ~16-48 a second (an hour+). abs.ps1 now takes -NoWorldS; warm-ups end 30 s after the world (gg3_series.ps1). Shader keys hash clancy-shader sources only: an arm may run on an older binary with a warm cache when the runtimes differ only in the tested path"
+  "bench_cold_compile_20261214": "A translator edit gives ~83.6k new pipeline keys; the bench guard (no world after 240 s) killed the cold start (gw1). The hold builds only what earlier runs drew (4,288, 106 s cold at 8 workers); the background rest runs ~16-48 a second (an hour+). abs.ps1 now takes -NoWorldS; warm-ups end 30 s after the world (gg3_series.ps1). Shader keys hash clancy-shader sources only: an arm may run on an older binary with a warm cache when the runtimes differ only in the tested path",
+  "upstream_191_merge_20261215": {
+    "what": "branch r6-on-191 in D:\\Dev\\clancy\\src: upstream ka1qux/clancy-larp origin/main 1.9.1 (673 commits past 1.7.6) merged under r6-clancy's 36 commits; merge 452dba1, then 5750544",
+    "conflicts": "indirect: upstream size-driven parts (CLANCY_INDIRECT_PARTS) replace r6 fixed four, clamp shader SPLIT line restored so the per-run rewrite applies; heaps: upstream quiet-spare sweep replaces r6 empty-since timer, r6 CardMapped kind swept with the card kinds; overlay: upstream painted F9 panel, r6 streamed-textures row added (Figures.streamed); shader exports: both lists",
+    "kept_against_upstream": "vehicle camera auto-centre default stays auto (upstream a3121f2 made it on); every CLANCY_ variable the play launcher and bench use still exists; startup flag diff with play settings: no shared switch changed value",
+    "build_fix": "5750544 build.rs: a replacement that includes view_heap_layout.hlsli through a header (6697dff1 via volumetric_froxel_march.hlsli) now gets its heap-2097152 build",
+    "tests": "clancy-gpu 725, clancy-hle 501, clancy-shader 181 pass",
+    "gameplay_ab": "gh11 merged 31.26, gh21 r6 31.30, gh31 merged 31.52, gh41 r6 31.27 FPS (boat window world+277..289, CARD_TIMES=0, AMD_FLOAT=205, same pre-merge replacement folder r6\\bin\\shader-replace): merged 31.39 vs 31.29, equal within noise; shots clean",
+    "note": "bench exes are copied into r6\\bin and read r6\\bin\\shader-replace; the merge's own compiled replacements (upstream changed 63 sources) are snapshotted in r6\\sr-191 and used by the next runs via CLANCY_SHADER_REPLACE",
+    "next": "power tuning A/B (power limit +15 %, max GPU voltage 1060 mV) on the merged build with sr-191; then play build -> merged (452dba1 + sr-191, AMD_FLOAT=205), old kept as bin-4009ed4"
+  },
+  "constant_reads_finding_20261215": {
+    "program": "compute 776d835d, top gameplay item 1.27 ms (gt1): console 3258 instructions, host 5255 (205); VALU at parity (2158 vs 2075, hot inner loop 179 vs 184); the excess is scalar: SALU +514, SMEM +264, v_readlane/writelane 234 vs 22 (SGPR spills of descriptors), waits +194",
+    "cause": "a table constant view is read in the in-heap form: rawBufferLoad at (word<<4)+K through the heap view. RGA (AMD DX12 compiler, gfx1100) never uses register+immediate offsets for scalar buffer loads: each read gets its own s_lshl4_add and SGPR, no merging (shape test: bounded base and structured index forms the same); a zero-base slot view gets immediate offsets and merged b256 loads",
+    "slot_form_static": "776d835d with constants in the slot form: 5258 -> 4840 instructions, hot inner loop 428 -> 364 (SALU 68->40, SMEM 78->53, spills 5->0), outer loop spills 62->37; VALU unchanged",
+    "switch": "CLANCY_SLOT_CONSTANTS=1 (uncommitted, r6-on-191 working tree): translator emits the dword as the view slot, offset 0; runtime makes a raw view per bind at 16-byte alignment (fed heap) in place of the in-heap word; keyed as a LATER_SWITCH (unset keeps keys)",
+    "next": "census of the gameplay-hot translated compute set (gt1 top 30, 6.5 ms) both forms; then a runtime A/B (warm-up each arm, CPU cost of the per-bind views included)"
+  }
 }
