@@ -1754,5 +1754,40 @@
   "next_leads_20261215": {
     "exec_merge_selects": "9a33a94e (0.31 ms): under AMD_FLOAT=77 still +4,300 compare/selects over the console (v_cndmask 4706 vs 680, v_cmp_ne_i32 708 vs 0): per-lane values merged under scalar loop conditions where the console relied on EXEC masking; a translator-design item",
     "inf_guard_range": "9a33a94e under 205 keeps ~1,430 exact DX9 products (v_min_f32 1544 vs 110 under 77): factors from 1/(fma(a,b,1))-style reciprocals; a proof that the divisor is not zero would let them go plain"
+  },
+  "translation_and_frame_findings_20261215": {
+    "inf_guard_reciprocals": "clancy 931d3ef: CLANCY_AMD_FLOAT bit 7 (inf-guarded plain multiply) no longer counts the reciprocal of a value that is always a normal non-zero constant (v_mov/v_cndmask of normal constants, phis of them) as a possible inf. Shader 9a33a94e 35432 -> 31370 card instructions (-11.5 %); gameplay-hot compute set -0.55 % time-weighted (~0.04 ms); mesh/pixel 0.00 %. Committed without a gameplay A/B (below the noise).",
+    "fused_fma_closed": "AMD's DX12 compiler on gfx1100 fuses FMad and fast fmul+fadd into v_fmac in compute (745 in 9a33a94e) and pixel (566) stages, never in mesh shaders (0, with 664 fast ops; FMad and fast flags alike). The console's fused FMAs in mesh programs become mul+add on the host: driver policy, not translator. Experiment reverted (mesh census fused vs FMad -0.04 %).",
+    "frame_breakdown_gt1_t205": "32.1 of 32.4 ms card time: compute 15.6 (translated 13.2, replaced 2.4), draws 9.9, layer FSR 4.1.2 native AA 3.0 (the title asks FFX API 4.1.1 itself; left alone for quality), between lists 1.9, list starts 0.8, RT builds 0.47, depth twins 0.29. GPU busy 99 %: power-limited.",
+    "memory_oc_ab": "Memory 2650 MHz + fast timings vs stock, both +15 % power / 1060 mV: gm11 32.99 / gm31 33.85 vs gm21 32.97 (contaminated by a census run, discarded); series stopped before a clean second pair. Inconclusive; not applied.",
+    "rgp_trace": "RGP trace capture with RDP attached ended in a TDR (device removed after a 10.6 s hang) at world+229, card at stock; same code without the profiler: 0 device errors. Not retried.",
+    "bench_route": "Bench moved off the opening cutscenes: free-roam route from the owner's play save (copy restored before each run, CLANCY_DATA_DIR=data-free), world ~27 s after launch, sprint forward + camera sweeps every 2 s, ~70 s a run."
+  },
+  "frame_generation_series_20261215": {
+    "route": "free roam from the owner's play save (gas station -> street), sprint + camera sweeps every 2 s; window metrics-world+14..34 s; native 3840x2160, FSR 4.1.2 native AA, play tuning (+15 % power, 1060 mV), 144 Hz 3440x1440 display (window oversized: vsync, no tearing)",
+    "rendered_fps": {
+      "no FG": 32.75,
+      "FSR 2x (AMD swap chain, FSR FG 3.1.7)": 31.19,
+      "XeSS 2x (1.3.4)": 30.15,
+      "MVFG 2x": 29.71,
+      "MVFG 3x": 28.15,
+      "MVFG 4x": 27.1
+    },
+    "shown_per_second": {
+      "FSR 2x": 62.7,
+      "XeSS 2x": 60.6,
+      "MVFG 2x": 60.2,
+      "MVFG 3x": "66.6 (84 asked; ~110 generated pictures late and left out per 20 s)",
+      "MVFG 4x": "69.5 (108 asked; ~254 left out)"
+    },
+    "on_screen": "CLANCY_SCREEN_METER (DXGI frame statistics): FSR 2x through AMD's swap chain goes up 2 and 3 refreshes apart (13.9/20.8 ms), even; MVFG 2x through the layer's pacer goes up 6.9 ms after the title's picture and 27.8 ms before the next, ~30 presents/s replaced before going up: 30 fps with a stutter-step. MVFG on the layer's own swap chain (CLANCY_FSR_FG_PROXY=0) the same.",
+    "cause": "The title's render thread waits only for the frame before on the card: each frame's picture is made ~1 frame time (~30 ms) after the title's present call. The layer's pacer times its pictures from that call and presents on the title's in-order graphics queue, so a present between frames lands behind the next frame's work. AMD's swap chain presents from a queue of its own and paces on its own thread.",
+    "fixes": "clancy 4a10531: MVFG generated from the picture without the interface + interface put back (it moved the HUD with the scene: torn icon, streaks of HUD colour along the wires; seen in the 3x run's shown pictures); screen meter; AMD callback timing; shown-picture dumps (6136138).",
+    "mitigations_beyond_2x": [
+      "present from a queue of the layer's own, paced from when the card has made each picture, two picture sets so the next frame's generation does not overwrite what still waits (needed for 3x+, AMD's swap chain on RDNA3 does 2x only)",
+      "generation on the asynchronous compute queue (FSR's runs there: 2x costs 4.8 % against MVFG's 9.3 %, 3x 14 %, 4x 17 %)",
+      "MVFG quality: doubled thin wires, speckled disocclusion at foliage and sign edges in generated pictures"
+    ],
+    "observed_unexplained": "FSR 2x shown pictures read back in AMD's present callback: some drawn with 41-px black side bars (the layer's aspect pillarbox for the oversized window), some full width; not yet seen on screen."
   }
 }
