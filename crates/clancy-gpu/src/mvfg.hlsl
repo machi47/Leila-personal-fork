@@ -41,6 +41,7 @@ cbuffer Constants : register(b0)
 #define F_MVFLIP 256u  // the title's vectors point the other way
 #define F_NOFRINGE 0x80000000u
 #define F_SHARP 0x20000000u // the two warped samples by Catmull-Rom (5 bilinear taps), not bilinear
+#define F_BOTHLOOSE 0x04000000u // the shade rule's both-visible branch without its motion test (as before 2026-12-16)
 #define F_TEXTFLAT 0x08000000u // the text rule without its contrast test (as before 2026-12-16)
 #define F_BRANCHES 0x10000000u // a diagnostic: the resolve writes which of its branches each pixel took, not colors
 
@@ -444,7 +445,17 @@ bool near_edge(bool inA_, int2 q, float zP)
     {
         bool want = false;
         float kdis = 1.0;
-        if (visA && visB && wA > 0.05 && wA < 0.95 && (flags & (F_NOCORE | F_NOBOTH)) == 0u)
+        // Both samples, disagreeing: only where what A and B show at the place itself moves as the generated point
+        // does (the road under the shadow). Where something else passes over the place (a hand over the dress, a
+        // pole before a van) the place is not the generated point: taking it put the dress through the hand and the
+        // van through the pole (sf41 pairs).
+        bool place_moves = true;
+        if ((flags & F_BOTHLOOSE) == 0u)
+        {
+            const float lim_p = max(2.0, 0.25 * length(v.xy));
+            place_moves = length(mB(r) - v.xy) < lim_p && length(mA(int2(float2(p) / scA)) - v.xy) < lim_p;
+        }
+        if (visA && visB && wA > 0.05 && wA < 0.95 && place_moves && (flags & (F_NOCORE | F_NOBOTH)) == 0u)
         {
             const float3 dw3 = abs(cA.rgb - cB.rgb);
             kdis = saturate((max(dw3.r, max(dw3.g, dw3.b)) - 10.0) / 10.0);

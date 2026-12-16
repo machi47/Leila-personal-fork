@@ -99,6 +99,8 @@ fn rule_flag(name: &str) -> u32 {
         "mvflip" => 256,
         "nofringe" => 0x8000_0000,
         "sharp" => 0x2000_0000,
+        // the shade rule's both-visible branch without its motion test (as before 2026-12-16)
+        "bothloose" => 0x0400_0000,
         // the text rule without its contrast test (as before 2026-12-16)
         "textflat" => 0x0800_0000,
         // a diagnostic: the resolve's branch map in place of the picture (8-bit pictures; fg_branches.py)
