@@ -1850,5 +1850,18 @@
     "ours_no_fg": "fr21-ours 32.75 FPS (p99 41.5 ms), free roam, native 3840x2160, play tuning: same as fg11-nofg 32.75",
     "upstream_1_9_3": "b1d4752, 114 commits after 1.9.1 (1.9.2, 1.9.3): stability and compatibility (watchdog, retire hold off by default, crash logs, FSR 3 default on RX 5000/6000, priorities, launcher), translator correctness (epoch 4: 15,494 programs re-translated), one AMD perf fold (skinning count test). Not measured: its translator gives a cold shader key here and its hold made ~3 pipelines a second (1,585 of the 4,363 held in 300 s, fr11 stopped by the guard): ~20 min of loading before a first measurement. Upstream's runtime on our translator does not build (it calls translator items 9500c85 lacks: SLOT_STRIDE_CBV, ps_keep_waterfall).",
     "against_the_goal": "60 rendered FPS native: 32.75 now. Code gains since moving onto Clancy (2026-12-11): slot constants +0.8 %, inf guard below noise; +5.1 % from GPU power/undervolt (hardware). Frame generation (not counted) is ahead of upstream: even pacing at 3x/4x, half the cost."
+  },
+  "barrier_ceiling_gameplay_20261216": {
+    "question": "Is there a scheduling lever left on Clancy (under-filled dispatches, drains between them, async compute)?",
+    "closed_before": "cross_cutting_20261213 (small passes already overlap; no per-pass fixed cost), barrier_ceiling_20261209 (old runtime, cutscene: neutral-to-worse), async_compute_slice (neutral-to-negative). Clancy gameplay: the host compute queue carries no title flight (gt1-t205: 0 kinds); GPU busy 99 %, power-limited (translation_and_frame_findings_20261215).",
+    "test": "clancy 09c158e + CLANCY_BARRIER_CEILING=globals (commit pushed with this note): the title's buffer entries (1,424 global barriers a frame) left out but for those ordering execute-indirect; texture entries passed. Same exe both arms, free roam from the play save, native 4K, no FG, ABAB fs11-41.",
+    "fps": {
+      "fs11-ctl": 34.09,
+      "fs21-ceil": 30.42,
+      "fs31-ctl": 32.58,
+      "fs41-ceil": 30.95
+    },
+    "draws_per_frame": "control ~7,700, ceiling ~8,200: unordered, the title's GPU-driven culling reads unfinished results and draws more",
+    "result": "no gain to bound: ceiling 30.7 against 33.3. The title's orderings carry its work; precise-barrier / overlap work has no measured room on this card (power-limited, 99 % busy). Remaining room is less work: translation excess (scalar spills, DX9 products) and the title's own per-pixel cost."
   }
 }
