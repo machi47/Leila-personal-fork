@@ -1880,5 +1880,16 @@
     "remaining_artifacts": "Duplicated truss members, a speckled pole and torn independent movers under fast camera turns: ~115 px of motion between the two real frames at a 30 FPS base. They come from the motion field (thin geometry's depth/vectors vs its antialiased color; objects moving on their own), not from the resolve's sampling or sample choice. Mitigations left: optical flow on the pictures (as AMD's and NVIDIA's generators use), or a higher base frame rate",
     "next": "A deterministic comparison needs the generator's inputs dumped once (both pictures, depth, vectors, constants) and the passes replayed offline per rule set",
     "same_input_pairs": "CLANCY_MVFG_AB=<rules>: each frame's two generated pictures at 3x made at t = 1/2 from the same inputs, the second with the rules flipped. fx21 sharp: Catmull-Rom edge energy 3.17 against bilinear 2.74 (real 4.09). fx11 wide fringe test (12 neighbors): 0.01-0.02 % of pixels changed > 8/255, removed. fy11 cross-range rule: 0.01-0.04 %, removed"
+  },
+  "static_bench_20261216": {
+    "what": "A static route (D:/Dev/clancy-bench/input_static.txt: the loading prompts of input_free.txt, then the character stands at the spawn by the store, camera still), clancy fcfcc74, no FG, play bench settings, one setting four times (fz11-41)",
+    "fps": [
+      34.32,
+      34.68,
+      34.47,
+      34.64
+    ],
+    "spread": "0.36 FPS (±0.5 %) against 32.40-34.39 (±3 %) on the free-roam route: four runs an arm resolve ~0.7 %. A translator variant costs one ~2 min warm-up (the hold builds the pipelines the route draws) before its runs",
+    "use": "small A/Bs of runtime or translator changes; the free-roam route stays the route for frame generation and for effects >= ~2 %"
   }
 }
