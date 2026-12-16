@@ -1864,5 +1864,11 @@
     },
     "draws_per_frame": "control ~7,700, ceiling ~8,200: unordered, the title's GPU-driven culling reads unfinished results and draws more",
     "result": "no gain to bound: ceiling 30.7 against 33.3. The title's orderings carry its work; precise-barrier / overlap work has no measured room on this card (power-limited, 99 % busy). Remaining room is less work: translation excess (scalar spills, DX9 products) and the title's own per-pixel cost."
+  },
+  "memory_clock_and_replacements_20261216": {
+    "memory_clock": "ft series (free roam from the play save, native 4K, no FG, play tuning +15 % / 1060 mV both arms, ABAB): memory max 2650 MHz + fast timing 33.04 / 33.33 FPS against 34.39 / 32.40. Sensors over the window: memory 2487 -> 2636 MHz, core 2864 -> 2848 MHz, board 398 W both, busy 98 %. The power budget moves from core to memory; the frame is not memory-bound. Closed, not applied (finishes the inconclusive gm series of 12-15).",
+    "vodka_newer_set": "skuza-oss/vodka head 0f331e0875 (2026-12-16) has 109 program rewrites; the ones we lack cover 1.18 ms a frame of gameplay card time (gt1-t205), mostly vertex programs of pixel-dominated draws (72c739b6, 25ebc920) and three compute programs under 0.06 ms. The five imported on 12-13 saved 12 % of their programs before AMD float 205; expected now ~0.1 ms. Not pursued. Nobody has rewrites of the heaviest translated programs (776d835d, 6f225b64, 9a33a94e, be6ce5d8).",
+    "selects": "exec-merge selects: ms-weighted 4.7 % of static host instructions over the gameplay top 30 (cslot census), 17 % only in 9a33a94e (0.31 ms); bound < 1 %.",
+    "bench_noise": "identical-arm runs on the free-roam route spread 32.40-34.39 FPS (fs11/fs31/ft21/ft41): ~±3 %, so a 4-run ABAB resolves ~2 % effects; the remaining runtime leads are each <= ~1 %."
   }
 }
