@@ -1806,5 +1806,24 @@
     },
     "quality": "3x shown-picture dump: title's, generated 1, generated 2 in order every frame; scene moves monotonically across all of them.",
     "next": "MVFG generation on the asynchronous compute queue with its own copies of its inputs (the title's next frame writes the picture without the interface, depth and vectors again on the graphics queue); AMD's swap chain only when FSR is the generator."
+  },
+  "mvfg_compute_queue_20261216": {
+    "candidate": "clancy 8792ca5 (r6-on-191), opt-in CLANCY_MVFG_ASYNC=1 with CLANCY_FG_PRESENT_QUEUE=1; ac1d64b: AMD's swap chain only when FSR is the generator",
+    "what": "MVFG generates on a D3D12 COMPUTE-type queue of its own beside the title's next frame. The graphics queue copies the frame's inputs (picture without the interface, depth, vectors) into one of two sets of ours; the other set is the frame before (no history copies). Nothing changes state on the compute queue: kept picture rests as NPSR, generated ones as UAV, the present-queue show list moves each to its read state and back.",
+    "why_not_the_host_compute_queue": "the host's second queue is DIRECT; AMD runs every direct queue on the one hardware graphics queue, one at a time (GPUOpen). The title sends nothing to its compute queues here (gt1-t205 card times: graphics 30.2 ms/frame, compute queue 0.00), so that costs the title nothing.",
+    "rendered_fps": {
+      "no FG": 32.75,
+      "MVFG 2x": "30.05 -> 31.51 (cost 8.2 % -> 3.8 %)",
+      "MVFG 3x": "28.80 -> 29.95 (12.1 % -> 8.5 %)",
+      "MVFG 4x": "27.66 -> 28.50 (15.5 % -> 13.0 %)"
+    },
+    "shown_per_second": {
+      "2x": 62.7,
+      "3x": 89.7,
+      "4x": 113.4,
+      "note": "even on screen (DXGI frame statistics), 144 Hz display; one run each, same route"
+    },
+    "quality": "2x dump: generated pictures halfway between the real ones (pole 320/300/280/260 px), clean.",
+    "open": "MVFG's per-picture passes (clear, keys, scatter, 6 down, 6 up, resolve) repeat for each generated picture: 4x still costs 13 %. MVFG artefacts: doubled thin wires, speckled disocclusion at foliage and sign edges."
   }
 }
