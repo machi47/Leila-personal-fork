@@ -1376,6 +1376,10 @@ enum Shown {
     Kept,
 }
 
+/// MVFG's frames generated from the title's picture with its interface (no picture without it to match): their
+/// interface moves with the scene. Said in the pacer's 5 s line.
+static MVFG_WITH_INTERFACE: AtomicU64 = AtomicU64::new(0);
+
 /// A late pacer cannot display pictures at deadlines already passed.
 /// Keep the newest one due, but never skip the title's own picture.
 fn take_due(waiting: &mut VecDeque<(Instant, Shown)>, now: Instant) -> Option<(Shown, u64)> {
@@ -1671,6 +1675,15 @@ impl Presenting {
         }
         if ran {
             self.present();
+            crate::screenmeter::presented(
+                &self.swap_chain,
+                match shown {
+                    Shown::Generated(_) => crate::screenmeter::Kind::Generated,
+                    // Under AMD's swap chain this is the title's picture given to it; what it shows is its own.
+                    Shown::Kept if crate::fsrfg::proxy() && running() == Some(Generator::Fsr) => crate::screenmeter::Kind::Unknown,
+                    Shown::Kept => crate::screenmeter::Kind::Title,
+                },
+            );
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.
             if !(shown == Shown::Generated(0) && pace_from_made()) {
@@ -2515,10 +2528,24 @@ pub(crate) fn present(
                         }
                     }
                     Of::Mvfg(context) => {
+                        // As DittoSR's: generated from the title's picture without its interface where there is
+                        // one of the same size and format, and the interface put back over the generated frames,
+                        // unmoved ([`crate::mvfg::interface`]). From the picture with it, the generated frames
+                        // carry the interface with the scene's motion: torn icons, streaks of its colours along
+                        // what moves behind it (a 3x run's shown pictures, 2026-12-15).
+                        let bare = hudless.as_ref().filter(|h| {
+                            crate::mvfg::interface_ready() && {
+                                let (a, b) = (h.GetDesc(), pictures.kept.GetDesc());
+                                (a.Width, a.Height, a.Format) == (b.Width, b.Height, b.Format)
+                            }
+                        });
+                        if bare.is_none() {
+                            MVFG_WITH_INTERFACE.fetch_add(1, Relaxed);
+                        }
                         let frame = crate::mvfg::Frame {
                             depth: &inputs.copies.depth,
                             vectors: &inputs.copies.vectors,
-                            picture: &pictures.kept,
+                            picture: bare.unwrap_or(&pictures.kept),
                             outputs: &pictures.generated,
                             size,
                             format,
@@ -2529,6 +2556,14 @@ pub(crate) fn present(
                             reset,
                         };
                         failure = context.generate(list, &frame).err();
+                        if let (None, Some(bare)) = (&failure, bare) {
+                            if let Err(why) = crate::mvfg::interface(list, &pictures.kept, bare, &pictures.generated, size, format) {
+                                static SAID: AtomicBool = AtomicBool::new(false);
+                                if !SAID.swap(true, Relaxed) {
+                                    tracing::warn!("MVFG frame generation: the interface not put back ({why})");
+                                }
+                            }
+                        }
                     }
                 }
                 let to_show: Vec<_> = pictures
@@ -2760,10 +2795,16 @@ impl ShownMeter {
                 self.capped
             )
         };
+        let with = MVFG_WITH_INTERFACE.swap(0, Relaxed);
+        let with = if with == 0 {
+            String::new()
+        } else {
+            format!("; {with} MVFG generations from the picture with its interface (none without it to match)")
+        };
         Some(format!(
             "frame generation shown: {shown:.1} pictures/s ({g} generated, {k} the title's, {} late and left out); \
              between shown pictures median {median:.1} ms, 95th percentile {p95:.1}, 99th {p99:.1}, longest {longest:.1}; \
-             median into a generated one {gen_median:.1} ms, into the title's {kept_median:.1} ms{made}",
+             median into a generated one {gen_median:.1} ms, into the title's {kept_median:.1} ms{made}{with}",
             self.skipped
         ))
     }

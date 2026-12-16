@@ -70,6 +70,7 @@ pub mod slfg;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
+mod screenmeter;
 mod xefg;
 mod mvfg;
 pub mod capture;

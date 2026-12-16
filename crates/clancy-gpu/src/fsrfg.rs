@@ -470,24 +470,60 @@ fn views(host: &crate::host::Host) -> Option<&'static Views> {
         .as_ref()
 }
 
-/// Every picture AMD's swap chain shows, real and generated alike (its present callback):
-/// a line every 5 s with how many a second, the one count of the generated pictures there
-/// is under it (the layer presents only the title's own).
-fn count_shown() {
-    static SINCE: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
+/// Every picture AMD's swap chain shows, real and generated alike (its present callback, on
+/// the thread that presents them, just before each present): a line every 5 s with how many a
+/// second and how evenly, the one measure of the generated pictures there is under it (the
+/// layer presents only the title's own). The steps are kept apart by what they end on, as the
+/// layer's own pacer's line does (`crate::dlssfg`'s `ShownMeter`): a generated picture put up
+/// right after the title's looks like the title's rate however many are counted.
+fn count_shown(generated: bool) {
+    struct Meter {
+        since: std::time::Instant,
+        last: Option<std::time::Instant>,
+        n: u32,
+        into_generated: Vec<u32>,
+        into_real: Vec<u32>,
+    }
+    static METER: std::sync::Mutex<Option<Meter>> = std::sync::Mutex::new(None);
     let now = std::time::Instant::now();
-    let mut held = SINCE.lock().unwrap_or_else(|e| e.into_inner());
-    let (start, n) = held.get_or_insert((now, 0));
-    *n += 1;
-    let seconds = now.duration_since(*start).as_secs_f64();
+    let mut held = METER.lock().unwrap_or_else(|e| e.into_inner());
+    let m = held.get_or_insert_with(|| Meter { since: now, last: None, n: 0, into_generated: Vec::new(), into_real: Vec::new() });
+    m.n += 1;
+    if let Some(before) = m.last.replace(now) {
+        let us = now.duration_since(before).as_micros().min(u128::from(u32::MAX)) as u32;
+        if generated { m.into_generated.push(us) } else { m.into_real.push(us) }
+    }
+    let seconds = now.duration_since(m.since).as_secs_f64();
     if seconds >= 5.0 {
+        let ms = |v: &mut Vec<u32>, share: f64| -> f64 {
+            if v.is_empty() {
+                return 0.0;
+            }
+            v.sort_unstable();
+            f64::from(v[((v.len() - 1) as f64 * share).round() as usize]) / 1e3
+        };
+        let (g, r) = (m.into_generated.len(), m.into_real.len());
+        let (gen_median, real_median) = (ms(&mut m.into_generated, 0.5), ms(&mut m.into_real, 0.5));
+        let mut all: Vec<u32> = m.into_generated.iter().chain(&m.into_real).copied().collect();
         tracing::info!(
-            "FSR frame generation: AMD's swap chain showed {:.1} pictures a second (real and generated)",
-            f64::from(*n) / seconds
+            "FSR frame generation: AMD's swap chain showed {:.1} pictures a second (real and generated; {g} generated, {r} the \
+             title's); between shown pictures median {:.1} ms, 95th percentile {:.1}, 99th {:.1}, longest {:.1}; median into a \
+             generated one {gen_median:.1} ms, into the title's {real_median:.1} ms",
+            f64::from(m.n) / seconds,
+            ms(&mut all, 0.5),
+            ms(&mut all, 0.95),
+            ms(&mut all, 0.99),
+            ms(&mut all, 1.0),
         );
-        *held = Some((now, 0));
+        *m = Meter { since: now, last: m.last, n: 0, into_generated: Vec::new(), into_real: Vec::new() };
     }
 }
+
+/// Shown pictures read back on AMD's lists (`CLANCY_FG_DUMP`, [`crate::capture::ShownDump`]):
+/// held until 8 more pictures have been shown, by when the list that copied each has run (AMD's
+/// swap chain keeps fewer than that in flight), then written out.
+static DUMPS: std::sync::Mutex<std::collections::VecDeque<(u64, crate::capture::ShownDump)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// AMD's swap chain calls this for every picture it shows, real or
 /// generated (`FfxApiPresentCallbackFunc`), to put it into the buffer that
@@ -495,10 +531,10 @@ fn count_shown() {
 /// swap chain copies the picture as it is.
 unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut c_void) -> u32 {
     use windows::Win32::Graphics::Direct3D12::*;
-    count_shown();
-    let Some(host) = crate::host::host() else { return ffx::ERROR };
     // SAFETY: the runtime's description, live through the call.
     let p = unsafe { &*params };
+    count_shown(p.generated);
+    let Some(host) = crate::host::host() else { return ffx::ERROR };
     // SAFETY: borrowed pointers the runtime gives for the call.
     let (Some(list), Some(current), Some(output)) = (unsafe {
         (
@@ -523,6 +559,20 @@ unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut
     to(output, output_state, D3D12_RESOURCE_STATE_COPY_DEST);
     // SAFETY: as above.
     unsafe { list.CopyResource(output, current) };
+    {
+        // Pictures shown so far: each read-back is written out once 8 more have been shown.
+        static SHOWN: AtomicU64 = AtomicU64::new(0);
+        let n = SHOWN.fetch_add(1, Relaxed);
+        let mut dumps = DUMPS.lock().unwrap_or_else(|e| e.into_inner());
+        while dumps.front().is_some_and(|(at, _)| at + 8 <= n) {
+            dumps.pop_front();
+        }
+        if let Some(wanted) = crate::capture::shown_dump_wanted(if p.generated { "gen0" } else { "real" }) {
+            if let Some(d) = crate::capture::ShownDump::record(&host.device, list, current, wanted) {
+                dumps.push_back((n, d));
+            }
+        }
+    }
     let mut last = D3D12_RESOURCE_STATE_COPY_DEST;
     if let (Some(interface), Some(views)) = (interface, views(host)) {
         to(output, last, D3D12_RESOURCE_STATE_RENDER_TARGET);
