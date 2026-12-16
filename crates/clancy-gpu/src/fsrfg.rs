@@ -256,7 +256,7 @@ const SWAP_CHAIN_VERSION: u32 = 4 << 22;
 
 /// AMD's swap chain is wanted: `CLANCY_FSR_FG_PROXY=1`, or, without the switch, frame
 /// generation asked for at the start (`CLANCY_FRAME_GENERATION` other than off) on an AMD
-/// card. Native 3840x2160 with 2x (c22 against c23, c24): the layer's own pacer 20.9 frames a
+/// card, FSR the generator (none other named, [`other_generator_named`]). Native 3840x2160 with 2x (c22 against c23, c24): the layer's own pacer 20.9 frames a
 /// second with frame times of 104 ms at the 95th percentile, AMD's 21.7 with 54 ms.
 /// `CLANCY_FSR_FG_PROXY=0` keeps the layer's pacer.
 pub(crate) fn proxy_asked() -> bool {
@@ -267,9 +267,18 @@ pub(crate) fn proxy_asked() -> bool {
         _ => {
             let generating = std::env::var("CLANCY_FRAME_GENERATION")
                 .is_ok_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "off" | "0" | "1x" | "none"));
-            generating && crate::host::host().is_some_and(|h| h.is_amd())
+            generating && crate::host::host().is_some_and(|h| h.is_amd()) && !other_generator_named()
         }
     })
+}
+
+/// Another generator than FSR named at the start (`CLANCY_FRAME_GENERATOR` dlss, mvfg or ditto): AMD's swap chain
+/// would only pass its pictures through (MVFG 2x under it and on the layer's own swap chain went up alike, fi21
+/// against fh, 2026-12-15), and with the window's swap chain under it the present queue of its own
+/// (`crate::dlssfg::present_queue_asked`) cannot be had.
+fn other_generator_named() -> bool {
+    std::env::var("CLANCY_FRAME_GENERATOR")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "dlss" | "mvfg" | "ditto" | "1" | "3" | "4"))
 }
 
 /// `CLANCY_FSR_FG_ASYNC` (on unless `0`): under AMD's swap chain ([`proxy_asked`]) the
