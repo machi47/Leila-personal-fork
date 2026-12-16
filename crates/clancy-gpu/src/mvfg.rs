@@ -68,9 +68,9 @@ const F_SHOW_B: u32 = 4;
 fn switches() -> u32 {
     static FLAGS: OnceLock<u32> = OnceLock::new();
     *FLAGS.get_or_init(|| {
-        let Ok(list) = std::env::var("CLANCY_MVFG_OFF") else { return 0 };
+        let list = std::env::var("CLANCY_MVFG_OFF").unwrap_or_default();
         let mut flags = 0;
-        for name in list.split(',').map(str::trim) {
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             flags |= match name {
                 "nogap" => 8,
                 "noedge" => 16,
@@ -79,11 +79,26 @@ fn switches() -> u32 {
                 "noboth" => 128,
                 "mvflip" => 256,
                 "nofringe" => 0x8000_0000,
+                // (diagnostics: every generated picture is B as given, the picture without the interface; and the
+                // interface not put back, [`interface`])
+                "showb" => F_SHOW_B,
                 _ => 0,
             };
         }
         if flags != 0 {
             tracing::info!(flags = format_args!("{flags:#x}"), "MVFG frame generation: rules off by CLANCY_MVFG_OFF={list}");
+        }
+        // The two warped samples by Catmull-Rom (default; `CLANCY_MVFG_SHARP=0`: bilinear): bilinear left generated
+        // pictures with 0.60-0.82 of the real ones' edge energy on moving pixels (fq11/fu11/fu21/fv11 bursts),
+        // Catmull-Rom 0.92 (fv21), the same frame rate.
+        if std::env::var("CLANCY_MVFG_SHARP").map_or(true, |v| v.trim() != "0") {
+            flags |= 0x2000_0000;
+        } else {
+            tracing::info!("MVFG frame generation: the warped samples bilinear (CLANCY_MVFG_SHARP=0)");
+        }
+        if clancy_core::switch::on("CLANCY_MVFG_WIDE_FRINGE") {
+            flags |= 0x4000_0000;
+            tracing::info!("MVFG frame generation: the fringe edge test over 12 neighbors (CLANCY_MVFG_WIDE_FRINGE)");
         }
         flags
     })
@@ -674,6 +689,12 @@ impl Context {
 }
 
 /// Whether [`interface`] can run: its shader compiled (the first call compiles it).
+/// `CLANCY_MVFG_OFF` naming `nointerface`: a diagnostic, the generated pictures without the title's interface put back.
+fn interface_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("CLANCY_MVFG_OFF").is_ok_and(|l| l.split(',').any(|n| n.trim() == "nointerface")))
+}
+
 pub(crate) fn interface_ready() -> bool {
     crate::host::host().is_some_and(|host| shared(&host.device).is_ok())
 }
@@ -691,6 +712,9 @@ pub(crate) fn interface(
     size: [u32; 2],
     format: DXGI_FORMAT,
 ) -> Result<(), String> {
+    if interface_off() {
+        return Ok(());
+    }
     let host = crate::host::host().ok_or("no host device")?;
     let device = &host.device;
     let shared = shared(device)?;

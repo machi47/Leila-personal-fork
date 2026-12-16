@@ -40,6 +40,8 @@ cbuffer Constants : register(b0)
 #define F_NOBOTH 128u
 #define F_MVFLIP 256u  // the title's vectors point the other way
 #define F_NOFRINGE 0x80000000u
+#define F_SHARP 0x20000000u // the two warped samples by Catmull-Rom (5 bilinear taps), not bilinear
+#define F_WIDEFRINGE 0x40000000u // the edge test over 8 neighbors at 1 texel and 4 at 2 (thin, aliased wires)
 
 Texture2D<float4> frameA : register(t0);
 Texture2D<float4> frameB : register(t1);
@@ -235,6 +237,29 @@ float3 pq_decode(float3 e)
 float4 enc(float4 c) { return (flags & F_HDR) != 0u ? float4(pq_encode(c.rgb) * 255.0, c.a) : c * 255.0; }
 float4 fetch(Texture2D<float4> s, int2 q) { return enc(s.Load(int3(clamp(q, int2(0, 0), int2(osz) - 1), 0))); }
 float4 bilinear(Texture2D<float4> s, float2 q) { return enc(s.SampleLevel(linearClamp, q / float2(osz), 0.0)); }
+// Catmull-Rom at q (pixels, texel centers at +0.5) from five bilinear taps (the corner taps' weights are small and
+// left out), clamped to the four nearest texels' range so the negative lobes cannot ring past the source: a bilinear
+// warp of both frames left generated frames ~27 % softer on moving edges than the real ones (fq11/fu11 dumps).
+float4 catmull(Texture2D<float4> s, float2 q)
+{
+    const float2 pos = q - 0.5, fl = floor(pos), f = pos - fl, tc = fl + 0.5;
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+    const float2 w12 = w1 + w2;
+    const float2 t0 = tc - 1.0, t3 = tc + 2.0, t12 = tc + w2 / w12;
+    float4 c = bilinear(s, float2(t12.x, t0.y)) * (w12.x * w0.y)
+             + bilinear(s, float2(t0.x, t12.y)) * (w0.x * w12.y)
+             + bilinear(s, float2(t12.x, t12.y)) * (w12.x * w12.y)
+             + bilinear(s, float2(t3.x, t12.y)) * (w3.x * w12.y)
+             + bilinear(s, float2(t12.x, t3.y)) * (w12.x * w3.y);
+    c /= (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
+    const int2 i = int2(fl);
+    const float4 a = fetch(s, i), b = fetch(s, i + int2(1, 0)), d = fetch(s, i + int2(0, 1)), e = fetch(s, i + int2(1, 1));
+    return clamp(c, min(min(a, b), min(d, e)), max(max(a, b), max(d, e)));
+}
+float4 warped(Texture2D<float4> s, float2 q) { return (flags & F_SHARP) != 0u ? catmull(s, q) : bilinear(s, q); }
 float3 lp5(Texture2D<float4> s, float2 q)
 {
     const int2 c = int2(q);
@@ -256,9 +281,15 @@ float4 out_of(float3 c, float a)
 // carries its color: soft edges)
 bool near_edge(bool inA_, int2 q, float zP)
 {
-    for (int k = 0; k < 4; ++k)
+    // (wide: a wire a texel or less across is smooth in color but aliased in depth, present at some texels along it
+    // and not at others; its color fringe lies beside depth gaps the four direct neighbors miss)
+    const int count = (flags & F_WIDEFRINGE) != 0u ? 12 : 4;
+    for (int k = 0; k < count; ++k)
     {
-        const int2 n = q + (k == 0 ? int2(1, 0) : k == 1 ? int2(-1, 0) : k == 2 ? int2(0, 1) : int2(0, -1));
+        const int2 off = k == 0 ? int2(1, 0) : k == 1 ? int2(-1, 0) : k == 2 ? int2(0, 1) : k == 3 ? int2(0, -1)
+            : k == 4 ? int2(1, 1) : k == 5 ? int2(-1, -1) : k == 6 ? int2(1, -1) : k == 7 ? int2(-1, 1)
+            : k == 8 ? int2(2, 0) : k == 9 ? int2(-2, 0) : k == 10 ? int2(0, 2) : int2(0, -2);
+        const int2 n = q + off;
         if (meters(inA_ ? rzA(n) : rzB(n)) < zP * 0.8 - 0.1)
             return true;
     }
@@ -354,8 +385,8 @@ bool near_edge(bool inA_, int2 q, float zP)
     const float2 c = float2(p) + 0.5;
     const float2 qA = c + t * m;
     const float2 qB = c - (1.0 - t) * m;
-    const float4 cA = bilinear(frameA, qA);
-    const float4 cB = bilinear(frameB, qB);
+    const float4 cA = warped(frameA, qA);
+    const float4 cB = warped(frameB, qB);
     const float2 lim = float2(osz);
     const bool inA = all(qA >= float2(0.0, 0.0)) && all(qA < lim);
     const bool inB = all(qB >= float2(0.0, 0.0)) && all(qB < lim);
