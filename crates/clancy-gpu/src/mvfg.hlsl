@@ -41,7 +41,6 @@ cbuffer Constants : register(b0)
 #define F_MVFLIP 256u  // the title's vectors point the other way
 #define F_NOFRINGE 0x80000000u
 #define F_SHARP 0x20000000u // the two warped samples by Catmull-Rom (5 bilinear taps), not bilinear
-#define F_WIDEFRINGE 0x40000000u // the edge test over 8 neighbors at 1 texel and 4 at 2 (thin, aliased wires)
 
 Texture2D<float4> frameA : register(t0);
 Texture2D<float4> frameB : register(t1);
@@ -281,15 +280,9 @@ float4 out_of(float3 c, float a)
 // carries its color: soft edges)
 bool near_edge(bool inA_, int2 q, float zP)
 {
-    // (wide: a wire a texel or less across is smooth in color but aliased in depth, present at some texels along it
-    // and not at others; its color fringe lies beside depth gaps the four direct neighbors miss)
-    const int count = (flags & F_WIDEFRINGE) != 0u ? 12 : 4;
-    for (int k = 0; k < count; ++k)
+    for (int k = 0; k < 4; ++k)
     {
-        const int2 off = k == 0 ? int2(1, 0) : k == 1 ? int2(-1, 0) : k == 2 ? int2(0, 1) : k == 3 ? int2(0, -1)
-            : k == 4 ? int2(1, 1) : k == 5 ? int2(-1, -1) : k == 6 ? int2(1, -1) : k == 7 ? int2(-1, 1)
-            : k == 8 ? int2(2, 0) : k == 9 ? int2(-2, 0) : k == 10 ? int2(0, 2) : int2(0, -2);
-        const int2 n = q + off;
+        const int2 n = q + (k == 0 ? int2(1, 0) : k == 1 ? int2(-1, 0) : k == 2 ? int2(0, 1) : int2(0, -1));
         if (meters(inA_ ? rzA(n) : rzB(n)) < zP * 0.8 - 0.1)
             return true;
     }

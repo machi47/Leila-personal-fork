@@ -71,19 +71,7 @@ fn switches() -> u32 {
         let list = std::env::var("CLANCY_MVFG_OFF").unwrap_or_default();
         let mut flags = 0;
         for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-            flags |= match name {
-                "nogap" => 8,
-                "noedge" => 16,
-                "noshade" => 32,
-                "nocore" => 64,
-                "noboth" => 128,
-                "mvflip" => 256,
-                "nofringe" => 0x8000_0000,
-                // (diagnostics: every generated picture is B as given, the picture without the interface; and the
-                // interface not put back, [`interface`])
-                "showb" => F_SHOW_B,
-                _ => 0,
-            };
+            flags |= rule_flag(name);
         }
         if flags != 0 {
             tracing::info!(flags = format_args!("{flags:#x}"), "MVFG frame generation: rules off by CLANCY_MVFG_OFF={list}");
@@ -96,11 +84,40 @@ fn switches() -> u32 {
         } else {
             tracing::info!("MVFG frame generation: the warped samples bilinear (CLANCY_MVFG_SHARP=0)");
         }
-        if clancy_core::switch::on("CLANCY_MVFG_WIDE_FRINGE") {
-            flags |= 0x4000_0000;
-            tracing::info!("MVFG frame generation: the fringe edge test over 12 neighbors (CLANCY_MVFG_WIDE_FRINGE)");
-        }
         flags
+    })
+}
+
+/// A rule's flag bit by name ([`switches`], [`ab_mask`]).
+fn rule_flag(name: &str) -> u32 {
+    match name {
+        "nogap" => 8,
+        "noedge" => 16,
+        "noshade" => 32,
+        "nocore" => 64,
+        "noboth" => 128,
+        "mvflip" => 256,
+        "nofringe" => 0x8000_0000,
+        "sharp" => 0x2000_0000,
+        // (diagnostics: every generated picture is B as given, the picture without the interface; and the
+        // interface not put back, [`interface`])
+        "showb" => F_SHOW_B,
+        _ => 0,
+    }
+}
+
+/// `CLANCY_MVFG_AB=<rule names>` (a diagnostic for comparing rules on the same inputs): every generated picture is made
+/// at t = 1/2, and the second, fourth.. with the named rules' flags flipped. At 3x each frame's two generated pictures
+/// are then one pair: the same frames, the same moment, the two rule sets.
+fn ab_mask() -> u32 {
+    static MASK: OnceLock<u32> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        let list = std::env::var("CLANCY_MVFG_AB").unwrap_or_default();
+        let mask = list.split(',').map(str::trim).filter(|n| !n.is_empty()).fold(0, |m, n| m | rule_flag(n));
+        if mask != 0 {
+            tracing::warn!(mask = format_args!("{mask:#x}"), "MVFG frame generation: pairs of the same moment, the second with CLANCY_MVFG_AB={list} flipped (a diagnostic)");
+        }
+        mask
     })
 }
 
@@ -645,6 +662,13 @@ impl Context {
             for (k, &table) in tables.iter().enumerate() {
                 let mut c = base;
                 c.t = (k + 1) as f32 / (count + 1) as f32;
+                let ab = ab_mask();
+                if ab != 0 {
+                    c.t = 0.5;
+                    if k % 2 == 1 {
+                        c.flags ^= ab;
+                    }
+                }
                 if !show_b {
                     dispatch(CLEAR, table, &c, fr);
                     dispatch(KEYS, table, &c, fr);
