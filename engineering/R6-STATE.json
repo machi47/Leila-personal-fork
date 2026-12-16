@@ -1789,5 +1789,22 @@
       "MVFG quality: doubled thin wires, speckled disocclusion at foliage and sign edges in generated pictures"
     ],
     "observed_unexplained": "FSR 2x shown pictures read back in AMD's present callback: some drawn with 41-px black side bars (the layer's aspect pillarbox for the oversized window), some full width; not yet seen on screen."
+  },
+  "frame_generation_present_queue_20261216": {
+    "candidate": "clancy 82151c9 (branch r6-on-191), opt-in CLANCY_FG_PRESENT_QUEUE=1",
+    "what": "The window's swap chain on a direct queue of the layer's own (high priority); each frame's pictures queued and shown by the pacer at even steps from when the card has made them; two picture sets in turn, the graphics queue waiting on the card for the present queue's last read of a set; the host's own presents put together in a texture of ours and copied into the buffer on the present queue (writing the buffers from the graphics queue removed the device: access denied).",
+    "route": "same as frame_generation_series_20261215 (free roam from the play save, 75 s runs, window metrics-world+14..34 s)",
+    "on_screen": {
+      "MVFG 2x": "52-55 presents went up a second with 26-32 replaced, 95th-percentile gap 48.6-55.6 ms -> 59-62, none replaced, 20.8 ms",
+      "MVFG 3x": "54-60 with 52-55 replaced, 34.7-55.6 ms -> 83-88, none replaced, 13.9 ms",
+      "FSR 2x": "on the present queue 59-64 a second, 20.8 ms; through AMD's swap chain 62-66, 20.8 ms"
+    },
+    "rendered_fps": {
+      "MVFG 2x": "29.84 -> 30.05",
+      "MVFG 3x": "28.53 -> 28.80",
+      "FSR 2x": "32.16 (AMD's swap chain) / 31.38 (present queue)"
+    },
+    "quality": "3x shown-picture dump: title's, generated 1, generated 2 in order every frame; scene moves monotonically across all of them.",
+    "next": "MVFG generation on the asynchronous compute queue with its own copies of its inputs (the title's next frame writes the picture without the interface, depth and vectors again on the graphics queue); AMD's swap chain only when FSR is the generator."
   }
 }
