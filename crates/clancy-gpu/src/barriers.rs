@@ -1104,6 +1104,22 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
     unsafe { list7.Barrier(&groups[..count]) };
 }
 
+/// `CLANCY_BARRIER_CEILING=globals` (a diagnostic, not a mode to play with: the title's
+/// work runs unordered and pictures may be wrong): the title's buffer entries, its only
+/// global barriers, are not passed, but for those ordering execute-indirect (an unordered
+/// count read could run a draw or dispatch of any size). Texture entries are passed as
+/// ever. What a run gains bounds what any finer ordering of the title's buffers could.
+fn ceiling_globals() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("CLANCY_BARRIER_CEILING").is_ok_and(|v| v.trim() == "globals");
+        if on {
+            tracing::warn!("barriers: the title's buffer entries are not passed (CLANCY_BARRIER_CEILING=globals), but for those ordering execute-indirect: a diagnostic");
+        }
+        on
+    })
+}
+
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
 /// ordering execute-indirect widened for the clamp's read,
@@ -1122,6 +1138,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         self::read(count, groups, read);
         read.widen();
         read.host_access();
+        if ceiling_globals() {
+            read.kept.retain(|g| g.orders_indirect());
+        }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             let recorded = if read.kept.is_empty() && read.textures.is_empty() {
