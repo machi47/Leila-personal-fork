@@ -83,7 +83,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+    D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
     D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
     D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -1427,6 +1427,44 @@ pub(crate) fn present_queue_asked() -> bool {
     *ON.get_or_init(|| clancy_core::switch::on("CLANCY_FG_PRESENT_QUEUE"))
 }
 
+/// `CLANCY_MVFG_ASYNC=1` (with [`present_queue_asked`]): MVFG generates on a compute queue of its own
+/// ([`Compute`]), beside the title's next frame on the graphics queue, as AMD's FSR frame generation does on its own.
+/// On the graphics queue MVFG took 9 % of the rendered frames at 2x, 14 % at 3x and 17 % at 4x; FSR's, on its compute
+/// queue, 4.8 % at 2x (2026-12-15). A second direct queue would not do: the card runs every direct queue's lists on
+/// one hardware queue, one at a time.
+pub(crate) fn mvfg_async_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| clancy_core::switch::on("CLANCY_MVFG_ASYNC"))
+}
+
+/// MVFG's compute queue ([`mvfg_async_asked`]). The graphics queue copies each frame's inputs (the picture MVFG
+/// generates from, depth, motion vectors) into a set of ours ([`AsyncInputs`], one to each picture set), since the
+/// title's next frame writes them again while the generation may still run; the other set holds the frame before, so
+/// MVFG keeps and copies none of its own. Nothing changes state on the compute queue: our pictures rest as its reads
+/// and writes need them (the kept one as a shader's read, the generated ones in unordered access), and each list that
+/// shows one moves it to where a show reads it and back.
+struct Compute {
+    queue: ID3D12CommandQueue,
+    fence: ID3D12Fence,
+    sent: u64,
+    lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
+    /// Things its lists name, each until `fence` passes its value.
+    retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
+    inputs: [Option<Arc<AsyncInputs>>; 2],
+    /// Of each set of inputs: the frame it holds (counted from 1; 0 none), its part in use and its vectors' scale.
+    holds: [(u64, [u32; 2], [f32; 2]); 2],
+    frames: u64,
+}
+
+/// A set of MVFG's inputs copied for its compute queue ([`Compute`]), in the state of a shader's read outside the
+/// pixel stage.
+struct AsyncInputs {
+    picture: ID3D12Resource,
+    depth: ID3D12Resource,
+    vectors: ID3D12Resource,
+    made_for: [(u64, u32, i32); 3],
+}
+
 /// The pictures shown from the present queue of its own ([`present_queue_asked`]).
 struct Queued {
     queue: ID3D12CommandQueue,
@@ -1443,18 +1481,55 @@ struct Queued {
     /// When the card had made the last frame's pictures, and the time between (smoothed as the title's).
     made_last: Option<Instant>,
     made_interval: Duration,
+    /// MVFG's compute queue ([`mvfg_async_asked`]).
+    compute: Option<Compute>,
 }
 
 /// A frame of the title's in [`Queued::frames`].
 struct QueuedFrame {
     /// The picture set it was made into.
     set: usize,
-    /// Our fence's value behind the list that made its pictures, and when the pacer saw it reached.
+    /// The fence (ours on the graphics queue, or the compute queue's) and value behind the list that made its
+    /// pictures, and when the pacer saw it reached.
+    made_fence: ID3D12Fence,
     made_value: u64,
     made_at: Option<Instant>,
     /// What is still to show, in order, each at its step (of `steps` to the frame) from `made_at`.
     shows: VecDeque<(u32, Shown)>,
     steps: u32,
+}
+
+/// MVFG's compute queue ([`Compute`]), or none if it cannot be made.
+fn make_compute(host: &Host) -> Option<Compute> {
+    let desc = windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_QUEUE_DESC {
+        Type: windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE,
+        ..Default::default()
+    };
+    // SAFETY: plain object creation.
+    let made = unsafe {
+        host.device
+            .CreateCommandQueue::<ID3D12CommandQueue>(&desc)
+            .and_then(|queue| Ok((queue, host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)?)))
+    };
+    match made {
+        Ok((queue, fence)) => {
+            tracing::info!("MVFG frame generation: on a compute queue of its own (CLANCY_MVFG_ASYNC)");
+            Some(Compute {
+                queue,
+                fence,
+                sent: 0,
+                lists: Vec::new(),
+                retiring: Vec::new(),
+                inputs: [None, None],
+                holds: [(0, [0; 2], [0.0; 2]); 2],
+                frames: 0,
+            })
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "MVFG frame generation: no compute queue of its own; it generates on the graphics queue");
+            None
+        }
+    }
 }
 
 struct Presenting {
@@ -1470,10 +1545,11 @@ struct Presenting {
     pictures: [Option<Arc<Pictures>>; 2],
     set: usize,
     showing: usize,
-    /// With the present queue of its own: our fence's value behind the list that made what [`Self::show`] shows.
-    showing_made: u64,
-    /// The present queue's value the next list of ours on the graphics queue waits for (a set still read there).
-    graphics_after: Option<u64>,
+    /// With the present queue of its own: the fence and value behind the list that made what [`Self::show`] shows.
+    showing_made: Option<(ID3D12Fence, u64)>,
+    /// What the next list of ours on the graphics queue waits for: the present queue's last read of a set, the
+    /// compute queue's last generation.
+    graphics_after: Vec<(ID3D12Fence, u64)>,
     queued: Option<Queued>,
     feature: Option<Arc<Feature>>,
     /// What a feature that could not be made was asked for: not asked again.
@@ -1532,8 +1608,8 @@ impl Presenting {
             pictures: [None, None],
             set: 0,
             showing: 0,
-            showing_made: 0,
-            graphics_after: None,
+            showing_made: None,
+            graphics_after: Vec::new(),
             queued: host
                 .present_queue
                 .as_ref()
@@ -1552,6 +1628,7 @@ impl Presenting {
                         frames: VecDeque::new(),
                         made_last: None,
                         made_interval: Duration::from_micros(33_333),
+                        compute: mvfg_async_asked().then(|| make_compute(host)).flatten(),
                     })
                 }),
             feature: None,
@@ -1629,8 +1706,9 @@ impl Presenting {
                 }
             }
         };
-        // A picture set the present queue still reads (`graphics_after`): waited for on the card first.
-        let after = self.graphics_after.take().zip(self.queued.as_ref().map(|q| q.fence.clone()));
+        // A picture set the present queue still reads, the compute queue's generation (`graphics_after`): waited for
+        // on the card first.
+        let after = std::mem::take(&mut self.graphics_after);
         let own = &mut self.lists[index];
         // SAFETY: the list's last run has finished; `record` records into
         // an open list; the list is closed before it runs.
@@ -1642,7 +1720,7 @@ impl Presenting {
                 record(&own.list, &own.zones);
                 own.zones.close(host, &own.list);
                 own.list.Close()?;
-                host.run_own_after(&own.list, &self.fence, self.sent + 1, after.as_ref().map(|(v, f)| (f, *v)))
+                host.run_own_after(&own.list, &self.fence, self.sent + 1, &after)
             })()
         };
         match ran {
@@ -1664,6 +1742,23 @@ impl Presenting {
         self.retiring.push((self.sent, thing));
     }
 
+    /// The states the kept picture and the generated ones rest in: as MVFG's compute queue reads and writes them
+    /// with one ([`Compute`]), else where a show reads them.
+    fn rests(&self) -> (D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES) {
+        if self.queued.as_ref().is_some_and(|q| q.compute.is_some()) {
+            (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        } else {
+            (PICTURE_REST, PICTURE_REST)
+        }
+    }
+
+    /// Keeps `thing` until the list run last on MVFG's compute queue has finished (nothing without one).
+    fn retire_computed(&mut self, thing: Box<dyn std::any::Any + Send>) {
+        if let Some(c) = self.queued.as_mut().and_then(|q| q.compute.as_mut()) {
+            c.retiring.push((c.sent, thing));
+        }
+    }
+
     /// Keeps `thing` until the list of ours run last on the present queue of its own has finished (on the
     /// graphics queue without one, as [`Self::retire`]).
     fn retire_shown(&mut self, thing: Box<dyn std::any::Any + Send>) {
@@ -1673,9 +1768,9 @@ impl Presenting {
         }
     }
 
-    /// As [`Self::run`], on the present queue of its own ([`Queued`]), which first waits for our fence to reach
-    /// `made` (the list that made what the list reads). Its card time is not summed.
-    fn run_present(&mut self, host: &Host, made: u64, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
+    /// As [`Self::run`], on the present queue of its own ([`Queued`]), which first waits for `made` (the fence and
+    /// value behind the list that made what the list reads). Its card time is not summed.
+    fn run_present(&mut self, host: &Host, made: Option<(ID3D12Fence, u64)>, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
         let Some(q) = self.queued.as_mut() else { return false };
         // SAFETY: our fence.
         let finished = unsafe { q.fence.GetCompletedValue() };
@@ -1714,7 +1809,9 @@ impl Presenting {
                 own.list.Reset(&own.allocator, None)?;
                 record(&own.list);
                 own.list.Close()?;
-                q.queue.Wait(&self.fence, made)?;
+                if let Some((fence, value)) = &made {
+                    q.queue.Wait(fence, *value)?;
+                }
                 q.queue.ExecuteCommandLists(&[Some(own.list.cast()?)]);
                 q.queue.Signal(&q.fence, q.sent + 1)
             })()
@@ -1759,7 +1856,18 @@ impl Presenting {
             Shown::Generated(i) => format!("gen{i}"),
         });
         let mut dumped = None;
+        // With MVFG's compute queue our pictures rest as it reads and writes them ([`Compute`]): moved to where a
+        // show reads them, and back.
+        let rest = self.rests();
+        let rest = match shown {
+            Shown::Kept => rest.0,
+            Shown::Generated(_) => rest.1,
+        };
         let record = |list: &ID3D12GraphicsCommandList| {
+            if rest != PICTURE_REST {
+                // SAFETY: an open list of ours and a picture of ours in its state of rest.
+                unsafe { list.ResourceBarrier(&[transition(source, rest, PICTURE_REST)]) };
+            }
             if let Some(wanted) = wanted {
                 dumped = crate::capture::ShownDump::record(&host.device, list, source, wanted);
             }
@@ -1807,10 +1915,13 @@ impl Presenting {
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
+                if rest != PICTURE_REST {
+                    list.ResourceBarrier(&[transition(source, PICTURE_REST, rest)]);
+                }
             }
         };
         let ran = if self.queued.is_some() {
-            let made = self.showing_made;
+            let made = self.showing_made.clone();
             self.run_present(host, made, record)
         } else {
             self.run(host, CARD_SHOWN, |list, _| record(list))
@@ -1869,7 +1980,7 @@ impl Presenting {
                         }
                         Shown::Kept => {
                             LATE.fetch_add(1, Relaxed);
-                            (self.showing, self.showing_made) = (f.set, f.made_value);
+                            (self.showing, self.showing_made) = (f.set, Some((f.made_fence.clone(), f.made_value)));
                             self.show(host, Shown::Kept);
                         }
                     }
@@ -1898,15 +2009,15 @@ impl Presenting {
     /// let go, its own picture shown at once. How long to wait at most before the next turn; `None`: until told.
     fn pace_queued(&mut self, host: &Host) -> Option<Duration> {
         const LOOK: Duration = Duration::from_micros(500);
+        // SAFETY: our fences.
+        let reached = |f: &QueuedFrame| unsafe { f.made_fence.GetCompletedValue() } >= f.made_value;
         loop {
-            // SAFETY: our fence.
-            let made_now = unsafe { self.fence.GetCompletedValue() };
             let q = self.queued.as_mut()?;
-            let later_made = q.frames.get(1).is_some_and(|f| made_now >= f.made_value);
+            let later_made = q.frames.get(1).is_some_and(reached);
             let front = q.frames.front_mut()?;
             let made_at = match front.made_at {
                 Some(at) => at,
-                None if made_now >= front.made_value => {
+                None if reached(front) => {
                     let now = Instant::now();
                     front.made_at = Some(now);
                     if let Some(last) = q.made_last.replace(now) {
@@ -1932,12 +2043,12 @@ impl Presenting {
             if due > now && !later_made {
                 return Some((due - now).min(LOOK));
             }
-            let (set, made_value) = (front.set, front.made_value);
+            let (set, made) = (front.set, (front.made_fence.clone(), front.made_value));
             front.shows.pop_front();
             if front.shows.is_empty() {
                 q.frames.pop_front();
             }
-            (self.showing, self.showing_made) = (set, made_value);
+            (self.showing, self.showing_made) = (set, Some(made));
             let _zone = clancy_tracy::zone!("frame generation: show a waiting picture");
             self.show(host, shown);
         }
@@ -1955,6 +2066,12 @@ impl Presenting {
             // SAFETY: our fence.
             while unsafe { q.fence.GetCompletedValue() } < q.sent && Instant::now() < until {
                 std::thread::sleep(Duration::from_micros(200));
+            }
+            if let Some(c) = &q.compute {
+                // SAFETY: our fence.
+                while unsafe { c.fence.GetCompletedValue() } < c.sent && Instant::now() < until {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
             }
         }
     }
@@ -1981,8 +2098,9 @@ impl Presenting {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..Default::default()
         };
-        let kept = texture(&desc, PICTURE_REST)?;
-        let generated = (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?;
+        let (kept_rest, generated_rest) = self.rests();
+        let kept = texture(&desc, kept_rest)?;
+        let generated = (0..count).map(|_| texture(&desc, generated_rest)).collect::<Option<Vec<_>>>()?;
         // As the title's, less what only its own use needs: a copy is
         // written by copies and read by the draw.
         let over = over_descs
@@ -1996,11 +2114,145 @@ impl Presenting {
             .collect::<Option<Vec<_>>>()?;
         let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
         if let Some(old) = self.pictures[self.set].replace(made.clone()) {
-            // Read by lists on either queue.
+            // Read by lists on any queue.
             self.retire_shown(Box::new(old.clone()));
+            self.retire_computed(Box::new(old.clone()));
             self.retire(Box::new(old));
         }
         Some(made)
+    }
+
+    /// With MVFG's compute queue ([`Compute`]): the set of ours this frame's inputs are copied into, for the
+    /// picture set made now, made again when the pictures' or the inputs' textures change.
+    fn async_inputs_for(&mut self, pictures: &Pictures, copies: &InputCopies) -> Option<Arc<AsyncInputs>> {
+        let set = self.set;
+        let c = self.queued.as_mut()?.compute.as_mut()?;
+        let (picture_desc, picture_key) = describe(&pictures.kept);
+        let (depth_desc, depth_key) = describe(&copies.depth);
+        let (vectors_desc, vectors_key) = describe(&copies.vectors);
+        let key = [picture_key, depth_key, vectors_key];
+        if let Some(inputs) = c.inputs[set].as_ref().filter(|i| i.made_for == key) {
+            return Some(inputs.clone());
+        }
+        // As those they are copied from, less what only their use needs: written by copies, read by shaders.
+        let like = |mut desc: D3D12_RESOURCE_DESC| {
+            desc.Alignment = 0;
+            desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+            desc
+        };
+        let made = Arc::new(AsyncInputs {
+            picture: texture(&like(picture_desc), INPUT_REST)?,
+            depth: texture(&like(depth_desc), INPUT_REST)?,
+            vectors: texture(&like(vectors_desc), INPUT_REST)?,
+            made_for: key,
+        });
+        c.holds[set].0 = 0;
+        let old = c.inputs[set].replace(made.clone());
+        if let Some(old) = old {
+            // Written on the graphics queue, read on the compute queue.
+            self.retire_computed(Box::new(old.clone()));
+            self.retire(Box::new(old));
+        }
+        Some(made)
+    }
+
+    /// MVFG's generation of this frame on its compute queue ([`Compute`]), behind the list of ours run last on the
+    /// graphics queue, which copied the frame's inputs into `ours`; `bare`: `ours.picture` is the picture without
+    /// the interface, which is put back over the generated ones. The compute queue's fence and value behind it.
+    #[allow(clippy::too_many_arguments)]
+    fn generate_on_compute(
+        &mut self,
+        host: &Host,
+        feature: &Arc<Feature>,
+        pictures: &Arc<Pictures>,
+        ours: &Arc<AsyncInputs>,
+        bare: bool,
+        (size, format): ([u32; 2], DXGI_FORMAT),
+        (render, vectors_scale, planes, depth_inverted, reset): ([u32; 2], [f32; 2], [f32; 2], bool, bool),
+    ) -> Result<(ID3D12Fence, u64), String> {
+        let Of::Mvfg(context) = &feature.of else { return Err("not MVFG's".to_owned()) };
+        let after = (self.fence.clone(), self.sent);
+        let set = self.set;
+        let c = self.queued.as_mut().and_then(|q| q.compute.as_mut()).ok_or("no compute queue")?;
+        // SAFETY: our fence.
+        let finished = unsafe { c.fence.GetCompletedValue() };
+        c.retiring.retain(|(value, _)| *value > finished);
+        c.frames += 1;
+        // The other set holds the frame before if it was copied for the frame just before this one.
+        let other = c.holds[1 - set];
+        let before_inputs =
+            c.inputs[1 - set].clone().filter(|b| b.made_for == ours.made_for && other.0 != 0 && other.0 + 1 == c.frames);
+        c.holds[set] = (c.frames, render, vectors_scale);
+        let index = match c.lists.iter().position(|(_, _, sent)| *sent <= finished) {
+            Some(i) => i,
+            None => {
+                // SAFETY: plain object creation.
+                let made = unsafe {
+                    (|| -> windows::core::Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)> {
+                        let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE)?;
+                        let list: ID3D12GraphicsCommandList =
+                            host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, &allocator, None)?;
+                        list.Close()?;
+                        Ok((allocator, list, 0))
+                    })()
+                }
+                .map_err(|e| format!("no compute list ({e})"))?;
+                c.lists.push(made);
+                c.lists.len() - 1
+            }
+        };
+        let (allocator, list, sent) = &mut c.lists[index];
+        // SAFETY: a list of ours whose last run has finished.
+        unsafe { allocator.Reset().and_then(|()| list.Reset(&*allocator, None)) }.map_err(|e| format!("the compute list not reset ({e})"))?;
+        let before = before_inputs.as_ref().map(|b| crate::mvfg::Before {
+            picture: &b.picture,
+            depth: &b.depth,
+            vectors: &b.vectors,
+            render: other.1,
+            vectors_scale: other.2,
+        });
+        let frame = crate::mvfg::Frame {
+            depth: &ours.depth,
+            vectors: &ours.vectors,
+            picture: &ours.picture,
+            outputs: &pictures.generated,
+            size,
+            format,
+            render,
+            vectors_scale,
+            planes,
+            depth_inverted,
+            reset,
+            before: Some(before),
+        };
+        let generated = context.generate(list, &frame);
+        if generated.is_ok() && bare {
+            if let Err(why) = crate::mvfg::interface(list, &pictures.kept, &ours.picture, &pictures.generated, size, format) {
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if !SAID.swap(true, Relaxed) {
+                    tracing::warn!("MVFG frame generation: the interface not put back ({why})");
+                }
+            }
+        }
+        // SAFETY: a list of ours, closed before it runs; our queue waits for the graphics queue's list that copied
+        // the inputs, runs it and signals our fence.
+        let ran = unsafe {
+            (|| -> windows::core::Result<()> {
+                list.Close()?;
+                if generated.is_err() {
+                    return Ok(());
+                }
+                c.queue.Wait(&after.0, after.1)?;
+                c.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                c.queue.Signal(&c.fence, c.sent + 1)
+            })()
+        };
+        generated?;
+        ran.map_err(|e| format!("the compute queue did not take the list ({e})"))?;
+        c.sent += 1;
+        *sent = c.sent;
+        c.retiring.push((c.sent, Box::new((pictures.clone(), ours.clone(), before_inputs, feature.clone()))));
+        Ok((c.fence.clone(), c.sent))
     }
 }
 
@@ -2656,11 +2908,24 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() { hudless } else { None };
+    let (kept_rest, generated_rest) = p.rests();
+    // MVFG on its compute queue ([`Compute`]): the frame's inputs are copied on this list into a set of ours.
+    let async_inputs = if generator == Generator::Mvfg { p.async_inputs_for(&pictures, &inputs.copies) } else { None };
+    // `Some(bare)` once this list has copied them (`bare`: the picture without the interface).
+    let mut async_bare: Option<bool> = None;
     if let Some(q) = &p.queued {
         // The set is made again only after the present queue's last read of it.
         // SAFETY: our fence.
         if q.read[p.set] > unsafe { q.fence.GetCompletedValue() } {
-            p.graphics_after = Some(q.read[p.set]);
+            p.graphics_after.push((q.fence.clone(), q.read[p.set]));
+        }
+        if let Some(c) = &q.compute {
+            // ... and after the compute queue's last generation, which read the inputs this list writes (as the
+            // frame before) and the frame before's pictures.
+            // SAFETY: our fence.
+            if c.sent > unsafe { c.fence.GetCompletedValue() } {
+                p.graphics_after.push((c.fence.clone(), c.sent));
+            }
         }
     }
     let ran = p.run(host, CARD_KEPT, |list, zones| {
@@ -2680,7 +2945,7 @@ pub(crate) fn present(
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            list.ResourceBarrier(&[transition(&pictures.kept, kept_rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
             list.CopyResource(&pictures.kept, &shown.texture);
             for ((ours, _), plane) in pictures.over.iter().zip(over) {
                 list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
@@ -2694,12 +2959,14 @@ pub(crate) fn present(
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             )]);
             if let Some(feature) = &feature {
-                let to_write: Vec<_> = pictures
-                    .generated
-                    .iter()
-                    .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-                    .collect();
-                list.ResourceBarrier(&to_write);
+                if generated_rest != D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+                    let to_write: Vec<_> = pictures
+                        .generated
+                        .iter()
+                        .map(|g| transition(g, generated_rest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+                        .collect();
+                    list.ResourceBarrier(&to_write);
+                }
                 // The colour without the interface, read by the evaluation
                 // (ours, a copy's destination at rest).
                 if let Some(hudless) = &hudless {
@@ -2790,36 +3057,58 @@ pub(crate) fn present(
                         if bare.is_none() {
                             MVFG_WITH_INTERFACE.fetch_add(1, Relaxed);
                         }
-                        let frame = crate::mvfg::Frame {
-                            depth: &inputs.copies.depth,
-                            vectors: &inputs.copies.vectors,
-                            picture: bare.unwrap_or(&pictures.kept),
-                            outputs: &pictures.generated,
-                            size,
-                            format,
-                            render: inputs.vectors_size,
-                            vectors_scale: inputs.vectors_scale,
-                            planes: inputs.planes,
-                            depth_inverted: inputs.depth_inverted,
-                            reset,
-                        };
-                        failure = context.generate(list, &frame).err();
-                        if let (None, Some(bare)) = (&failure, bare) {
-                            if let Err(why) = crate::mvfg::interface(list, &pictures.kept, bare, &pictures.generated, size, format) {
-                                static SAID: AtomicBool = AtomicBool::new(false);
-                                if !SAID.swap(true, Relaxed) {
-                                    tracing::warn!("MVFG frame generation: the interface not put back ({why})");
+                        if let Some(ours) = &async_inputs {
+                            // On its compute queue ([`Compute`]): the inputs copied here, generated there.
+                            let copy = |from: &ID3D12Resource, to: &ID3D12Resource| {
+                                list.ResourceBarrier(&[
+                                    transition(from, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                    transition(to, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
+                                ]);
+                                list.CopyResource(to, from);
+                                list.ResourceBarrier(&[
+                                    transition(from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                                    transition(to, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
+                                ]);
+                            };
+                            copy(bare.unwrap_or(&pictures.kept), &ours.picture);
+                            copy(&inputs.copies.depth, &ours.depth);
+                            copy(&inputs.copies.vectors, &ours.vectors);
+                            async_bare = Some(bare.is_some());
+                        } else {
+                            let frame = crate::mvfg::Frame {
+                                depth: &inputs.copies.depth,
+                                vectors: &inputs.copies.vectors,
+                                picture: bare.unwrap_or(&pictures.kept),
+                                outputs: &pictures.generated,
+                                size,
+                                format,
+                                render: inputs.vectors_size,
+                                vectors_scale: inputs.vectors_scale,
+                                planes: inputs.planes,
+                                depth_inverted: inputs.depth_inverted,
+                                reset,
+                                before: None,
+                            };
+                            failure = context.generate(list, &frame).err();
+                            if let (None, Some(bare)) = (&failure, bare) {
+                                if let Err(why) = crate::mvfg::interface(list, &pictures.kept, bare, &pictures.generated, size, format) {
+                                    static SAID: AtomicBool = AtomicBool::new(false);
+                                    if !SAID.swap(true, Relaxed) {
+                                        tracing::warn!("MVFG frame generation: the interface not put back ({why})");
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                let to_show: Vec<_> = pictures
-                    .generated
-                    .iter()
-                    .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
-                    .collect();
-                list.ResourceBarrier(&to_show);
+                if generated_rest != D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+                    let to_show: Vec<_> = pictures
+                        .generated
+                        .iter()
+                        .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, generated_rest))
+                        .collect();
+                    list.ResourceBarrier(&to_show);
+                }
                 if let Some(hudless) = &hudless {
                     list.ResourceBarrier(&[transition(
                         hudless,
@@ -2828,7 +3117,9 @@ pub(crate) fn present(
                     )]);
                 }
             }
-            list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
+            if kept_rest != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE {
+                list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kept_rest)]);
+            }
         }
     });
     // What the list names, until it has run.
@@ -2836,6 +3127,7 @@ pub(crate) fn present(
     match made {
         Some(Some(new)) => {
             if let Some(old) = p.feature.replace(new) {
+                p.retire_computed(Box::new(old.clone()));
                 p.retire(Box::new(old));
             }
         }
@@ -2850,6 +3142,22 @@ pub(crate) fn present(
             || None,
         );
         return aside(p, failed);
+    }
+    // The fence and value behind the list that made this frame's pictures.
+    let mut made_by = (p.fence.clone(), p.sent);
+    if let (None, Some(bare), Some(ours), Some(f)) = (&failure, async_bare, &async_inputs, &feature) {
+        match p.generate_on_compute(
+            host,
+            f,
+            &pictures,
+            ours,
+            bare,
+            (size, format),
+            (inputs.vectors_size, inputs.vectors_scale, inputs.planes, inputs.depth_inverted, reset),
+        ) {
+            Ok(made) => made_by = made,
+            Err(why) => failure = Some(why),
+        }
     }
     if feature.is_none() || failure.is_some() {
         failed.fetch_add(1, Relaxed);
@@ -2882,6 +3190,7 @@ pub(crate) fn present(
         if let Some(q) = p.queued.as_mut() {
             q.frames.push_back(QueuedFrame {
                 set: p.set,
+                made_fence: p.fence.clone(),
                 made_value: p.sent,
                 made_at: None,
                 shows: VecDeque::from([(0, Shown::Kept)]),
@@ -2910,7 +3219,7 @@ pub(crate) fn present(
     if let Some(q) = p.queued.as_mut() {
         let mut shows: VecDeque<(u32, Shown)> = (0..each).map(|k| (k, Shown::Generated(k as usize))).collect();
         shows.push_back((each, Shown::Kept));
-        q.frames.push_back(QueuedFrame { set: p.set, made_value: p.sent, made_at: None, shows, steps: each + 1 });
+        q.frames.push_back(QueuedFrame { set: p.set, made_fence: made_by.0, made_value: made_by.1, made_at: None, shows, steps: each + 1 });
         p.set ^= 1;
         drop(presenting);
         WAITING.notify_one();

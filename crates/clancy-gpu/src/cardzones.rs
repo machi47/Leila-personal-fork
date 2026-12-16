@@ -1317,7 +1317,7 @@ mod owner_landed_tests {
         let run = |value: u64| {
             // SAFETY: an open list, closed before it runs; our fence.
             unsafe { list.Close().unwrap() };
-            host.run_own_after(&list, &fence, value, None).unwrap();
+            host.run_own_after(&list, &fence, value, &[]).unwrap();
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             // SAFETY: our fence.
             while unsafe { fence.GetCompletedValue() } < value {

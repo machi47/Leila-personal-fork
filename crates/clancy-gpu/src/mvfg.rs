@@ -125,6 +125,20 @@ pub(crate) struct Frame<'a> {
     pub planes: [f32; 2],
     pub depth_inverted: bool,
     pub reset: bool,
+    /// The frame before, from the caller (`Some`; `Some(None)`: there is none fit to generate from), in place of the
+    /// context's own copies: no copies are recorded and no resource changes state, so the list may be a compute
+    /// queue's (`crate::dlssfg`'s generation on one of its own). `None`: the context keeps its own copies.
+    pub before: Option<Option<Before<'a>>>,
+}
+
+/// The frame before ([`Frame::before`]): its picture, depth and motion vectors in the state of a shader's read
+/// outside the pixel stage, of the same descriptions as the frame's, and its part in use and vectors' scale.
+pub(crate) struct Before<'a> {
+    pub picture: &'a ID3D12Resource,
+    pub depth: &'a ID3D12Resource,
+    pub vectors: &'a ID3D12Resource,
+    pub render: [u32; 2],
+    pub vectors_scale: [f32; 2],
 }
 
 /// The root signature, the pipelines and the heap, made once for the run.
@@ -408,6 +422,14 @@ impl Context {
             return Ok(());
         }
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(before) = &f.before {
+            // The caller's frame before: nothing of ours is kept or copied.
+            let (picture_a, depth_a, vectors_a, a_render, a_scale, show_b) = match before {
+                Some(b) => (b.picture.clone(), b.depth.clone(), b.vectors.clone(), b.render, b.vectors_scale, f.reset),
+                None => (f.picture.clone(), f.depth.clone(), f.vectors.clone(), f.render, f.vectors_scale, true),
+            };
+            return self.record(list, f, count, shared, device, (&picture_a, &depth_a, &vectors_a), a_render, a_scale, show_b, None);
+        }
         // Our copies of the frame's depth and motion vectors for the next generation: like the inputs, made again
         // when theirs change.
         let like = |r: &ID3D12Resource| {
@@ -433,6 +455,28 @@ impl Context {
             return Err("no copies of the frame before".to_owned());
         };
         let show_b = !history.valid || f.reset;
+        let a_render = if history.valid { history.render } else { f.render };
+        let a_scale = if history.valid { history.vectors_scale } else { f.vectors_scale };
+        let picture_a = history.picture.clone();
+        self.record(list, f, count, shared, device, (&picture_a, &depth_a, &vectors_a), a_render, a_scale, show_b, Some(&mut *history))
+    }
+
+    /// Records the generation of `count` pictures from the frame before (`a`: picture, depth, vectors; its part in
+    /// use and vectors' scale) and `f`, then, with `history` (the context's own copies), copies `f` into them.
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        f: &Frame,
+        count: usize,
+        shared: &Shared,
+        device: &ID3D12Device,
+        (picture_a, depth_a, vectors_a): (&ID3D12Resource, &ID3D12Resource, &ID3D12Resource),
+        a_render: [u32; 2],
+        a_scale: [f32; 2],
+        show_b: bool,
+        history: Option<&mut History>,
+    ) -> Result<(), String> {
         let mut flags = switches();
         if f.depth_inverted {
             flags |= F_DEPTH_INVERTED;
@@ -443,8 +487,6 @@ impl Context {
         if show_b {
             flags |= F_SHOW_B;
         }
-        let a_render = if history.valid { history.render } else { f.render };
-        let a_scale = if history.valid { history.vectors_scale } else { f.vectors_scale };
         let base = Constants {
             rsz: [f.render[0].max(1), f.render[1].max(1)],
             rsz_a: [a_render[0].max(1), a_render[1].max(1)],
@@ -490,12 +532,12 @@ impl Context {
         for k in 0..count {
             let slot = (first + k as u32) % TABLES * TABLE;
             let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: shared.cpu + ((slot + at) * shared.step) as usize };
-            srv(&history.picture, f.format, cpu(0));
+            srv(picture_a, f.format, cpu(0));
             srv(f.picture, f.format, cpu(1));
             srv(f.depth, format_of(f.depth), cpu(2));
             srv(f.vectors, format_of(f.vectors), cpu(3));
-            srv(&depth_a, format_of(&depth_a), cpu(4));
-            srv(&vectors_a, format_of(&vectors_a), cpu(5));
+            srv(depth_a, format_of(depth_a), cpu(4));
+            srv(vectors_a, format_of(vectors_a), cpu(5));
             uav_tex(&self.dilated, DXGI_FORMAT_R16G16B16A16_FLOAT, cpu(6));
             let keys = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                 Format: DXGI_FORMAT_R32_UINT,
@@ -561,7 +603,8 @@ impl Context {
                 }
                 dispatch(RESOLVE, table, &c, f.size);
             }
-            // This frame becomes the frame before.
+            // This frame becomes the frame before (the context's own copies only).
+            let Some(history) = history else { return Ok(()) };
             let copy = |from: &ID3D12Resource, to: &ID3D12Resource| {
                 list.ResourceBarrier(&[
                     transition(from, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
@@ -574,12 +617,12 @@ impl Context {
                 ]);
             };
             copy(f.picture, &history.picture);
-            copy(f.depth, &depth_a);
-            copy(f.vectors, &vectors_a);
+            copy(f.depth, depth_a);
+            copy(f.vectors, vectors_a);
+            history.render = f.render;
+            history.vectors_scale = f.vectors_scale;
+            history.valid = true;
         }
-        history.render = f.render;
-        history.vectors_scale = f.vectors_scale;
-        history.valid = true;
         Ok(())
     }
 }

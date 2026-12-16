@@ -10979,20 +10979,20 @@ impl Host {
     /// reads the texture the title presents and textures of the caller's
     /// own, and writes those and the swap chain's buffer: nothing a flight
     /// lands, so it is no flight and nothing settles for it. With `after`
-    /// (a fence and value another queue signals: the present queue of its
-    /// own, [`Self::present_queue`]), the graphics queue waits for it first:
+    /// (fences and values other queues signal: the present queue of its
+    /// own, [`Self::present_queue`], frame generation's compute queue), the graphics queue waits for them first:
     /// only what follows waits, the title's lists sent ahead of it do not.
     pub(crate) fn run_own_after(
         &self,
         list: &ID3D12GraphicsCommandList,
         fence: &ID3D12Fence,
         value: u64,
-        after: Option<(&ID3D12Fence, u64)>,
+        after: &[(ID3D12Fence, u64)],
     ) -> windows::core::Result<()> {
         self.flush_ahead();
-        if let Some((other, at)) = after {
+        for (other, at) in after {
             // SAFETY: our queue; a fence another queue signals.
-            unsafe { self.queues[crate::queues::GRAPHICS].Wait(other, at)? };
+            unsafe { self.queues[crate::queues::GRAPHICS].Wait(other, *at)? };
         }
         // SAFETY: a closed list, our queue and the caller's fence.
         unsafe {
