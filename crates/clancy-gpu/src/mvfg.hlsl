@@ -41,6 +41,8 @@ cbuffer Constants : register(b0)
 #define F_MVFLIP 256u  // the title's vectors point the other way
 #define F_NOFRINGE 0x80000000u
 #define F_SHARP 0x20000000u // the two warped samples by Catmull-Rom (5 bilinear taps), not bilinear
+#define F_TEXTFLAT 0x08000000u // the text rule without its contrast test (as before 2026-12-16)
+#define F_BRANCHES 0x10000000u // a diagnostic: the resolve writes which of its branches each pixel took, not colors
 
 Texture2D<float4> frameA : register(t0);
 Texture2D<float4> frameB : register(t1);
@@ -347,6 +349,7 @@ bool near_edge(bool inA_, int2 q, float zP)
     // motion of the object that left, a block-shaped ghost beside the character on camera turns. Candidates: that fill,
     // then A's own motion followed to this place; a candidate is valid when A, where it lands, moves the way it
     // assumes; of the valid ones the farthest wins.
+    bool gap_far = false;
     if (hole && !offB && (flags & F_NOGAP) == 0u)
     {
         float2 cm = v.xy;
@@ -373,6 +376,7 @@ bool near_edge(bool inA_, int2 q, float zP)
             cm = am;
         }
         v.xyz = best_z >= 0.0 ? best : near_;
+        gap_far = best_z >= 0.0;
     }
     const float2 m = v.xy * sc;
     const float2 c = float2(p) + 0.5;
@@ -405,6 +409,7 @@ bool near_edge(bool inA_, int2 q, float zP)
     }
     const float dA0 = rzA(int2(float2(p) / scA));
     bool visB = visB0;
+    const bool visA_pre = visA;
     // the character's outline as a hairline in the sky on both sides on camera turns: one sample lands right beside
     // the character in its frame and carries the soft edge; the other frame has a clean sample: use that one alone
     if (visA && visB && (flags & F_NOFRINGE) == 0u)
@@ -434,6 +439,7 @@ bool near_edge(bool inA_, int2 q, float zP)
     // title's motion is the ground's, so the warp carries lit road into the shadow and the dark strip down the road.
     // Where only one frame gives the sample, or the two disagree, and the same place is about equally bright in both
     // real frames, take that place itself.
+    bool shaded = false;
     if ((flags & F_NOSHADE) == 0u)
     {
         bool want = false;
@@ -468,6 +474,7 @@ bool near_edge(bool inA_, int2 q, float zP)
             const float3 A0 = lp5(frameA, float2(p)), B0 = lp5(frameB, float2(p));
             const float3 d0 = abs(A0 - B0);
             const float kst = kdis * (1.0 - saturate((max(d0.r, max(d0.g, d0.b)) - 6.0) / 6.0));
+            shaded = kst > 0.0;
             if (kst > 0.0 && (flags & F_NOCORE) == 0u)
                 o.rgb = lerp(o.rgb, a0.rgb * (1.0 - t) + b0.rgb * t, kst);
             else if (kst > 0.0)
@@ -479,35 +486,56 @@ bool near_edge(bool inA_, int2 q, float zP)
     }
     // B's part is past the frame edge and A, where the sample lands, shows something that stands still on screen (the
     // car): neither frame has this place, so the same place in both
-    if (offB && inA && length(mA_land) * sc.x < 24.0 && length(mA_land - v.xy) > 0.6 * length(v.xy))
+    const bool offB_place = offB && inA && length(mA_land) * sc.x < 24.0 && length(mA_land - v.xy) > 0.6 * length(v.xy);
+    if (offB_place)
         o = a0 * (1.0 - t) + b0 * t;
     // a thin near thing (a pole, a wire) passing between its places in A and B: both frames show the far background
     const float z0 = min(meters(dA0), meters(rzB(r)));
     const bool thin = visA && visB && z0 > 15.0 && meters(v.z) < z0 * 0.9;
     // text that is not in the title's interface plane (subtitles): the place and at least three of its four neighbors
-    // 2 px away unchanged between A and B
+    // 2 px away unchanged between A and B, and A with contrast there (an edge within 2 px). Flat places look unchanged
+    // whether they moved or not: without the contrast test the rule took the sky behind a pole or bunting rushing past
+    // at scattered pixels (A and B both show sky there, equal within the grain), white dots through them (sd11 maps).
     bool text_here = false;
     if (du < 2.5 && length(m) > 2.0 && !thin)
     {
         int ns = 0;
+        float edge = 0.0;
         for (int k = 0; k < 4; ++k)
         {
             const int2 n = p + (k == 0 ? int2(2, 0) : k == 1 ? int2(-2, 0) : k == 2 ? int2(0, 2) : int2(0, -2));
-            const float3 dn = abs(fetch(frameA, n).rgb - fetch(frameB, n).rgb);
+            const float3 an = fetch(frameA, n).rgb;
+            const float3 dn = abs(an - fetch(frameB, n).rgb);
             ns += max(dn.r, max(dn.g, dn.b)) < 2.5 ? 1 : 0;
+            const float3 ea = abs(an - a0.rgb);
+            edge = max(edge, max(ea.r, max(ea.g, ea.b)));
         }
-        text_here = ns >= 3;
+        text_here = ns >= 3 && (edge >= 24.0 || (flags & F_TEXTFLAT) != 0u);
     }
     if (text_here)
         o = (a0 + b0) * 0.5;
     // overlays the vectors do not describe: both warped samples valid but clearly disagreeing while the same place
     // barely changed -> the same place
-    else if (visA && visB && !thin)
+    bool overlay = false;
+    if (!text_here && visA && visB && !thin)
     {
         const float3 dwv = abs(cA.rgb - cB.rgb);
         const float dw = max(dwv.r, max(dwv.g, dwv.b));
-        if (du < 0.25 * dw && du < 24.0 && dw > 48.0)
+        overlay = du < 0.25 * dw && du < 24.0 && dw > 48.0;
+        if (overlay)
             o = a0 * (1.0 - t) + b0 * t;
+    }
+    // the branch map (an 8-bit picture's bytes; mvfg.rs `branches`, fg_branches.py): R hole 128, B past the frame
+    // edge 64, shade rule 32, text 16, overlay 8, thin 4, A left out by the fringe test 2, B 1; G A's weight; B A
+    // visible 128, B visible 64, A in the frame 32, B 16, the gap's far candidate 8, past-edge place 4, A softened 2
+    if ((flags & F_BRANCHES) != 0u)
+    {
+        const uint r8 = (hole ? 128u : 0u) | (offB ? 64u : 0u) | (shaded ? 32u : 0u) | (text_here ? 16u : 0u)
+            | (overlay ? 8u : 0u) | (thin ? 4u : 0u) | (visA_pre && !visA ? 2u : 0u) | (visB0 && !visB ? 1u : 0u);
+        const uint b8 = (visA ? 128u : 0u) | (visB ? 64u : 0u) | (inA ? 32u : 0u) | (inB ? 16u : 0u)
+            | (gap_far ? 8u : 0u) | (offB_place ? 4u : 0u) | (softA < 1.0 ? 2u : 0u);
+        outImg[p] = float4(float(r8), round(saturate(wA) * 255.0), float(b8), 255.0) / 255.0;
+        return;
     }
     outImg[p] = out_of(o.rgb, b0.a);
 }

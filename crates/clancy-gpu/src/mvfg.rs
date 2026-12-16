@@ -99,6 +99,10 @@ fn rule_flag(name: &str) -> u32 {
         "mvflip" => 256,
         "nofringe" => 0x8000_0000,
         "sharp" => 0x2000_0000,
+        // the text rule without its contrast test (as before 2026-12-16)
+        "textflat" => 0x0800_0000,
+        // a diagnostic: the resolve's branch map in place of the picture (8-bit pictures; fg_branches.py)
+        "branches" => 0x1000_0000,
         // (diagnostics: every generated picture is B as given, the picture without the interface; and the
         // interface not put back, [`interface`])
         "showb" => F_SHOW_B,
@@ -656,13 +660,15 @@ impl Context {
             list.SetDescriptorHeaps(&[Some(shared.views.clone())]);
             list.SetComputeRootSignature(&shared.root);
             let fr = field(f.render);
-            if !show_b {
+            // With rule pairs on, the motion is prepared for each picture under its own rules (the prep pass has
+            // rules of its own); otherwise once for the frame.
+            let ab = ab_mask();
+            if !show_b && ab == 0 {
                 dispatch(PREP, tables[0], &base, fr);
             }
             for (k, &table) in tables.iter().enumerate() {
                 let mut c = base;
                 c.t = (k + 1) as f32 / (count + 1) as f32;
-                let ab = ab_mask();
                 if ab != 0 {
                     c.t = 0.5;
                     if k % 2 == 1 {
@@ -670,6 +676,9 @@ impl Context {
                     }
                 }
                 if !show_b {
+                    if ab != 0 {
+                        dispatch(PREP, table, &c, fr);
+                    }
                     dispatch(CLEAR, table, &c, fr);
                     dispatch(KEYS, table, &c, fr);
                     dispatch(SCATTER, table, &c, fr);
