@@ -473,8 +473,8 @@ fn key(name: &'static str) -> u64 {
 }
 
 /// Marks a list its owner lands keeps ([`OwnerLanded`]): frame generation's
-/// take two.
-const OWNER_LANDED_MARKS: usize = 2;
+/// take two, and MVFG's passes one each (`crate::mvfg`'s `Frame::marks`).
+const OWNER_LANDED_MARKS: usize = 32;
 
 /// The marks of a list of the layer's own that is no flight's (frame
 /// generation's, `crate::dlssfg`): its owner sends it to the graphics

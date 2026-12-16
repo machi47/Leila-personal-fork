@@ -2224,6 +2224,7 @@ impl Presenting {
             depth_inverted,
             reset,
             before: Some(before),
+            marks: None,
         };
         let generated = context.generate(list, &frame);
         if generated.is_ok() && bare {
@@ -3088,9 +3089,11 @@ pub(crate) fn present(
                                 depth_inverted: inputs.depth_inverted,
                                 reset,
                                 before: None,
+                                marks: Some(&|l: &ID3D12GraphicsCommandList, name: &'static str| zones.mark(l, name)),
                             };
                             failure = context.generate(list, &frame).err();
                             if let (None, Some(bare)) = (&failure, bare) {
+                                zones.mark(list, "layer: MVFG interface");
                                 if let Err(why) = crate::mvfg::interface(list, &pictures.kept, bare, &pictures.generated, size, format) {
                                     static SAID: AtomicBool = AtomicBool::new(false);
                                     if !SAID.swap(true, Relaxed) {

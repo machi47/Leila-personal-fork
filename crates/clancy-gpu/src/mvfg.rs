@@ -103,7 +103,31 @@ struct Constants {
     flags: u32,
     near: f32,
     far: f32,
-    pad: u32,
+    /// The motion field at the render size over 2^`fshift` ([`field_shift`]).
+    fshift: u32,
+}
+
+/// `CLANCY_MVFG_HALF=1`: the motion field (B's dilated motion, the scatter keys, the pyramid) at half the render size
+/// each way; the resolve still at the picture's. Per generated picture at 3840x2160 the field's passes took 0.84 ms of
+/// its 1.65 (clear 0.07, keys 0.28, scatter 0.25, pyramid 0.24; resolve 0.81), graphics queue, 2026-12-16. Off by
+/// default: on the compute queue it gave 3x 29.95 -> 30.56 and 4x 28.50 -> 29.34 rendered frames a second, but the
+/// generated pictures' object outlines step in 2-pixel notches (the background beside an edge takes the object's
+/// motion: a cap's outline and brim, shown pictures of the 3x run).
+fn field_shift() -> u32 {
+    static SHIFT: OnceLock<u32> = OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        let half = clancy_core::switch::on("CLANCY_MVFG_HALF");
+        if half {
+            tracing::info!("MVFG frame generation: the motion field at half the render size (CLANCY_MVFG_HALF)");
+        }
+        u32::from(half)
+    })
+}
+
+/// The motion field's size for a render size `s` ([`field_shift`]).
+fn field(s: [u32; 2]) -> [u32; 2] {
+    let shift = field_shift();
+    [s[0].div_ceil(1 << shift).max(1), s[1].div_ceil(1 << shift).max(1)]
 }
 const _: () = assert!(size_of::<Constants>() == CONSTANTS as usize * 4);
 
@@ -129,7 +153,21 @@ pub(crate) struct Frame<'a> {
     /// context's own copies: no copies are recorded and no resource changes state, so the list may be a compute
     /// queue's (`crate::dlssfg`'s generation on one of its own). `None`: the context keeps its own copies.
     pub before: Option<Option<Before<'a>>>,
+    /// Marks the card's time by pass under the pass's name (`crate::cardzones`, with `CLANCY_CARD_TIMES`).
+    pub marks: Option<&'a dyn Fn(&ID3D12GraphicsCommandList, &'static str)>,
 }
+
+/// The passes' names for the card's time ([`Frame::marks`]), by pass.
+const PASS_NAMES: [&str; PASSES] = [
+    "layer: MVFG clear",
+    "layer: MVFG prep",
+    "layer: MVFG keys",
+    "layer: MVFG scatter",
+    "layer: MVFG pyramid down",
+    "layer: MVFG pyramid up",
+    "layer: MVFG resolve",
+    "layer: MVFG interface",
+];
 
 /// The frame before ([`Frame::before`]): its picture, depth and motion vectors in the state of a shader's read
 /// outside the pixel stage, of the same descriptions as the frame's, and its part in use and vectors' scale.
@@ -358,8 +396,9 @@ impl Context {
         shared(&host.device)?;
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         let state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        let dilated = make_resource(&texture_desc(render, DXGI_FORMAT_R16G16B16A16_FLOAT, uav), state, "the dilated motion")?;
-        let elements = u64::from(render[0].max(1)) * u64::from(render[1].max(1));
+        let fsz = field(render);
+        let dilated = make_resource(&texture_desc(fsz, DXGI_FORMAT_R16G16B16A16_FLOAT, uav), state, "the dilated motion")?;
+        let elements = u64::from(fsz[0]) * u64::from(fsz[1]);
         let keys_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: elements * 4,
@@ -375,7 +414,7 @@ impl Context {
         let keys = make_resource(&keys_desc, state, "the scatter keys")?;
         let mut levels = Vec::with_capacity(LEVELS + 1);
         let mut level_size = Vec::with_capacity(LEVELS + 1);
-        let mut s = render;
+        let mut s = fsz;
         for l in 0..=LEVELS {
             if l > 0 {
                 s = [s[0].div_ceil(2).max(1), s[1].div_ceil(2).max(1)];
@@ -384,7 +423,7 @@ impl Context {
             level_size.push(s);
         }
         let picture = make_resource(&texture_desc(size, format, D3D12_RESOURCE_FLAG_NONE), HISTORY_REST, "the picture before")?;
-        let memory = 8 * u64::from(render[0]) * u64::from(render[1]) * 2 + elements * 4 + 4 * u64::from(size[0]) * u64::from(size[1]);
+        let memory = 8 * elements * 2 + elements * 4 + 4 * u64::from(size[0]) * u64::from(size[1]);
         Ok(Context {
             size,
             format,
@@ -498,7 +537,7 @@ impl Context {
             flags,
             near: f.planes[0],
             far: f.planes[1],
-            pad: 0,
+            fshift: field_shift(),
         };
 
         // The tables: one per generated frame, alike but for the output.
@@ -545,7 +584,7 @@ impl Context {
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                     Buffer: D3D12_BUFFER_UAV {
                         FirstElement: 0,
-                        NumElements: self.render[0].max(1) * self.render[1].max(1),
+                        NumElements: field(self.render)[0] * field(self.render)[1],
                         ..Default::default()
                     },
                 },
@@ -572,6 +611,9 @@ impl Context {
         // run; the caller's inputs and pictures, likewise).
         unsafe {
             let dispatch = |pass: usize, table: D3D12_GPU_DESCRIPTOR_HANDLE, c: &Constants, size: [u32; 2]| {
+                if let Some(mark) = f.marks {
+                    mark(list, PASS_NAMES[pass]);
+                }
                 list.SetPipelineState(&shared.pipelines[pass]);
                 list.SetComputeRoot32BitConstants(0, CONSTANTS, (c as *const Constants).cast(), 0);
                 list.SetComputeRootDescriptorTable(1, table);
@@ -581,16 +623,17 @@ impl Context {
             };
             list.SetDescriptorHeaps(&[Some(shared.views.clone())]);
             list.SetComputeRootSignature(&shared.root);
+            let fr = field(f.render);
             if !show_b {
-                dispatch(PREP, tables[0], &base, f.render);
+                dispatch(PREP, tables[0], &base, fr);
             }
             for (k, &table) in tables.iter().enumerate() {
                 let mut c = base;
                 c.t = (k + 1) as f32 / (count + 1) as f32;
                 if !show_b {
-                    dispatch(CLEAR, table, &c, f.render);
-                    dispatch(KEYS, table, &c, f.render);
-                    dispatch(SCATTER, table, &c, f.render);
+                    dispatch(CLEAR, table, &c, fr);
+                    dispatch(KEYS, table, &c, fr);
+                    dispatch(SCATTER, table, &c, fr);
                     for l in 0..LEVELS {
                         c.level = l as u32;
                         dispatch(DOWN, table, &c, self.level_size[l + 1]);
@@ -605,6 +648,9 @@ impl Context {
             }
             // This frame becomes the frame before (the context's own copies only).
             let Some(history) = history else { return Ok(()) };
+            if let Some(mark) = f.marks {
+                mark(list, "layer: MVFG copies of the frame before");
+            }
             let copy = |from: &ID3D12Resource, to: &ID3D12Resource| {
                 list.ResourceBarrier(&[
                     transition(from, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),

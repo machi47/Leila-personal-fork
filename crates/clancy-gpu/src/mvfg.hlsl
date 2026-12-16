@@ -23,8 +23,11 @@ cbuffer Constants : register(b0)
     uint flags;
     float nearp;    // the near and far plane distances
     float farp;
-    uint pad0;
+    uint fshift;    // the motion field (passes 0-5) at the render size over 2^fshift; the resolve at the picture's
 };
+
+// the motion field's size (dilated motion, keys, level 0): the render size over 2^fshift, rounded up
+#define FSZ ((rsz + (1u << fshift) - 1u) >> fshift)
 
 // flags
 #define F_DEPTH_INVERTED 1u
@@ -71,13 +74,16 @@ float2 mA(int2 q) { return mv_of(mvA, clamp(q, int2(0, 0), int2(rszA) - 1), vsca
 #if PASS == 1 // ---------------- prep: dilate B's motion by nearest depth ----------------
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 {
-    const int2 o = int2(id.xy);
-    if (o.x >= int(rsz.x) || o.y >= int(rsz.y))
+    const int2 of = int2(id.xy);
+    if (of.x >= int(FSZ.x) || of.y >= int(FSZ.y))
         return;
+    // the field's texel stands for the render texels from o on, the nearest of them and their neighbours chosen
+    const int2 o = of * int(1u << fshift);
+    const int ext = int(1u << fshift) - 1;
     float bd = -1.0;
     float2 bm = float2(0.0, 0.0);
-    for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx)
+    for (int dy = -1; dy <= 1 + ext; ++dy)
+        for (int dx = -1; dx <= 1 + ext; ++dx)
         {
             const int2 q = o + int2(dx, dy);
             const float d = rzB(q);
@@ -124,15 +130,15 @@ float2 mA(int2 q) { return mv_of(mvA, clamp(q, int2(0, 0), int2(rszA) - 1), vsca
                 }
         }
     }
-    dil[o] = float4(bm, max(bd, 0.0), 1.0);
+    dil[of] = float4(bm, max(bd, 0.0), 1.0);
 }
 #elif PASS == 0 // ---------------- clear: keys and level 0 ----------------
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 {
     const int2 o = int2(id.xy);
-    if (o.x >= int(rsz.x) || o.y >= int(rsz.y))
+    if (o.x >= int(FSZ.x) || o.y >= int(FSZ.y))
         return;
-    keys[uint(o.y) * rsz.x + uint(o.x)] = 0u;
+    keys[uint(o.y) * FSZ.x + uint(o.x)] = 0u;
     lvl[0][o] = float4(0.0, 0.0, 0.0, 0.0);
 }
 #elif PASS == 2 || PASS == 3 // ---------------- scatter: B's texels to their place at time t ----------------
@@ -142,9 +148,9 @@ void splat(float2 pos, uint key, float4 v)
     for (int j = 0; j < 4; ++j)
     {
         const int2 q = f + int2(j & 1, j >> 1);
-        if (q.x < 0 || q.y < 0 || q.x >= int(rsz.x) || q.y >= int(rsz.y))
+        if (q.x < 0 || q.y < 0 || q.x >= int(FSZ.x) || q.y >= int(FSZ.y))
             continue;
-        const uint i = uint(q.y) * rsz.x + uint(q.x);
+        const uint i = uint(q.y) * FSZ.x + uint(q.x);
 #if PASS == 2
         uint was;
         InterlockedMax(keys[i], key, was);
@@ -157,7 +163,7 @@ void splat(float2 pos, uint key, float4 v)
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 {
     const int2 o = int2(id.xy);
-    if (o.x >= int(rsz.x) || o.y >= int(rsz.y))
+    if (o.x >= int(FSZ.x) || o.y >= int(FSZ.y))
         return;
     const float4 v = dil[o];
     if (v.w < 0.5)
@@ -171,7 +177,7 @@ void splat(float2 pos, uint key, float4 v)
         const int q = max(int(floor((log2(v.z) + 40.0) * 3.8018)), 0); // 1 / log2(1.2)
         key = ((uint(q) << 8) | uint(255 - min(int(length(v.xy)), 255))) + 1u;
     }
-    splat(float2(o) + (1.0 - t) * v.xy, key, float4(v.xy, v.z, 1.0));
+    splat(float2(o) + (1.0 - t) * v.xy / float(1u << fshift), key, float4(v.xy, v.z, 1.0));
 }
 #elif PASS == 4 // ---------------- pyramid down: each cell = its farthest valid child ----------------
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
@@ -271,12 +277,13 @@ bool near_edge(bool inA_, int2 q, float zP)
     const float2 sc = float2(osz) / float2(rsz);
     const float2 scA = float2(osz) / float2(rszA);
     const int2 r = clamp(int2(float2(p) / sc), int2(0, 0), int2(rsz) - 1);
-    float4 v = lvl[0][r];
+    const int2 rf = min(r >> fshift, int2(FSZ) - 1);
+    float4 v = lvl[0][rf];
     // no motion found at any pyramid level (a band wider than the coarsest cell where the scene enters the frame while
     // turning): B's own motion here
     if (v.w < 0.5)
         v = float4(mB(r), rzB(r), 1.0);
-    const bool hole = keys[uint(r.y) * rsz.x + uint(r.x)] == 0u;
+    const bool hole = keys[uint(rf.y) * FSZ.x + uint(rf.x)] == 0u;
     // A gap because B's part has left the frame, not because something covers it (at speed: a line and a box along the
     // bottom and right): B's own motion continued past the frame edge, followed back to the last place inside the frame.
     bool offB = false;
