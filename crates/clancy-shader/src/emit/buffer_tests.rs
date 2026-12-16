@@ -1363,6 +1363,42 @@ mod gpu {
             assert!(plain.iter().all(|(_, r)| r.iter().any(|&g| f32::from_bits(g).is_nan())));
         }
 
+        // Bit 7: a reciprocal of a selection between normal non-zero constants is finite, so a
+        // DX9 product of it is plain, as with bit 6 alone; its results are the exact form's
+        // (a zero's sign aside, which bit 6 gives up everywhere).
+        #[test]
+        fn bit7_takes_a_reciprocal_of_selected_constants_as_finite() {
+            let body = [
+                vop1(0x01, 3, 244),                                // v3 = 2.0
+                (0x3E << 25) | (0x04 << 17) | (2 << 9) | vgpr(1) as u32, // vcc = v1 > v2
+                vop2(0x01, 4, 3, 242),                             // v4 = vcc ? v3 : 1.0
+                vop1(0x2A, 5, vgpr(4)),                            // v5 = rcp(v4)
+                vop2(0x07, 0, 2, vgpr(5)),                         // v0 = legacy_mul(v5, v2)
+            ];
+            let guarded = with_float_bits(0b1100_0000, || build_valu_cs(&body).dxil);
+            let plain = with_float_bits(0b0100_0000, || build_valu_cs(&body).dxil);
+            assert_eq!(guarded, plain, "a reciprocal of 1.0 or 2.0 is no infinity");
+            let cases: Vec<[u32; 4]> =
+                EDGE_F32.iter().flat_map(|&a| EDGE_F32.iter().map(move |&b| [a, b, 0, 0])).collect();
+            let base = eval_shader(0, &body, &cases);
+            let fast = eval_shader(0b1100_0000, &body, &cases);
+            for ((backend, b_res), (_, f_res)) in base.iter().zip(fast.iter()) {
+                for (&[a, b, ..], (&g0, &g1)) in cases.iter().zip(b_res.iter().zip(f_res.iter())) {
+                    let zeros = g0 & 0x7FFF_FFFF == 0 && g1 & 0x7FFF_FFFF == 0;
+                    assert!(
+                        zeros || bits_match_nan_aware(g1, g0),
+                        "{backend} bits 6+7 ({a:#010x}, {b:#010x}): got {g1:#010x}, exact {g0:#010x}"
+                    );
+                }
+            }
+            // A reciprocal of a value that can be zero still keeps the exact form.
+            let mut open = body;
+            open[2] = vop2(0x01, 4, 3, 128); // v4 = vcc ? v3 : 0
+            let guarded = with_float_bits(0b1100_0000, || build_valu_cs(&open).dxil);
+            let plain = with_float_bits(0b0100_0000, || build_valu_cs(&open).dxil);
+            assert_ne!(guarded, plain, "a reciprocal of 0 or 2.0 can be an infinity");
+        }
+
         #[test]
         fn all_bitmask_combinations_match_baseline_on_combined_shader() {
             // Exercises v_max_f32, v_min_f32, v_mul_legacy_f32, and med3(x, -1.0, 1.0) together.

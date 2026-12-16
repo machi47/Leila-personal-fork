@@ -2890,12 +2890,84 @@ const INF_MAKERS: [&str; 9] = [
 const INF_KEEPERS: [&str; 6] =
     ["v_mov_b32", "v_cndmask_b32", "v_readfirstlane_b32", "v_readlane_b32", "v_max_f32", "v_max_legacy_f32"];
 
+/// Reciprocals: finite of a normal non-zero value (at most 2^126 in size).
+const RECIPROCALS: [&str; 3] = ["v_rcp_f32", "v_rcp_iflag_f32", "v_rcp_legacy_f32"];
+
+/// The values of `p` that are a normal non-zero float whatever the lane: what a move or a
+/// select makes of normal non-zero constants (with a sign or an absolute value taken) and of
+/// such values, and phis of them. A selection between constants is how the console picks a
+/// divisor (9a33a94e: `v_rcp_f32` of `v_cndmask_b32 1.0, 2.0` 340 times of its 448 makers).
+fn normal_values(p: &Program) -> HashSet<Value> {
+    let normal_k = |bits: u32| f32::from_bits(bits).is_normal();
+    let mut set: HashSet<Value> = HashSet::new();
+    loop {
+        let before = set.len();
+        for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+            let sources = match inst.name() {
+                "v_mov_b32" => 1,
+                "v_cndmask_b32" => 2,
+                _ => continue,
+            };
+            let Fields::Valu(v) = &inst.fields else { continue };
+            if v.sdwa.is_some() || v.dpp.is_some() || v.src.len() < sources {
+                continue;
+            }
+            let normal = v.src[..sources].iter().all(|op| match *op {
+                Operand::Const(c) => crate::resource::inline(c).is_some_and(normal_k),
+                Operand::Literal(bits) => normal_k(bits),
+                Operand::Vector { reg, .. } => inst.read(Reg::V(reg)).is_some_and(|x| set.contains(&x)),
+                Operand::Scalar { code, .. } if code != NULL => {
+                    inst.read(Reg::S(code)).is_some_and(|x| set.contains(&x))
+                }
+                _ => false,
+            });
+            if normal {
+                set.extend(v.dst.iter().filter_map(|d| match *d {
+                    Operand::Vector { reg, .. } => inst.write(Reg::V(reg)),
+                    _ => None,
+                }));
+            }
+        }
+        for phi in p.blocks.iter().flat_map(|b| &b.phis) {
+            if !phi.args.is_empty() && phi.args.iter().all(|a| set.contains(a)) {
+                set.insert(phi.value);
+            }
+        }
+        if set.len() == before {
+            return set;
+        }
+    }
+}
+
+/// Whether `inst` is a reciprocal ([`RECIPROCALS`]) of a value of `normal`: finite, so not a
+/// maker of an infinity.
+fn finite_reciprocal(inst: &Inst, normal: &HashSet<Value>) -> bool {
+    if !RECIPROCALS.contains(&inst.name()) {
+        return false;
+    }
+    let Fields::Valu(v) = &inst.fields else { return false };
+    if v.sdwa.is_some() || v.dpp.is_some() || v.omod != 0 {
+        return false;
+    }
+    match v.src.first() {
+        Some(&Operand::Const(c)) => crate::resource::inline(c).is_some_and(|b| f32::from_bits(b).is_normal()),
+        Some(&Operand::Literal(bits)) => f32::from_bits(bits).is_normal(),
+        Some(&Operand::Vector { reg, .. }) => inst.read(Reg::V(reg)).is_some_and(|x| normal.contains(&x)),
+        Some(&Operand::Scalar { code, .. }) if code != NULL => {
+            inst.read(Reg::S(code)).is_some_and(|x| normal.contains(&x))
+        }
+        _ => false,
+    }
+}
+
 /// The values of `p` that can be an infinity made of finite inputs: those an [`INF_MAKERS`]
-/// instruction writes, and what moves, selects, maxima and phis make of them.
+/// instruction writes (not a reciprocal of a normal non-zero value, [`finite_reciprocal`]),
+/// and what moves, selects, maxima and phis make of them.
 fn inf_values(p: &Program) -> HashSet<Value> {
+    let normal = normal_values(p);
     let mut set = HashSet::new();
     for inst in p.blocks.iter().flat_map(|b| &b.insts) {
-        if INF_MAKERS.contains(&inst.name()) {
+        if INF_MAKERS.contains(&inst.name()) && !finite_reciprocal(inst, &normal) {
             set.extend(inst.writes.iter().map(|w| w.1));
         }
     }
