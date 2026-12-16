@@ -1844,5 +1844,11 @@
     "per_generated_picture_ms": "1.65: resolve 0.81, motion field 0.84 (clear 0.07, keys 0.28, scatter 0.25, pyramid 0.24)",
     "half_field": "CLANCY_MVFG_HALF=1 (opt-in): motion field at half size; compute queue 3x 29.95 -> 30.56, 4x 28.50 -> 29.34, but generated outlines step in 2-pixel notches (cap outline and brim in the 3x shown pictures). Off by default.",
     "best_measured_now": "MVFG 3x, present queue + compute queue, full field: 29.95 rendered, 89.7 shown a second, even; FSR 2x through AMD's swap chain 31-32 rendered, 62-66 shown"
+  },
+  "code_push_and_upstream_20261216": {
+    "code": "the Clancy code had only been local (origin is ka1qux/clancy-larp, not ours); now pushed to this fork as branch clancy/r6-on-191 (09c158e: 1.9.1 + 48 commits). sr-191 shader replacements stay local.",
+    "ours_no_fg": "fr21-ours 32.75 FPS (p99 41.5 ms), free roam, native 3840x2160, play tuning: same as fg11-nofg 32.75",
+    "upstream_1_9_3": "b1d4752, 114 commits after 1.9.1 (1.9.2, 1.9.3): stability and compatibility (watchdog, retire hold off by default, crash logs, FSR 3 default on RX 5000/6000, priorities, launcher), translator correctness (epoch 4: 15,494 programs re-translated), one AMD perf fold (skinning count test). Not measured: its translator gives a cold shader key here and its hold made ~3 pipelines a second (1,585 of the 4,363 held in 300 s, fr11 stopped by the guard): ~20 min of loading before a first measurement. Upstream's runtime on our translator does not build (it calls translator items 9500c85 lacks: SLOT_STRIDE_CBV, ps_keep_waterfall).",
+    "against_the_goal": "60 rendered FPS native: 32.75 now. Code gains since moving onto Clancy (2026-12-11): slot constants +0.8 %, inf guard below noise; +5.1 % from GPU power/undervolt (hardware). Frame generation (not counted) is ahead of upstream: even pacing at 3x/4x, half the cost."
   }
 }
