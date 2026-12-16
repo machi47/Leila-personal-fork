@@ -1850,11 +1850,19 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
-        // A burst of shown pictures read back (`CLANCY_FG_DUMP`, `crate::capture::ShownDump`).
-        let wanted = crate::capture::shown_dump_wanted(&match shown {
-            Shown::Kept => "real".to_owned(),
-            Shown::Generated(i) => format!("gen{i}"),
-        });
+        // Under AMD's swap chain the planes over the picture (the interface) are drawn by its present callback over
+        // every picture it shows (`crate::fsrfg::set_interface`), and it reads back what it shows.
+        let amd_ui = crate::fsrfg::proxy() && running() == Some(Generator::Fsr);
+        // A burst of shown pictures read back (`CLANCY_FG_DUMP`, `crate::capture::ShownDump`): the swap chain's
+        // buffer as it is presented, the planes over the picture and the panel drawn.
+        let wanted = if amd_ui {
+            None
+        } else {
+            crate::capture::shown_dump_wanted(&match shown {
+                Shown::Kept => "real".to_owned(),
+                Shown::Generated(i) => format!("gen{i}"),
+            })
+        };
         let mut dumped = None;
         // With MVFG's compute queue our pictures rest as it reads and writes them ([`Compute`]): moved to where a
         // show reads them, and back.
@@ -1867,9 +1875,6 @@ impl Presenting {
             if rest != PICTURE_REST {
                 // SAFETY: an open list of ours and a picture of ours in its state of rest.
                 unsafe { list.ResourceBarrier(&[transition(source, rest, PICTURE_REST)]) };
-            }
-            if let Some(wanted) = wanted {
-                dumped = crate::capture::ShownDump::record(&host.device, list, source, wanted);
             }
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -1887,11 +1892,7 @@ impl Presenting {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     list.CopyResource(&back, source);
                 }
-                // Under AMD's swap chain the planes over the picture (the
-                // interface) are drawn by its present callback over every
-                // picture it shows (`crate::fsrfg::set_interface`), so they
-                // go through no generation: here only the picture.
-                let amd_ui = crate::fsrfg::proxy() && running() == Some(Generator::Fsr);
+                // Under AMD's swap chain the planes go through no generation: here only the picture.
                 if amd_ui {
                     crate::fsrfg::set_interface(Some(crate::fsrfg::UiPlanes {
                         planes: pictures.over.clone(),
@@ -1913,6 +1914,10 @@ impl Presenting {
                 if crate::overlay::shown() {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
+                }
+                if let Some(wanted) = wanted {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    dumped = crate::capture::ShownDump::record(&host.device, list, &back, wanted);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
                 if rest != PICTURE_REST {
