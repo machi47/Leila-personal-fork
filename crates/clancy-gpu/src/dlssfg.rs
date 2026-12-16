@@ -1605,7 +1605,16 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        // A burst of shown pictures read back (`CLANCY_FG_DUMP`, `crate::capture::ShownDump`).
+        let wanted = crate::capture::shown_dump_wanted(&match shown {
+            Shown::Kept => "real".to_owned(),
+            Shown::Generated(i) => format!("gen{i}"),
+        });
+        let mut dumped = None;
         let ran = self.run(host, CARD_SHOWN, |list, _| {
+            if let Some(wanted) = wanted {
+                dumped = crate::capture::ShownDump::record(&host.device, list, source, wanted);
+            }
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 if *state != next {
@@ -1655,6 +1664,10 @@ impl Presenting {
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
+        }
+        if let Some(dumped) = dumped {
+            // Written out once that list has run.
+            self.retire(Box::new(dumped));
         }
         if ran {
             self.present();

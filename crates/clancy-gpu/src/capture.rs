@@ -444,6 +444,130 @@ fn read_back_of(
     }
 }
 
+/// `CLANCY_FG_DUMP=<folder>`: the pictures frame generation shows (the title's own and the generated ones),
+/// read back at full size as they are shown, a burst of `CLANCY_FG_DUMP_COUNT` (default 12) each time a file
+/// named `now` appears in the folder: `shown-<n>-<kind>.raw` (rows without padding), and a line each in
+/// `shown.csv` (n, kind, microseconds from the burst's first, width, height, DXGI format, bytes a pixel). For
+/// judging generated pictures against the title's own ([`crate::dlssfg`]). The pacing of a burst is not the
+/// pacing of play: each picture is read back on the showing thread's list and copied out once that has run.
+pub(crate) struct ShownDump {
+    name: String,
+    folder: &'static PathBuf,
+    line: String,
+    buffer: ID3D12Resource,
+    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+}
+
+struct ShownBurst {
+    left: u32,
+    n: u64,
+    since: Option<std::time::Instant>,
+    looked: Option<std::time::Instant>,
+}
+
+fn shown_folder() -> Option<&'static PathBuf> {
+    static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let folder = std::env::var_os("CLANCY_FG_DUMP").filter(|v| !v.is_empty()).map(PathBuf::from)?;
+            std::fs::create_dir_all(&folder).ok()?;
+            Some(folder)
+        })
+        .as_ref()
+}
+
+/// The name of the picture about to be shown, if a burst ([`ShownDump`]) wants it; `kind` says which.
+pub(crate) fn shown_dump_wanted(kind: &str) -> Option<(String, &'static PathBuf)> {
+    static BURST: std::sync::Mutex<ShownBurst> =
+        std::sync::Mutex::new(ShownBurst { left: 0, n: 0, since: None, looked: None });
+    let folder = shown_folder()?;
+    let mut b = BURST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    if b.left == 0 {
+        // The folder is looked at twice a second, not at every picture.
+        if b.looked.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(500)) {
+            return None;
+        }
+        b.looked = Some(now);
+        let ask = folder.join("now");
+        if !ask.is_file() || std::fs::remove_file(&ask).is_err() {
+            return None;
+        }
+        static COUNT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        b.left = *COUNT.get_or_init(|| {
+            std::env::var("CLANCY_FG_DUMP_COUNT").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0).unwrap_or(12)
+        });
+        b.since = Some(now);
+    }
+    b.left -= 1;
+    b.n += 1;
+    let us = b.since.map_or(0, |s| now.duration_since(s).as_micros());
+    Some((format!("shown-{:05}-{kind}|{us}", b.n), folder))
+}
+
+impl ShownDump {
+    /// Records the read-back of `texture` (in the copy-source state) on `list`, for the picture `wanted`
+    /// ([`shown_dump_wanted`]) names; written out when this is dropped, after the list has run.
+    pub(crate) fn record(
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        texture: &ID3D12Resource,
+        wanted: (String, &'static PathBuf),
+    ) -> Option<Self> {
+        let (buffer, footprint) = read_back(device, list, texture)?;
+        let (name, us) = wanted.0.split_once('|').map_or((wanted.0.clone(), "0".to_owned()), |(a, b)| (a.to_owned(), b.to_owned()));
+        let f = footprint.Footprint;
+        let bpp = shown_bytes_per_pixel(f.Format);
+        let kind = name.rsplit('-').next().unwrap_or("");
+        let n = name.split('-').nth(1).unwrap_or("0");
+        let line = format!("{n},{kind},{us},{},{},{},{bpp}\n", f.Width, f.Height, f.Format.0);
+        Some(ShownDump { name, folder: wanted.1, line, buffer, footprint })
+    }
+}
+
+fn shown_bytes_per_pixel(format: DXGI_FORMAT) -> u32 {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT};
+    match format {
+        DXGI_FORMAT_R16G16B16A16_FLOAT => 8,
+        DXGI_FORMAT_R32G32B32A32_FLOAT => 16,
+        _ => 4,
+    }
+}
+
+impl Drop for ShownDump {
+    fn drop(&mut self) {
+        let f = self.footprint.Footprint;
+        let row = (f.Width * shown_bytes_per_pixel(f.Format)) as usize;
+        let mut data = std::ptr::null_mut();
+        let mut tight = Vec::with_capacity(row * f.Height as usize);
+        // SAFETY: dropped once the list that copied into the buffer has run; the mapping spans the rows.
+        unsafe {
+            if self.buffer.Map(0, None, Some(&mut data)).is_err() {
+                return;
+            }
+            let rows = std::slice::from_raw_parts(data.cast::<u8>(), f.RowPitch as usize * f.Height as usize);
+            for y in 0..f.Height as usize {
+                tight.extend_from_slice(&rows[y * f.RowPitch as usize..][..row.min(f.RowPitch as usize)]);
+            }
+            self.buffer.Unmap(0, None);
+        }
+        let (path, csv, line) = (self.folder.join(format!("{}.raw", self.name)), self.folder.join("shown.csv"), self.line.clone());
+        let write = move || {
+            if let Err(e) = std::fs::write(&path, &tight) {
+                tracing::warn!(error = %e, path = %path.display(), "capture: shown picture not saved");
+                return;
+            }
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&csv) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("capture: shown".into()).spawn(write) {
+            tracing::warn!(error = %e, "capture: shown picture not saved; no thread for it");
+        }
+    }
+}
+
 /// Saves a frame read back by [`read_back`] (8-bit color only).
 pub(crate) fn save_read_back(
     frame: u64,
