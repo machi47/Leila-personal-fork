@@ -114,12 +114,6 @@ pub const BYTES_IN_HEAP: u32 = CONSTANTS_IN_HEAP;
 /// translation keeps the byte offset of every raw load below 2^31 - 64.
 pub const CONSTANTS_REACH: u64 = 0x7fff_0000;
 
-/// The view-heap slot of the raw view of the title memory the card reads
-/// in place (the title's graphics heap), which a table's constants are
-/// read through by offset ([`CONSTANTS_IN_HEAP`]): the first slot past the
-/// null slot that ends the title's slots ([`view_title_limit`]), the same
-/// in every shader translated under one limit. The host makes the view
-/// there once and never again.
 /// `CLANCY_SLOT_CONSTANTS=1`: a table's constant views are read at the start of a raw view of
 /// their own (the list's dword is its heap slot), never at an offset in the heap view
 /// ([`CONSTANTS_IN_HEAP`]). Reads at offsets fixed in the code then stay fixed: the host's
@@ -131,6 +125,12 @@ pub fn slot_constants() -> bool {
     *ON.get_or_init(|| std::env::var("CLANCY_SLOT_CONSTANTS").is_ok_and(|v| v == "1"))
 }
 
+/// The view-heap slot of the raw view of the title memory the card reads
+/// in place (the title's graphics heap), which a table's constants are
+/// read through by offset ([`CONSTANTS_IN_HEAP`]): the first slot past the
+/// null slot that ends the title's slots ([`view_title_limit`]), the same
+/// in every shader translated under one limit. The host makes the view
+/// there once and never again.
 pub fn heap_view_slot() -> u32 {
     view_title_limit() + 1
 }
