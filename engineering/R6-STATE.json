@@ -1889,7 +1889,8 @@
       34.47,
       34.64
     ],
-    "spread": "0.36 FPS (±0.5 %) against 32.40-34.39 (±3 %) on the free-roam route: four runs an arm resolve ~0.7 %. A translator variant costs one ~2 min warm-up (the hold builds the pipelines the route draws) before its runs",
-    "use": "small A/Bs of runtime or translator changes; the free-roam route stays the route for frame generation and for effects >= ~2 %"
+    "spread": "fz11-41 (one setting four times): 0.36 FPS (±0.5 %). sa11-81 (8 runs, ABAB): ±1.1 % within each arm. Against ±3 % on the free-roam route. 4 runs an arm resolve ~1.5 %, 8 ~1 %. A translator variant costs one warm-up (sa11: world at 76 s instead of 31-36 while the hold built its pipelines)",
+    "use": "small A/Bs of runtime or translator changes; the free-roam route stays the route for frame generation and for effects >= ~2 %",
+    "validation_slot_constants": "sa11-81, CLANCY_SLOT_CONSTANTS=1 against the in-heap form (keys differ), static route, ABABABAB: heap 34.06/34.26/34.80/34.02 (34.29), slot 34.37/34.81/34.46/35.13 (34.69): +1.2 % (+0.95 % without the warm-up run sa11), ~1.6 standard errors; consistent with +0.8 % on free roam (2026-12-15)"
   }
 }
