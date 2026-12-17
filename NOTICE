@@ -49,6 +49,27 @@ code came from:
   and 30 cards, the world's load pipelines kept by commit headroom, draws
   counted per list, mip handles' textures made ahead of the drain, by
   Dr.Jumbled). GPL-3.0-or-later.
+- Taken from upstream 1.9.4 (ka1qux/clancy-larp, e565a71 and the commits
+  below) into r6: the replacement sources of the sun and local shadow tiles
+  and ray binning, and ray_safe.hlsli's t min. Their sources, as upstream's
+  NOTICE names them:
+- funk-larp (https://github.com/funkyraptorzz/funk-larp), commit 8eab11b06 by
+  finn, after VODKA #939 and larp #5603, GPL-3.0-or-later: the shadow tile
+  mark of shaders/replace 191ecaed66eea3b1 made atomic (InterlockedOr), so no
+  mark is lost.
+- larp-nerr (https://git.gtahub.st/Nerr/larp-nerr, by Nerr), commit 9be64da
+  (after Darner #1033), GimzzyLarp (https://git.gtahub.st/gimzzy/GimzzyLarp,
+  by gimzzy), commits 39dd3c0 and b64ac7a, and funk-larp
+  (https://github.com/funkyraptorzz/funk-larp, by funkyraptorzz), commit
+  e22008b, GPL-3.0-or-later: the local shadow tiles' cross-lane code over
+  both host waves of 32 of the console's wave of 64, and the read of
+  group-shared dword 0 (shaders/replace 4e816e1ef600ddcf and
+  07c93bfb77fecebb), and the tile entry read across the wave in the four
+  shadow programs of 32 lanes (002e93a6cc2aa355, dbdbf36298727135,
+  0e64f14fae060d04, 96ccb14ef981fd85).
+- Darner (https://git.gtahub.st/TrustNo1/Darner), commits 290b088b and
+  29bf1873, GPL-3.0-or-later: the ray binning's two waterfall loops over the
+  wave's bins are one WaveMatch a bin (shaders/replace 6d7fe7745ab9c6d8).
 - The weather fix (crates/clancy-hle/src/weather.rs, the `weather_fix`
   option), carried from larp: after lowbit's ps5-gta6-weather (GPL-3.0,
   ported by boludoz), FIocker's single-hook form, and sov87's larp-weather-fix
