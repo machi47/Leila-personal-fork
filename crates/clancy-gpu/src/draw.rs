@@ -7754,10 +7754,6 @@ static BASED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 #[cfg(feature = "diagnostics")]
 static SPLIT_BY: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
 
-/// Diagnostics: an indirect dispatch of a program with a group base,
-/// executed as made by its count's bound (`exempt`), or split (`split`,
-/// its pipeline).
-#[cfg(feature = "diagnostics")]
 /// Diagnostics: an indirect dispatch of a program of `crate::indirect::OVER`, said once a program:
 /// its records at most, whether a count buffer gives their number, its group base's place and
 /// whether it runs in parts.
@@ -7772,6 +7768,10 @@ fn over_said(hash: &str, max: u32, counted: bool, base: Option<(u32, u32)>, spli
     }
 }
 
+/// Diagnostics: an indirect dispatch of a program with a group base,
+/// executed as made by its count's bound (`exempt`), or split (`split`,
+/// its pipeline).
+#[cfg(feature = "diagnostics")]
 fn note_based(exempt: Option<crate::indirect::Bound>, split: Option<&crate::pipeline::host::HostPipeline>) {
     if let Some(b) = exempt {
         BASED[b as usize].fetch_add(1, Ordering::Relaxed);
