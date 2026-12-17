@@ -4264,6 +4264,9 @@ fn record_jobs(
                 l4.ResourceBarrier(&[uav_barrier()]);
             }
             desc.ScratchAccelerationStructureData = s_addr;
+            if build_zones() {
+                crate::cardzones::own(l, build_zone(&desc.Inputs));
+            }
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
@@ -4285,6 +4288,46 @@ fn record_jobs(
     drop(omm_pins);
     drop(jobs);
     passes
+}
+
+/// `CLANCY_RT_BUILD_ZONES=1`: each structure build its own card-time mark, by kind and size
+/// ([`build_zone`]), in place of one for the layer's builds of a list.
+fn build_zones() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_RT_BUILD_ZONES").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The card-time mark of a build of `inputs`: a top level by its instances, a bottom level
+/// built or updated by its geometries (buckets of powers of 8).
+fn build_zone(inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) -> &'static str {
+    const TOP: [&str; 4] = [
+        "layer: rt build, top level, under 64 instances",
+        "layer: rt build, top level, 64-511 instances",
+        "layer: rt build, top level, 512-4095 instances",
+        "layer: rt build, top level, 4096 instances or more",
+    ];
+    const BUILT: [&str; 4] = [
+        "layer: rt build, bottom level built, 1 geometry",
+        "layer: rt build, bottom level built, 2-7 geometries",
+        "layer: rt build, bottom level built, 8-63 geometries",
+        "layer: rt build, bottom level built, 64 geometries or more",
+    ];
+    const UPDATED: [&str; 4] = [
+        "layer: rt build, bottom level updated, 1 geometry",
+        "layer: rt build, bottom level updated, 2-7 geometries",
+        "layer: rt build, bottom level updated, 8-63 geometries",
+        "layer: rt build, bottom level updated, 64 geometries or more",
+    ];
+    let bucket = |n: u32, first: u32| if n < first { 0 } else if n < first * 8 { 1 } else if n < first * 64 { 2 } else { 3 };
+    if inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
+        return TOP[bucket(inputs.NumDescs, 64)];
+    }
+    let i = if inputs.NumDescs <= 1 { 0 } else { bucket(inputs.NumDescs, 1).max(1) };
+    if inputs.Flags.0 & D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0 != 0 {
+        UPDATED[i]
+    } else {
+        BUILT[i]
+    }
 }
 
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
