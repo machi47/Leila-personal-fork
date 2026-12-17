@@ -371,3 +371,112 @@ fn compute_fill_against_clear() {
         }
     }
 }
+
+/// What a command-list boundary costs the card: the same small dispatches (a 64x64 fill each, a UAV
+/// barrier after each) recorded into one list, or one a list, sent by one ExecuteCommandLists call.
+#[test]
+#[ignore = "a measurement on the hardware D3D12 adapter"]
+fn list_boundary_cost() {
+    const SOURCE: &str = "RWTexture2D<uint4> t : register(u0);\n\
+        [numthreads(8, 8, 1)] void one(uint3 id : SV_DispatchThreadID) { t[id.xy] = uint4(id.x, id.y, 0, 0); }\n";
+    let mut rig = Rig::new();
+    const N: usize = 200;
+    const ROUNDS: usize = 9;
+    let range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+        NumDescriptors: 1,
+        BaseShaderRegister: 0,
+        RegisterSpace: 0,
+        OffsetInDescriptorsFromTableStart: 0,
+    };
+    let param = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let root = crate::host::root_signature_from_params(&rig.device, &[param]).unwrap();
+    let cs = crate::host::compile(SOURCE, windows::core::s!("one"), windows::core::s!("cs_5_1")).unwrap();
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        // SAFETY: a borrowed pointer the description never releases.
+        pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: cs.as_ptr().cast(), BytecodeLength: cs.len() },
+        ..Default::default()
+    };
+    // SAFETY: a description of live bytes.
+    let pso: ID3D12PipelineState = unsafe { rig.device.CreateComputePipelineState(&desc).unwrap() };
+    // SAFETY: a shader-visible heap of this device.
+    let gpu: ID3D12DescriptorHeap = unsafe {
+        rig.device
+            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 1,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let (t, _heap) = texture(&rig.device, DXGI_FORMAT_R32G32B32A32_UINT, true, true, true);
+    // SAFETY: a view of a live texture into our heap.
+    unsafe { rig.device.CreateUnorderedAccessView(&t, None, None, gpu.GetCPUDescriptorHandleForHeapStart()) };
+    let record = |l: &ID3D12GraphicsCommandList, n: usize, first: bool, last: bool| {
+        // SAFETY: an open list; live heap, root signature, pipeline and texture.
+        unsafe {
+            l.SetDescriptorHeaps(&[Some(gpu.clone())]);
+            l.SetComputeRootSignature(&root);
+            l.SetComputeRootDescriptorTable(0, gpu.GetGPUDescriptorHandleForHeapStart());
+            l.SetPipelineState(&pso);
+            if first {
+                l.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+            }
+            for _ in 0..n {
+                l.Dispatch(8, 8, 1);
+                l.ResourceBarrier(&[uav_barrier(&t)]);
+            }
+            if last {
+                l.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+            }
+            l.Close().unwrap();
+        }
+    };
+    let time = |rig: &mut Rig, lists: &[ID3D12GraphicsCommandList]| -> f64 {
+        let raw: Vec<Option<ID3D12CommandList>> = lists.iter().map(|l| Some(l.cast::<ID3D12CommandList>().unwrap())).collect();
+        let mut one = |rig: &mut Rig| {
+            rig.value += 1;
+            // SAFETY: closed lists of this device; the event waits for the fence.
+            unsafe {
+                let event = CreateEventW(None, false, false, None).unwrap();
+                let began = Instant::now();
+                rig.queue.ExecuteCommandLists(&raw);
+                rig.queue.Signal(&rig.fence, rig.value).unwrap();
+                rig.fence.SetEventOnCompletion(rig.value, event).unwrap();
+                assert_eq!(WaitForSingleObject(event, 10_000), WAIT_OBJECT_0);
+                let took = began.elapsed();
+                let _ = CloseHandle(event);
+                took
+            }
+        };
+        one(rig);
+        median((0..ROUNDS).map(|_| one(rig)).collect()).as_secs_f64() * 1e3
+    };
+    let mut keep = Vec::new();
+    let (a, single) = rig.list();
+    keep.push(a);
+    record(&single, N, true, true);
+    let mut many = Vec::new();
+    for i in 0..N {
+        let (a, l) = rig.list();
+        keep.push(a);
+        record(&l, 1, i == 0, i == N - 1);
+        many.push(l);
+    }
+    for _ in 0..3 {
+        let one_list = time(&mut rig, std::slice::from_ref(&single));
+        let lists = time(&mut rig, &many);
+        eprintln!(
+            "  {N} dispatches: one list {one_list:.3} ms, one a list {lists:.3} ms: {:.2} us a boundary",
+            (lists - one_list) * 1e3 / (N - 1) as f64
+        );
+    }
+}

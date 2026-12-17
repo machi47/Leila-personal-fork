@@ -374,10 +374,43 @@ fn writes_line(frames: f64) {
     );
 }
 
+/// Diagnostics, since the last report, per host queue: host lists sent,
+/// `ExecuteCommandLists` calls, title lists sent with no draw or dispatch.
+#[cfg(feature = "diagnostics")]
+static SENDS: [[std::sync::atomic::AtomicU64; 3]; 2] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 2];
+
+/// `lists` host lists went to host queue `queue` in one `ExecuteCommandLists` (diagnostics).
+pub(crate) fn executed(queue: usize, lists: usize) {
+    #[cfg(feature = "diagnostics")]
+    {
+        SENDS[queue][0].fetch_add(lists as u64, std::sync::atomic::Ordering::Relaxed);
+        SENDS[queue][1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (queue, lists);
+}
+
+/// A title list with no draw or dispatch went to host queue `queue` (diagnostics).
+pub(crate) fn sent_without_work(queue: usize) {
+    #[cfg(feature = "diagnostics")]
+    SENDS[queue][2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = queue;
+}
+
 /// The diagnostics report's line, per frame.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn line(frames: f64) {
     writes_line(frames);
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let s = SENDS.each_ref().map(|q| q.each_ref().map(|c| c.swap(0, Relaxed) as f64 / frames));
+        tracing::debug!(
+            "  host lists per frame: graphics {:.1} sent in {:.1} ExecuteCommandLists calls, {:.1} of them title lists \
+             with no draw or dispatch; compute {:.1} in {:.1}, {:.1}",
+            s[GRAPHICS][0], s[GRAPHICS][1], s[GRAPHICS][2], s[COMPUTE][0], s[COMPUTE][1], s[COMPUTE][2],
+        );
+    }
     use std::sync::atomic::Ordering::Relaxed;
     let c = COUNTS.each_ref().map(|q| q.each_ref().map(|c| c.swap(0, Relaxed) as f64 / frames));
     let u = UNORDERED.each_ref().map(|q| q.each_ref().map(|c| c.swap(0, Relaxed) as f64 / frames));
