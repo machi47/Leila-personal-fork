@@ -11,6 +11,7 @@ mod copyback;
 mod fetch;
 mod fgtools;
 mod gi_ultra;
+mod native_scale;
 mod worldclock;
 mod header;
 mod heap_budget;

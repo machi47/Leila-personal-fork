@@ -54,6 +54,18 @@ pub fn run(
                 tracing::warn!(value, "CLANCY_GI_ULTRA_SPACING: not applied (16 or 32, on the shipped table)");
             }
         }
+        // Experiment: the title's own upscaler at the output size (`native_scale`).
+        if std::env::var("CLANCY_TITLE_NATIVE").is_ok_and(|v| v.trim() == "1") {
+            let code = prepared
+                .info
+                .rva_to_file_offset(crate::native_scale::AT)
+                .and_then(|lo| prepared.bytes.get_mut(lo as usize..lo as usize + crate::native_scale::SIZE));
+            if code.is_some_and(crate::native_scale::native) {
+                println!("render scale   the title's own upscaler at the output size (CLANCY_TITLE_NATIVE; 2/3 as shipped)");
+            } else {
+                tracing::warn!("CLANCY_TITLE_NATIVE: the render scale's instruction is not the expected one, left as it is");
+            }
+        }
     }
     if crate::system_heap() {
         println!("allocator      the system heap (CLANCY_ALLOCATOR=mimalloc for mimalloc)");
