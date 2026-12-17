@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Owner's choice pending: which quality levels the native-4K objective means (title's own 35.1 FPS, PS5 Pro profile 33.3, highest 28.3; quality_levels_20261217). Runtime levers left are each <= ~0.4 ms (merging the title's lists of one submission <= 0.4, rolled loops <= 0.2, vodka's newer rewrites ~0.1, uniform-factor DX9 products small) and the frame is the title's own memory-latency-bound work at full occupancy (cross_cutting_20261213). Play build (play\\bin = 452dba1 + sr-191) lacks slot constants, sr-193's shadow fixes, the present filter and the MVFG fixes: copying a build there needs the owner's OK",
+  "next_action": "Owner's choice pending: which quality levels the native-4K objective means (title's own 35.1 FPS, PS5 Pro profile 33.3, highest 28.3; quality_levels_20261217). Runtime levers left are each <= ~0.4 ms (merging lists ~0.3 and submissions ~0.2-0.4 (measured 12-17), rolled loops <= 0.2, vodka's newer rewrites ~0.1, uniform-factor DX9 products small) and the frame is the title's own memory-latency-bound work at full occupancy (cross_cutting_20261213). Play build (play\\bin = 452dba1 + sr-191) lacks slot constants, sr-194 (sr-193's shadow fixes, the decal translations), the present filter and the MVFG fixes: copying a build there needs the owner's OK",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1634,7 +1634,8 @@
     "held_sends": "clancy 7b6a327: the layer's sends ahead of a graphics submission (texture objects' uploads, alias pool inits, mip handles' copies, texture drain) are held and go first in the submission's first ExecuteCommandLists call (other graphics-queue work in between flushes them first; the sends' fence for compute = first group's mark). Card times ha1-ha4: idle after the uploads 0.29/0.26 -> 0.01/0.00 ms a frame, after mip copies 0.25/0.21 -> 0.04/0.05; between lists 2.47/2.29 -> 1.86/2.11; FPS 29.51/29.20 vs 29.01/29.09. Untimed hu1-hu4 vs 44bb152: FPS 29.87/29.28 vs 29.46/29.41 (+0.5 %, noise), p50 32.9/33.1 vs 33.3/33.6 ms, p99 53.7/53.5 vs 59.0/56.2. Dense shots d4 match d1. Kept.",
     "mips_card_memory": "Candidate, not started: the mip handles' uploads (0.10 ms a frame, PC upload memory) could use card memory the CPU maps as 056a5ad does, but mips.rs reads its upload memory back (piece_hash when hashes are on; tight() for a level image asked before it is sent): those reads must move to the tiled source or stay in PC memory first. <= ~0.08 ms.",
     "compute_fill_20261217": "clancy clear_rate_bench compute_fill_against_clear (RX 7900 XT, 3840x2160 R32G32B32A32_UINT): committed clear 0.302 ms (439 GB/s), compute fill 8x8 0.227 (586 GB/s), four texels a thread 0.479; placed clear 0.227, fill 0.222. A placed texture's clear already writes at a shader's rate; a fill of ours saves <= 0.075 ms and only for a committed target. Closed",
-    "list_counts_20261217": "clancy fa004c9 (diagnostics line 'host lists per frame'), tc21 gameplay at the title's own levels: ~243 host lists a frame in ~11 ExecuteCommandLists calls on the graphics queue, 147 of them title lists with no draw or dispatch; the compute queue sends nothing (the title submits no async compute here, as async_compute_20261212). clear_rate_bench::list_boundary_cost (RX 7900 XT, no timestamps): 200 small dispatches as one list 0.23-0.24 ms, one list each 0.80-0.83 ms: 2.8-3.0 us a boundary between lists with work; empty lists cost nothing. ~96 lists with work a frame -> merging is worth ~0.3 ms. Stays closed. Diagnostics builds stall in the world (a frame every ~8 s; sw11 and tc11/tc21 alike): their counts are good, their frame times are not"
+    "list_counts_20261217": "clancy fa004c9 (diagnostics line 'host lists per frame'), tc21 gameplay at the title's own levels: ~243 host lists a frame in ~11 ExecuteCommandLists calls on the graphics queue, 147 of them title lists with no draw or dispatch; the compute queue sends nothing (the title submits no async compute here, as async_compute_20261212). clear_rate_bench::list_boundary_cost (RX 7900 XT, no timestamps): 200 small dispatches as one list 0.23-0.24 ms, one list each 0.80-0.83 ms: 2.8-3.0 us a boundary between lists with work; empty lists cost nothing. ~96 lists with work a frame -> merging is worth ~0.3 ms. Stays closed. Diagnostics builds stall in the world (a frame every ~8 s; sw11 and tc11/tc21 alike): their counts are good, their frame times are not",
+    "submission_boundaries_20261217": "clear_rate_bench::list_boundary_cost (clancy, RX 7900 XT), 200 one-dispatch lists behind a ~7.7 ms blocker so every call is queued before the card reaches it: one ExecuteCommandLists 7.73 ms; one call each 13.16-13.31 ms (27.2-27.9 us a call); a call and a fence signal each 27.4-29.4 us. A submission boundary costs ~27 us beyond a list boundary; the signal ~1 us. In game (su11-def card times): ~13.5 submission starts a frame stand ~58 us each, 0.78-0.82 ms, all sent ~15 ms ahead. The title makes ~10 graphics submissions a frame and none is cut at value waits here (tc21: no waits, no groups): joining them means holding title submissions across calls, with every fence wait (8 sites + the relay) sending held work first. Bound ~0.2-0.4 ms (10 -> ~3 calls). Closed: below the hang risk"
   },
   "benchmarks_latest": {
     "build": "clancy 7b6a327",
@@ -1949,5 +1950,42 @@
       "note": "the options add to ~2.9 ms against 4.36 ms for the group: they interact (structures built for traces that higher shadow levels ask for)"
     },
     "local_shadow_trace": "CS_TraceShadowRays_Eighth (96ccb14e, upstream's host ray-query replacement; 97 VGPRs, 102 SGPRs, no spills, 16,123 instructions on gfx1100) at the highest levels, timed (ta/tb, one run each): as is 0.675 ms; ray query forced opaque (no alpha-test candidate body) 0.687; every ray a miss (trace skipped) 0.398. The traversal is ~0.28 ms and the alpha-test body nothing; ~0.40 ms is the program's own non-trace code, decompiled from its translation: only a hand rewrite would shrink it (<= ~0.2 ms, highest levels only). Not pursued. Other max-only replacements (b1eb5db3 61 VGPRs, ffd9788b 128, 7ec122fc 122, 693d1d78 126): no spills, occupancy not starved. Diagnostic sets r6\\sr-193f (forced opaque) and r6\\sr-193m (all miss) are test-only; the source is reverted and target\\shader-replace rebuilt to match sr-193"
+  },
+  "replacements_vs_translations_20261217": {
+    "what": "te series (clancy-rtzones, static route, native 3840x2160, the title's own levels, CARD_TIMES=1, warm-up first, one timed run an arm): sr-193 against sr-193t (sr-193 less the seven replacements without ray queries, run as the title's translations)",
+    "card_ms_per_frame_repl_vs_trans": {
+      "2dc364df GI sampling": [
+        0.828,
+        0.902
+      ],
+      "940c2635 GI SSS tiles": [
+        0.312,
+        0.332
+      ],
+      "34fb51b8 temporal GI": [
+        0.762,
+        0.771
+      ],
+      "f0c91b4d material masks": [
+        0.4,
+        0.39
+      ],
+      "1f1fbd86 decal classification (scalarized)": [
+        0.094,
+        0.023
+      ],
+      "e4a9f58e decal resolve (scalarized)": [
+        0.096,
+        0.061
+      ],
+      "c4183d3c decal resolve (vectorized)": [
+        0.039,
+        0.031
+      ]
+    },
+    "picture": "shots repl vs trans differ less than two translation runs (mean |d| 1.3-3.3 vs 3.4-4.8); the difference map holds only the moving character and edges, nothing on walls or ground",
+    "decision": "the three projected-decal replacements (larp-amd base, written for host waves of any width; the translator handles host wave32/64 itself) run slower than their translations on this card: left out. Set r6\\sr-194 = sr-193 less e4a9f58e, 1f1fbd86, c4183d3c: -0.11 ms card time a frame. GI replacements kept (as fast or faster).",
+    "check_3440": "tf11-uw194: free roam, 3440x1440 render (width not a multiple of 128, where a decal replacement once drew black 8x8 tiles), no FG: 42.04 FPS, shots clean (grime, tyre marks, graffiti), no errors",
+    "play": "play\\bin still runs 452dba1 + sr-191; sr-194 there needs the owner's OK"
   }
 }
