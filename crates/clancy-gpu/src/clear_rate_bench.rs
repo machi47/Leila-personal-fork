@@ -471,9 +471,77 @@ fn list_boundary_cost() {
         record(&l, 1, i == 0, i == N - 1);
         many.push(l);
     }
+    // The same lists, each in an ExecuteCommandLists call of its own with a fence signal behind it (as the layer
+    // sends a title's submissions), against all of them in one call; both behind a blocker list of ~7 ms of
+    // full-screen fills, so that every call is on the queue before the card reaches it: the card's cost of a
+    // submission boundary, not the CPU's of a call.
+    let (blocker_alloc, blocker) = rig.list();
+    // SAFETY: an open list; live heap, root signature, pipeline and texture.
+    unsafe {
+        blocker.SetDescriptorHeaps(&[Some(gpu.clone())]);
+        blocker.SetComputeRootSignature(&root);
+        blocker.SetComputeRootDescriptorTable(0, gpu.GetGPUDescriptorHandleForHeapStart());
+        blocker.SetPipelineState(&pso);
+        blocker.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+        for _ in 0..32 {
+            blocker.Dispatch(W as u32 / 8, H / 8, 1);
+            blocker.ResourceBarrier(&[uav_barrier(&t)]);
+        }
+        blocker.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+        blocker.Close().unwrap();
+    }
+    keep.push(blocker_alloc);
+    let calls = |rig: &mut Rig, mode: u8| -> f64 {
+        let raw: Vec<ID3D12CommandList> = many.iter().map(|l| l.cast::<ID3D12CommandList>().unwrap()).collect();
+        // SAFETY: closed lists of this device; the event waits for the fence.
+        unsafe {
+            let event = CreateEventW(None, false, false, None).unwrap();
+            let began = Instant::now();
+            rig.queue.ExecuteCommandLists(&[Some(blocker.cast().unwrap())]);
+            rig.value += 1;
+            rig.queue.Signal(&rig.fence, rig.value).unwrap();
+            if mode > 0 {
+                for l in &raw {
+                    rig.queue.ExecuteCommandLists(&[Some(l.clone())]);
+                    if mode == 2 {
+                        rig.value += 1;
+                        rig.queue.Signal(&rig.fence, rig.value).unwrap();
+                    }
+                }
+                rig.value += 1;
+                rig.queue.Signal(&rig.fence, rig.value).unwrap();
+            } else {
+                let all: Vec<Option<ID3D12CommandList>> = raw.iter().cloned().map(Some).collect();
+                rig.queue.ExecuteCommandLists(&all);
+                rig.value += 1;
+                rig.queue.Signal(&rig.fence, rig.value).unwrap();
+            }
+            let queued = began.elapsed();
+            rig.fence.SetEventOnCompletion(rig.value, event).unwrap();
+            assert_eq!(WaitForSingleObject(event, 10_000), WAIT_OBJECT_0);
+            let took = began.elapsed();
+            let _ = CloseHandle(event);
+            if mode > 0 && queued.as_secs_f64() * 1e3 > 5.0 {
+                eprintln!("  (the calls took {:.2} ms to queue: the card may have caught up)", queued.as_secs_f64() * 1e3);
+            }
+            took.as_secs_f64() * 1e3
+        }
+    };
+    calls(&mut rig, 2);
     for _ in 0..3 {
         let one_list = time(&mut rig, std::slice::from_ref(&single));
         let lists = time(&mut rig, &many);
+        let mut med = |mode: u8| {
+            let mut v: Vec<f64> = (0..ROUNDS).map(|_| calls(&mut rig, mode)).collect();
+            v.sort_by(f64::total_cmp);
+            v[ROUNDS / 2]
+        };
+        let (joined, bare, each) = (med(0), med(1), med(2));
+        eprintln!(
+            "  behind a blocker: {N} lists in one call {joined:.3} ms, a call each {bare:.3} ms ({:.2} us a call), a call and a fence signal each {each:.3} ms ({:.2} us a call)",
+            (bare - joined) * 1e3 / N as f64,
+            (each - joined) * 1e3 / N as f64
+        );
         eprintln!(
             "  {N} dispatches: one list {one_list:.3} ms, one a list {lists:.3} ms: {:.2} us a boundary",
             (lists - one_list) * 1e3 / (N - 1) as f64
