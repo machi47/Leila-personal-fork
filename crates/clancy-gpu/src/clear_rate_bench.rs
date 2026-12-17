@@ -259,3 +259,115 @@ fn clear_rate_of_a_full_screen_target() {
         }
     }
 }
+
+/// A compute fill of zeros over the same 3840x2160 R32G32B32A32_UINT texture, against the
+/// unordered-access clear: whether a shader of ours writes it faster than the driver's clear.
+#[test]
+#[ignore = "a measurement on the hardware D3D12 adapter"]
+fn compute_fill_against_clear() {
+    const SOURCE: &str = "RWTexture2D<uint4> t : register(u0);\n\
+        [numthreads(8, 8, 1)] void one(uint3 id : SV_DispatchThreadID) { t[id.xy] = uint4(0, 0, 0, 0); }\n\
+        [numthreads(64, 1, 1)] void row(uint3 id : SV_DispatchThreadID) {\n\
+            uint x = (id.x & ~63u) * 4u + (id.x & 63u);\n\
+            [unroll] for (uint k = 0; k < 4; k++) t[uint2(x + k * 64u, id.y)] = uint4(0, 0, 0, 0); }\n";
+    let mut rig = Rig::new();
+    const N: usize = 16;
+    const ROUNDS: usize = 9;
+    let range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+        NumDescriptors: 1,
+        BaseShaderRegister: 0,
+        RegisterSpace: 0,
+        OffsetInDescriptorsFromTableStart: 0,
+    };
+    let param = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let root = crate::host::root_signature_from_params(&rig.device, &[param]).unwrap();
+    let pso = |entry: windows::core::PCSTR| -> ID3D12PipelineState {
+        let cs = crate::host::compile(SOURCE, entry, windows::core::s!("cs_5_1")).unwrap();
+        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            // SAFETY: a borrowed pointer the description never releases.
+            pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: cs.as_ptr().cast(), BytecodeLength: cs.len() },
+            ..Default::default()
+        };
+        // SAFETY: a description of live bytes.
+        unsafe { rig.device.CreateComputePipelineState(&desc).unwrap() }
+    };
+    let (one, row) = (pso(windows::core::s!("one")), pso(windows::core::s!("row")));
+    // SAFETY: descriptor heaps of this device.
+    let (cpu, gpu) = unsafe {
+        let cpu: ID3D12DescriptorHeap = rig
+            .device
+            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: 1, ..Default::default() })
+            .unwrap();
+        let gpu: ID3D12DescriptorHeap = rig
+            .device
+            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 1,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                ..Default::default()
+            })
+            .unwrap();
+        (cpu, gpu)
+    };
+    let empty = {
+        let (_a, l) = rig.list();
+        // SAFETY: an open list.
+        unsafe { l.Close().unwrap() };
+        (_a, l)
+    };
+    rig.run(&empty.1);
+    let base = median((0..ROUNDS).map(|_| rig.run(&empty.1)).collect());
+    for placed in [false, true] {
+        let (t, _heap) = texture(&rig.device, DXGI_FORMAT_R32G32B32A32_UINT, true, true, placed);
+        // SAFETY: views of a live texture into our heaps.
+        unsafe {
+            rig.device.CreateUnorderedAccessView(&t, None, None, cpu.GetCPUDescriptorHandleForHeapStart());
+            rig.device.CreateUnorderedAccessView(&t, None, None, gpu.GetCPUDescriptorHandleForHeapStart());
+        }
+        for method in ["clear", "fill 8x8", "fill 4 a thread"] {
+            let (_a, l) = rig.list();
+            // SAFETY: an open list, live texture, views and pipelines.
+            unsafe {
+                l.SetDescriptorHeaps(&[Some(gpu.clone())]);
+                l.SetComputeRootSignature(&root);
+                l.SetComputeRootDescriptorTable(0, gpu.GetGPUDescriptorHandleForHeapStart());
+                l.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                for _ in 0..N {
+                    match method {
+                        "clear" => l.ClearUnorderedAccessViewUint(
+                            gpu.GetGPUDescriptorHandleForHeapStart(),
+                            cpu.GetCPUDescriptorHandleForHeapStart(),
+                            &t,
+                            &[0; 4],
+                            &[],
+                        ),
+                        "fill 8x8" => {
+                            l.SetPipelineState(&one);
+                            l.Dispatch(W as u32 / 8, H / 8, 1);
+                        }
+                        _ => {
+                            l.SetPipelineState(&row);
+                            l.Dispatch(W as u32 / 256, H, 1);
+                        }
+                    }
+                    l.ResourceBarrier(&[uav_barrier(&t)]);
+                }
+                l.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                l.Close().unwrap();
+            }
+            rig.run(&l);
+            let took = median((0..ROUNDS).map(|_| rig.run(&l)).collect());
+            let per = (took.as_secs_f64() - base.as_secs_f64()) / N as f64 * 1e3;
+            let gbs = (W as f64 * f64::from(H) * 16.0) / (per / 1e3) / 1e9;
+            eprintln!("  R32G32B32A32_UINT {:9} {method:16}: {per:.4} ms ({gbs:.0} GB/s)", if placed { "placed" } else { "committed" });
+        }
+    }
+}
