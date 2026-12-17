@@ -39,8 +39,11 @@ pub(crate) fn copy_slab() -> bool {
 /// groups), in place of two (131,070) (`CLANCY_INDIRECT_PARTS`, on by
 /// default, `=0` for two; `crate::indirect` `parts`). The title's final gather of indirect light asks 8 groups
 /// for each 16x16 tile of its render size: 115,200 at 2560x1440, 154,800
-/// at 3440x1440, 259,200 at 3840x2160. Past two parts the clamp ran 65,535
-/// of them, and the tiles past those kept what they showed before.
+/// at 3440x1440, 259,200 at 3840x2160; the screen probes' trace with Ultra
+/// global illumination about twice that (520,355 at 3840x2160). Past two
+/// parts the clamp ran 65,535 of them, and the tiles past those kept what
+/// they showed before. A number from 2 to 8 gives the parts in place of the
+/// output size's.
 #[inline]
 pub(crate) fn indirect_parts() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

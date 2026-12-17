@@ -4836,8 +4836,15 @@ impl State {
                 }
                 self.sent.forget(true, param);
             }
-            // SAFETY: an open list with everything set.
-            _ => unsafe { list.list.Dispatch(x, y, z) },
+            _ => {
+                // Past what the host runs in a dimension with no group base to run it in parts:
+                // undefined on the host (the card runs at most 65,535), said once a program.
+                if x.max(y).max(z) > crate::indirect::PART {
+                    over_limit(p, x, y, z);
+                }
+                // SAFETY: an open list with everything set.
+                unsafe { list.list.Dispatch(x, y, z) }
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
@@ -7800,6 +7807,19 @@ fn split_report(frames: f64) {
 /// Where a compute pipeline's program takes the number of its first thread
 /// group (`clancy_shader::emit::USER_GROUP_BASE`): the root parameter of
 /// its user data and the dword in it.
+/// A direct dispatch of `p` past 65,535 groups in a dimension, which it cannot run in parts (it takes no
+/// group base): said once a program, with its counts.
+#[cold]
+fn over_limit(p: &crate::pipeline::host::HostPipeline, x: u32, y: u32, z: u32) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let hash = p.stages.first().map_or_else(String::new, |s| s.shader.hash.to_string());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() < 64 && !said.contains(&hash) {
+        tracing::warn!(program = %hash, x, y, z, "a dispatch past 65,535 groups in a dimension, with no group base to run it in parts");
+        said.push(hash);
+    }
+}
+
 fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
     let stage = p.stages.first().filter(|_| p.compute)?;
     let (param, _) = stage.user_data?;

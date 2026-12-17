@@ -145,9 +145,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         orig = given;
         uint3 g = min(given, uint3(65535u, 65535u, 65535u));
         // In parts: one dimension, and not the garbage of an argument
-        // nothing wrote.
-        if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
-            g.x = given.x;
+        // nothing wrote (2^20 groups or more); past what the parts hold, as
+        // many as they hold.
+        if (split && g.y <= 1u && g.z <= 1u && given.x < GROUPS) {
+            g.x = min(given.x, SPLIT * 65535u);
         }
         // x * y fits 32 bits; the whole count may not.
         if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
@@ -361,7 +362,8 @@ const SPLIT_LINE: &str = "static const uint SPLIT = 2;";
 /// The parts [`bound_split`] makes of a dispatch now: with `CLANCY_INDIRECT_PARTS` as many as
 /// the title's output size needs ([`parts_for`]), else [`SPLIT`]. Fixed for the run (the clamp
 /// is compiled with it). Each part is an execution of its own, even an empty one: 8 at a 2560x1440
-/// output cost 3 ms at the 99th percentile frame against 2 (two runs of each).
+/// output cost 3 ms at the 99th percentile frame against 2 (two runs of each); at 3840x2160 with
+/// every level highest, 8 against 4 cost nothing (28.37 FPS both, p99 40.2-40.5 ms, two runs each).
 pub(crate) fn parts() -> u32 {
     if !crate::perf_flags::indirect_parts() {
         return SPLIT;
@@ -369,20 +371,32 @@ pub(crate) fn parts() -> u32 {
     static PARTS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PARTS.get_or_init(|| {
         let output = clancy_core::OUTPUT_SIZE.get().copied();
+        // A count of parts given (CLANCY_INDIRECT_PARTS=<2..8>) in place of the output size's.
+        if let Some(parts) = asked_parts(std::env::var("CLANCY_INDIRECT_PARTS").ok().as_deref()) {
+            tracing::info!(parts, ?output, "indirect dispatches in parts: as many as asked (CLANCY_INDIRECT_PARTS)");
+            return parts;
+        }
         let parts = parts_for(output);
         tracing::info!(parts, ?output, "indirect dispatches in parts: as many as the output size needs (CLANCY_INDIRECT_PARTS)");
         parts
     })
 }
 
-/// The parts the title's final gather of indirect light needs over an output of `size`: it asks
-/// 8 groups for each 16x16 tile, [`PART`] groups a part; at least [`SPLIT`], at most
-/// [`PARTS_MOST`], and that where the size is not known.
+/// A count of parts `CLANCY_INDIRECT_PARTS` gives (2 to [`PARTS_MOST`]); `1` (on) and anything
+/// else leave the count to the output size.
+fn asked_parts(value: Option<&str>) -> Option<u32> {
+    value?.trim().parse::<u32>().ok().filter(|&n| n >= SPLIT).map(|n| n.min(PARTS_MOST))
+}
+
+/// The parts the largest of [`OVER`]'s dispatches needs over an output of `size`: the screen
+/// probes' trace with Ultra global illumination asks about 16 groups for each 16x16 tile (520,355
+/// at 3840x2160), the final gather of indirect light 8; [`PART`] groups a part; at least
+/// [`SPLIT`], at most [`PARTS_MOST`], and that where the size is not known.
 fn parts_for(size: Option<(u32, u32)>) -> u32 {
     let Some((width, height)) = size else {
         return PARTS_MOST;
     };
-    let groups = 8 * u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16));
+    let groups = 16 * u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16));
     u32::try_from(groups.div_ceil(u64::from(PART))).map_or(PARTS_MOST, |n| n.clamp(SPLIT, PARTS_MOST))
 }
 
@@ -391,11 +405,21 @@ mod parts_tests {
     use super::*;
 
     #[test]
+    fn a_count_of_parts_is_taken_as_asked() {
+        assert_eq!(asked_parts(Some("8")), Some(8));
+        assert_eq!(asked_parts(Some(" 6 ")), Some(6));
+        assert_eq!(asked_parts(Some("16")), Some(PARTS_MOST));
+        assert_eq!(asked_parts(Some("1")), None);
+        assert_eq!(asked_parts(Some("on")), None);
+        assert_eq!(asked_parts(None), None);
+    }
+
+    #[test]
     fn the_parts_follow_the_output_size() {
         assert_eq!(parts_for(Some((1920, 1080))), 2);
-        assert_eq!(parts_for(Some((2560, 1440))), 2);
-        assert_eq!(parts_for(Some((3440, 1440))), 3);
-        assert_eq!(parts_for(Some((3840, 2160))), 4);
+        assert_eq!(parts_for(Some((2560, 1440))), 4);
+        assert_eq!(parts_for(Some((3440, 1440))), 5);
+        assert_eq!(parts_for(Some((3840, 2160))), 8);
         assert_eq!(parts_for(Some((5120, 2880))), 8);
         assert_eq!(parts_for(Some((7680, 4320))), 8);
         assert_eq!(parts_for(None), 8);
@@ -578,6 +602,7 @@ const OVER: &[&str] = &[
     "cad2edef5ecea3ba", // Transmission: 129,600 at 2160p
     "d240837d597ce9d1", // ResolveToGBufferTiled_4: as _0
     "e4a9f58e3acfcf7b", // ProjDecalResolve_Scalarized
+    "f22a76fcb967ee59", // ScreenProbes_TraceRays (host ray queries): 520,355 at 2160p with Ultra global illumination
     "f7fecc64e2b98ed5", // ResolveToGBufferTiled_5: as _0
 ];
 
