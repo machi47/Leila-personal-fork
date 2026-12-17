@@ -61,8 +61,23 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+// flags & 4: a plane larger than where it is drawn (a 5120x2160 picture on a 3440x1440 screen, 3840x2160 in a smaller
+// window) by four bilinear taps spread over the pixel's footprint in the plane: one tap reads only the 2x2 texels
+// nearest the pixel's centre and skips the rest at more than 1:1 (aliasing, shimmer on thin detail).
+float4 sample_plane(float2 uv) {
+    uint w, h;
+    plane.GetDimensions(w, h);
+    const float2 per = float2(length(float2(ddx(uv.x), ddy(uv.x))) * float(w), length(float2(ddx(uv.y), ddy(uv.y))) * float(h));
+    const float2 o = 0.25 * max(per, 1.0) / float2(w, h);
+    float4 col = plane.SampleLevel(stretch, uv, 0.0);
+    if ((flags & 4u) != 0u && max(per.x, per.y) > 1.01) {
+        col = 0.25 * (plane.SampleLevel(stretch, uv + float2(-o.x, -o.y), 0.0) + plane.SampleLevel(stretch, uv + float2(o.x, -o.y), 0.0)
+            + plane.SampleLevel(stretch, uv + float2(-o.x, o.y), 0.0) + plane.SampleLevel(stretch, uv + float2(o.x, o.y), 0.0));
+    }
+    return col;
+}
 float4 texel(Corner c) : SV_Target {
-    float4 col = plane.Sample(stretch, c.uv);
+    float4 col = sample_plane(c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer
     if ((flags & 2u) != 0u) {
         float3 lin709 = pow(saturate(col.rgb), 2.2);
@@ -330,6 +345,13 @@ fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     })
 }
 
+/// A plane drawn smaller than it is sampled over the pixel's footprint (four
+/// taps); `CLANCY_PRESENT_FILTER=bilinear`: one bilinear tap, as before.
+fn footprint_filter() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLANCY_PRESENT_FILTER").map_or(true, |v| v.trim() != "bilinear"))
+}
+
 /// `CLANCY_STRETCH=1`: every picture stretched over the window, no bars.
 fn stretch_asked() -> bool {
     static STRETCH: OnceLock<bool> = OnceLock::new();
@@ -469,7 +491,7 @@ pub(crate) fn record_to(
             1
         } else {
             0
-        };
+        } | if footprint_filter() { 4 } else { 0 };
         let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         let window_viewport = aspect_viewport(size);
