@@ -1937,6 +1937,14 @@
         "g5water": "27.99: none (no water in view)"
       },
       "note": "the savings add to ~9 ms against 6.96 ms between max and def: interactions and ~0.3 ms noise an arm. Ray tracing is most of the cost; its split by option follows (sz)"
+    },
+    "rt_option_costs": {
+      "method": "sz series: the max set with one ray-tracing option back at the title's value (bvh high, rt shadows low, LOD light shadows off; rt_dynamic_shadows is on in both), 2 runs an arm, static route; max 28.37 (28.37/28.36) = 35.25 ms",
+      "rt_local_shadows ultra->low": "29.80 (29.87/29.74): -1.69 ms; at max the local-shadow trace replacements run (96ccb14e CS_TraceShadowRays_Eighth 0.72 ms timed, dbdbf362/0e64f14f/002e93a6 < 0.07 each): host ray queries with the program's own candidate body in place of the console's structure walks (needed: nothing builds the console's structures)",
+      "rt_directional_shadows ultra->low": "29.14 (29.06/29.22): -0.93 ms",
+      "bvh_quality ultra->high": "28.59 (28.83/28.35): -0.27 ms, within noise",
+      "rt_lod_light_shadows on->off": "28.38 (28.38/28.38): none",
+      "note": "the options add to ~2.9 ms against 4.36 ms for the group: they interact (structures built for traces that higher shadow levels ask for)"
     }
   }
 }
