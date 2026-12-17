@@ -9747,29 +9747,7 @@ impl<'a> Lower<'a> {
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
-            let mut raw = Vec::new();
-            for k in 0..count {
-                let b = self.cur;
-                let off = self.s.m.i32(4 * k);
-                let a = self.s.m.bin(b, Bin::Add, addr, off);
-                let a = match shift {
-                    Some(shift) => self.shifted(a, shift),
-                    None => a,
-                };
-                let mask = self.s.m.i8(1);
-                let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
-                let r = self.s.op(
-                    b,
-                    "rawBufferLoad.f32",
-                    Attr::ReadOnly,
-                    self.s.t.res_ret,
-                    139,
-                    &[h, a, u, mask, al],
-                );
-                let x = self.s.m.extract(b, r, 0);
-                let x = self.as_int(x);
-                raw.push((x, zero));
-            }
+            let raw: Vec<(V, V)> = self.raw_dwords(h, addr, shift, count).into_iter().map(|x| (x, zero)).collect();
             let raw = self.end_guarded(at, &raw);
             let other = self.s.m.cmp(self.cur, pred::EQ, stride, zero);
             let at = self.begin_guarded(Some(other));
@@ -9809,25 +9787,7 @@ impl<'a> Lower<'a> {
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
-            for k in 0..count {
-                let off = self.s.m.i32(4 * k);
-                let a = self.s.m.bin(c, Bin::Add, addr, off);
-                let a = match shift {
-                    Some(shift) => self.shifted(a, shift),
-                    None => a,
-                };
-                let mask = self.s.m.i8(1);
-                let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
-                let r = self.s.op(
-                    c,
-                    "rawBufferLoad.f32",
-                    Attr::ReadOnly,
-                    self.s.t.res_ret,
-                    139,
-                    &[h, a, u, mask, al],
-                );
-                let x = self.s.m.extract(c, r, 0);
-                let x = self.as_int(x);
+            for (k, x) in self.raw_dwords(h, addr, shift, count).into_iter().enumerate() {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -10976,9 +10936,14 @@ impl<'a> Lower<'a> {
         let in_heap = self.s.m.cmp(c, pred::NE, flag, zero);
         let heap_view = self.s.m.i32(super::shader::heap_view_slot());
         let slot = self.s.m.select(c, in_heap, heap_view, entry);
-        // (The shift drops the flag: offsets are below 2^32 bytes.)
+        // The offset in 27 bits of 16 bytes: the heap view shows at most
+        // `CONSTANTS_REACH` bytes (below 2^31), so the host never writes
+        // the bits above them, and the bound lets a load's constant offset
+        // past it be added plainly ([`Self::shifted`]).
+        let units = self.s.m.i32(0x07ff_ffff);
+        let units = self.s.m.bin(c, Bin::And, entry, units);
         let four = self.s.m.i32(4);
-        let offset = self.s.m.bin(c, Bin::Shl, entry, four);
+        let offset = self.s.m.bin(c, Bin::Shl, units, four);
         (in_heap, slot, offset)
     }
 
@@ -11389,7 +11354,12 @@ impl<'a> Lower<'a> {
             &[h, byte, iu, mask, align],
         );
         let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
+        let shift = self.as_int(f);
+        // 0, 4, 8 or 12 (the host's view begins on 16 bytes, the console's on
+        // 4: `crate::descriptor::host` `raw_window` in clancy-gpu): bounded,
+        // a load's constant offset past it is added plainly ([`Self::shifted`]).
+        let twelve = self.s.m.i32(12);
+        self.s.m.bin(c, Bin::And, shift, twelve)
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
@@ -11408,6 +11378,43 @@ impl<'a> Lower<'a> {
         }
         let i32t = self.s.t.i32;
         self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[off, biased])
+    }
+
+    /// `count` dwords from byte `addr` of raw view `h` that begins `shift` bytes early
+    /// ([`Self::shifted`]), in the current block, as integers: four at a time (one load of up to
+    /// 16 bytes, as the console's scalar loads of several dwords read them) where the bounds of
+    /// `addr` and `shift` say no dword's offset passes 2^32, else one load a dword.
+    fn raw_dwords(&mut self, h: V, addr: V, shift: Option<V>, count: u32) -> Vec<V> {
+        let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
+        let mut out = Vec::with_capacity(count as usize);
+        let mut k = 0;
+        while k < count {
+            let c = self.cur;
+            let n = (count - k).min(4);
+            let off = self.s.m.i32(4 * k);
+            let a = self.s.m.bin(c, Bin::Add, addr, off);
+            let reach = |m: &super::bitcode::Module, x: Option<V>| x.map_or(Some(0), |x| m.bound_u32(x));
+            let wide = n > 1
+                && self
+                    .s
+                    .m
+                    .bound_u32(a)
+                    .zip(reach(&self.s.m, shift))
+                    .is_some_and(|(a, s)| a.checked_add(s).and_then(|x| x.checked_add(4 * (n - 1))).is_some());
+            let n = if wide { n } else { 1 };
+            let a = match shift {
+                Some(shift) => self.shifted(a, shift),
+                None => a,
+            };
+            let mask = self.s.m.i8((1u8 << n) - 1);
+            let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, a, u, mask, al]);
+            for j in 0..n {
+                let x = self.s.m.extract(c, r, j);
+                out.push(self.as_int(x));
+            }
+            k += n;
+        }
+        out
     }
 
     /// The heap index of a descriptor that may differ between lanes,
