@@ -11,6 +11,7 @@ mod copyback;
 mod fetch;
 mod fgtools;
 mod gi_ultra;
+mod worldclock;
 mod header;
 mod heap_budget;
 mod heap_events;

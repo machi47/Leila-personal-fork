@@ -45,6 +45,15 @@ pub fn run(
         } else {
             tracing::warn!("reflections: the global illumination's preset table is not the expected one, left as it is");
         }
+        // Experiment: Ultra's screen-probe spacing (`gi_ultra::spacing`).
+        if let Some(value) = std::env::var("CLANCY_GI_ULTRA_SPACING").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+            let table = start.zip(end).and_then(|(lo, hi)| prepared.bytes.get_mut(lo as usize..=hi as usize));
+            if table.is_some_and(|t| crate::gi_ultra::spacing(t, value)) {
+                println!("reflections    the global illumination's Ultra preset: first word {value} (CLANCY_GI_ULTRA_SPACING; 8 as shipped)");
+            } else {
+                tracing::warn!(value, "CLANCY_GI_ULTRA_SPACING: not applied (16 or 32, on the shipped table)");
+            }
+        }
     }
     if crate::system_heap() {
         println!("allocator      the system heap (CLANCY_ALLOCATOR=mimalloc for mimalloc)");
@@ -303,6 +312,7 @@ pub fn run(
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
+    crate::worldclock::install(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
     crate::hooks::spatial_audio_init(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());

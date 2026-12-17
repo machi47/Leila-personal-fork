@@ -18,6 +18,26 @@ const RANGES: [usize; 3] = [0x80, 0x90, 0xa0];
 /// Each row's ranges as the build ships them: Ultra's (row 3) are empty.
 const SHIPPED: [[f32; 4]; 4] = [[0.5, 1.0, 0.5, 0.5], [0.75, 1.0, 0.75, 0.75], [0.0, 0.25, 0.0, 0.0], [1.0; 4]];
 
+/// Each row's first word as the build ships it: 32 in Low, Medium and High, 8 in Ultra.
+const SHIPPED_FIRST: [u32; 4] = [32, 32, 32, 8];
+
+/// Experiment (`CLANCY_GI_ULTRA_SPACING=<16|32>`): Ultra's first word set to `value`, when every
+/// row's first word is as shipped; else nothing changes. The word is taken for the screen probes'
+/// spacing in pixels: at 8, native 3840x2160 has 480 x 270 = 129,600 probes, twice 65,536, and
+/// Ultra draws the lower part of the screen dark there (about half), at 3440x1440 below ~85 %
+/// (65,536 of 430 x 180); a probe index of 16 bits fits both. Whether it changed the table.
+pub(crate) fn spacing(table: &mut [u8], value: u32) -> bool {
+    if table.len() != SIZE || !matches!(value, 16 | 32) {
+        return false;
+    }
+    let first = |table: &[u8], row: usize| u32::from_le_bytes(table[row * ROW..row * ROW + 4].try_into().unwrap());
+    if (0..4).any(|row| first(table, row) != SHIPPED_FIRST[row]) {
+        return false;
+    }
+    table[3 * ROW..3 * ROW + 4].copy_from_slice(&value.to_le_bytes());
+    true
+}
+
 /// Gives Ultra's three ranges the Medium preset's (row 1), when all twelve
 /// shipped values are there as expected; else changes nothing. Whether it
 /// changed the table.
@@ -77,6 +97,26 @@ mod tests {
         let repaired = table;
         assert!(!repair(&mut table));
         assert_eq!(table, repaired);
+    }
+
+    #[test]
+    fn spacing_sets_only_ultra_s_first_word_of_the_shipped_table() {
+        let mut table = shipped();
+        for (row, first) in SHIPPED_FIRST.iter().enumerate() {
+            table[row * ROW..row * ROW + 4].copy_from_slice(&first.to_le_bytes());
+        }
+        let old = table;
+        assert!(!spacing(&mut table, 8), "only 16 or 32");
+        assert!(spacing(&mut table, 16));
+        for offset in 0..SIZE {
+            let expected = if (3 * ROW..3 * ROW + 4).contains(&offset) { 16u32.to_le_bytes()[offset - 3 * ROW] } else { old[offset] };
+            assert_eq!(table[offset], expected, "{offset:#x}");
+        }
+        // Not twice, and not on a table whose first words are not the shipped ones.
+        assert!(!spacing(&mut table, 32));
+        let mut other = old;
+        other[0] = 16;
+        assert!(!spacing(&mut other, 16));
     }
 
     #[test]

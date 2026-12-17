@@ -98,6 +98,12 @@ truekeys (https://github.com/FiveNine/truekeys), by FiveNine, GPL-3.0, for the
 native keyboard and mouse controls (its release's files and licences are kept
 in bin\truekeys; apps/clancy-launcher/src/nativekeys.rs runs its installer).
 
+- VIda (https://github.com/Zelbrad/VIda, by Zelbrad), GPL-3.0-or-later: the
+  world clock for measurements (apps/clancy/src/worldclock.rs, after its
+  crates/victory-hle/src/bench.rs and crates/victory-loader/src/queue_hook.rs):
+  the title's clock and weather set through its own task queue, and the
+  places and bytes of build 1.0.2.1 they are checked against.
+
 Changes in this tree were made with Claude Code (https://claude.com/claude-code).
 
 This repository contains no game files, code or assets, and it is not
