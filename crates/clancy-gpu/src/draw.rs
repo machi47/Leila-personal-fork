@@ -7597,6 +7597,13 @@ impl State {
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+        #[cfg(feature = "diagnostics")]
+        if kind == DISPATCH
+            && let Some(stage) = p.stages.first()
+            && crate::indirect::bounded(stage.shader.hash.as_str()).is_none()
+        {
+            over_said(stage.shader.hash.as_str(), max, count.is_some(), group_base(p), parts.is_some());
+        }
         let (bounded, at) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
@@ -7751,6 +7758,20 @@ static SPLIT_BY: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>
 /// executed as made by its count's bound (`exempt`), or split (`split`,
 /// its pipeline).
 #[cfg(feature = "diagnostics")]
+/// Diagnostics: an indirect dispatch of a program of `crate::indirect::OVER`, said once a program:
+/// its records at most, whether a count buffer gives their number, its group base's place and
+/// whether it runs in parts.
+#[cfg(feature = "diagnostics")]
+#[cold]
+fn over_said(hash: &str, max: u32, counted: bool, base: Option<(u32, u32)>, split: bool) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() < 32 && !said.iter().any(|h| h == hash) {
+        said.push(hash.to_owned());
+        tracing::info!(program = hash, max, counted, ?base, split, "indirect dispatch of a program the host runs in parts");
+    }
+}
+
 fn note_based(exempt: Option<crate::indirect::Bound>, split: Option<&crate::pipeline::host::HostPipeline>) {
     if let Some(b) = exempt {
         BASED[b as usize].fetch_add(1, Ordering::Relaxed);
