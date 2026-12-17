@@ -64,6 +64,12 @@ code came from:
   e22008b, GPL-3.0-or-later: the local shadow tiles' cross-lane code over
   both host waves of 32 of the console's wave of 64, and the read of
   group-shared dword 0 (shaders/replace 4e816e1ef600ddcf and
+- Taken from upstream 1.9.4 (ka1qux/clancy-larp, bfe47e6) into r6: the
+  global illumination's Ultra preset repair, adapted there from VIctory
+  Bogdy v2.4.0 (apps/bogdy/src/gi_ultra.rs, after aqu1nex's BOGDY #533,
+  Nerr's bogdy-nerr f73e22b and sov87's bogdy-rt-ultra), GPL-3.0-or-later:
+  the preset's three empty ranges take the Medium ones in the loader's copy
+  of the image (apps/clancy/src/gi_ultra.rs).
   07c93bfb77fecebb), and the tile entry read across the wave in the four
   shadow programs of 32 lanes (002e93a6cc2aa355, dbdbf36298727135,
   0e64f14fae060d04, 96ccb14ef981fd85).

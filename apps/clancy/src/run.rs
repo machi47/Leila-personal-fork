@@ -33,6 +33,19 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    // The global illumination's Ultra preset: finite ranges, in the loader's copy only
+    // (`gi_ultra`); the build is the one whose table it is, and both ends of the table are in
+    // the file.
+    if hash.as_str() == crate::gi_ultra::BUILD {
+        let start = prepared.info.rva_to_file_offset(crate::gi_ultra::TABLE);
+        let end = prepared.info.rva_to_file_offset(crate::gi_ultra::TABLE + crate::gi_ultra::SIZE as u32 - 1);
+        let table = start.zip(end).and_then(|(lo, hi)| prepared.bytes.get_mut(lo as usize..=hi as usize));
+        if table.is_some_and(crate::gi_ultra::repair) {
+            println!("reflections    the global illumination's Ultra preset takes the Medium preset's three ranges (its own are empty)");
+        } else {
+            tracing::warn!("reflections: the global illumination's preset table is not the expected one, left as it is");
+        }
+    }
     if crate::system_heap() {
         println!("allocator      the system heap (CLANCY_ALLOCATOR=mimalloc for mimalloc)");
     } else {
