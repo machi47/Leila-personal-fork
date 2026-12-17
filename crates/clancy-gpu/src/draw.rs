@@ -3326,6 +3326,8 @@ impl State {
             self.depth_state = depth_state(texture, record.depth_desc().as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
+            #[cfg(feature = "diagnostics")]
+            depth_target_said(texture, record.depth_desc().as_ref());
             Some(host.dsv(texture, record.depth_desc().as_ref()))
         });
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
@@ -7818,6 +7820,25 @@ fn over_limit(p: &crate::pipeline::host::HostPipeline, x: u32, y: u32, z: u32) {
         tracing::warn!(program = %hash, x, y, z, "a dispatch past 65,535 groups in a dimension, with no group base to run it in parts");
         said.push(hash);
     }
+}
+
+/// Diagnostics: each depth texture and mip bound as a depth target said once (at most 128), to
+/// set against the twin copies (`crate::host` `twin_said`).
+#[cfg(feature = "diagnostics")]
+#[cold]
+fn depth_target_said(texture: &ID3D12Resource, desc: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>) {
+    static SAID: std::sync::Mutex<Vec<(usize, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+    // SAFETY: the view description's union as the 2D view it is made as.
+    let mip = desc.map_or(0, |d| unsafe { d.Anonymous.Texture2D.MipSlice });
+    let flags = desc.map_or(0, |d| d.Flags.0 as u32);
+    let key = (windows::core::Interface::as_raw(texture) as usize, mip, flags);
+    crate::host::depth_trail(key.0, 'D');
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() >= 128 || said.contains(&key) {
+        return;
+    }
+    said.push(key);
+    tracing::info!(texture = format_args!("{:#x}", key.0), mip, flags, "depth target");
 }
 
 fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {

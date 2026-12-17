@@ -3859,6 +3859,87 @@ fn record_plane_pass(
     }
 }
 
+/// Diagnostics: depth textures an unordered access view was made of (of their twins).
+#[cfg(feature = "diagnostics")]
+static UAV_VIEWED: std::sync::Mutex<Option<std::collections::HashSet<usize>>> = std::sync::Mutex::new(None);
+
+/// Diagnostics: an unordered access view was made of depth texture `texture` (its twin).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn uav_viewed(texture: usize) {
+    UAV_VIEWED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(texture);
+}
+
+/// Diagnostics: per depth texture, the order of its uses as a depth target (`D`), copies into its
+/// twin (`i`) and out of it (`o`), repeats folded; said every 4096 events for the 24 with most, with
+/// whether an unordered access view was made of it.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn depth_trail(texture: usize, event: char) {
+    use std::collections::HashMap;
+    static TRAILS: std::sync::Mutex<Option<(HashMap<usize, String>, u64)>> = std::sync::Mutex::new(None);
+    let mut guard = TRAILS.lock().unwrap_or_else(|e| e.into_inner());
+    let (trails, events) = guard.get_or_insert_with(|| (HashMap::new(), 0));
+    let trail = trails.entry(texture).or_default();
+    if !trail.ends_with(event) && trail.len() < 400 {
+        trail.push(event);
+    }
+    *events += 1;
+    if *events % 4096 == 0 {
+        let mut all: Vec<_> = trails.iter().filter(|(_, s)| s.contains('o') || s.contains('i')).collect();
+        all.sort_by_key(|(_, s)| std::cmp::Reverse(s.len()));
+        let viewed = UAV_VIEWED.lock().unwrap_or_else(|e| e.into_inner());
+        for (texture, s) in all.into_iter().take(24) {
+            let viewed = viewed.as_ref().is_some_and(|v| v.contains(texture));
+            tracing::info!(texture = format_args!("{texture:#x}"), events = *events, viewed, trail = %s, "depth trail");
+        }
+    }
+}
+
+/// Diagnostics: each depth texture, range and direction of a twin copy said once (at most 64): its
+/// size, format, mips, whether it has a stencil plane, the range, and the last commands noted on
+/// the list ahead of it (with `CLANCY_D3D12_DRED`).
+#[cfg(feature = "diagnostics")]
+#[cold]
+fn twin_said(depth: &crate::resource::HostTexture, twin: &crate::resource::Twin, sub: [u32; 6], colour: bool, last: &[String]) {
+    static SAID: std::sync::Mutex<Vec<(usize, [u32; 6], bool)>> = std::sync::Mutex::new(Vec::new());
+    let key = (windows::core::Interface::as_raw(&depth.texture) as usize, sub, colour);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() >= 64 || said.contains(&key) {
+        return;
+    }
+    said.push(key);
+    // SAFETY: a live resource.
+    let desc = unsafe { depth.texture.GetDesc() };
+    tracing::info!(
+        texture = format_args!("{:#x}", key.0),
+        width = desc.Width,
+        height = desc.Height,
+        format = desc.Format.0,
+        mips = desc.MipLevels,
+        slices = desc.DepthOrArraySize,
+        stencil = twin.through.is_some(),
+        ?sub,
+        into_twin = colour,
+        ?last,
+        "twin copy"
+    );
+}
+
+/// Whether the copies between depth texture `depth` and its colour twin are left out: a 16-bit depth
+/// texture without a stencil plane, which in the title is a shadow map (point lights' cubes of
+/// 768 and 1536, cascades of 2304 and 4096), while `CLANCY_SHADOW_TWINS` is on (the default). The
+/// title takes its shadow maps into unordered access and back each frame, after drawing them as depth
+/// targets, but no shader writes them there: the copy into the twin and back gave the depth texture
+/// what it held (two copies a map a frame, 0.77 ms at 3840x2160). Left out, the pictures differ from
+/// the copies' less than two runs with them do, at 28.72 FPS against 28.20 (to, two runs each).
+fn twin_copies_skipped(depth: &crate::resource::HostTexture, twin: &crate::resource::Twin) -> bool {
+    if twin.through.is_some() || !crate::perf_flags::shadow_twins_left_out() {
+        return false;
+    }
+    // SAFETY: a live resource.
+    let format = unsafe { depth.texture.GetDesc() }.Format;
+    format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_TYPELESS
+}
+
 /// Records into `list` the copy of the subresources `sub` (a barrier's
 /// range) of depth texture `depth` into its colour twin (`colour`) or of
 /// the twin's into the depth texture, each side where a copy may read or
@@ -12593,12 +12674,24 @@ impl HostList {
             });
             return false;
         }
+        if twin_copies_skipped(depth, twin) {
+            return false;
+        }
         self.holds_twin(twin);
         if !colour {
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
             named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
         }
         crate::cardzones::own(self, "layer: depth textures and their twins");
+        #[cfg(feature = "diagnostics")]
+        {
+            // The last commands noted ahead of the copy (with CLANCY_D3D12_DRED): the writer.
+            let notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+            let last: Vec<String> = notes.iter().rev().take(3).map(|(what, _)| what.chars().take(160).collect()).collect();
+            drop(notes);
+            twin_said(depth, twin, sub, colour, &last);
+            depth_trail(windows::core::Interface::as_raw(&depth.texture) as usize, if colour { 'i' } else { 'o' });
+        }
         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
         record_twin_copy(&self.list, depth, twin, sub, colour);
         self.own_use(&twin.colour, UNORDERED_ACCESS);

@@ -34,6 +34,15 @@ pub(crate) fn copy_slab() -> bool {
     env_bool(&ON, "CLANCY_COPY_SLAB", "owned host copies placed together in shared heaps")
 }
 
+/// The shadow maps (16-bit depth textures) get no copies to and from their colour twins at the
+/// title's barriers into and out of unordered access (`CLANCY_SHADOW_TWINS`, on by default, `=0`
+/// copies them): no shader writes them there (`crate::host` `twin_copies_skipped`).
+#[inline]
+pub(crate) fn shadow_twins_left_out() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "CLANCY_SHADOW_TWINS", "no copies between the shadow maps (16-bit depth) and their colour twins")
+}
+
 /// An indirect dispatch the host runs in parts goes in as many parts of
 /// 65,535 groups in x as the output size needs, up to eight (524,280
 /// groups), in place of two (131,070) (`CLANCY_INDIRECT_PARTS`, on by

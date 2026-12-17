@@ -3887,6 +3887,8 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
                 });
             let texture = match twin {
                 Some((twin, view)) => {
+                    #[cfg(feature = "diagnostics")]
+                    crate::host::uav_viewed(windows::core::Interface::as_raw(texture) as usize);
                     desc = Some(view);
                     twin
                 }
