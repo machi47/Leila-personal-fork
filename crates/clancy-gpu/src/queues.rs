@@ -391,11 +391,9 @@ pub(crate) fn executed(queue: usize, lists: usize) {
 }
 
 /// A title list with no draw or dispatch went to host queue `queue` (diagnostics).
+#[cfg(feature = "diagnostics")]
 pub(crate) fn sent_without_work(queue: usize) {
-    #[cfg(feature = "diagnostics")]
     SENDS[queue][2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = queue;
 }
 
 /// The diagnostics report's line, per frame.
