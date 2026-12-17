@@ -269,7 +269,7 @@
   }
  ],
  "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
- "next_action": "Night test of the day-clean local-light shadow chain (ty, clock held at 22:00) and the combined day saving of all six clean programs (ua, 3 arms vs 4 controls); GI Ultra spacing 16/32 (tx); VRS of the title (tz, vrs_enabled on); slowest programs' launch sizes (tv); batch-2 screen (tw). Clean at night -> runtime default skip with opt-out; lit at night -> find the title's per-light shadow selection and cut lights out of range or unlit.",
+ "next_action": "ub (title's own TAA at native vs FSR native: FPS and picture), uc (GI Ultra at 12/16 px vs High), tv (slowest programs' launch sizes), tw (batch 2). Local-light RT chain by day: find the light records' on/off and intensity (records read at heap _209, +0x60 the structure slot) and whether lights off by day still get tiles.",
  "pending_presentation_work_deferred": [
   "FSR UI resource for fading titles",
   "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -2016,8 +2016,24 @@
   "faint_by_day": "693d1d78 (RTShadowTrace32TemporalHQ 1/4 ray a pixel, +1.6 %) and 7ec122fc (same, 1/8, +1.8 %): tile median 2.9-3.0 vs floor 1.5, the local lights' RT shadows; e5008781 (+1.3 %) brightens walls (tile median 2.1)",
   "visible": "48e74d16, 2dc364df, 34fb51b8, 6d7fe774, b3756505, f0c91b4d, 43e24028, f22a76fc, 6318f669, 940c2635, 982f3ccc, 8cb27ccf, dd1a1a81, 573d1857, 1702071f, 71883e40: real work, picture changes",
   "reading": "By day the clean ones are the local lights' shadow chain at max (RT trace, its filter, the cube shadow depth) and the atlas pass: local lights contribute little by day. A skip is only same-picture if it is clean at night too: ty (22:00, clock held by the title's own clock function) decides; if the chain shows at night the exact cut is the title's per-light work for lights that are unlit or out of range, not a blanket skip",
-  "night_test_first_try": "ty runs 1-4 void: the clock hook's code check did not count the loader's TLS-read rewrite (every mov r64, gs:[0x58] in the title becomes call thunk; nop4), so the clock was not installed; check fixed (same_code), rerun queued"
+  "night_test_first_try": "ty runs 1-4 void: the clock hook's code check did not count the loader's TLS-read rewrite (every mov r64, gs:[0x58] in the title becomes call thunk; nop4), so the clock was not installed; check fixed (same_code), rerun queued",
+  "night_20261217": {
+   "method": "ty: clock held at 22:00 by the title's own clock function, weather locked (clancy-clock2), static route at the shop lit by its own lights; 3 night controls 28.29-28.68 FPS, floor 0-0.3 changed tiles a shot, tile median 1.24-1.50",
+   "96ccb14ef981fd85": "+2.2 %: 81 changed tiles a shot, the shop window's light cut into blocks along the trace's tiles: real night lighting",
+   "b1eb5db361c10621": "+1.0 %: 30 changed tiles a shot: real",
+   "62306a1922b106e8": "+0.9 %: 0 changed tiles, tile median 1.05 (below the floor): clean day and night",
+   "both / all three": "+5.1 % / +5.4 %, 84-88 changed tiles",
+   "reading": "The day-clean local-light chain is the lowest-rate class of the local lights' RT shadow atlas (written by six trace programs, 96ccb14e among them; 03546d9c denoises it three times, b1eb5db3 finishes it, the deferred lighting reads it): live at night. By day it costs ~3 ms with no change on the kept tiles; an exact cut there needs the title's per-light selection (a light off by day), not a skip. 62306a19 draws the local lights' 4096x4096 depth atlas (with five mesh programs, 0.37 ms in all); no table read of it was found in two frames, but depth is read through colour twins too: more scenes before any default"
+  },
+  "day_noise_held_clock": "2 day controls with the clock held at 14:00: 28.96 / 28.85 FPS (+-0.2 %, against +-1.1 % with the save's own clock)"
  },
  "world_clock_port_20261217": "apps/clancy/src/worldclock.rs (local, GPL-3.0 adaptation of Zelbrad/VIda's bench harness): CLANCY_TIME_OF_DAY=HH:MM sets the title's clock through its own SET_CLOCK on its task queue (posted from a hook on the queue, once a second once the player exists), CLANCY_WEATHER=<index> sets and locks the weather once; installs only on build 1.0.2.1 after 5 byte checks. Purpose: benches at a fixed hour and weather (night tests of light-dependent work, lower noise between runs). Also CLANCY_GI_ULTRA_SPACING=16|32 (GI Ultra row word 0, the probe spacing hypothesis: 8 px at 4K needs 129,600 probes > 65,536): tx series queued",
- "build_fix_20261217": "738f49c (published 1a6e286) moved note_based's cfg(diagnostics) onto the new over_said, so builds without the diagnostics feature failed (BASED, SPLIT_BY not found); fixed in 4e359dd, published 6cc2877"
+ "build_fix_20261217": "738f49c (published 1a6e286) moved note_based's cfg(diagnostics) onto the new over_said, so builds without the diagnostics feature failed (BASED, SPLIT_BY not found); fixed in 4e359dd, published 6cc2877",
+ "gi_ultra_spacing_20261217": {
+  "measured": "tx, native 3840x2160, static route, every level highest, GI Ultra (repaired ranges): first preset word 8 (as shipped) 19.75 FPS, the lower half of the screen unlit (mean level bottom half 10.8 against ~36); 16: 25.63 FPS, all lit; 32: 27.68 FPS, all lit; GI High 28.29 FPS",
+  "reading": "The Ultra row's first word is the screen probes' spacing in pixels and the probe index is 16 bits: 8 px at 3840x2160 is 129,600 probes (> 65,536), so about half the screen gets none (the prediction was 50.6 %; 3440x1440 84.7 %, as seen). The console renders at 2560x1440 (320 x 180 = 57,600 at 8 px): it fits there. GI Ultra at native 4K is broken as shipped; the bench's max has used GI High for that reason",
+  "next": "uc: 12 px (the console's own probe count, 57,600, at 4K) and 16 px against GI High, twice each, the clock held: the cost and the picture of a GI Ultra that works at 4K; then a render-size-aware default (the densest spacing whose probes fit 16 bits), with an opt-out"
+ },
+ "title_vrs_20261217": "tz: the title's own variable-rate shading (settings.ini vrs_enabled = on): -0.2 % and -1.8 % against 2 controls, the first run's picture identical to the controls: no gain; closed",
+ "title_native_scale_20261217": "The title's own render scale is one instruction's immediate (+0x28f1e78, mov dword [rcx+0x90], 2/3); the largest scale is max(it, device's). CLANCY_TITLE_NATIVE=1 (clancy 7396b32, published 59c080f) writes 1.0: native 3840x2160 through the title's own temporal pass, with no FSR (3.03 ms at native). ub queued: against FSR native, and the title's own at 2/3"
 }
