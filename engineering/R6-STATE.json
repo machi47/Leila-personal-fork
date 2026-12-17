@@ -269,7 +269,7 @@
     }
   ],
   "current_milestone": "R6-C2: clancy base renders native 4K correctly with FSR FG 2x (20.9 rendered / ~42 shown). Next: performance on the clancy base.",
-  "next_action": "Running: u2 timed 720p (7b6a327, CARD_TIMES=1, ultra performance) to split the low-resolution bound into card and CPU time. Then the largest translation levers that stay inside DXIL: (1) uniform-factor DX9 products (one SGPR factor in ~2100 of ~12000 console products; a scalar finite-nonzero test makes the vector side one fma(a,b,+0)); (2) booleans materialized in VGPRs and compared again (2.5 % of time-weighted VALU, 13.9 % in 191ecaed); (3) register pressure in the occupancy losers (191ecaed 56 -> 167 VGPRs).",
+  "next_action": "Owner's choice pending: which quality levels the native-4K objective means (title's own 35.1 FPS, PS5 Pro profile 33.3, highest 28.3; quality_levels_20261217). Runtime levers left are each <= ~0.4 ms (merging the title's lists of one submission <= 0.4, the 4K 128-bit clear ~0.15, rolled loops <= 0.2, vodka's newer rewrites ~0.1, uniform-factor DX9 products small) and the frame is the title's own memory-latency-bound work at full occupancy (cross_cutting_20261213). Play build (play\\bin = 452dba1 + sr-191) lacks slot constants, sr-193's shadow fixes, the present filter and the MVFG fixes: copying a build there needs the owner's OK",
   "pending_presentation_work_deferred": [
     "FSR UI resource for fading titles",
     "r6-base84 FG commits to port onto r6-dev (11ac475, letterbox fill, 2f093b7)"
@@ -1945,6 +1945,7 @@
       "bvh_quality ultra->high": "28.59 (28.83/28.35): -0.27 ms, within noise",
       "rt_lod_light_shadows on->off": "28.38 (28.38/28.38): none",
       "note": "the options add to ~2.9 ms against 4.36 ms for the group: they interact (structures built for traces that higher shadow levels ask for)"
-    }
+    },
+    "local_shadow_trace": "CS_TraceShadowRays_Eighth (96ccb14e, upstream's host ray-query replacement; 97 VGPRs, 102 SGPRs, no spills, 16,123 instructions on gfx1100) at the highest levels, timed (ta/tb, one run each): as is 0.675 ms; ray query forced opaque (no alpha-test candidate body) 0.687; every ray a miss (trace skipped) 0.398. The traversal is ~0.28 ms and the alpha-test body nothing; ~0.40 ms is the program's own non-trace code, decompiled from its translation: only a hand rewrite would shrink it (<= ~0.2 ms, highest levels only). Not pursued. Other max-only replacements (b1eb5db3 61 VGPRs, ffd9788b 128, 7ec122fc 122, 693d1d78 126): no spills, occupancy not starved. Diagnostic sets r6\\sr-193f (forced opaque) and r6\\sr-193m (all miss) are test-only; the source is reverted and target\\shader-replace rebuilt to match sr-193"
   }
 }
